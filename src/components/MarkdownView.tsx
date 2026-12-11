@@ -10,10 +10,14 @@ import { citationPlugin } from '../lib/sources';
 import { MarkdownBlockBuffer } from '../lib/markdownBlocks';
 import { mathMarkdown } from '../lib/mathMarkdown';
 import { CodeBlock } from './CodeBlock';
+import { isKnowledgeFence } from '../knowledge/artifacts/parser';
 
 // The OpenUI runtime (~300 kB) only downloads when a message actually
 // contains an ```openui block; until then the plain code block shows.
 const GenUiBlock = lazy(() => import('./GenUiBlock').then(module => ({ default: module.GenUiBlock })));
+// Knowledge Work visual engines (Mermaid, ECharts, React Flow, Excalidraw,
+// quizzes, flashcards, simulations, templates) lazy-load only when rendered.
+const KnowledgeArtifactBlock = lazy(() => import('../knowledge/components/KnowledgeArtifactBlock'));
 
 function ImageLightbox({ src, alt }: { src?: string; alt?: string }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -66,28 +70,74 @@ export interface MarkdownViewProps {
   /** Visual answers only permit links already grounded in their evidence. */
   allowedLinkUrls?: readonly string[];
   allowImages?: boolean;
+  /** Optional ownership metadata for persisting interactive artifact state. */
+  conversationId?: string;
+  messageId?: string;
+  /** Enable inline Knowledge Work visual artifacts (Mermaid, ECharts, Flow, Quiz, Flashcards, Templates, Simulations). Defaults to `assistant`. */
+  allowKnowledgeArtifacts?: boolean;
+  /** Keep plain markdown presentation for OpenUI while preserving other assistant affordances (Canvas, Knowledge blocks). */
+  suppressOpenUi?: boolean;
 }
 
 // Component identities are module-stable, including the live → complete transition.
-const MarkdownContext = createContext<Omit<MarkdownViewProps, 'content'>>({});
+interface MarkdownRenderContext extends Omit<MarkdownViewProps, 'content'> {
+  getHeadingTitle?: (code: string) => string | undefined;
+}
+
+const MarkdownContext = createContext<MarkdownRenderContext>({});
+
+const EMPTY_HEADING_MAP = new Map<string, string>();
+
+function extractHeadingTitles(markdown: string): Map<string, string> {
+  if (!markdown.includes('```mermaid') && !markdown.includes('```locallm-')) {
+    return EMPTY_HEADING_MAP;
+  }
+  const map = new Map<string, string>();
+  const re = /(?:^|\n)#{1,4}\s+([^\n#]+)\n+(?:[^\n]*\n){0,1}```(?:mermaid|locallm-\S+)\n([\s\S]*?)```/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(markdown)) !== null) {
+    const heading = match[1].trim().replace(/[*_`]+/g, '');
+    const body = match[2].replace(/\n$/, '');
+    if (heading && body && !map.has(body)) {
+      map.set(body, heading);
+    }
+  }
+  return map;
+}
 const MARKDOWN_COMPONENTS: Components = {
   a: function Link({ children, href }) { const { allowedLinkUrls } = useContext(MarkdownContext); return !href || (allowedLinkUrls && !allowedLinkUrls.includes(href)) ? <span>{children}</span> : <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>; },
   img: function Image({ src, alt }) { const { allowImages } = useContext(MarkdownContext); return allowImages ? <ImageLightbox src={src} alt={alt} /> : <span>{alt || 'Image reference'}</span>; },
   table: ({ children }) => <div className="markdown-table-scroll" role="region" aria-label="Table" tabIndex={0}><table>{children}</table></div>,
   pre: function Fence({ children }) {
-    const { assistant, streaming, onSendPrompt, onOpenCanvas } = useContext(MarkdownContext);
+    const { assistant, allowKnowledgeArtifacts, suppressOpenUi, streaming, getHeadingTitle, onSendPrompt, onOpenCanvas, conversationId, messageId } = useContext(MarkdownContext);
     const child = Children.toArray(children)[0];
     if (isValidElement<{ className?: string; children?: ReactNode }>(child)) {
       const language = /language-(\S+)/.exec(child.props.className || '')?.[1] ?? '';
       const code = String(child.props.children ?? '').replace(/\n$/, '');
-      if (assistant && (language === 'openui' || language === 'openui-lang')) {
+      if (assistant && !streaming && !suppressOpenUi && (language === 'openui' || language === 'openui-lang')) {
         return (
           <Suspense fallback={<div className="genui-block"><div className="genui-block-header"><span>Generative UI</span></div><p className="genui-block-note">Rendering UI…</p></div>}>
             <GenUiBlock code={code} streaming={streaming} onFollowUp={onSendPrompt} onOpenCanvas={onOpenCanvas ? () => onOpenCanvas(code, language) : undefined} />
           </Suspense>
         );
       }
-      return <MarkdownCode code={code} language={language} streaming={Boolean(streaming)} onOpenCanvas={assistant ? onOpenCanvas : undefined} />;
+      if ((allowKnowledgeArtifacts ?? assistant) && isKnowledgeFence(language)) {
+        return (
+          <Suspense fallback={<div className="genui-block"><div className="genui-block-header"><span>Visual artifact</span></div><p className="genui-block-note">Loading interactive view…</p></div>}>
+            <KnowledgeArtifactBlock
+              language={language}
+              code={code}
+              title={getHeadingTitle?.(code)}
+              streaming={streaming}
+              conversationId={conversationId}
+              messageId={messageId}
+              onFollowUp={onSendPrompt}
+              onOpenCanvas={!streaming && onOpenCanvas ? () => onOpenCanvas(code, language) : undefined}
+            />
+          </Suspense>
+        );
+      }
+      return <MarkdownCode code={code} language={language} streaming={Boolean(streaming)} onOpenCanvas={assistant && !streaming ? onOpenCanvas : undefined} />;
     }
     return <pre>{children}</pre>;
   },
@@ -111,7 +161,7 @@ const MarkdownBlockView = memo(function MarkdownBlockView({ content, context, pl
 });
 const KATEX_PLUGINS: PluggableList = [[rehypeKatex, { trust: false, strict: 'ignore', throwOnError: false, maxSize: 20, maxExpand: 1000 }]];
 
-export const MarkdownView = memo(function MarkdownView({ content, assistant = false, streaming = false, showStreamingIndicator = true, sourceLinks = '{}', onSendPrompt, onOpenCanvas, allowedLinkUrls, allowImages = true }: MarkdownViewProps) {
+export const MarkdownView = memo(function MarkdownView({ content, assistant = false, allowKnowledgeArtifacts, suppressOpenUi = false, streaming = false, showStreamingIndicator = true, sourceLinks = '{}', onSendPrompt, onOpenCanvas, allowedLinkUrls, allowImages = true, conversationId, messageId }: MarkdownViewProps) {
   const buffer = useRef(new MarkdownBlockBuffer());
   const blocks = useMemo(() => buffer.current.update(content), [content]);
   const plugins = useMemo<PluggableList>(() => {
@@ -124,7 +174,10 @@ export const MarkdownView = memo(function MarkdownView({ content, assistant = fa
     } catch { /* A corrupt citation map must not hide the answer. */ }
     return [remarkGfm, [remarkMath, { singleDollarTextMath: false }], citationPlugin(links)];
   }, [sourceLinks]);
-  const stableContext = useMemo(() => ({ assistant, streaming: false, onSendPrompt, onOpenCanvas, allowedLinkUrls, allowImages }), [assistant, onSendPrompt, onOpenCanvas, allowedLinkUrls, allowImages]);
+  const headingTitlesRef = useRef<Map<string, string>>(new Map());
+  headingTitlesRef.current = useMemo(() => extractHeadingTitles(content), [content]);
+  const getHeadingTitle = useMemo(() => (code: string) => headingTitlesRef.current.get(code), []);
+  const stableContext = useMemo(() => ({ assistant, allowKnowledgeArtifacts, suppressOpenUi, streaming: false, getHeadingTitle, onSendPrompt, onOpenCanvas, allowedLinkUrls, allowImages, conversationId, messageId }), [assistant, allowKnowledgeArtifacts, suppressOpenUi, getHeadingTitle, onSendPrompt, onOpenCanvas, allowedLinkUrls, allowImages, conversationId, messageId]);
   const liveContext = useMemo(() => ({ ...stableContext, streaming }), [stableContext, streaming]);
   return <div className="markdown">
     {blocks.map((block, index) => <Fragment key={block.offset}>{index > 0 ? '\n' : null}<MarkdownBlockView content={block.content} context={block.stable ? stableContext : liveContext} plugins={plugins} /></Fragment>)}

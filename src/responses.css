@@ -576,8 +576,7 @@
 }
 /* A short window prioritizes reading without taking away composer controls. */
 @media (max-height: 700px) {
-  .desktop-app .chat-layout:not(.chat-home) .composer-region { padding-block: 6px 8px; }
-  .desktop-app .chat-layout:not(.chat-home) .composer-meta-bar { padding-bottom: 3px; font-size: 11px; }
+  .desktop-app .chat-layout:not(.chat-home) .composer-region { padding-block: 4px 8px; }
   .desktop-app .chat-layout:not(.chat-home) .codex-composer-body { padding: 8px 12px 6px !important; }
   .desktop-app .chat-layout:not(.chat-home) .codex-composer-body textarea { min-height: 28px; max-height: 100px; line-height: 1.5; }
   .desktop-app .chat-layout:not(.chat-home) .codex-composer-body textarea:placeholder-shown { max-height: 28px; }

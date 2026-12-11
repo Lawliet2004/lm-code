@@ -2,13 +2,27 @@
 // <dialog> supplies the backdrop, Escape handling and focus containment;
 // below 760px it becomes a full-screen sheet with a horizontal nav strip.
 import { useEffect, useRef, type ReactNode } from 'react';
+import { RotateCcw, X } from 'lucide-react';
 import type { Page } from './Sidebar';
 import { SettingsNavigation } from './SettingsNavigation';
+import { getSettingsNavItem } from '../settings/registry';
+import '../settings/settings.css';
 
-export function SettingsModal({ page, onPage, onClose, children }: {
+export function SettingsModal({
+  page,
+  onPage,
+  onClose,
+  onRestoreDefaults,
+  canRestoreDefaults = false,
+  restoreDefaultsLabel = 'Restore defaults',
+  children,
+}: {
   page: Page;
   onPage: (page: Page) => void;
   onClose: () => void;
+  onRestoreDefaults?: () => void;
+  canRestoreDefaults?: boolean;
+  restoreDefaultsLabel?: string;
   children: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -23,24 +37,78 @@ export function SettingsModal({ page, onPage, onClose, children }: {
       if (typeof element.showModal === 'function') element.showModal();
       else element.setAttribute('open', '');
     }
-    element.querySelector<HTMLElement>('input, button')?.focus();
+    element.querySelector<HTMLElement>('.settings-search input, input, button')?.focus();
     return () => {
       if (element.open && typeof element.close === 'function') element.close();
       if (opener.current?.isConnected) opener.current.focus();
     };
   }, []);
 
-  return <dialog
-    ref={dialog}
-    className="settings-modal"
-    aria-label="Settings"
-    onCancel={event => { event.preventDefault(); onClose(); }}
-    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); onClose(); } }}
-    onClick={event => { if (event.target === event.currentTarget) onClose(); }}
-  >
-    <div className="settings-modal-body">
-      <SettingsNavigation page={page} onPage={onPage} onClose={onClose} />
-      <div className="settings-modal-content">{children}</div>
-    </div>
-  </dialog>;
+  const currentItem = getSettingsNavItem(page);
+  const currentLabel = currentItem?.label ?? 'General';
+
+  return (
+    <dialog
+      ref={dialog}
+      className="settings-modal"
+      aria-label="Settings"
+      onCancel={event => {
+        event.preventDefault();
+        onClose();
+      }}
+      onKeyDown={event => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          onClose();
+        }
+      }}
+      onClick={event => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div className="settings-modal-body">
+        <SettingsNavigation page={page} onPage={onPage} />
+        <div className="settings-modal-content">
+          <header className="settings-topbar">
+            <nav className="settings-breadcrumb" aria-label="Settings location">
+              <button
+                type="button"
+                className="settings-breadcrumb-root"
+                onClick={() => onPage('general')}
+              >
+                Settings
+              </button>
+              <span className="settings-breadcrumb-sep" aria-hidden="true">
+                /
+              </span>
+              <span className="settings-breadcrumb-current">{currentLabel}</span>
+            </nav>
+            <div className="settings-topbar-actions">
+              {onRestoreDefaults && (
+                <button
+                  type="button"
+                  className="settings-topbar-restore"
+                  disabled={!canRestoreDefaults}
+                  onClick={onRestoreDefaults}
+                >
+                  <RotateCcw size={13} aria-hidden="true" />
+                  <span>{restoreDefaultsLabel}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="icon-button settings-topbar-close"
+                aria-label="Close settings"
+                title="Back to conversation"
+                onClick={onClose}
+              >
+                <X size={17} />
+              </button>
+            </div>
+          </header>
+          <div className="settings-scroll">{children}</div>
+        </div>
+      </div>
+    </dialog>
+  );
 }

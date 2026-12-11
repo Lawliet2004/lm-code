@@ -17,7 +17,7 @@ vi.mock('../lib/api', () => ({
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   api: {
     listInstalledModels: async () => [],
-    compactionStatus: async () => ({ auto: true, keepLast: 10, checkpoint: null }),
+    compactionStatus: async () => ({ keepLast: 10, checkpoint: null }),
     getPresentationMode: apiMocks.getPresentationMode,
     setPresentationMode: apiMocks.setPresentationMode,
     getArtifact: apiMocks.getArtifact,
@@ -104,10 +104,26 @@ describe('home composer surface', () => {
   });
   it('shows the project name in the context tray on home and opens model settings from it', () => {
     const onConfigure = vi.fn();
-    render(<Chat {...props} onConfigure={onConfigure} messages={[]} projectName="My project" />);
+    const { container } = render(<Chat {...props} onConfigure={onConfigure} messages={[]} projectName="My project" projectPath="/work/my-project" />);
+    const metaBar = container.querySelector('.composer-meta-bar');
+    expect(metaBar).toHaveAttribute('data-has-workspace', 'true');
     expect(screen.getByText('My project')).toBeInTheDocument();
+    expect(container.querySelector('.composer-meta-item')).toHaveAttribute('title', '/work/my-project');
     fireEvent.click(screen.getByRole('button', { name: 'Model settings' }));
     expect(onConfigure).toHaveBeenCalledOnce();
+  });
+  it('removes the context tray while working inside a conversation and keeps plan mode in transcript status', () => {
+    const msg: Message = { id: 'm1', conversationId: 'c1', role: 'user', content: 'Inspect files', reasoning: '', status: 'complete', createdAt: 1 };
+    const { container, rerender } = render(<Chat {...props} conversationKey="c1" messages={[msg]} projectName="agent test" planMode />);
+    expect(container.querySelector('.composer-meta-bar')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Model settings' })).not.toBeInTheDocument();
+    expect(within(screen.getByRole('contentinfo', { name: 'Transcript status' })).getByText('Plan before acting')).toBeInTheDocument();
+
+    rerender(<Chat {...props} conversationKey="new" messages={[]} generating projectName="agent test" />);
+    expect(container.querySelector('.composer-meta-bar')).toBeNull();
+
+    rerender(<Chat {...props} conversationKey="c1" messages={[]} projectName="agent test" />);
+    expect(container.querySelector('.composer-meta-bar')).toBeNull();
   });
 });
 describe('chat action reporting and submission', () => {
@@ -325,7 +341,7 @@ describe('chat action reporting and submission', () => {
   });
 it('shows measured context usage in the context popover', () => {
      render(<Chat {...props} messages={[]} contextUsage={{ inputTokens: 123, responseReserve: 512, contextLength: 8192 }} />);
-     const popover = screen.getByRole('dialog', { name: 'Context usage and compaction' });
+     const popover = screen.getByRole('dialog', { name: 'Context usage' });
      expect(popover).toHaveTextContent('123 input + 512 reserved / 8,192 tokens');
    });
     it('warns when the draft overflows the context window', async () => {

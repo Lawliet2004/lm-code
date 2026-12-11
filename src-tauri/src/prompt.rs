@@ -40,7 +40,7 @@ pub const GENUI_GUIDANCE: &str = include_str!("genui_prompt.txt");
 /// Injection kinds that ride on the current user draft. Anything pushed into
 /// `TurnPlan.injections` under a kind absent from this list is logged as a
 /// context_injection but silently never reaches the model.
-pub const VOLATILE_KINDS: [&str; 13] = [
+pub const VOLATILE_KINDS: [&str; 14] = [
     "model_capabilities",
     "project_documents",
     "unavailable_tools",
@@ -54,6 +54,7 @@ pub const VOLATILE_KINDS: [&str; 13] = [
     "development_task",
     "workspace_context",
     "goal_file",
+    "knowledge_intent",
 ];
 
 /// Called after availability, offline policy and model compatibility filtering.
@@ -66,13 +67,37 @@ pub fn frozen_system_for_project(
     aliases: &[&str],
     generative_ui: bool,
 ) -> String {
+    frozen_system_for_project_mode(
+        system_prompt,
+        skill_instructions,
+        project_instructions,
+        ptc_sdk,
+        aliases,
+        generative_ui,
+        false,
+    )
+}
+
+/// Variant of `frozen_system_for_project` that skips coding-specific workspace/HTML
+/// engineering prompts when `knowledge_work` is active so Knowledge Work turns
+/// prioritize inline visual artifacts over HTML/workspace-edit scaffolding.
+pub fn frozen_system_for_project_mode(
+    system_prompt: &str,
+    skill_instructions: &str,
+    project_instructions: &str,
+    ptc_sdk: Option<&str>,
+    aliases: &[&str],
+    generative_ui: bool,
+    knowledge_work: bool,
+) -> String {
     let mut guidance = Vec::new();
-    if aliases.contains(&"workspace_create_file") || aliases.contains(&"file_write") {
+    if !knowledge_work && (aliases.contains(&"workspace_create_file") || aliases.contains(&"file_write")) {
         guidance.push(WORKSPACE_GUIDANCE);
     }
-    if aliases.contains(&"workspace_create_file")
-        || aliases.contains(&"workspace_edit_file")
-        || aliases.contains(&"file_write")
+    if !knowledge_work
+        && (aliases.contains(&"workspace_create_file")
+            || aliases.contains(&"workspace_edit_file")
+            || aliases.contains(&"file_write"))
     {
         guidance.push(ENGINEERING_GUIDANCE);
     }

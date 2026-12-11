@@ -8,13 +8,30 @@ import { WorkSummary } from './WorkSummary';
 import { AnswerSources, useAnswerEvidence, answerSourceLinks } from './AnswerSources';
 import { ScreenshotPreview } from './ScreenshotPreview';
 import { type Dispatch, type SetStateAction, type ReactNode, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, Check, ChevronDown, Copy, Cpu, FileText, Folder, Play, Plus, SendHorizontal, Settings, Square, X } from 'lucide-react';
+import { ArrowDown, Check, ChevronDown, Copy, Cpu, FileText, Folder, FolderOpen, Mic, Play, Plus, SendHorizontal, Settings, Square, X } from 'lucide-react';
 import { attachmentAccept, composeMessage, readAttachment, type Attachment } from '../lib/attachments';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 import { prefersReducedMotion } from '../lib/appearance';
-import { isSubscriptionFormat, remoteModelReady } from '../lib/providers';
-import { modelLabel as localModelLabel } from '../lib/localModels';
-import type { Message, ContextUsage, ModelSelection, ProviderConnection, PreflightBreakdown, ToolSelection } from '../lib/types';
+import type {
+  Message,
+  ContextUsage,
+  ModelSelection,
+  ProviderConnection,
+  PreflightBreakdown,
+  ToolSelection,
+  ExternalHarnessConfig,
+  FavoriteModel,
+  HarnessDetectionStatus,
+  HarnessKind,
+  HarnessSelectionChange,
+  VoiceStateSnapshot,
+} from '../lib/types';
+import {
+  HarnessModelPicker,
+  resolveActiveModelInfo,
+} from './HarnessModelPicker';
+import { ReasoningEffortPicker } from './ReasoningEffortPicker';
+import { ProviderIcon } from '../settings/providers/ProviderIcon';
 import { ResponseMetrics } from './ResponseMetrics';
 import { ToolResultExtras } from './ToolResultExtras';
 import type { InstalledModel } from '../lib/types';
@@ -31,6 +48,7 @@ import type { PendingTurn, RunRecord, SessionEvent, TaskOutcome } from '../lib/t
 import { MessageRenderer } from '../genui/MessageRenderer';
 import { ResearchContext, type HostClaim } from '../genui/grounding';
 import { usePresentationMode } from '../hooks/usePresentationMode';
+import { matchSlashCommands } from '../knowledge/artifacts/slashCommands';
 
 const ACTIVITY_STATE_LABELS: Record<string, string> = {
   Preparing: 'Preparing',
@@ -91,6 +109,19 @@ interface Props {
   chatNotice?: string;
   onDismissError?: () => void;
   projectName?: string;
+  projectPath?: string;
+  externalHarnesses?: HarnessDetectionStatus[];
+  externalHarnessConfig?: ExternalHarnessConfig | null;
+  activeHarness?: HarnessKind;
+  activeHarnessModel?: string | null;
+  activeHarnessEffort?: string | null;
+  onSelectHarnessSelection?: (selection: HarnessSelectionChange) => Promise<void>;
+  onToggleFavoriteModel?: (fav: FavoriteModel) => Promise<void>;
+  onRefreshHarnesses?: () => Promise<void>;
+  refreshingHarnesses?: boolean;
+  onConfigureHarnesses?: () => void;
+  voiceState?: VoiceStateSnapshot | null;
+  onToggleVoice?: () => void;
 }
 
 const ToolMessage = memo(function ToolMessage({ message, onStop }: { message: Message; onStop?: () => void }) {
@@ -377,6 +408,19 @@ export function Chat({
   chatNotice,
   onDismissError,
   projectName,
+  projectPath,
+  externalHarnesses,
+  externalHarnessConfig,
+  activeHarness = 'locallm',
+  activeHarnessModel,
+  activeHarnessEffort,
+  onSelectHarnessSelection,
+  onToggleFavoriteModel,
+  onRefreshHarnesses,
+  refreshingHarnesses = false,
+  onConfigureHarnesses,
+  voiceState,
+  onToggleVoice,
 }: Props) {
   const presentation = usePresentationMode(conversationKey);
   const { events: sessionActivity, hasEarlier, loadingEarlier, historyError, loadEarlier } = useSessionActivity(conversationKey, generating);
@@ -458,6 +502,17 @@ export function Chat({
   const [localDraft, setLocalDraft] = useState('');
   const draft = controlledDraft ?? localDraft;
   const setDraft = onDraftChange ?? setLocalDraft;
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
+  const slashMatches = useMemo(() => matchSlashCommands(draft), [draft]);
+  const showSlashPopover = !generating && !loading && slashMatches.length > 0 && slashDismissedFor !== draft;
+  const activeSlashIndex = slashMatches.length ? Math.min(slashIndex, slashMatches.length - 1) : 0;
+  useEffect(() => {
+    setSlashIndex(0);
+    if (slashDismissedFor && slashDismissedFor !== draft) {
+      setSlashDismissedFor(null);
+    }
+  }, [draft, slashDismissedFor]);
   const [preflightIssue, setPreflightIssue] = useState('');
   const [contextPreview, setContextPreview] = useState<{ owner: string; breakdown: PreflightBreakdown } | null>(null);
   const preflight = contextPreview?.owner === draftOwner ? contextPreview.breakdown : undefined;
@@ -642,6 +697,7 @@ export function Chat({
   }
 
   const isHome = !loading && !messages.length && !generating && !pendingTurn;
+  const showComposerMeta = isHome && conversationKey === 'new';
   const genericActivity = !liveActivity?.activity || /^(Thinking|Generating response|Streaming response)[….]*$/.test(liveActivity.activity);
   const currentTurn = turns[turns.length - 1] ?? [];
   const streamingAnswer = [...currentTurn].reverse().find(message => message.role === 'assistant' && message.status === 'streaming');
@@ -747,6 +803,7 @@ export function Chat({
         <span>{transcriptPhase}</span>
         <span>tokens {typeof outputTokens === 'number' && Number.isFinite(outputTokens) ? outputTokens.toLocaleString() : '—'}</span>
         <span>tools {toolCount}</span>
+        {planMode && <span className="composer-plan-label">Plan before acting</span>}
         <div className="transcript-actions">
           {showJumpToLatest && <button type="button" onClick={() => {
             if (!scroll.current) return;
@@ -792,16 +849,36 @@ export function Chat({
             drafting={planMode && generating && todos.length === 0}
             conversationId={conversationKey}
           />
-          <div className="composer-meta-bar">
-            <div className="composer-meta-item">
-              <Folder size={14} className="composer-meta-icon" />
-              <span>{projectName || 'No workspace'}</span>
+          {showComposerMeta && (
+            <div className="composer-meta-bar" data-has-workspace={projectName ? 'true' : 'false'}>
+              <div className="composer-meta-group">
+                <div className="composer-meta-item" title={projectPath || projectName || 'No workspace selected'}>
+                  <span className="composer-meta-badge" aria-hidden="true">
+                    {projectName ? <FolderOpen size={13} strokeWidth={2} /> : <Folder size={13} strokeWidth={1.85} />}
+                  </span>
+                  <span className="composer-meta-name">{projectName || 'No workspace'}</span>
+                </div>
+                {planMode && (
+                  <span className="composer-plan-label">
+                    <span className="composer-plan-dot" aria-hidden="true" />
+                    Plan before acting
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="icon-button composer-tray-settings"
+                aria-label="Model settings"
+                title="Models & runtime"
+                onClick={onConfigure}
+              >
+                <Settings size={14} strokeWidth={1.9} />
+              </button>
             </div>
-            {planMode && <span className="composer-plan-label">Plan before acting</span>}
-            <button type="button" className="icon-button composer-tray-settings" aria-label="Model settings" title="Models & runtime" onClick={onConfigure}><Settings size={15} /></button>
-          </div>
+          )}
           <form
             className={`composer codex-composer-body ${dragging ? 'composer-dragging' : ''}`}
+            style={{ position: 'relative' }}
             onDragOver={event => {
               event.preventDefault();
               if (event.dataTransfer.types.includes('Files')) setDragging(true);
@@ -861,15 +938,69 @@ export function Chat({
               </div>
             )}
             {attachmentError && <p className="attachment-error" role="alert">{attachmentError}</p>}
+            {showSlashPopover && (
+              <div className="kw-slash-popover" role="listbox" aria-label="Knowledge Work shortcuts">
+                {slashMatches.map((cmd, idx) => (
+                  <button
+                    key={cmd.command}
+                    id={`kw-slash-opt-${idx}`}
+                    type="button"
+                    role="option"
+                    aria-selected={idx === activeSlashIndex}
+                    className={`kw-slash-option${idx === activeSlashIndex ? ' is-active' : ''}`}
+                    onMouseEnter={() => setSlashIndex(idx)}
+                    onClick={() => {
+                      setDraft(`${cmd.command} `);
+                      input.current?.focus();
+                    }}
+                  >
+                    <span className="kw-slash-cmd">{cmd.command}</span>
+                    <span className="kw-slash-desc">{cmd.description}</span>
+                  </button>
+                ))}
+              </div>
+            )}
           <textarea
             ref={input}
             aria-label="Message"
+            aria-activedescendant={showSlashPopover ? `kw-slash-opt-${activeSlashIndex}` : undefined}
             placeholder={planMode ? 'Describe the task to plan…' : 'Ask a question, or describe a task…'}
             value={draft}
             rows={1}
             maxLength={100000}
             onChange={e => setDraft(e.target.value)}
             onKeyDown={e => {
+              if (showSlashPopover && !e.nativeEvent.isComposing) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setSlashIndex(i => (i + 1) % slashMatches.length);
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setSlashIndex(i => (i - 1 + slashMatches.length) % slashMatches.length);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setSlashDismissedFor(draft);
+                  return;
+                }
+                if (e.key === 'Tab') {
+                  e.preventDefault();
+                  setDraft(`${slashMatches[activeSlashIndex].command} `);
+                  return;
+                }
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  const chosen = slashMatches[activeSlashIndex];
+                  const exactMatch = draft.trim().toLowerCase() === chosen.command;
+                  if (!exactMatch) {
+                    e.preventDefault();
+                    setDraft(`${chosen.command} `);
+                    return;
+                  }
+                }
+              }
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 void submit();
@@ -901,6 +1032,18 @@ export function Chat({
               >
                 <Plus size={20} />
               </button>
+              {onToggleVoice && (
+                <button
+                  type="button"
+                  className={`icon-button composer-voice-btn ${voiceState && voiceState.phase !== 'idle' && voiceState.phase !== 'error' ? 'active' : ''}`}
+                  aria-label="Voice agent"
+                  aria-pressed={Boolean(voiceState && voiceState.phase !== 'idle' && voiceState.phase !== 'error')}
+                  title="Voice agent (Alt+Shift+V)"
+                  onClick={onToggleVoice}
+                >
+                  <Mic size={18} />
+                </button>
+              )}
               {composerPermissions}
             </div>
             <div className="composer-send" style={{ position: 'relative' }}>
@@ -912,83 +1055,93 @@ export function Chat({
                 compacting={compacting}
                 onCompact={messages.length > 2 ? () => void handleCompact() : undefined}
               />}
-              <button
-                type="button"
-                ref={modelTrigger}
-                className="composer-model"
-                aria-expanded={showModelPicker}
-                aria-haspopup="dialog"
-                onClick={() => {
-                  if (providers && onSelectModel) {
-                    setShowModelPicker(prev => !prev);
-                  } else {
-                    onConfigure();
-                  }
-                }}
-                title="Choose model"
-                disabled={generating || loading}
-              >
-                <span className={`status-dot ${ready ? 'ready' : ''}`} />
-                <span>{modelLabel}</span>
-                <ChevronDown size={13} />
-              </button>
+              {(() => {
+                const activeModelInfo = resolveActiveModelInfo(
+                  externalHarnesses,
+                  activeHarness,
+                  activeHarnessModel,
+                );
+                const efforts = activeModelInfo?.supportedEfforts ?? [];
+                if (activeHarness === 'locallm' || !onSelectHarnessSelection || efforts.length === 0) {
+                  return null;
+                }
+                const currentEffort =
+                  activeHarnessEffort || activeModelInfo?.defaultEffort || '';
+                return (
+                  <ReasoningEffortPicker
+                    efforts={efforts}
+                    value={currentEffort}
+                    disabled={generating || loading}
+                    onChange={effort => {
+                      void onSelectHarnessSelection({
+                        harness: activeHarness,
+                        model: activeHarnessModel ?? activeModelInfo?.id ?? '',
+                        reasoningEffort: effort,
+                      });
+                    }}
+                  />
+                );
+              })()}
+              {(() => {
+                const activeHarnessStatus =
+                  activeHarness !== 'locallm'
+                    ? externalHarnesses?.find(h => h.id === activeHarness)
+                    : undefined;
+                const activeDriver = activeHarnessStatus?.driver ?? (activeHarness !== 'locallm' ? activeHarness : null);
+                return (
+                  <button
+                    type="button"
+                    ref={modelTrigger}
+                    className={`composer-model ${showModelPicker ? 'is-open' : ''}`}
+                    aria-expanded={showModelPicker}
+                    aria-haspopup="dialog"
+                    onClick={() => {
+                      if ((providers && onSelectModel) || onSelectHarnessSelection) {
+                        setShowModelPicker(prev => !prev);
+                      } else {
+                        onConfigure();
+                      }
+                    }}
+                    title="Choose model"
+                    disabled={generating || loading}
+                  >
+                    {activeDriver && (
+                      <span className="composer-model-driver" aria-hidden="true">
+                        <ProviderIcon driver={activeDriver} size={13} />
+                      </span>
+                    )}
+                    <span className={`status-dot ${ready ? 'ready' : ''}`} aria-hidden="true" />
+                    <span className="composer-model-label">{modelLabel}</span>
+                    <ChevronDown
+                      size={13}
+                      className={`composer-model-chevron ${showModelPicker ? 'open' : ''}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                );
+              })()}
 
               {showModelPicker && (
-                <div ref={modelPopover} className="composer-model-popover" role="dialog" aria-label="Select model">
-                  <div className="composer-model-header">
-                    <span>Select model</span>
-                    <button type="button" className="icon-button" aria-label="Close model picker" onClick={closeModelPicker}>
-                      <X size={13} />
-                    </button>
-                  </div>
-                  <div className="composer-model-list">
-                    {libraryError && <p className="error" role="alert">{libraryError}</p>}
-                    {onConfigureLocalModel && downloadedModels.filter(model => model.complete).map(model => <button type="button" className="composer-model-option" key={model.id} onClick={() => { closeModelPicker(); onConfigureLocalModel(model.id); }}><strong>{localModelLabel(model.filename)}</strong><small>{model.repo ?? "Local GGUF"} · Use model</small></button>)}
-                    <button
-                      type="button"
-                      className="composer-model-option"
-                      onClick={() => {
-                        void onSelectModel?.({ providerId: null, modelId: '' });
-                        closeModelPicker();
-                      }}
-                    >
-                      <strong>Local model</strong>
-                      <small>llama.cpp local runtime</small>
-                    </button>
-                    {providers?.filter(p => p.verified).map(p => (
-                      <div key={p.id} className="composer-provider-group">
-                        <span className="composer-provider-title">{p.name}</span>
-                        {p.models.map(m => {
-                          const ready = remoteModelReady(p, m);
-                          return <button
-                            key={m.id}
-                            type="button"
-                            className="composer-model-option"
-                            disabled={!ready}
-                            title={ready ? undefined : isSubscriptionFormat(p.apiFormat) ? 'Subscription providers are not selectable in this build' : !m.contextLength ? 'Set a context capacity in Models & runtime to use this model' : 'Add an API key in Models & runtime to use this model'}
-                            onClick={() => {
-                              void onSelectModel?.({ providerId: p.id, modelId: m.id });
-                              closeModelPicker();
-                            }}
-                          >
-                            <strong>{m.id}</strong>
-                            <small>{m.contextLength ? `${(m.contextLength / 1024).toFixed(0)}k context capacity` : 'Context not configured'}</small>
-                          </button>;
-                        })}
-                      </div>
-                    ))}
-                  </div>
-                  <div className="composer-model-footer">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        closeModelPicker();
-                        onConfigure();
-                      }}
-                    >
-                      Configure in Models & runtime ↗
-                    </button>
-                  </div>
+                <div ref={modelPopover} className="composer-model-popover t3-model-picker-popover" role="dialog" aria-label="Select model">
+                  <HarnessModelPicker
+                    externalHarnesses={externalHarnesses}
+                    externalHarnessConfig={externalHarnessConfig}
+                    activeHarness={activeHarness}
+                    activeHarnessModel={activeHarnessModel}
+                    activeHarnessEffort={activeHarnessEffort}
+                    onSelectHarnessSelection={onSelectHarnessSelection}
+                    onToggleFavorite={onToggleFavoriteModel}
+                    onRefreshHarnesses={onRefreshHarnesses}
+                    refreshingHarnesses={refreshingHarnesses}
+                    providers={providers}
+                    downloadedModels={downloadedModels}
+                    libraryError={libraryError}
+                    onSelectModel={onSelectModel}
+                    onConfigureLocalModel={onConfigureLocalModel}
+                    onConfigureHarnesses={onConfigureHarnesses}
+                    onConfigure={onConfigure}
+                    onClose={closeModelPicker}
+                  />
                 </div>
               )}
 
@@ -1029,6 +1182,7 @@ export function Chat({
       <CanvasPanel
         artifact={canvasArtifact}
         versionCount={canvasVersions.length}
+        conversationId={conversationKey === 'new' ? undefined : conversationKey}
         onVersion={version => setCanvasSel({ group: canvasArtifact.groupKey, version })}
         onClose={() => setCanvasSel(null)}
         onFollowUp={sendFromUi}

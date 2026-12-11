@@ -2,8 +2,10 @@
 // assistant messages. Blocks sharing a title are iterations of one artifact:
 // later occurrences supersede earlier ones and form its version history.
 import type { Message } from './types';
+import { isKnowledgeFence } from '../knowledge/artifacts/parser';
+import { repairJsonPayload } from '../knowledge/artifacts/repair';
 
-export type CanvasKind = 'openui' | 'html' | 'code';
+export type CanvasKind = 'openui' | 'knowledge' | 'html' | 'code';
 
 export interface CanvasArtifact {
   /** Unique per fenced block: `${messageId}:${index}`. */
@@ -25,8 +27,25 @@ const BOLD_LINE = /^\*\*(.+?)\*\*\s*$/gm;
 
 function kindFor(language: string): CanvasKind {
   if (language === 'openui' || language === 'openui-lang') return 'openui';
+  if (isKnowledgeFence(language)) return 'knowledge';
   if (language === 'html' || language === 'svg') return 'html';
   return 'code';
+}
+
+function knowledgeTitleAndKey(language: string, code: string, headingTitle: string): { title: string; groupKey: string } {
+  if (language !== 'mermaid' && language !== 'locallm-diagram') {
+    try {
+      const { text } = repairJsonPayload(code);
+      const parsed = JSON.parse(text) as { id?: unknown; title?: unknown };
+      const title = typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : headingTitle || language;
+      const id = typeof parsed.id === 'string' && parsed.id.trim() ? parsed.id.trim().toLowerCase() : title.toLowerCase();
+      return { title, groupKey: `knowledge:${language}:${id}` };
+    } catch {
+      /* Fall back to heading title while streaming or malformed. */
+    }
+  }
+  const title = headingTitle || (language === 'mermaid' || language === 'locallm-diagram' ? 'Diagram' : language);
+  return { title, groupKey: `knowledge:${language}:${title.toLowerCase()}` };
 }
 
 function lastTitle(before: string): string {
@@ -55,9 +74,14 @@ export function extractArtifacts(messages: Message[]): CanvasArtifact[] {
       const code = match[2].replace(/\n$/, '');
       if (!code.trim()) { index++; continue; }
       const kind = kindFor(language);
-      const title = lastTitle(message.content.slice(0, match.index))
-        || (kind === 'openui' ? 'Generated UI' : kind === 'html' ? 'HTML artifact' : `${language || 'code'} snippet`);
-      const groupKey = `${kind}:${title.toLowerCase()}`;
+      const heading = lastTitle(message.content.slice(0, match.index));
+      const { title, groupKey } =
+        kind === 'knowledge'
+          ? knowledgeTitleAndKey(language, code, heading)
+          : (() => {
+              const t = heading || (kind === 'openui' ? 'Generated UI' : kind === 'html' ? 'HTML artifact' : `${language || 'code'} snippet`);
+              return { title: t, groupKey: `${kind}:${t.toLowerCase()}` };
+            })();
       const version = (counts.get(groupKey) ?? 0) + 1;
       counts.set(groupKey, version);
       artifacts.push({ id: `${message.id}:${index}`, groupKey, title, kind, language, code, messageId: message.id, version });

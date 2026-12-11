@@ -27,6 +27,7 @@ pub mod daytona_execution;
 pub mod daytona_journal;
 mod daytona_settings;
 mod debug_tools;
+pub mod desktop_actions;
 mod development_credentials;
 mod development_tools;
 mod document_index;
@@ -36,6 +37,8 @@ pub mod error;
 mod edit_match;
 mod execution;
 mod export;
+pub mod external_harnesses;
+pub mod provider_hub;
 mod formatter;
 pub mod gguf;
 mod findings;
@@ -80,6 +83,8 @@ mod profile_tools;
 mod prompt;
 mod presentation;
 mod presentation_store;
+pub mod knowledge;
+mod knowledge_store;
 mod provider_capabilities;
 mod providers;
 mod ptc;
@@ -122,9 +127,11 @@ mod tool_discovery;
 mod tool_envelope;
 pub mod tool_spec;
 mod tool_validation;
+pub mod tray;
 mod vault;
 mod verification_observer;
 mod verification_tools;
+pub mod voice_agent;
 pub mod weather;
 pub mod web_search;
 mod workspace;
@@ -242,6 +249,7 @@ pub struct AppState {
     installation_operation: tokio::sync::Mutex<()>,
     runtime_installer: model_install::Installer,
     model_installer: model_install::Installer,
+    pub vault: std::sync::Arc<vault::Vault>,
     daytona_vault: std::sync::Arc<vault::Vault>,
     daytona_operation: std::sync::Arc<tokio::sync::Mutex<()>>,
     daytona_journal: std::sync::Arc<Mutex<daytona_journal::Journal>>,
@@ -290,6 +298,10 @@ pub struct AppState {
             std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
         >,
     >,
+    pub provider_auth: std::sync::Arc<provider_hub::auth::ProviderAuthManager>,
+    pub voice_agent: std::sync::Arc<voice_agent::VoiceAgentManager>,
+    pub tray_ready: std::sync::atomic::AtomicBool,
+    pub quitting: std::sync::atomic::AtomicBool,
     pub db_path: std::path::PathBuf,
     pub data_dir: std::path::PathBuf,
 }
@@ -317,7 +329,7 @@ fn crash_log_path() -> Option<std::path::PathBuf> {
         let base = std::env::var_os("LOCALAPPDATA")?;
         return Some(
             std::path::PathBuf::from(base)
-                .join("com.locallm.app")
+                .join("app.locallm.desktop")
                 .join("panic.log"),
         );
     }
@@ -369,17 +381,54 @@ pub fn run() {
                 let _ = std::fs::create_dir_all(parent);
             }
             // Keep the log bounded: a repeating panic must not fill the disk.
-            let _ = std::fs::write(&path, &message);
+            let append_allowed = std::fs::metadata(&path)
+                .map(|m| m.len() < 64 * 1024)
+                .unwrap_or(false);
+            if append_allowed {
+                if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(&path) {
+                    use std::io::Write as _;
+                    let _ = file.write_all(format!("---\n{message}").as_bytes());
+                } else {
+                    let _ = std::fs::write(&path, &message);
+                }
+            } else {
+                let _ = std::fs::write(&path, &message);
+            }
         }
     }));
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if let Some(voice_cmd) = voice_agent::parse_cli_voice_command(&args) {
+                let app_clone = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = voice_agent::handle_trigger_command(&app_clone, &voice_cmd).await;
+                });
+                return;
+            }
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
                 let _ = window.unminimize();
                 let _ = window.set_focus();
             }
         }))
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    let state = window.state::<AppState>();
+                    let keep_in_bg = !state.quitting.load(std::sync::atomic::Ordering::SeqCst)
+                        && state.tray_ready.load(std::sync::atomic::Ordering::SeqCst)
+                        && state
+                            .database()
+                            .ok()
+                            .and_then(|store| voice_agent::load_config(&store).ok())
+                            .is_some_and(|cfg| cfg.enabled && cfg.keep_running_in_background);
+                    if keep_in_bg {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(
@@ -403,6 +452,7 @@ pub fn run() {
                 installation_operation: tokio::sync::Mutex::new(()),
                 runtime_installer: model_install::Installer::default(),
                 model_installer: model_install::Installer::default(),
+                vault: vault.clone(),
                 daytona_vault: vault.clone(),
                 daytona_operation: std::sync::Arc::new(tokio::sync::Mutex::new(())),
                 daytona_journal: std::sync::Arc::new(Mutex::new(
@@ -435,16 +485,43 @@ pub fn run() {
                 web_search_cache: Mutex::new(harness::WebSearchCache::default()),
                 turn_budgets: Mutex::new(std::collections::HashMap::new()),
                 turn_blocked: Mutex::new(std::collections::HashMap::new()),
+                provider_auth: provider_hub::auth::ProviderAuthManager::new(),
+                voice_agent: std::sync::Arc::new(voice_agent::VoiceAgentManager::default()),
+                tray_ready: std::sync::atomic::AtomicBool::new(false),
+                quitting: std::sync::atomic::AtomicBool::new(false),
                 db_path: data.join("locallm.sqlite"),
                 data_dir: data.clone(),
             });
-            if let Ok(store) = app.state::<AppState>().database() {
-                // Crash recovery runs exactly once, here, on the authoritative
-                // connection. `Store::open` deliberately does not recover, so
-                // a second connection to the live database can never mark a
-                // running tool's audit row as interrupted.
-                let _ = store.recover_interrupted();
-                let _ = research_tasks::recover_interrupted(&store);
+            match tray::setup_tray(app.handle()) {
+                Ok(_) => {
+                    app.state::<AppState>()
+                        .tray_ready
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                Err(error) => {
+                    eprintln!("Could not initialize system tray: {error}");
+                }
+            }
+            voice_agent::start_trigger_listener(
+                app.handle().clone(),
+                voice_agent::voice_socket_path(&data),
+            );
+            match app.state::<AppState>().database() {
+                Ok(store) => {
+                    // Crash recovery runs exactly once, here, on the authoritative
+                    // connection. `Store::open` deliberately does not recover, so
+                    // a second connection to the live database can never mark a
+                    // running tool's audit row as interrupted.
+                    if let Err(error) = store.recover_interrupted() {
+                        eprintln!("Could not recover interrupted sessions: {error}");
+                    }
+                    if let Err(error) = research_tasks::recover_interrupted(&store) {
+                        eprintln!("Could not recover interrupted research tasks: {error}");
+                    }
+                }
+                Err(error) => {
+                    eprintln!("Could not open database for startup recovery: {error}");
+                }
             }
             let handle = app.handle().clone();
             let connector_handle = handle.clone();
@@ -510,7 +587,6 @@ pub fn run() {
             artifacts::save_artifact_copy,
             compaction::compact_conversation_cmd,
             compaction::compaction_status,
-            compaction::set_compaction_auto,
             permission_rules::list_permission_rules,
             permission_rules::save_permission_rules,
             snapshots::list_snapshots,
@@ -656,6 +732,10 @@ pub fn run() {
             chat::send_message,
             presentation::get_presentation_mode, presentation::set_presentation_mode,
             presentation::get_presentations, presentation::save_visual_state, presentation::reject_presentation,
+            knowledge::get_work_mode, knowledge::set_work_mode,
+            knowledge::list_knowledge_artifacts, knowledge::save_knowledge_artifact, knowledge::delete_knowledge_artifact,
+            knowledge::get_learning_progress, knowledge::save_learning_progress,
+            knowledge::list_custom_templates, knowledge::save_custom_template, knowledge::delete_custom_template,
             chat::local_reasoning_capability,
             latency_diagnostics::run_latency_diagnostic,
             document_index::document_index_status,
@@ -684,6 +764,45 @@ pub fn run() {
             connectors::disconnect_connector,
             connectors::sign_in_connector,
             connectors::cancel_connector_sign_in,
+            external_harnesses::get_external_harness_config,
+            external_harnesses::save_external_harness_config,
+            external_harnesses::detect_external_harnesses,
+            external_harnesses::list_harness_models,
+            external_harnesses::test_external_harness,
+            external_harnesses::launch_harness_login,
+            external_harnesses::get_conversation_harness,
+            external_harnesses::set_conversation_harness,
+            external_harnesses::clear_harness_session,
+            provider_hub::list_provider_drivers,
+            provider_hub::get_provider_hub_snapshot,
+            provider_hub::save_provider_hub_config,
+            provider_hub::create_provider_instance,
+            provider_hub::upsert_provider_instance,
+            provider_hub::remove_provider_instance,
+            provider_hub::set_project_provider_override,
+            provider_hub::probe_provider_instance,
+            provider_hub::list_provider_instance_models,
+            provider_hub::test_provider_instance,
+            provider_hub::start_provider_auth,
+            provider_hub::open_provider_auth_terminal,
+            provider_hub::submit_provider_auth_input,
+            provider_hub::cancel_provider_auth,
+            provider_hub::get_provider_auth_state,
+            provider_hub::logout_provider_instance,
+            voice_agent::get_voice_agent_config,
+            voice_agent::save_voice_agent_config,
+            voice_agent::get_voice_agent_state,
+            voice_agent::voice_agent_diagnostics,
+            voice_agent::voice_agent_toggle,
+            voice_agent::voice_agent_start,
+            voice_agent::voice_agent_stop,
+            voice_agent::voice_agent_submit_text,
+            voice_agent::voice_agent_submit_audio,
+            voice_agent::install_voice_shortcut,
+            voice_agent::list_audio_inputs,
+            voice_agent::test_microphone,
+            voice_agent::reset_voice_conversation,
+            tray::quit_app,
           ];
           move |invoke| {
             // Inspector pages are untrusted browsing surfaces. They must not
@@ -701,6 +820,9 @@ pub fn run() {
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 let state = app.state::<AppState>();
+                state.provider_auth.cancel_all();
+                state.voice_agent.stop_all(None);
+                let _ = std::fs::remove_file(voice_agent::voice_socket_path(&state.data_dir));
                 state.cancel.send_replace(true);
                 state.session_runs.cancel_all();
                 if let Ok(mut sessions) = state.pty_sessions.lock() {
@@ -716,7 +838,10 @@ pub fn run() {
                 tauri::async_runtime::block_on(async {
                     if let Err(error) = state.processes.shutdown().await { eprintln!("{error}"); }
                     state.automation.stop_all().await;
-                    let _ = state.runtime.lock().await.stop().await;
+                    state.previews.stop_all();
+                    if let Err(error) = state.runtime.lock().await.stop().await {
+                        eprintln!("Could not stop runtime on exit: {error}");
+                    }
                     state.terminals.lock().await.close_all().await;
                     state.debuggers.stop_all().await;
                     state.language_servers.shutdown().await;

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ImagePlus, Monitor, Moon, Play, RotateCcw, Sun } from 'lucide-react';
+import { Check, ImagePlus, Monitor, Moon, Play, RotateCcw, Sun } from 'lucide-react';
 import { accentColors, colorGroups, contrastRatio, defaultAppearance, hexColor, palettePresets, paletteTokens, prefersReducedMotion, type PaletteOverrides, type PaletteToken, type AppearancePreferences, type ResolvedTheme, type ThemePreference } from '../lib/appearance';
 import { homeWallpapers, prepareWallpaper, wallpaperUrl, type HomeWallpaper } from '../lib/homeWallpaper';
 import { CodeBlock } from './CodeBlock';
@@ -272,7 +272,7 @@ export function AppearanceSettings({ preferences, theme, onChange, onReset, save
 }) {
   const isDefault = (Object.keys(defaultAppearance) as (keyof AppearancePreferences)[]).every(key => key === 'lightColors' || key === 'darkColors' ? Object.keys(preferences[key]).length === 0 : preferences[key] === defaultAppearance[key]);
   return <div className="settings-page appearance-settings">
-    <div className="page-heading"><div className="general-heading-line"><h1>Appearance</h1><span className="settings-device-label">This device</span></div><p>Personalize the workspace, code highlighting, reading layout, and motion.</p></div>
+    <div className="page-heading"><h1>Appearance</h1><p>Personalize the workspace, code highlighting, reading layout, and motion. Stored on this device.</p></div>
     {saveError && <p className="appearance-save-error" role="alert">{saveError}</p>}
 
     <section className="preference-section" aria-labelledby="appearance-theme-heading">
@@ -288,13 +288,10 @@ export function AppearanceSettings({ preferences, theme, onChange, onReset, save
             <label htmlFor="appearance-theme">Theme</label>
             <p id="appearance-theme-help">{preferences.theme === 'system' ? `Follows your system. Currently using ${theme} appearance.` : 'Use a fixed theme, or follow your system automatically.'}</p>
           </div>
-          <div className="appearance-theme-select">
-            <select id="appearance-theme" aria-describedby="appearance-theme-help" value={preferences.theme}
-              onChange={event => onChange({ theme: event.target.value as ThemePreference })}>
-              {themes.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
-            </select>
-            <ChevronDown size={16} strokeWidth={2.2} aria-hidden="true" />
-          </div>
+          <select id="appearance-theme" aria-describedby="appearance-theme-help" value={preferences.theme}
+            onChange={event => onChange({ theme: event.target.value as ThemePreference })}>
+            {themes.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+          </select>
         </div>
         <div className="preference-row appearance-accent-row"><div className="preference-copy"><span id="appearance-accent-label">App color</span><p>Tints the workspace, sidebar, settings, code surfaces, and controls in both modes.</p></div><div className="appearance-accents" role="group" aria-labelledby="appearance-accent-label">
           {Object.entries(accentColors).map(([value, color]) => <button type="button" key={value} className="appearance-accent" aria-label={`${color.label} app color`} aria-pressed={preferences.accent === value && !preferences[theme === 'dark' ? 'darkColors' : 'lightColors']['--accent']} onClick={() => {

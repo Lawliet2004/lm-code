@@ -15,6 +15,7 @@ pub(crate) fn app_state(root: &Path) -> crate::AppState {
         installation_operation: tokio::sync::Mutex::new(()),
         runtime_installer: crate::model_install::Installer::default(),
         model_installer: crate::model_install::Installer::default(),
+        vault: vault.clone(),
         daytona_vault: vault.clone(),
         daytona_operation: Arc::new(tokio::sync::Mutex::new(())),
         daytona_journal: Arc::new(Mutex::new(
@@ -46,6 +47,10 @@ pub(crate) fn app_state(root: &Path) -> crate::AppState {
         web_search_cache: Mutex::new(crate::harness::WebSearchCache::default()),
         turn_budgets: Mutex::new(std::collections::HashMap::new()),
         turn_blocked: Mutex::new(std::collections::HashMap::new()),
+        provider_auth: crate::provider_hub::auth::ProviderAuthManager::new(),
+        voice_agent: std::sync::Arc::new(crate::voice_agent::VoiceAgentManager::default()),
+        tray_ready: std::sync::atomic::AtomicBool::new(false),
+        quitting: std::sync::atomic::AtomicBool::new(false),
         db_path,
         data_dir: data,
     }

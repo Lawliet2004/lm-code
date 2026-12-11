@@ -8,7 +8,7 @@ vi.mock('../lib/api', () => ({
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   api: {
     listInstalledModels: async () => [],
-    compactionStatus: async () => ({ auto: true, keepLast: 10, checkpoint: null }),
+    compactionStatus: async () => ({ keepLast: 10, checkpoint: null }),
     getArtifact: vi.fn(async () => null),
     contextPreflight: async () => ({ available: false }),
     compactConversation: async () => ({ note: '', checkpoint: null }),

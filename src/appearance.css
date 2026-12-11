@@ -19,6 +19,11 @@
 :root[data-density=compact] .preference-section { margin-bottom: 20px; padding-top: 20px; }
 :root[data-density=compact] .desktop-app .codex-folder-header,
 :root[data-density=compact] .desktop-app .codex-chat-btn { padding-block: 5px; }
+:root[data-density=compact] .desktop-app .composer-meta-bar { margin-bottom: 7px; }
+:root[data-density=compact] .desktop-app .composer-meta-item { height: 28px; padding: 0 10px 0 4px; font-size: 12px; }
+:root[data-density=compact] .desktop-app .composer-meta-badge { width: 20px; height: 20px; }
+:root[data-density=compact] .desktop-app .composer-meta-bar .composer-plan-label { height: 28px; padding: 0 9px; font-size: 11.5px; }
+:root[data-density=compact] .desktop-app .composer-tray-settings { width: 28px; height: 28px; }
 :root[data-density=compact] .desktop-app .message { padding-bottom: 16px; }
 :root[data-density=compact] .desktop-app .message-user { padding: 9px 15px; margin-bottom: max(18px, var(--prompt-copy-space, 0px)); }
 :root[data-density=compact] .desktop-app .markdown { line-height: 1.65; }
@@ -48,9 +53,35 @@
   border-radius: var(--radius-xl);
   background: color-mix(in srgb, var(--surface) 86%, transparent);
 }
-:root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .composer-meta-bar {
-  background: var(--surface);
-  border-radius: var(--radius-sm);
-  padding: 4px 6px;
-  margin-bottom: 4px;
+:root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .composer-meta-item,
+:root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .composer-tray-settings {
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+  border-color: var(--glass-border);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  box-shadow: inset 0 1px 0 var(--glass-rim);
+}
+:root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .codex-composer-wrapper:focus-within .composer-meta-bar[data-has-workspace="true"] .composer-meta-item,
+:root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .composer-meta-item:hover,
+:root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .composer-tray-settings:hover {
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--glass-border));
+}
+:root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .composer-meta-bar .composer-plan-label {
+  background: color-mix(in srgb, var(--accent) 16%, color-mix(in srgb, var(--surface) 78%, transparent));
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--glass-border));
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  box-shadow: inset 0 1px 0 var(--glass-rim);
+}
+:root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .codex-composer-body {
+  background: color-mix(in srgb, var(--input) 88%, transparent) !important;
+  border-color: var(--glass-border) !important;
+  backdrop-filter: blur(22px) saturate(1.35);
+  -webkit-backdrop-filter: blur(22px) saturate(1.35);
+  box-shadow: var(--shadow-md), inset 0 1px 0 var(--glass-rim);
+}
+:root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .codex-composer-body:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--glass-border)) !important;
+  box-shadow: var(--shadow-lg), inset 0 1px 0 var(--glass-rim), 0 0 0 3px var(--accent-subtle);
 }

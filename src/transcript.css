@@ -157,7 +157,7 @@
   align-items: baseline;
   flex-wrap: wrap;
   gap: 1px 16px;
-  padding: 4px var(--transcript-padding) 8px;
+  padding: 4px var(--transcript-padding) 6px;
   color: var(--muted);
   font: 12px/1.4 var(--font-mono);
 }

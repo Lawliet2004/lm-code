@@ -8,7 +8,7 @@ pub const INVOKE: &str = "tool_invoke";
 pub const MAX_CATALOG: usize = 4096;
 pub const MAX_ADVERTISED: usize = 64;
 const MAX_CATALOG_BYTES: usize = 8 * 1024 * 1024;
-pub(crate) const GUIDANCE: &str = "Some authorized tool schemas are deferred to keep the request bounded. Use tool_search to find names and exact input schemas, then tool_invoke to call a discovered tool. Its original validation, approvals and audit still apply. Discovery does not broaden selected sources.";
+pub(crate) const GUIDANCE: &str = "Some authorized tool schemas are deferred to keep the request bounded. Use tool_search to find names and exact input schemas, then tool_invoke to call a discovered tool. Its original validation, approvals and audit still apply. Discovery does not broaden selected sources. Never call tool_search for inline Markdown diagrams, charts, quizzes, flashcards, or templates.";
 // Preserve everyday read/edit/process tools when optional development families
 // push the catalog above the provider schema budget. Advanced tools remain
 // discoverable; alphabetical names must not displace core workspace reads.

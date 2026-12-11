@@ -28,11 +28,11 @@ export function MessageRenderer({
   return (
     <MarkdownView
       {...props}
-      assistant={
-        p?.format === "markdown" || message.status === "streaming"
-          ? false
-          : props.assistant
-      }
+      conversationId={message.conversationId}
+      messageId={message.id}
+      allowKnowledgeArtifacts={message.role === "assistant"}
+      suppressOpenUi={p?.format === "markdown"}
+      assistant={props.assistant}
       content={message.content}
     />
   );

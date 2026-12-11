@@ -20,9 +20,9 @@ export function RuntimeDiagnostics() {
   }, [revision]);
   return <section aria-label="Runtime diagnostics">
     <LatencyDiagnostic />
-    <div className="form-footer">
+    <div className="runtime-diagnostics-head">
       <h2>Runtime log</h2>
-      <div style={{ display: 'flex', gap: 8 }}>
+      <div className="runtime-diagnostics-actions">
         <button type="button" className="secondary" disabled={!nativeAvailable || probing} onClick={() => {
           setProbing(true); setError(''); setProbeResult('');
           void api.retestToolCalling().then(value => setProbeResult(value.message)).catch(e => setError(errorMessage(e))).finally(() => setProbing(false));

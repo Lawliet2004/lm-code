@@ -1,0 +1,97 @@
+import { Plus } from 'lucide-react';
+import {
+  formatInstanceSubtitle,
+  formatProviderVersion,
+  isInstanceEnabledForScope,
+} from '../../lib/providerHub';
+import type {
+  ProviderHubConfig,
+  ProviderInstanceConfig,
+  ProviderInstanceStatus,
+} from '../../lib/types';
+import { ProviderIcon } from './ProviderIcon';
+
+export function ProviderInstanceList({
+  config,
+  statuses,
+  selectedInstanceId,
+  scopeProjectId,
+  busy,
+  onSelect,
+  onToggleEnabled,
+  onAddProvider,
+}: {
+  config: ProviderHubConfig;
+  statuses: ProviderInstanceStatus[];
+  selectedInstanceId: string | null;
+  scopeProjectId: string | null;
+  busy: boolean;
+  onSelect: (instanceId: string) => void;
+  onToggleEnabled: (instance: ProviderInstanceConfig, nextEnabled: boolean) => void;
+  onAddProvider: () => void;
+}) {
+  return (
+    <div className="ph-instance-rail" role="listbox" aria-label="Provider instances">
+      {config.instances.map(instance => {
+        const status = statuses.find(s => s.instanceId === instance.id);
+        const effectiveEnabled = isInstanceEnabledForScope(config, instance.id, scopeProjectId);
+        const selected = selectedInstanceId === instance.id;
+        const version = formatProviderVersion(status?.version);
+        const subtitle = formatInstanceSubtitle(instance, status, effectiveEnabled);
+        const isDefault = config.defaultInstanceId === instance.id;
+        const label = instance.displayName.trim() || instance.driver;
+
+        return (
+          <div
+            key={instance.id}
+            role="option"
+            aria-selected={selected}
+            className={`ph-instance-item ${selected ? 'selected' : ''} ${effectiveEnabled ? '' : 'is-disabled'}`}
+          >
+            <button
+              type="button"
+              className="ph-instance-item-btn"
+              onClick={() => onSelect(instance.id)}
+            >
+              <ProviderIcon driver={instance.driver} size={18} />
+              <span className="ph-instance-item-copy">
+                <span className="ph-instance-item-top">
+                  <span className="ph-instance-item-name">{label}</span>
+                  {version && <span className="ph-instance-version">{version}</span>}
+                </span>
+                <span className="ph-instance-sub">{subtitle}</span>
+              </span>
+            </button>
+
+            <input
+              type="checkbox"
+              className="switch ph-instance-toggle"
+              aria-label={`Enable ${label}`}
+              checked={effectiveEnabled}
+              disabled={busy || (!scopeProjectId && isDefault)}
+              title={
+                !scopeProjectId && isDefault
+                  ? 'Default provider stays enabled'
+                  : scopeProjectId
+                    ? `Toggle ${label} for this project`
+                    : `Enable ${label}`
+              }
+              onClick={e => e.stopPropagation()}
+              onChange={e => onToggleEnabled(instance, e.target.checked)}
+            />
+          </div>
+        );
+      })}
+
+      <button
+        type="button"
+        className="ph-add-provider-row"
+        disabled={busy}
+        onClick={onAddProvider}
+      >
+        <Plus size={15} aria-hidden="true" />
+        <span>Add account</span>
+      </button>
+    </div>
+  );
+}

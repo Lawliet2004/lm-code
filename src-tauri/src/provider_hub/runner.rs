@@ -1,0 +1,946 @@
+//! Unified external provider turn runner.
+//!
+//! Executes a single chat turn against any configured provider instance via
+//! `DriverRegistry`, preferring the driver's native persistent protocol (Codex
+//! App Server / Antigravity ACP) and seamlessly falling back to streaming CLI
+//! JSONL execution with automatic stale-session recovery, cancellation cleanup,
+//! and LocalLM SQLite message/run/session-event persistence.
+
+use crate::{
+    agent_run::{RunRecord, RunState},
+    chat::{ChatEvent, ToolStreamEvent},
+    provider_hub::{
+        config::{
+            conversation_override, load_config, load_external_session, resolve_instance_env,
+            save_external_session,
+        },
+        drivers::registry,
+        process::user_home_dir,
+        registry::{NativeTurnContext, ProviderDriver},
+        types::{CliInvocation, ExternalEvent, ProviderDriverKind, ProviderInstanceConfig},
+    },
+    store::PendingTurn,
+    AppState,
+};
+use process_wrap::tokio::{CommandWrap, KillOnDrop};
+use serde_json::json;
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    process::Stdio,
+    time::{Duration, Instant},
+};
+use tauri::ipc::Channel;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::Command,
+};
+
+const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_STDERR_BYTES: usize = 32 * 1024;
+
+#[derive(Clone, Debug)]
+pub struct ExternalTurnOutcome {
+    pub assistant_message_id: String,
+    pub answer: String,
+    pub session_id: Option<String>,
+}
+
+fn looks_like_stale_session_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    (lower.contains("session") || lower.contains("thread") || lower.contains("conversation"))
+        && (lower.contains("not found")
+            || lower.contains("expired")
+            || lower.contains("invalid")
+            || lower.contains("unknown")
+            || lower.contains("does not exist"))
+}
+
+struct SubprocessRunResult {
+    answer: String,
+    reasoning: String,
+    session_id: Option<String>,
+    cancelled: bool,
+    error: Option<String>,
+    exited_ok: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_cli_attempt(
+    state: &AppState,
+    driver: &dyn ProviderDriver,
+    instance: &ProviderInstanceConfig,
+    conversation_id: &str,
+    run: &RunRecord,
+    assistant_id: &str,
+    invocation: &CliInvocation,
+    initial_session: Option<String>,
+    channel: &Channel<ChatEvent>,
+    cancellation: &mut tokio::sync::watch::Receiver<bool>,
+    seq: &mut u32,
+    started: Instant,
+) -> Result<SubprocessRunResult, String> {
+    if *cancellation.borrow() {
+        return Ok(SubprocessRunResult {
+            answer: String::new(),
+            reasoning: String::new(),
+            session_id: initial_session,
+            cancelled: true,
+            error: None,
+            exited_ok: false,
+        });
+    }
+
+    let label = instance.effective_display_name();
+    let activity_label = format!("Running {label}…");
+    let mut command = Command::new(&invocation.executable);
+    command
+        .args(&invocation.args)
+        .current_dir(&invocation.cwd)
+        .env("NO_COLOR", "1")
+        .stdin(if invocation.stdin_prompt.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for key in &invocation.env_removals {
+        command.env_remove(key);
+    }
+    for (k, v) in &invocation.env_vars {
+        command.env(k, v);
+    }
+
+    let mut wrapped = CommandWrap::from(command);
+    wrapped.wrap(KillOnDrop);
+    #[cfg(windows)]
+    {
+        wrapped.wrap(process_wrap::tokio::CreationFlags(
+            windows::Win32::System::Threading::CREATE_NO_WINDOW,
+        ));
+        wrapped.wrap(process_wrap::tokio::JobObject);
+    }
+    #[cfg(unix)]
+    wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());
+
+    let mut child = wrapped.spawn().map_err(|error| {
+        format!(
+            "Could not launch {label} (`{}`): {error}",
+            invocation.executable.display()
+        )
+    })?;
+
+    if let Some(prompt_text) = &invocation.stdin_prompt {
+        if let Some(mut stdin) = child.stdin().take() {
+            let _ = stdin.write_all(prompt_text.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        }
+    }
+
+    let stdout = child
+        .stdout()
+        .take()
+        .ok_or_else(|| format!("{label} stdout pipe unavailable."))?;
+    let stderr_handle = child.stderr().take().map(|mut err_pipe| {
+        tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let mut limited = (&mut err_pipe).take(MAX_STDERR_BYTES as u64);
+            let _ = limited.read_to_end(&mut buf).await;
+            String::from_utf8_lossy(&buf).trim().to_string()
+        })
+    });
+
+    let mut reader = BufReader::new(stdout);
+    let mut line_buf = Vec::new();
+    let mut answer = String::new();
+    let mut reasoning = String::new();
+    let mut fallback_plain = String::new();
+    let mut captured_session = initial_session;
+    let mut last_error: Option<String> = None;
+    let mut cancelled = false;
+    let mut saw_text_deltas = false;
+    let mut active_tools: HashSet<String> = HashSet::new();
+
+    loop {
+        if *cancellation.borrow() {
+            cancelled = true;
+            let _ = child.start_kill();
+            break;
+        }
+        line_buf.clear();
+        let read_result = tokio::select! {
+            biased;
+            _ = cancellation.changed() => {
+                cancelled = true;
+                let _ = child.start_kill();
+                break;
+            }
+            res = reader.read_until(b'\n', &mut line_buf) => res,
+        };
+        match read_result {
+            Ok(0) => break,
+            Ok(_) => {
+                if line_buf.len() > MAX_LINE_BYTES {
+                    line_buf.truncate(MAX_LINE_BYTES);
+                }
+                let line = String::from_utf8_lossy(&line_buf);
+                let parsed = driver.parse_stream_line(&line);
+                if parsed.is_empty() {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() && !trimmed.starts_with('{') {
+                        if !fallback_plain.is_empty() {
+                            fallback_plain.push('\n');
+                        }
+                        fallback_plain.push_str(trimmed);
+                    }
+                    continue;
+                }
+                for event in parsed {
+                    match event {
+                        ExternalEvent::SessionId(id) => {
+                            captured_session = Some(id.clone());
+                            if let Ok(store) = state.database() {
+                                let _ = save_external_session(
+                                    &store,
+                                    conversation_id,
+                                    &instance.id,
+                                    Some(&id),
+                                );
+                            }
+                        }
+                        ExternalEvent::TextDelta(delta) => {
+                            if delta.is_empty() {
+                                continue;
+                            }
+                            saw_text_deltas = true;
+                            if !answer.is_empty() && instance.driver == ProviderDriverKind::Codex {
+                                answer.push_str("\n\n");
+                                *seq += 1;
+                                let _ = channel.send(ChatEvent::new(
+                                    run,
+                                    Some("external_harness"),
+                                    *seq,
+                                    &activity_label,
+                                    assistant_id,
+                                    "\n\n",
+                                    "",
+                                    None,
+                                    None,
+                                ));
+                            }
+                            answer.push_str(&delta);
+                            *seq += 1;
+                            let _ = channel.send(ChatEvent::new(
+                                run,
+                                Some("external_harness"),
+                                *seq,
+                                &activity_label,
+                                assistant_id,
+                                &delta,
+                                "",
+                                None,
+                                None,
+                            ));
+                            if let Ok(store) = state.database() {
+                                let _ = store.update_message(
+                                    assistant_id,
+                                    &answer,
+                                    &reasoning,
+                                    "streaming",
+                                );
+                            }
+                        }
+                        ExternalEvent::TextSnapshot(snapshot_text) => {
+                            if snapshot_text.is_empty() || saw_text_deltas {
+                                continue;
+                            }
+                            let delta = if !answer.is_empty() {
+                                format!("\n\n{snapshot_text}")
+                            } else {
+                                snapshot_text
+                            };
+                            answer.push_str(&delta);
+                            *seq += 1;
+                            let _ = channel.send(ChatEvent::new(
+                                run,
+                                Some("external_harness"),
+                                *seq,
+                                &activity_label,
+                                assistant_id,
+                                &delta,
+                                "",
+                                None,
+                                None,
+                            ));
+                            if let Ok(store) = state.database() {
+                                let _ = store.update_message(
+                                    assistant_id,
+                                    &answer,
+                                    &reasoning,
+                                    "streaming",
+                                );
+                            }
+                        }
+                        ExternalEvent::TextFinal(final_text) => {
+                            if answer.is_empty() && !final_text.is_empty() {
+                                answer = final_text.clone();
+                                *seq += 1;
+                                let _ = channel.send(ChatEvent::new(
+                                    run,
+                                    Some("external_harness"),
+                                    *seq,
+                                    &activity_label,
+                                    assistant_id,
+                                    &final_text,
+                                    "",
+                                    None,
+                                    None,
+                                ));
+                                if let Ok(store) = state.database() {
+                                    let _ = store.update_message(
+                                        assistant_id,
+                                        &answer,
+                                        &reasoning,
+                                        "streaming",
+                                    );
+                                }
+                            }
+                        }
+                        ExternalEvent::ReasoningDelta(chunk) => {
+                            if chunk.is_empty() {
+                                continue;
+                            }
+                            if !reasoning.is_empty() && !reasoning.ends_with('\n') {
+                                reasoning.push('\n');
+                            }
+                            reasoning.push_str(&chunk);
+                            *seq += 1;
+                            let _ = channel.send(ChatEvent::new(
+                                run,
+                                Some("external_harness"),
+                                *seq,
+                                &format!("{label} is thinking…"),
+                                assistant_id,
+                                "",
+                                &chunk,
+                                None,
+                                None,
+                            ));
+                        }
+                        ExternalEvent::ToolStarted {
+                            call_id,
+                            name,
+                            command,
+                            arguments,
+                        } => {
+                            active_tools.insert(call_id.clone());
+                            *seq += 1;
+                            let mut ev = ChatEvent::new(
+                                run,
+                                Some("external_tool"),
+                                *seq,
+                                &format!("{label}: {name}"),
+                                assistant_id,
+                                "",
+                                "",
+                                None,
+                                None,
+                            );
+                            ev.state = Some("ExecutingTools".into());
+                            ev.tool_stream = Some(ToolStreamEvent::Started {
+                                tool_call_id: call_id,
+                                tool_name: name,
+                                command,
+                                language: None,
+                                cwd: Some(invocation.cwd.to_string_lossy().into_owned()),
+                                arguments,
+                            });
+                            let _ = channel.send(ev);
+                        }
+                        ExternalEvent::ToolOutput {
+                            call_id,
+                            stream,
+                            chunk,
+                        } => {
+                            *seq += 1;
+                            let mut ev = ChatEvent::new(
+                                run,
+                                Some("external_tool"),
+                                *seq,
+                                &activity_label,
+                                assistant_id,
+                                "",
+                                "",
+                                None,
+                                None,
+                            );
+                            ev.tool_stream = Some(ToolStreamEvent::OutputChunk {
+                                tool_call_id: call_id,
+                                stream,
+                                chunk,
+                            });
+                            let _ = channel.send(ev);
+                        }
+                        ExternalEvent::ToolFinished {
+                            call_id,
+                            exit_code,
+                            output,
+                            error,
+                        } => {
+                            if !active_tools.contains(&call_id) {
+                                active_tools.insert(call_id.clone());
+                                *seq += 1;
+                                let mut start_ev = ChatEvent::new(
+                                    run,
+                                    Some("external_tool"),
+                                    *seq,
+                                    &activity_label,
+                                    assistant_id,
+                                    "",
+                                    "",
+                                    None,
+                                    None,
+                                );
+                                start_ev.tool_stream = Some(ToolStreamEvent::Started {
+                                    tool_call_id: call_id.clone(),
+                                    tool_name: "tool".into(),
+                                    command: None,
+                                    language: None,
+                                    cwd: Some(invocation.cwd.to_string_lossy().into_owned()),
+                                    arguments: json!({}),
+                                });
+                                let _ = channel.send(start_ev);
+                            }
+                            if let Some(text) = output.filter(|s| !s.is_empty()) {
+                                *seq += 1;
+                                let mut out_ev = ChatEvent::new(
+                                    run,
+                                    Some("external_tool"),
+                                    *seq,
+                                    &activity_label,
+                                    assistant_id,
+                                    "",
+                                    "",
+                                    None,
+                                    None,
+                                );
+                                out_ev.tool_stream = Some(ToolStreamEvent::OutputChunk {
+                                    tool_call_id: call_id.clone(),
+                                    stream: "stdout".into(),
+                                    chunk: text,
+                                });
+                                let _ = channel.send(out_ev);
+                            }
+                            *seq += 1;
+                            let mut fin_ev = ChatEvent::new(
+                                run,
+                                Some("external_tool"),
+                                *seq,
+                                &activity_label,
+                                assistant_id,
+                                "",
+                                "",
+                                None,
+                                None,
+                            );
+                            fin_ev.tool_stream = Some(ToolStreamEvent::Finished {
+                                tool_call_id: call_id,
+                                exit_code,
+                                duration_ms: started.elapsed().as_millis(),
+                                error,
+                            });
+                            let _ = channel.send(fin_ev);
+                        }
+                        ExternalEvent::Usage { .. } | ExternalEvent::Done => {}
+                        ExternalEvent::Error(msg) => {
+                            last_error = Some(msg);
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                last_error = Some(format!("Failed reading {label} output: {error}"));
+                break;
+            }
+        }
+    }
+
+    let exit_status = tokio::time::timeout(Duration::from_secs(5), child.wait())
+        .await
+        .ok()
+        .and_then(Result::ok);
+    let stderr_text = match stderr_handle {
+        Some(handle) => handle.await.unwrap_or_default(),
+        None => String::new(),
+    };
+
+    if answer.trim().is_empty() && !fallback_plain.trim().is_empty() {
+        answer = fallback_plain;
+        *seq += 1;
+        let _ = channel.send(ChatEvent::new(
+            run,
+            Some("external_harness"),
+            *seq,
+            &activity_label,
+            assistant_id,
+            &answer,
+            "",
+            None,
+            None,
+        ));
+    }
+
+    let exited_ok = exit_status.is_some_and(|status| status.success());
+    let err = if !exited_ok || last_error.is_some() {
+        Some(last_error.unwrap_or_else(|| {
+            if !stderr_text.is_empty() {
+                format!("{label} error: {stderr_text}")
+            } else {
+                format!(
+                    "{label} exited with status {}.",
+                    exit_status
+                        .and_then(|s| s.code())
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "unknown".into())
+                )
+            }
+        }))
+    } else {
+        None
+    };
+
+    Ok(SubprocessRunResult {
+        answer,
+        reasoning,
+        session_id: captured_session,
+        cancelled,
+        error: err,
+        exited_ok,
+    })
+}
+
+/// Execute a chat turn against the resolved provider instance (`instance_id`).
+pub async fn run_provider_turn(
+    state: &AppState,
+    instance_id: &str,
+    conversation_id: &str,
+    content: &str,
+    pending: Option<&PendingTurn>,
+    channel: &Channel<ChatEvent>,
+    cancellation: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<ExternalTurnOutcome, String> {
+    if *cancellation.borrow() {
+        return Err("Message cancelled before generation; it was not saved.".into());
+    }
+
+    let started = Instant::now();
+    let (config, conv_override, resume_session_id, workspace_path) = {
+        let store = state.database()?;
+        let config = load_config(&store, Some(&state.vault))?;
+        let conv_override = conversation_override(&store, conversation_id)?;
+        let session = load_external_session(&store, conversation_id, instance_id)?;
+        let ws = crate::workspace_ui::task_workspace(&store, conversation_id)?
+            .unwrap_or(store.workspace_path()?);
+        (config, conv_override, session, ws)
+    };
+
+    let mut instance = config
+        .resolve_instance(instance_id)
+        .cloned()
+        .ok_or_else(|| {
+            format!(
+                "Provider instance '{instance_id}' is not configured. Open Settings → Providers."
+            )
+        })?;
+    let driver = registry()
+        .get(instance.driver)
+        .ok_or_else(|| format!("Driver '{}' is not registered.", instance.driver.id()))?;
+
+    if let Some(ov) = conv_override
+        .as_ref()
+        .filter(|ov| ov.instance_id == instance.id || ov.instance_id == instance.driver.id())
+    {
+        if let Some(m) = ov.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            instance.model = m.to_string();
+        }
+        if let Some(eff) = ov
+            .reasoning_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            instance.reasoning_effort = eff.to_string();
+        }
+        if let Some(mode) = ov
+            .approval_mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            instance.approval_mode = mode.to_string();
+        }
+    }
+
+    let cwd = if !workspace_path.trim().is_empty() {
+        PathBuf::from(&workspace_path)
+    } else if let Some(home) = user_home_dir().filter(|p| p.is_dir()) {
+        home
+    } else {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    };
+    if !cwd.is_dir() {
+        return Err(format!("Workspace folder `{}` does not exist.", cwd.display()));
+    }
+
+    let resolved_env = resolve_instance_env(&instance, Some(&state.vault));
+    let invocation = driver.build_cli_invocation(
+        &instance,
+        &resolved_env,
+        content,
+        &cwd,
+        resume_session_id.as_deref(),
+    )?;
+
+    let run_id = format!("run-{}", uuid::Uuid::new_v4());
+    let now = crate::store::now();
+    let label = instance.effective_display_name().to_string();
+    let model_label = if instance.model.trim().is_empty() {
+        label.clone()
+    } else {
+        instance.model.trim().to_string()
+    };
+
+    let mut run = RunRecord {
+        id: run_id.clone(),
+        conversation_id: conversation_id.to_string(),
+        status: RunState::Generating,
+        model_provider: Some(instance.id.clone()),
+        model_id: Some(model_label.clone()),
+        checkpoint: None,
+        error: None,
+        created_at: now,
+        updated_at: now,
+    };
+
+    let (assistant, start_seq) = {
+        let store = state.database()?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &store.connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(|error| error.to_string())?;
+        let model_content = serde_json::Value::String(content.trim().to_string());
+        let assistant = if let Some(request) = pending {
+            store.begin_pending_turn(conversation_id, content, &model_content, &request.id)?
+        } else {
+            store.begin_turn_with_model_content(conversation_id, content, &model_content)?
+        };
+        store.save_run(&run)?;
+        let user_msg_id = store.turn_user_message_id(&assistant.id)?;
+        let _ = store.append_session_event(&crate::sessions::SessionEvent {
+            id: uuid::Uuid::new_v4().to_string(),
+            conversation_id: conversation_id.to_string(),
+            run_id: Some(run.id.clone()),
+            seq: 0,
+            step_id: Some("turn_start".into()),
+            tool_call_id: None,
+            event_type: "user_msg".into(),
+            payload: json!({
+                "role": "user",
+                "content": content.trim(),
+                "messageId": user_msg_id,
+            }),
+            ignorable: false,
+            created_at: crate::store::now(),
+        })?;
+        let start_seq = store.append_session_event(&crate::sessions::SessionEvent {
+            id: uuid::Uuid::new_v4().to_string(),
+            conversation_id: conversation_id.to_string(),
+            run_id: Some(run.id.clone()),
+            seq: 0,
+            step_id: Some("turn_start".into()),
+            tool_call_id: None,
+            event_type: "turn_start".into(),
+            payload: json!({
+                "runId": run.id,
+                "messageId": assistant.id,
+                "externalHarness": instance.id,
+                "providerDriver": instance.driver.id(),
+                "modelProvider": instance.id,
+                "modelId": model_label,
+                "reasoningEffort": instance.reasoning_effort,
+                "resumedSessionId": resume_session_id,
+            }),
+            ignorable: false,
+            created_at: crate::store::now(),
+        })?;
+        tx.commit().map_err(|error| error.to_string())?;
+        (assistant, start_seq)
+    };
+    crate::sessions::notify_activity(conversation_id, start_seq);
+
+    let activity_label = format!("Running {label}…");
+    let mut seq: u32 = 1;
+    let _ = channel.send(ChatEvent::new(
+        &run,
+        Some("external_harness"),
+        seq,
+        &activity_label,
+        &assistant.id,
+        "",
+        "",
+        None,
+        None,
+    ));
+
+    let eff_model = (!instance.model.trim().is_empty()).then_some(instance.model.trim());
+    let eff_effort = (!instance.reasoning_effort.trim().is_empty())
+        .then_some(instance.reasoning_effort.trim());
+
+    let native_result = {
+        let native_future = driver.run_native_turn(NativeTurnContext {
+            state,
+            instance: &instance,
+            resolved_env: &resolved_env,
+            executable: &invocation.executable,
+            cwd: &cwd,
+            conversation_id,
+            prompt: content,
+            model: eff_model,
+            effort: eff_effort,
+            approval_mode: &instance.approval_mode,
+            resume_session_id: resume_session_id.as_deref(),
+            run: &run,
+            assistant_id: &assistant.id,
+            channel,
+            cancellation,
+            seq: &mut seq,
+            started,
+        });
+        match native_future {
+            Some(fut) => Some(fut.await),
+            None => None,
+        }
+    };
+
+    let mut attempt = match native_result {
+        Some(Ok(res)) => SubprocessRunResult {
+            answer: res.answer,
+            reasoning: res.reasoning,
+            session_id: res.session_id,
+            cancelled: res.cancelled,
+            exited_ok: res.error.is_none(),
+            error: res.error,
+        },
+        Some(Err(err)) if err != "UNSUPPORTED_PROTOCOL" => {
+            finalize_external_failure(state, &mut run, &assistant.id, "", "", &err);
+            return Err(err);
+        }
+        _ => match execute_cli_attempt(
+            state,
+            driver,
+            &instance,
+            conversation_id,
+            &run,
+            &assistant.id,
+            &invocation,
+            resume_session_id.clone(),
+            channel,
+            cancellation,
+            &mut seq,
+            started,
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(message) => {
+                finalize_external_failure(state, &mut run, &assistant.id, "", "", &message);
+                return Err(message);
+            }
+        },
+    };
+
+    // Automatic stale-session recovery: clear expired external session ID and retry once fresh.
+    if !attempt.cancelled
+        && attempt.answer.trim().is_empty()
+        && resume_session_id.is_some()
+        && attempt
+            .error
+            .as_deref()
+            .is_some_and(looks_like_stale_session_error)
+    {
+        if let Ok(store) = state.database() {
+            let _ = save_external_session(&store, conversation_id, &instance.id, None);
+        }
+        if let Ok(fresh_invocation) =
+            driver.build_cli_invocation(&instance, &resolved_env, content, &cwd, None)
+        {
+            let mut notice = ChatEvent::progress(
+                &run.id,
+                "external_harness",
+                &assistant.id,
+                &format!("Starting fresh {label} session…"),
+                None,
+            );
+            notice.notice = Some(format!(
+                "Previous {label} session expired; started a fresh session."
+            ));
+            let _ = channel.send(notice);
+            if let Ok(retry_res) = execute_cli_attempt(
+                state,
+                driver,
+                &instance,
+                conversation_id,
+                &run,
+                &assistant.id,
+                &fresh_invocation,
+                None,
+                channel,
+                cancellation,
+                &mut seq,
+                started,
+            )
+            .await
+            {
+                attempt = retry_res;
+            }
+        }
+    }
+
+    if attempt.cancelled {
+        run.status = RunState::Cancelled;
+        run.updated_at = crate::store::now();
+        run.error = Some("Cancelled by user.".into());
+        if let Ok(store) = state.database() {
+            let _ = store.update_message(
+                &assistant.id,
+                &attempt.answer,
+                &attempt.reasoning,
+                "interrupted",
+            );
+            let _ = store.save_run(&run);
+            crate::chat::emit_session_event(
+                &store,
+                conversation_id,
+                Some(&run.id),
+                Some("turn_end"),
+                None,
+                "turn_end",
+                json!({
+                    "runId": run.id,
+                    "messageId": assistant.id,
+                    "status": "interrupted",
+                    "externalHarness": instance.id,
+                }),
+                false,
+            );
+        }
+        return Err("Generation cancelled.".into());
+    }
+
+    if !attempt.exited_ok || attempt.error.is_some() {
+        let err_message = attempt
+            .error
+            .unwrap_or_else(|| format!("{label} failed."));
+        if attempt.answer.trim().is_empty() {
+            finalize_external_failure(
+                state,
+                &mut run,
+                &assistant.id,
+                &attempt.answer,
+                &attempt.reasoning,
+                &err_message,
+            );
+            return Err(err_message);
+        }
+        let mut notice_event = ChatEvent::progress(
+            &run.id,
+            "external_harness",
+            &assistant.id,
+            &activity_label,
+            None,
+        );
+        notice_event.notice = Some(err_message);
+        let _ = channel.send(notice_event);
+    }
+
+    let mut answer = attempt.answer;
+    if answer.trim().is_empty() {
+        answer = format!("{label} completed without returning text output.");
+        seq += 1;
+        let _ = channel.send(ChatEvent::new(
+            &run,
+            Some("external_harness"),
+            seq,
+            &activity_label,
+            &assistant.id,
+            &answer,
+            "",
+            None,
+            None,
+        ));
+    }
+
+    run.status = RunState::Completed;
+    run.updated_at = crate::store::now();
+    if let Ok(store) = state.database() {
+        let _ = store.update_message(&assistant.id, &answer, &attempt.reasoning, "complete");
+        let _ = store.save_run(&run);
+        crate::chat::emit_session_event(
+            &store,
+            conversation_id,
+            Some(&run.id),
+            Some("turn_end"),
+            None,
+            "turn_end",
+            json!({
+                "runId": run.id,
+                "messageId": assistant.id,
+                "status": "complete",
+                "externalHarness": instance.id,
+                "externalSessionId": attempt.session_id,
+                "elapsedMs": started.elapsed().as_millis(),
+            }),
+            false,
+        );
+    }
+
+    Ok(ExternalTurnOutcome {
+        assistant_message_id: assistant.id,
+        answer,
+        session_id: attempt.session_id,
+    })
+}
+
+fn finalize_external_failure(
+    state: &AppState,
+    run: &mut RunRecord,
+    assistant_id: &str,
+    answer: &str,
+    reasoning: &str,
+    message: &str,
+) {
+    run.status = RunState::Failed;
+    run.updated_at = crate::store::now();
+    run.error = Some(message.to_string());
+    if let Ok(store) = state.database() {
+        let _ = store.update_message(assistant_id, answer, reasoning, "error");
+        let _ = store.save_run(run);
+        crate::chat::emit_session_event(
+            &store,
+            &run.conversation_id,
+            Some(&run.id),
+            Some("turn_end"),
+            None,
+            "turn_end",
+            json!({
+                "runId": run.id,
+                "messageId": assistant_id,
+                "status": "error",
+                "error": message,
+            }),
+            false,
+        );
+    }
+}

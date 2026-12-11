@@ -948,6 +948,8 @@ pub struct TurnPlan {
     /// model answers through its `finish` tool, which must stay reachable on
     /// finalizing rounds.
     pub arex_tools: bool,
+    /// Active work mode and domain profile for this conversation turn.
+    pub work_mode: crate::knowledge::WorkModeConfig,
 }
 
 impl TurnPlan {
@@ -1067,7 +1069,7 @@ async fn assemble_turn_for_task(
     connector_tools: Option<Vec<crate::connectors::ToolSelection>>,
     options: TurnOptions<'_>,
 ) -> Result<TurnPlan, String> {
-    let (exists, preset_id) = {
+    let (exists, preset_id, work_mode) = {
         let store = state.database()?;
         let exists = !conversation_id.is_empty() && store.conversation_exists(conversation_id)?;
         let preset_id = match options.new_chat_preset.filter(|_| !exists) {
@@ -1076,7 +1078,14 @@ async fn assemble_turn_for_task(
                 .conversation_preset(conversation_id)
                 .unwrap_or_else(|_| crate::presets::STANDARD.to_string()),
         };
-        (exists, preset_id)
+        let wm = store
+            .work_mode((!conversation_id.is_empty()).then_some(conversation_id))
+            .map(|s| crate::knowledge::WorkModeConfig {
+                mode: s.effective_mode,
+                domain_profile: s.effective_profile,
+            })
+            .unwrap_or_default();
+        (exists, preset_id, wm)
     };
     let workspace_path = if let Some(path) = options.draft_workspace {
         path
@@ -1621,7 +1630,10 @@ async fn assemble_turn_for_task(
             preferences.reasoning_mode = mode;
         }
         backend.prepare_preferences(&mut preferences)?;
-        if coding_surface && preferences.max_tokens > 0 && backend.context_is_estimate() {
+        if (coding_surface || work_mode.mode == crate::knowledge::WorkMode::KnowledgeWork)
+            && preferences.max_tokens > 0
+            && backend.context_is_estimate()
+        {
             let round_limit = match preferences.reasoning_mode {
                 crate::store::ReasoningMode::Think => 32_768,
                 crate::store::ReasoningMode::Auto => 16_384,
@@ -1726,6 +1738,14 @@ async fn assemble_turn_for_task(
             tool.connector != "Harness" || !quick_omits_harness(&tool.alias, content, &preset.id)
         });
     }
+    if work_mode.mode == crate::knowledge::WorkMode::KnowledgeWork {
+        tools.retain(|tool| {
+            tool.connector != "Harness" || !crate::knowledge::is_engineering_only_tool(&tool.alias)
+        });
+        if let Some(hint) = crate::knowledge::slash_intent_hint(content) {
+            injections.push(("knowledge_intent".into(), hint));
+        }
+    }
     let arex_tools = crate::arex::adapt_tools(
         if selection.provider_id.is_some() {
             &selection.model_id
@@ -1745,8 +1765,9 @@ async fn assemble_turn_for_task(
     // Only a readable rule set can prove that an alias is unusable. If
     // settings are corrupt, dispatch retains its existing audited refusal.
     let rules = crate::permission_rules::load_checked(&*state.database()?).ok();
-    let compact_workspace =
-        use_workspace && (coding_surface || preset.id == crate::presets::STANDARD);
+    let compact_workspace = use_workspace
+        && work_mode.mode != crate::knowledge::WorkMode::KnowledgeWork
+        && (coding_surface || preset.id == crate::presets::STANDARD);
     let discovery =
         crate::tool_discovery::attach_for_turn(&mut tools, compact_workspace, rules.as_ref())?;
     let compact_coding_catalog = compact_workspace && discovery;
@@ -1856,6 +1877,7 @@ async fn assemble_turn_for_task(
         context_length,
         id_slot,
         arex_tools,
+        work_mode,
     };
     inject_plan_mode(&mut plan, options.plan_mode, rules.as_ref());
     if !options.retry_failed_round {
@@ -1920,12 +1942,11 @@ async fn fit_local_tool_catalog(
         });
         plan.tool_definitions = definitions;
         let tokens = first_prompt_tokens(plan).await?;
-        // Leave space for the first tool result where possible. On the last
-        // attempt use the smaller payload even if the draft itself needs work.
-        let leaves_room_for_results = !crate::compaction::should_compact(
+        // Prefer keeping workspace tools when they fit within the loaded context.
+        let fits_budget = crate::context::validate_budget(
             tokens, plan.preferences.max_tokens, plan.context_length,
-        );
-        if tokens < full && (!include_workspace || leaves_room_for_results) {
+        ).is_ok();
+        if tokens < full && (!include_workspace || fits_budget) {
             add_tool_notice(
                 &mut plan.tool_notice,
                 "Some tool definitions were deferred to make room in the local context window.".into(),
@@ -1986,14 +2007,23 @@ fn freeze_tool_catalog_for_turn(
 
 fn frozen_system_for(plan: &TurnPlan) -> String {
     let aliases: Vec<&str> = plan.tools.iter().map(|tool| tool.alias.as_str()).collect();
-    crate::prompt::frozen_system_for_project(
+    let is_knowledge_work = plan.work_mode.mode == crate::knowledge::WorkMode::KnowledgeWork;
+    let mut prompt = crate::prompt::frozen_system_for_project_mode(
         &plan.preferences.system_prompt,
         &plan.skill_instructions,
         &plan.project_instructions,
         plan.ptc_sdk.as_deref(),
         &aliases,
         false, // Specifications belong to the isolated final-answer pass.
-    )
+        is_knowledge_work,
+    );
+    if plan.work_mode.mode == crate::knowledge::WorkMode::KnowledgeWork {
+        prompt.push_str("\n\n");
+        prompt.push_str(&crate::knowledge::system_guidance(
+            plan.work_mode.domain_profile,
+        ));
+    }
+    prompt
 }
 
 /// Render the model-visible message list. One leading frozen system, then
@@ -2032,7 +2062,6 @@ struct TurnRounds<'a> {
     response_metrics: &'a mut crate::inference::ResponseMetrics,
     active_measurement: &'a mut Option<(Instant, crate::inference::InferenceRound)>,
     input_tokens: u64,
-    compacted_once: Option<String>,
     /// The event sequence counter for this turn.
     seq: u32,
     plan_mode: bool,
@@ -2219,23 +2248,11 @@ impl<'a> TurnRounds<'a> {
         }
 
         if round > 0 {
-            let (tokens, compacted) = tokio::select! {
+            let tokens = tokio::select! {
                 _ = cancellation.changed() => return Ok(false),
-                result = prepare_context(state, plan, &round_preferences, &conversation_id, messages, tool_use_denied, finalizing, true) => result?,
+                result = prepare_context(plan, &round_preferences, messages, tool_use_denied, finalizing) => result?,
             };
             self.input_tokens = tokens;
-            if let Some(artifact) = compacted {
-                let store = state.database()?;
-                emit_session_event(&store, &conversation_id, Some(&run.id), Some(&step_id), None,
-                    "compaction", json!({"artifact":artifact,"cutoff":store.compaction(&conversation_id)?.map(|c| c.cutoff),"auto":true,"thresholdPercent":80,"inputTokens":tokens}), false);
-                let mut event = ChatEvent::progress(&run.id, &step_id, &assistant.id, "Context compacted · continuing…", None);
-                event.notice = Some("Context reached 80%. Older activity was archived; continuing this response.".into());
-                channel.send(event).map_err(|e| e.to_string())?;
-            }
-        } else if self.compacted_once.is_some() {
-            let mut event = ChatEvent::progress(&run.id, &step_id, &assistant.id, "Context compacted · continuing…", None);
-            event.notice = Some("Context reached 80%. Older activity was archived; continuing this response.".into());
-            let _ = channel.send(event);
         }
         let mut request = request_payload(
             messages, &plan.tool_definitions, &round_preferences, tool_use_denied, finalizing,
@@ -4864,17 +4881,14 @@ fn force_compact_messages(
     Ok(last_artifact)
 }
 
-/// Count before every generation round. Compaction never runs inside a tool call.
+/// Count tokens before every generation round and check against the context window.
 async fn prepare_context(
-    state: &AppState,
     plan: &TurnPlan,
     preferences: &crate::store::Preferences,
-    conversation_id: &str,
-    messages: &mut Vec<Value>,
+    messages: &[Value],
     denied: bool,
     finalizing: bool,
-    draft_saved: bool,
-) -> Result<(u64, Option<String>), String> {
+) -> Result<u64, String> {
     let payload = plan.backend.payload(&request_payload(
         messages,
         &plan.tool_definitions,
@@ -4884,113 +4898,9 @@ async fn prepare_context(
         plan.id_slot,
         plan.local_arex(),
     ))?;
-    let mut tokens = plan.backend.count_tokens(&payload).await?;
-    let mut artifact = None;
-    let (auto, keep) = {
-        let store = state.database()?;
-        (
-            crate::compaction::capability_enabled(&store)
-                && crate::compaction::auto_enabled(&store, conversation_id),
-            crate::compaction::keep_last(&store),
-        )
-    };
-    if auto
-        && crate::compaction::should_compact(
-            tokens,
-            preferences.max_tokens,
-            plan.context_length,
-        )
-    {
-        // Stage 1: archive bulky stale tool outputs older than the recent 6
-        // tool calls before evicting whole conversation turns. Runs only after
-        // the 80% threshold triggers so normal rounds stay cache-stable.
-        if let Some(prune) = crate::compaction::plan_stale_tool_prune(messages, 6, 2048) {
-            let pruned_payload = plan.backend.payload(&request_payload(
-                &prune.messages,
-                &plan.tool_definitions,
-                preferences,
-                denied,
-                finalizing,
-                plan.id_slot,
-                plan.local_arex(),
-            ))?;
-            let pruned_tokens = plan.backend.count_tokens(&pruned_payload).await?;
-            if pruned_tokens < tokens {
-                artifact = Some(crate::compaction::commit_stale_tool_prune(
-                    &*state.database()?,
-                    conversation_id,
-                    messages,
-                    prune,
-                )?);
-                tokens = pruned_tokens;
-            }
-        }
-    }
-    if auto
-        && crate::compaction::should_compact(
-            tokens,
-            preferences.max_tokens,
-            plan.context_length,
-        )
-    {
-        // Compact with progressively smaller retention windows until the
-        // request fits. The first window is the user's configured kept-turn
-        // count; later windows keep only the newest turns, and the last keeps
-        // the current draft alone. A window that fits ends the loop, so the
-        // model keeps as much of the conversation as it can actually afford.
-        //
-        // Windows are planned without side effects; only the accepted window
-        // archives its dropped messages and moves the durable cutoff.
-        let mut accepted = None;
-        let mut windows = vec![keep];
-        for smaller in [4usize, 2, 1, 0] {
-            if smaller < keep {
-                windows.push(smaller);
-            }
-        }
-        for window in windows {
-            let Some(compaction) = crate::compaction::plan_compaction(messages, window)
-            else {
-                continue;
-            };
-            let payload = plan.backend.payload(&request_payload(
-                &compaction.kept,
-                &plan.tool_definitions,
-                preferences,
-                denied,
-                finalizing,
-                plan.id_slot,
-                plan.local_arex(),
-            ))?;
-            let candidate_tokens = plan.backend.count_tokens(&payload).await?;
-            if candidate_tokens >= tokens {
-                // This window did not help; try a smaller one.
-                continue;
-            }
-            accepted = Some((compaction, window));
-            tokens = candidate_tokens;
-            if !crate::compaction::should_compact(
-                tokens,
-                preferences.max_tokens,
-                plan.context_length,
-            ) {
-                break;
-            }
-        }
-        crate::context::validate_budget(tokens, preferences.max_tokens, plan.context_length)?;
-        if let Some((compaction, window)) = accepted {
-            artifact = Some(crate::compaction::commit_plan(
-                &*state.database()?,
-                conversation_id,
-                messages,
-                compaction,
-                window,
-                draft_saved,
-            )?);
-        }
-    }
+    let tokens = plan.backend.count_tokens(&payload).await?;
     crate::context::validate_budget(tokens, preferences.max_tokens, plan.context_length)?;
-    Ok((tokens, artifact))
+    Ok(tokens)
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -5022,6 +4932,39 @@ pub async fn send_message(
     resume_task_id: Option<String>,
 ) -> Result<(), String> {
     send_registered_turn(&state, conversation_id, content, connector_ids, connector_tools, plan_mode, reasoning_mode, channel, recovery_id, resume_failed_message_id, resume_task_id).await
+}
+
+/// Drive a full chat turn headlessly from background triggers (such as the
+/// global-hotkey Voice Agent) and return the final assistant reply text.
+pub(crate) async fn run_background_prompt(
+    state: &AppState,
+    conversation_id: String,
+    prompt: String,
+) -> Result<String, String> {
+    let channel = Channel::new(|_| Ok(()));
+    send_registered_turn(
+        state,
+        conversation_id.clone(),
+        prompt,
+        None,
+        None,
+        Some(false),
+        None,
+        channel,
+        None,
+        None,
+        None,
+    )
+    .await?;
+    let store = state.database()?;
+    let messages = store.messages(&conversation_id)?;
+    let reply = messages
+        .into_iter()
+        .rev()
+        .find(|message| message.role == "assistant")
+        .map(|message| message.content)
+        .unwrap_or_default();
+    Ok(reply)
 }
 
 fn recoverable_chat_channel(signals: std::sync::Arc<crate::session_runs::Signals>, channel: Channel<Value>) -> Channel<ChatEvent> {
@@ -5184,6 +5127,25 @@ async fn send_message_with_pending(
             crate::workspace::Workspace::open(&path)?;
         }
     }
+    if !recovery_only {
+        let active_instance = crate::external_harnesses::effective_instance(
+            &*state.database()?,
+            &conversation_id,
+        )?;
+        if active_instance != crate::provider_hub::types::ProviderDriverKind::Native.id() {
+            crate::external_harnesses::run_external_harness_turn(
+                state,
+                &active_instance,
+                &conversation_id,
+                &content,
+                pending.as_ref(),
+                &channel,
+                &mut cancellation,
+            )
+            .await?;
+            return Ok(());
+        }
+    }
     let resumed_task = if let Some(id) = pending.as_ref().and_then(|request| request.resume_task_id.as_deref()) {
         Some(state.database()?.research_task(id)?
             .filter(|task| task.conversation_id == conversation_id)
@@ -5234,10 +5196,10 @@ async fn send_message_with_pending(
         let staged = prepare_task_resume(&*state.database()?, &conversation_id, Some(task_id))?;
         append_checkpoint(&mut messages, &staged.checkpoint);
     }
-    let (input_tokens, compacted_once) = tokio::select! {
+    let input_tokens = tokio::select! {
         biased;
         _ = cancellation.changed() => return Err("Message cancelled before generation; it was not saved.".into()),
-        result = prepare_context(state, &plan, &plan.preferences, &conversation_id, &mut messages, false, recovery_only, recovery_only) => result?,
+        result = prepare_context(&plan, &plan.preferences, &messages, false, recovery_only) => result?,
     };
     let model_content = &messages.last().ok_or("Missing current user message.")?["content"];
     let mut snapshot = tokio::select! {
@@ -5292,9 +5254,6 @@ async fn send_message_with_pending(
         for (kind, text) in &plan.injections {
             record_start("context_injection", json!({"kind":kind,"chars":text.len(),"content":text}))?;
         }
-        if let Some(checkpoint) = &compacted_once {
-            record_start("compaction", json!({"artifact":checkpoint,"cutoff":store.compaction(&conversation_id)?.map(|c|c.cutoff),"thresholdPercent":80,"auto":true}))?;
-        }
         let start_seq = record_start("turn_start", json!({
                 "runId": run.id,
                 "messageId": assistant.id,
@@ -5321,20 +5280,6 @@ async fn send_message_with_pending(
                 tool_call_id: None,
                 event_type: "context_injection".into(),
                 payload: json!({"kind": kind, "chars": text.len()}),
-                created_at: crate::store::now(),
-            });
-    }
-    if let Some(checkpoint) = &compacted_once {
-        seq += 1;
-        let _ = state
-            .database()?
-            .append_run_event(&crate::agent_run::RunEvent {
-                run_id: run.id.clone(),
-                seq: seq as u64,
-                step_id: "turn_start".into(),
-                tool_call_id: None,
-                event_type: "compaction".into(),
-                payload: json!({"artifact": checkpoint, "thresholdPercent": 80, "auto": true}),
                 created_at: crate::store::now(),
             });
     }
@@ -5379,7 +5324,6 @@ async fn send_message_with_pending(
         response_metrics: &mut response_metrics,
         active_measurement: &mut active_measurement,
         input_tokens,
-        compacted_once,
         plan_mode,
         presentation_mode,
         cancellation: cancellation.clone(),
@@ -5658,6 +5602,18 @@ pub async fn context_preflight(
         return Ok(unavailable_preflight(
             "Drafts must fit within 1 MiB of text or 16 MiB with encoded attachments.".into(),
         ));
+    }
+    if let Ok(store) = state.database() {
+        if let Ok(active_harness) =
+            crate::external_harnesses::effective_harness(&store, &conversation_id)
+        {
+            if active_harness.is_external() {
+                return Ok(unavailable_preflight(format!(
+                    "{} manages its own context window.",
+                    active_harness.display_name()
+                )));
+            }
+        }
     }
     let draft_workspace = if conversation_id.is_empty() {
         let store = state.database()?;

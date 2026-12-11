@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { api, errorMessage } from '../lib/api';
+import { Plus, Trash2 } from 'lucide-react';
+import { api, errorMessage, nativeAvailable } from '../lib/api';
 import type { Hook } from '../lib/types';
 
 const EVENTS: { value: Hook['event']; label: string }[] = [
@@ -11,59 +12,213 @@ const EVENTS: { value: Hook['event']; label: string }[] = [
 /** User shell hooks around tool dispatch. These run commands in the task
  * workspace — they are not model tools and are invisible to the model. */
 export function HooksSettings() {
-  const [hooks, setHooks] = useState<Hook[] | null>(null);
+  const [hooks, setHooks] = useState<Hook[] | null>(nativeAvailable ? null : []);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
 
   useEffect(() => {
-    api.getHooks().then(setHooks).catch(e => setError(errorMessage(e)));
+    if (!nativeAvailable) return;
+    let disposed = false;
+    api
+      .getHooks()
+      .then(value => {
+        if (!disposed) {
+          setHooks(value);
+          setDirty(false);
+        }
+      })
+      .catch(e => {
+        if (!disposed) setError(errorMessage(e));
+      });
+    return () => {
+      disposed = true;
+    };
   }, []);
 
-  const update = (index: number, patch: Partial<Hook>) =>
-    setHooks(current => current?.map((hook, i) => (i === index ? { ...hook, ...patch } : hook)) ?? null);
-  const remove = (index: number) =>
+  const update = (index: number, patch: Partial<Hook>) => {
+    setDirty(true);
+    setStatus('');
+    setHooks(current =>
+      current?.map((hook, i) => (i === index ? { ...hook, ...patch } : hook)) ?? null,
+    );
+  };
+
+  const remove = (index: number) => {
+    setDirty(true);
+    setStatus('');
     setHooks(current => current?.filter((_, i) => i !== index) ?? null);
-  const add = () =>
+  };
+
+  const add = () => {
+    setDirty(true);
+    setStatus('');
     setHooks(current => [
       ...(current ?? []),
-      { id: `hook-${Date.now()}`, event: 'pre_tool_use', matcher: '*', command: '', timeoutSecs: 30, enabled: true },
+      {
+        id: `hook-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        event: 'pre_tool_use',
+        matcher: '*',
+        command: '',
+        timeoutSecs: 30,
+        enabled: true,
+      },
     ]);
+  };
+
   const save = async () => {
-    if (!hooks) return;
+    if (!hooks || !nativeAvailable) return;
+    for (let i = 0; i < hooks.length; i += 1) {
+      if (!hooks[i].command.trim()) {
+        setError(`Hook ${i + 1}: enter a shell command before saving.`);
+        return;
+      }
+    }
+    setSaving(true);
     setStatus('Saving…');
+    setError('');
     try {
       await api.saveHooks(hooks);
-      setStatus('Saved.');
-      setError('');
+      setDirty(false);
+      setStatus('Hooks saved.');
     } catch (e) {
       setStatus('');
       setError(errorMessage(e));
+    } finally {
+      setSaving(false);
     }
   };
 
-  return <section className="settings-section" aria-labelledby="hooks-title">
-    <h2 id="hooks-title">Hooks</h2>
-    <p className="section-description">
-      Shell commands that run around tool calls and run completion in the task workspace. A
-      <em> Before tool </em> hook exiting with code 2 blocks the call; its stderr reaches the model.
-      An <em> After tool </em> hook's stdout is appended to the tool result as a note.
-    </p>
-    {hooks === null && !error && <p role="status">Loading…</p>}
-    {hooks?.map((hook, index) => <div className="hook-row" key={hook.id || index}>
-      <input aria-label={`Hook ${index + 1} enabled`} type="checkbox" checked={hook.enabled} onChange={e => update(index, { enabled: e.target.checked })} />
-      <select aria-label={`Hook ${index + 1} event`} value={hook.event} onChange={e => update(index, { event: e.target.value as Hook['event'] })}>
-        {EVENTS.map(event => <option key={event.value} value={event.value}>{event.label}</option>)}
-      </select>
-      <input aria-label={`Hook ${index + 1} matcher`} spellCheck={false} value={hook.matcher} placeholder="workspace_*" onChange={e => update(index, { matcher: e.target.value })} />
-      <input aria-label={`Hook ${index + 1} command`} spellCheck={false} value={hook.command} placeholder="shell command" onChange={e => update(index, { command: e.target.value })} />
-      <input aria-label={`Hook ${index + 1} timeout`} inputMode="numeric" value={hook.timeoutSecs} onChange={e => update(index, { timeoutSecs: Number(e.target.value) || 30 })} />
-      <button type="button" className="secondary" aria-label={`Remove hook ${index + 1}`} onClick={() => remove(index)}>Remove</button>
-    </div>)}
-    <div className="connector-actions">
-      <button type="button" className="secondary" onClick={add}>Add hook</button>
-      <button type="button" className="primary" disabled={!hooks} onClick={() => void save()}>Save hooks</button>
-      {status && <p role="status">{status}</p>}
+  return (
+    <div className="settings-page">
+      <div className="page-heading">
+        <h1 id="hooks-title">Hooks</h1>
+        <p>
+          Shell commands that run around tool calls and run completion in the task workspace. A{' '}
+          <em>Before tool</em> hook exiting with code 2 blocks the call; its stderr reaches the
+          model. An <em>After tool</em> hook&apos;s stdout is appended to the tool result.
+        </p>
+      </div>
+
+      {!nativeAvailable && (
+        <p className="catalog-notice" role="status">
+          Open the desktop application to configure workspace hooks.
+        </p>
+      )}
+
+      <section className="preference-section" aria-labelledby="hooks-list-heading">
+        <div className="preference-section-heading">
+          <h2 id="hooks-list-heading">Configured hooks</h2>
+        </div>
+        <div className="preference-group">
+          {hooks === null && !error ? (
+            <p className="panel-empty" role="status">
+              Loading hooks…
+            </p>
+          ) : !hooks || hooks.length === 0 ? (
+            <p className="panel-empty">No hooks configured.</p>
+          ) : (
+            hooks.map((hook, index) => (
+              <div className="hook-row" key={hook.id || `hook-${index}`}>
+                <input
+                  className="switch"
+                  aria-label={`Hook ${index + 1} enabled`}
+                  type="checkbox"
+                  disabled={!nativeAvailable || saving}
+                  checked={hook.enabled}
+                  onChange={e => update(index, { enabled: e.target.checked })}
+                />
+                <select
+                  aria-label={`Hook ${index + 1} event`}
+                  disabled={!nativeAvailable || saving}
+                  value={hook.event}
+                  onChange={e => update(index, { event: e.target.value as Hook['event'] })}
+                >
+                  {EVENTS.map(event => (
+                    <option key={event.value} value={event.value}>
+                      {event.label}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  aria-label={`Hook ${index + 1} matcher`}
+                  spellCheck={false}
+                  disabled={!nativeAvailable || saving}
+                  value={hook.matcher}
+                  placeholder="workspace_*"
+                  onChange={e => update(index, { matcher: e.target.value })}
+                />
+                <input
+                  aria-label={`Hook ${index + 1} command`}
+                  spellCheck={false}
+                  disabled={!nativeAvailable || saving}
+                  value={hook.command}
+                  placeholder="shell command"
+                  onChange={e => update(index, { command: e.target.value })}
+                />
+                <input
+                  aria-label={`Hook ${index + 1} timeout`}
+                  type="number"
+                  min={1}
+                  max={600}
+                  disabled={!nativeAvailable || saving}
+                  value={hook.timeoutSecs}
+                  onChange={e =>
+                    update(index, {
+                      timeoutSecs: Math.max(1, Number.parseInt(e.target.value, 10) || 30),
+                    })
+                  }
+                />
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label={`Remove hook ${index + 1}`}
+                  disabled={!nativeAvailable || saving}
+                  onClick={() => remove(index)}
+                >
+                  <Trash2 size={15} />
+                </button>
+              </div>
+            ))
+          )}
+          <div className="preference-row-actions">
+            <button
+              type="button"
+              className="secondary"
+              disabled={!nativeAvailable || saving || hooks === null}
+              onClick={add}
+            >
+              <Plus size={15} />
+              <span>Add hook</span>
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={!nativeAvailable || saving || !hooks || !dirty}
+              onClick={() => void save()}
+            >
+              {saving ? 'Saving…' : 'Save hooks'}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {dirty && !saving && (
+        <p className="settings-status" role="status">
+          Unsaved changes.
+        </p>
+      )}
+      {status && !dirty && (
+        <p className="settings-status" role="status">
+          {status}
+        </p>
+      )}
+      {error && (
+        <p className="error-banner" role="alert">
+          {error}
+        </p>
+      )}
     </div>
-    {error && <p role="alert">{error}</p>}
-  </section>;
+  );
 }

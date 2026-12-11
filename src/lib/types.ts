@@ -166,7 +166,6 @@ export interface CompactionOutcome {
   note: string;
 }
 export interface CompactionStatus {
-  auto: boolean;
   keepLast: number;
   checkpoint: Checkpoint | null;
 }
@@ -426,4 +425,458 @@ export interface PluginView {
   path: string;
   status: 'ok' | 'error';
   error?: string | null;
+}
+
+export type WorkMode = 'software_engineering' | 'knowledge_work';
+
+export type KnowledgeDomainProfile =
+  | 'general'
+  | 'research_learning'
+  | 'hr'
+  | 'business_management'
+  | 'data_analysis'
+  | 'productivity_planning';
+
+export interface WorkModeSettings {
+  defaultMode: WorkMode;
+  defaultProfile: KnowledgeDomainProfile;
+  overrideMode: WorkMode | null;
+  overrideProfile: KnowledgeDomainProfile | null;
+  effectiveMode: WorkMode;
+  effectiveProfile: KnowledgeDomainProfile;
+}
+
+export type KnowledgeArtifactKind =
+  | 'mermaid'
+  | 'chart'
+  | 'flow'
+  | 'flashcards'
+  | 'quiz'
+  | 'template'
+  | 'simulation'
+  | 'sketch'
+  | 'openui';
+
+export interface KnowledgeArtifactRecord {
+  id: string;
+  conversationId: string | null;
+  messageId: string | null;
+  groupKey: string;
+  kind: KnowledgeArtifactKind;
+  title: string;
+  version: number;
+  specJson: string;
+  sourceText: string;
+  metadata: Record<string, unknown>;
+  saved: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface KnowledgeArtifactInput {
+  id?: string | null;
+  conversationId?: string | null;
+  messageId?: string | null;
+  groupKey?: string;
+  kind: KnowledgeArtifactKind;
+  title: string;
+  version?: number | null;
+  specJson: string;
+  sourceText?: string;
+  metadata?: Record<string, unknown> | null;
+  saved?: boolean;
+}
+
+export interface LearningProgressRecord {
+  id: string;
+  conversationId: string | null;
+  messageId: string | null;
+  artifactKey: string;
+  kind: 'flashcards' | 'quiz' | 'checklist' | 'roadmap';
+  title: string;
+  state: Record<string, unknown>;
+  score: number | null;
+  total: number | null;
+  mastered: number;
+  updatedAt: number;
+}
+
+export interface LearningProgressInput {
+  conversationId?: string | null;
+  messageId?: string | null;
+  artifactKey: string;
+  kind: 'flashcards' | 'quiz' | 'checklist' | 'roadmap';
+  title?: string;
+  state: Record<string, unknown>;
+  score?: number | null;
+  total?: number | null;
+  mastered?: number;
+}
+
+export interface CustomTemplateRecord {
+  id: string;
+  category: string;
+  domainProfile: KnowledgeDomainProfile;
+  title: string;
+  description: string;
+  content: Record<string, unknown>;
+  updatedAt: number;
+}
+
+export interface CustomTemplateInput {
+  id?: string | null;
+  category: string;
+  domainProfile?: KnowledgeDomainProfile;
+  title: string;
+  description?: string;
+  content: Record<string, unknown>;
+}
+
+export type ProviderDriverKind =
+  | 'locallm'
+  | 'codex'
+  | 'claude-code'
+  | 'grok'
+  | 'antigravity'
+  | 'opencode';
+
+export type HarnessKind = ProviderDriverKind | (string & {});
+
+export type HarnessApprovalMode =
+  | 'default'
+  | 'plan'
+  | 'auto-edit'
+  | 'full-auto'
+  | 'accept-edits'
+  | 'auto'
+  | 'acceptEdits'
+  | 'dontAsk'
+  | 'bypassPermissions'
+  | 'read-only'
+  | 'on-request'
+  | 'workspace-write'
+  | 'danger-full-access'
+  | (string & {});
+export type HarnessReasoningEffort = '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+export interface DriverSelectOption {
+  value: string;
+  label: string;
+}
+
+export interface DriverFieldDescriptor {
+  key: string;
+  label: string;
+  description: string;
+  placeholder: string;
+  control: 'text' | 'path' | 'args' | 'select' | string;
+  options: DriverSelectOption[];
+}
+
+export interface DriverEnvFieldDescriptor {
+  name: string;
+  label: string;
+  description: string;
+  placeholder: string;
+  sensitive: boolean;
+}
+
+export interface DriverDescriptor {
+  kind: ProviderDriverKind;
+  displayName: string;
+  shortDescription: string;
+  protocolLabel: string;
+  defaultBinary: string;
+  defaultHomeDir: string;
+  supportsMultipleInstances: boolean;
+  supportsShadowHome: boolean;
+  supportsInAppAuth: boolean;
+  featured: boolean;
+  safetyNote: string;
+  runtimeFields: DriverFieldDescriptor[];
+  envFields: DriverEnvFieldDescriptor[];
+}
+
+export interface ProviderEnvVar {
+  name: string;
+  value: string;
+  sensitive: boolean;
+  hasValue: boolean;
+}
+
+export interface HarnessModelInfo {
+  id: string;
+  name: string;
+  description: string;
+  isDefault: boolean;
+  isCustom: boolean;
+  hidden: boolean;
+  supportedEfforts: string[];
+  defaultEffort: string | null;
+}
+
+export type ProviderModelInfo = HarnessModelInfo;
+
+export interface HarnessCustomModel {
+  id: string;
+  name: string;
+}
+
+export type CustomModelEntry = HarnessCustomModel;
+
+export interface FavoriteProviderModel {
+  instanceId: string;
+  modelId: string;
+}
+
+export interface FavoriteModel {
+  harness: string;
+  modelId: string;
+}
+
+export interface ProviderAuthStatus {
+  status: 'authenticated' | 'unauthenticated' | 'unknown' | string;
+  email: string | null;
+  planLabel: string | null;
+  method: string | null;
+  hint: string;
+}
+
+export interface ProviderInstanceConfig {
+  id: string;
+  driver: ProviderDriverKind;
+  displayName: string;
+  enabled: boolean;
+  binaryPath: string;
+  homePath: string;
+  shadowHomePath: string;
+  launchArgs: string[];
+  env: ProviderEnvVar[];
+  model: string;
+  reasoningEffort: HarnessReasoningEffort;
+  approvalMode: HarnessApprovalMode;
+  customModels: CustomModelEntry[];
+  hiddenModels: string[];
+}
+
+export interface ProviderHubConfig {
+  defaultInstanceId: string;
+  instances: ProviderInstanceConfig[];
+  projectOverrides: Record<string, Record<string, boolean>>;
+  favorites: FavoriteProviderModel[];
+}
+
+export interface ProviderInstanceStatus {
+  instanceId: string;
+  driver: ProviderDriverKind;
+  displayName: string;
+  enabled: boolean;
+  isDefault: boolean;
+  installed: boolean;
+  resolvedPath: string | null;
+  version: string | null;
+  protocol: string;
+  safetyNote: string;
+  auth: ProviderAuthStatus;
+  models: ProviderModelInfo[];
+  supportedModes: string[];
+  checkedAt: number;
+  error: string | null;
+  /** Backend visibility rule: enabled && installed && live-authenticated. */
+  connected?: boolean;
+}
+
+export interface ProviderHubSnapshot {
+  config: ProviderHubConfig;
+  drivers: DriverDescriptor[];
+  statuses: ProviderInstanceStatus[];
+  checkedAt: number;
+}
+
+export interface ProviderInstanceTestResult {
+  instanceId: string;
+  driver: ProviderDriverKind;
+  ok: boolean;
+  resolvedPath: string | null;
+  version: string | null;
+  message: string;
+}
+
+export interface ProviderAuthFlowState {
+  instanceId: string;
+  flowId: string | null;
+  phase: 'idle' | 'starting' | 'waiting' | 'verifying' | 'succeeded' | 'failed' | 'cancelled' | string;
+  authUrl: string | null;
+  deviceCode: string | null;
+  awaitingInput?: boolean;
+  inputPrompt?: string | null;
+  command: string;
+  message: string;
+  outputLines: string[];
+  updatedAt: number;
+}
+
+export interface CreateProviderInstanceInput {
+  driver: ProviderDriverKind;
+  id?: string | null;
+  displayName: string;
+  binaryPath?: string;
+  homePath?: string;
+  shadowHomePath?: string;
+  enabled?: boolean;
+}
+
+export interface HarnessConnectorSettings {
+  enabled: boolean;
+  executable: string;
+  homeDir: string;
+  model: string;
+  reasoningEffort: HarnessReasoningEffort;
+  approvalMode: HarnessApprovalMode;
+  extraArgs: string[];
+  customModels: HarnessCustomModel[];
+  hiddenModels: string[];
+}
+
+export interface ExternalHarnessConfig {
+  defaultHarness: string;
+  connectors: Record<string, HarnessConnectorSettings>;
+  favorites: FavoriteModel[];
+}
+
+export interface HarnessDetectionStatus {
+  id: string;
+  driver?: ProviderDriverKind;
+  name: string;
+  installed: boolean;
+  resolvedPath: string | null;
+  version: string | null;
+  authDetected: boolean;
+  authLabel: string | null;
+  authHint: string;
+  protocol: string;
+  safetyNote: string;
+  enabled: boolean;
+  isDefault: boolean;
+  models: HarnessModelInfo[];
+  supportedModes: string[];
+  error: string | null;
+  connected?: boolean;
+}
+
+export interface HarnessTestResult {
+  id: string;
+  ok: boolean;
+  resolvedPath: string | null;
+  version: string | null;
+  message: string;
+}
+
+export interface HarnessLoginLaunchResult {
+  ok: boolean;
+  command: string;
+  message: string;
+}
+
+export interface ConversationHarnessState {
+  defaultHarness: string;
+  overrideHarness: string | null;
+  effectiveHarness: string;
+  effectiveModel: string | null;
+  effectiveReasoningEffort: string | null;
+  effectiveApprovalMode: string;
+  overrideModel: string | null;
+  overrideReasoningEffort: string | null;
+  externalSessionId: string | null;
+}
+
+export interface HarnessSelectionChange {
+  harness: string;
+  model?: string | null;
+  reasoningEffort?: HarnessReasoningEffort | null;
+  approvalMode?: HarnessApprovalMode | null;
+}
+
+export type SttBackend = 'auto' | 'local-whisper' | 'openai-whisper' | 'gemini-audio' | 'custom-command' | 'browser';
+export type TtsBackend = 'auto' | 'system' | 'openai-tts' | 'browser' | 'off';
+export type VoicePhase = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'error';
+
+export interface AppAlias {
+  name: string;
+  target: string;
+}
+
+export interface AudioInputDevice {
+  id: string;
+  label: string;
+  isDefault: boolean;
+}
+
+export interface MicrophoneTestResult {
+  ok: boolean;
+  peakLevel: number;
+  avgLevel: number;
+  heardAudio: boolean;
+  recorder: string | null;
+  message: string;
+}
+
+export interface VoiceAgentConfig {
+  enabled: boolean;
+  keepRunningInBackground: boolean;
+  hotkey: string;
+  microphone: string;
+  speechLanguage: string;
+  removeFillerWords: boolean;
+  sttBackend: SttBackend;
+  whisperExecutable: string;
+  whisperModelPath: string;
+  customSttCommand: string;
+  sttProviderId: string | null;
+  ttsBackend: TtsBackend;
+  ttsVoice: string;
+  ttsRate: number;
+  silenceTimeoutMs: number;
+  maxRecordSeconds: number;
+  speakReplies: boolean;
+  desktopNotifications: boolean;
+  allowDesktopActions: boolean;
+  voiceConversationId: string | null;
+  customApps: AppAlias[];
+}
+
+export interface VoiceStateSnapshot {
+  phase: VoicePhase;
+  activeHarness: HarnessKind;
+  audioLevel: number;
+  lastTranscript: string;
+  lastReply: string;
+  lastAction: string | null;
+  error: string | null;
+  conversationId: string | null;
+  updatedAt: number;
+}
+
+export interface VoiceDiagnostics {
+  platform: string;
+  sessionType: string;
+  desktopEnv: string;
+  recorderTool: string | null;
+  sttReady: boolean;
+  sttDetail: string;
+  ttsTool: string | null;
+  notifyTool: string | null;
+  openerTool: string | null;
+  socketPath: string;
+  shortcutTriggerCommand: string;
+  kdeShortcutSupported: boolean;
+}
+
+export interface VoiceShortcutInstallResult {
+  ok: boolean;
+  hotkey: string;
+  triggerScript: string;
+  desktopFile: string | null;
+  kdeRegistered: boolean;
+  message: string;
 }

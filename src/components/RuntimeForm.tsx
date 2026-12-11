@@ -85,7 +85,7 @@ export function RuntimeForm({ initial, onSave, busy, modelPath, projectorPath, o
     onSave(config);
   }}>
     <section className="runtime-overview" aria-label="Selected model limits">
-      <div className="section-heading"><div><p className="eyebrow">TUNE YOUR MODEL</p><h2>Runtime</h2><p className="runtime-model-name">{modelPath?.split(/[\\/]/).pop() || 'Select a model in the Models tab to see its limits'}</p></div><Cpu size={24} /></div>
+      <div className="section-heading"><div><h2>Runtime</h2><p className="runtime-model-name">{modelPath?.split(/[\\/]/).pop() || 'Select a model in the Models tab to see its limits'}</p></div><Cpu size={24} /></div>
       {!modelPath && <p className="section-description">Use a downloaded model first. Runtime limits come from that file’s GGUF header and the GPU/RAM available right now.</p>}
       {metadataError && <p className="selection-warning">Model limits unavailable: {metadataError}</p>}
       <div className="runtime-dashboard">
@@ -133,7 +133,7 @@ export function RuntimeForm({ initial, onSave, busy, modelPath, projectorPath, o
         <article className="runtime-card runtime-card-wide">
           <div className="runtime-card-head"><Sparkles size={18} /><div><small>Optional model component</small><strong>Vision projector</strong></div></div>
           <p className="runtime-help">Keep the matching projector downloaded and choose whether to load it. Its placement is independent of the language model's GPU layers.</p>
-          <label className="check-row"><input type="checkbox" checked={vision} disabled={busy} onChange={e => update('visionEnabled', e.target.checked)} />Load vision projector</label>
+          <label className="check-row"><input className="switch" type="checkbox" checked={vision} disabled={busy} onChange={e => update('visionEnabled', e.target.checked)} />Load vision projector</label>
           <label>Projector placement<select aria-label="Projector placement" value={projectorOffload ? 'gpu' : 'cpu'} disabled={busy || !vision} onChange={e => update('offloadProjector', e.target.value === 'gpu')}>
             <option value="gpu">GPU preferred · use VRAM</option>
             <option value="cpu">CPU only · use system RAM</option>
@@ -190,11 +190,11 @@ export function RuntimeForm({ initial, onSave, busy, modelPath, projectorPath, o
       <summary>Advanced memory and batch settings</summary>
       <fieldset disabled={busy}>
         <legend>Memory & attention</legend>
-        <label className="check-row"><input type="checkbox" checked={config.flashAttention} onChange={e => update('flashAttention', e.target.checked)} />Flash Attention</label>
+        <label className="check-row"><input className="switch" type="checkbox" checked={config.flashAttention} onChange={e => update('flashAttention', e.target.checked)} />Flash Attention</label>
         <p className="section-description">Flash Attention can reduce memory use and speed up long prompts. Support depends on the architecture and runtime. Quantized value caches require it.</p>
         <div className="field-pair">{(['cacheTypeK', 'cacheTypeV'] as const).map(key => <label key={key}>{key === 'cacheTypeK' ? 'Key cache precision' : 'Value cache precision'}<select value={config[key]} onChange={e => update(key, e.target.value as CacheType)}><option value="f16">F16 · full cache precision</option><option value="q8_0">Q8 · balanced</option><option value="q4_0">Q4 · less memory</option></select></label>)}</div>
-        <label className="check-row"><input type="checkbox" checked={config.offloadKvCache} onChange={e => update('offloadKvCache', e.target.checked)} />Keep KV cache on GPU</label>
-        <label className="check-row"><input type="checkbox" checked={config.mmap} onChange={e => update('mmap', e.target.checked)} />Memory-map model file</label>
+        <label className="check-row"><input className="switch" type="checkbox" checked={config.offloadKvCache} onChange={e => update('offloadKvCache', e.target.checked)} />Keep KV cache on GPU</label>
+        <label className="check-row"><input className="switch" type="checkbox" checked={config.mmap} onChange={e => update('mmap', e.target.checked)} />Memory-map model file</label>
         <p className="section-description">The KV cache stores attention history. Q8 uses roughly half the F16 cache memory; Q4 uses roughly a quarter, with a greater quality tradeoff. Memory mapping lets the OS page weights from disk; it does not eliminate memory needs.</p>
         <label>CPU threads<input type="number" min={1} max={256} required value={Number.isNaN(config.cpuThreads) ? '' : config.cpuThreads} onChange={e => update('cpuThreads', e.target.valueAsNumber)} /></label>
         <label>Inference slots<select aria-label="Inference slots" value={config.inferenceSlots ?? 1} onChange={e => update('inferenceSlots', Number(e.target.value))}>

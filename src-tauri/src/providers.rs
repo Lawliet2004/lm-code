@@ -559,6 +559,14 @@ pub fn client() -> Result<reqwest::Client, String> {
     crate::http_client::model_provider()
 }
 
+pub fn client_for_url(base_url: &str) -> Result<reqwest::Client, String> {
+    if is_loopback_base_url(base_url) {
+        crate::http_client::local_model()
+    } else {
+        client()
+    }
+}
+
 pub fn endpoint(base_url: &str, route: &str) -> String {
     let base = base_url.trim_end_matches('/');
     if reqwest::Url::parse(base).is_ok_and(|url| !url.path().trim_matches('/').is_empty()) {
@@ -639,7 +647,7 @@ pub async fn list_models(
     // Anthropic serves GET {base}/v1/models with the same `{data:[{id}]}`
     // envelope, authenticated by x-api-key + anthropic-version — never Bearer.
     let claude = is_claude_format(&provider.api_format);
-    let mut request = client()?
+    let mut request = client_for_url(&base_url)?
         .get(endpoint(&base_url, "models"))
         .timeout(Duration::from_secs(15))
         .header("User-Agent", "LocalLM-Desktop/0.1");
@@ -701,11 +709,89 @@ pub async fn list_models(
             break;
         }
     }
+    if !claude && is_loopback_base_url(&base_url) && !details.is_empty() {
+        enrich_lm_studio_models(&base_url, key, &provider.api_format, &mut details).await;
+    }
     Ok(ModelListResult {
         supported: true,
         models: ids,
         details,
     })
+}
+
+/// Best-effort enrichment for LM Studio's native `GET /api/v0/models` endpoint
+/// on loopback hosts. LM Studio's OpenAI-compatible `/v1/models` omits context
+/// lengths and capability flags; `/api/v0/models` supplies loaded/max context
+/// length, vision support (`type == "vlm"`), and grammar-constrained JSON
+/// (`structured_output`). Failures are silently ignored for non-LM-Studio servers.
+async fn enrich_lm_studio_models(
+    base_url: &str,
+    key: &str,
+    api_format: &str,
+    details: &mut [RemoteModel],
+) {
+    let Ok(mut url) = reqwest::Url::parse(base_url) else {
+        return;
+    };
+    url.set_path("/api/v0/models");
+    url.set_query(None);
+    url.set_fragment(None);
+    let Ok(http) = client_for_url(base_url) else {
+        return;
+    };
+    let mut req = http
+        .get(url)
+        .timeout(Duration::from_secs(2))
+        .header("User-Agent", "LocalLM-Desktop/0.1");
+    if !key.is_empty() {
+        req = req.bearer_auth(key);
+    }
+    let Ok(resp) = req.send().await else {
+        return;
+    };
+    if !resp.status().is_success() {
+        return;
+    }
+    let Ok(body) = bounded_body(resp, 2 * 1024 * 1024).await else {
+        return;
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) else {
+        return;
+    };
+    let Some(items) = json.get("data").and_then(serde_json::Value::as_array) else {
+        return;
+    };
+    for item in items {
+        let Some(id) = item.get("id").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(model) = details.iter_mut().find(|m| m.id == id) else {
+            continue;
+        };
+        let loaded_ctx = item
+            .get("loaded_context_length")
+            .and_then(serde_json::Value::as_u64);
+        let max_ctx = item
+            .get("max_context_length")
+            .and_then(serde_json::Value::as_u64);
+        if model.context_length.is_none() {
+            if let Some(ctx) = loaded_ctx.or(max_ctx).filter(|v| (128..=2_000_000).contains(v)) {
+                model.context_length = Some(ctx as u32);
+            }
+        }
+        if item.get("type").and_then(serde_json::Value::as_str) == Some("vlm") {
+            model.supports_images = true;
+        }
+        if model.controls.is_none() {
+            let mut controls = crate::provider_capabilities::Controls {
+                source: crate::provider_capabilities::Source::ProviderReported,
+                structured_output: ToolSupport::Supported,
+                ..Default::default()
+            };
+            controls.bind_endpoint(api_format, base_url, &model.id);
+            model.controls = Some(controls);
+        }
+    }
 }
 
 pub async fn test_connection(
@@ -780,7 +866,7 @@ pub async fn test_inference(
     let claude = is_claude_format(&provider.api_format);
     let responses = provider.api_format == OPENAI_RESPONSES;
     let payload = configured_inference_test_payload(provider, model_id)?;
-    let mut request = client()?
+    let mut request = client_for_url(&base_url)?
         .post(endpoint(
             &base_url,
             if claude {

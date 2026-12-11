@@ -7,6 +7,7 @@
 :root {
   color-scheme: light;
   --font-sans: 'IBM Plex Sans', 'Segoe UI', sans-serif;
+  --font-ui: 'IBM Plex Sans', 'Segoe UI', sans-serif;
   --font-mono: 'Cascadia Code', 'SFMono-Regular', Consolas, monospace;
   --chat-font: var(--font-sans);
   --chat-font-size: 16px;
@@ -52,6 +53,8 @@
   --shadow-sm: 0 2px 4px #26382f05;
   --shadow-md: 0 8px 24px #26382f0c;
   --shadow-lg: 0 16px 48px #26382f18;
+  --glass-rim: #ffffffb3;
+  --glass-border: #b8c5b988;
   --ring: 0 0 0 3px var(--accent-soft);
   --ring-strong: 0 0 0 2px var(--accent);
   --dur: calc(.18s * var(--motion-scale));
@@ -152,6 +155,8 @@
   --shadow-sm: 0 2px 4px #00000010;
   --shadow-md: 0 8px 24px #00000024;
   --shadow-lg: 0 16px 48px #00000038;
+  --glass-rim: #ffffff1f;
+  --glass-border: #f1f5ed26;
 
   --cat-reasoning: #c8aef0;
   --cat-command: #9dbef2;
@@ -239,8 +244,8 @@
   --muted: var(--secondary);
   --rail-bg: var(--sidebar);
   --rail-text: var(--secondary);
-  --overlay: var(--surface);
-  --elevated: var(--surface);
+  --overlay: color-mix(in srgb, var(--text) 3%, var(--surface));
+  --elevated: color-mix(in srgb, var(--text) 4%, var(--surface));
   --hover: color-mix(in srgb, var(--text) 7%, var(--surface));
   --active: color-mix(in srgb, var(--accent) 16%, var(--surface));
   --border-strong: color-mix(in srgb, var(--text) 25%, var(--surface));

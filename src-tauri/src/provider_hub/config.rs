@@ -1,0 +1,793 @@
+//! Provider Hub persistence, automatic V1 -> V2 migration, encrypted Vault
+//! secret storage for sensitive environment variables, and per-conversation
+//! instance/session resolution.
+
+use crate::{
+    provider_hub::{
+        process::resolve_binary,
+        types::{
+            is_valid_approval_mode, is_valid_instance_id, ConversationProviderOverride,
+            CreateProviderInstanceInput, CustomModelEntry, FavoriteProviderModel,
+            ProviderDriverKind, ProviderHubConfig, ProviderInstanceConfig, CONFIG_KEY_V2,
+            LEGACY_HARNESS_CONFIG_KEY,
+        },
+    },
+    store::Store,
+    vault::Vault,
+};
+use serde::Deserialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
+
+fn conv_override_key(conversation_id: &str) -> String {
+    format!("external_harnesses.conv:{conversation_id}")
+}
+
+fn conv_session_key(conversation_id: &str, instance_id: &str) -> String {
+    format!("external_harnesses.session:{conversation_id}:{instance_id}")
+}
+
+/// Deterministic, Vault-compliant (`[a-z0-9-]`, <= 120 chars) secret key for a
+/// sensitive provider environment variable.
+pub fn env_vault_key(instance_id: &str, var_name: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(instance_id.as_bytes());
+    hasher.update(b":");
+    hasher.update(var_name.as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    format!("penv-{hex}")
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyHarnessConnectorSettings {
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default)]
+    executable: String,
+    #[serde(default)]
+    home_dir: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    reasoning_effort: String,
+    #[serde(default = "default_approval")]
+    approval_mode: String,
+    #[serde(default)]
+    extra_args: Vec<String>,
+    #[serde(default)]
+    custom_models: Vec<CustomModelEntry>,
+    #[serde(default)]
+    hidden_models: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyExternalHarnessConfig {
+    #[serde(default)]
+    default_harness: ProviderDriverKind,
+    #[serde(default)]
+    connectors: BTreeMap<String, LegacyHarnessConnectorSettings>,
+    #[serde(default)]
+    favorites: Vec<FavoriteProviderModel>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_approval() -> String {
+    "default".into()
+}
+
+/// Build the initial default configuration for a fresh installation:
+/// seeds Codex, Claude, Grok, and Antigravity (plus OpenCode if detected on disk).
+/// Only drivers whose official CLI binary is actually installed default to `enabled: true`;
+/// uninstalled drivers start `enabled: false` ("Disabled") so users never see clutter
+/// or phantom unauthenticated models.
+pub fn seed_default_config() -> ProviderHubConfig {
+    let mut instances = Vec::new();
+    for driver in ProviderDriverKind::DEFAULT_SEED_DRIVERS {
+        let installed = resolve_binary(driver.default_binary(), "").is_some();
+        instances.push(ProviderInstanceConfig::default_for(driver, installed));
+    }
+    if resolve_binary(ProviderDriverKind::OpenCode.default_binary(), "").is_some() {
+        instances.push(ProviderInstanceConfig::default_for(
+            ProviderDriverKind::OpenCode,
+            true,
+        ));
+    }
+    ProviderHubConfig {
+        default_instance_id: ProviderDriverKind::Native.id().to_string(),
+        instances,
+        project_overrides: BTreeMap::new(),
+        favorites: Vec::new(),
+    }
+}
+
+fn migrate_from_legacy(legacy: LegacyExternalHarnessConfig) -> ProviderHubConfig {
+    let mut instances = Vec::new();
+    let mut seen = HashSet::new();
+    for driver in ProviderDriverKind::DEFAULT_SEED_DRIVERS {
+        let id = driver.id().to_string();
+        seen.insert(id.clone());
+        if let Some(old) = legacy.connectors.get(&id) {
+            // If legacy connector had no binary installed and wasn't the active default,
+            // disable it cleanly so missing CLIs don't clutter active connectors.
+            let installed = resolve_binary(driver.default_binary(), &old.executable).is_some();
+            let is_default = legacy.default_harness == driver;
+            instances.push(ProviderInstanceConfig {
+                id,
+                driver,
+                display_name: driver.display_name().to_string(),
+                enabled: old.enabled && (installed || is_default || !old.executable.trim().is_empty()),
+                binary_path: old.executable.clone(),
+                home_path: old.home_dir.clone(),
+                shadow_home_path: String::new(),
+                launch_args: old.extra_args.clone(),
+                env: Vec::new(),
+                model: old.model.clone(),
+                reasoning_effort: old.reasoning_effort.clone(),
+                approval_mode: old.approval_mode.clone(),
+                custom_models: old.custom_models.clone(),
+                hidden_models: old.hidden_models.clone(),
+            });
+        } else {
+            let installed = resolve_binary(driver.default_binary(), "").is_some();
+            instances.push(ProviderInstanceConfig::default_for(driver, installed));
+        }
+    }
+    if !seen.contains(ProviderDriverKind::OpenCode.id())
+        && resolve_binary(ProviderDriverKind::OpenCode.default_binary(), "").is_some()
+    {
+        instances.push(ProviderInstanceConfig::default_for(
+            ProviderDriverKind::OpenCode,
+            true,
+        ));
+    }
+    ProviderHubConfig {
+        default_instance_id: legacy.default_harness.id().to_string(),
+        instances,
+        project_overrides: BTreeMap::new(),
+        favorites: legacy.favorites,
+    }
+    .normalized()
+}
+
+/// Load `ProviderHubConfig` from SQLite, transparently migrating legacy V1
+/// `external_harnesses.config` or seeding defaults on first boot.
+/// Sensitive environment variables are always returned redacted (`value: ""`).
+pub fn load_config(store: &Store, vault: Option<&Vault>) -> Result<ProviderHubConfig, String> {
+    let mut cfg = if let Some(v2) = store.setting::<Option<ProviderHubConfig>>(CONFIG_KEY_V2)? {
+        v2.normalized()
+    } else if let Some(legacy) =
+        store.setting::<Option<LegacyExternalHarnessConfig>>(LEGACY_HARNESS_CONFIG_KEY)?
+    {
+        migrate_from_legacy(legacy)
+    } else {
+        seed_default_config().normalized()
+    };
+
+    // Hydrate `has_value` for sensitive env vars from the encrypted Vault without
+    // ever decrypting or returning secret plaintext to UI callers.
+    for inst in &mut cfg.instances {
+        for var in &mut inst.env {
+            if var.sensitive {
+                var.value.clear();
+                if let Some(v) = vault {
+                    let key = env_vault_key(&inst.id, &var.name);
+                    var.has_value = v.contains(&key).unwrap_or(var.has_value);
+                }
+            } else {
+                var.has_value = !var.value.is_empty();
+            }
+        }
+    }
+    Ok(cfg)
+}
+
+fn rollback_vault_entries(vault: &Vault, backups: &[(String, Option<Vec<u8>>)]) {
+    for (key, previous) in backups {
+        match previous {
+            Some(bytes) => {
+                let _ = vault.save(key, bytes);
+            }
+            None => {
+                let _ = vault.clear(key);
+            }
+        }
+    }
+}
+
+/// Persist `ProviderHubConfig` into SQLite and synchronize any sensitive
+/// environment variable values into LocalLM's encrypted `Vault`.
+pub fn save_config(
+    store: &Store,
+    vault: Option<&Vault>,
+    config: &ProviderHubConfig,
+) -> Result<ProviderHubConfig, String> {
+    let mut normalized = config.clone().normalized();
+    normalized.validate()?;
+
+    let previous = store
+        .setting::<Option<ProviderHubConfig>>(CONFIG_KEY_V2)?
+        .unwrap_or_default();
+
+    // Write/update sensitive env values into Vault and scrub plaintext before SQLite write.
+    // Stage deletions until after SQLite commits so a DB failure cannot orphan secrets.
+    let mut active_vault_keys = HashSet::new();
+    let mut vault_backups: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+    let mut cleared_keys: Vec<String> = Vec::new();
+    for inst in &mut normalized.instances {
+        for var in &mut inst.env {
+            if var.sensitive {
+                let key = env_vault_key(&inst.id, &var.name);
+                active_vault_keys.insert(key.clone());
+                if !var.value.is_empty() {
+                    if let Some(v) = vault {
+                        let prev_bytes = if v.contains(&key).unwrap_or(false) {
+                            v.load(&key).ok().flatten()
+                        } else {
+                            None
+                        };
+                        if let Err(error) = v.save(&key, var.value.as_bytes()) {
+                            rollback_vault_entries(v, &vault_backups);
+                            return Err(error);
+                        }
+                        vault_backups.push((key.clone(), prev_bytes));
+                    }
+                    var.has_value = true;
+                } else if let Some(v) = vault {
+                    if !var.has_value {
+                        cleared_keys.push(key);
+                    } else {
+                        var.has_value = v.contains(&key).unwrap_or(false);
+                    }
+                }
+                var.value.clear();
+            } else {
+                var.has_value = !var.value.is_empty();
+            }
+        }
+    }
+
+    if let Err(error) = store.save_setting(CONFIG_KEY_V2, &normalized) {
+        if let Some(v) = vault {
+            rollback_vault_entries(v, &vault_backups);
+        }
+        return Err(error);
+    }
+
+    // Remove explicitly cleared or orphaned Vault entries only after SQLite succeeds.
+    if let Some(v) = vault {
+        for key in cleared_keys {
+            let _ = v.clear(&key);
+        }
+        for old_inst in &previous.instances {
+            for old_var in &old_inst.env {
+                if old_var.sensitive {
+                    let old_key = env_vault_key(&old_inst.id, &old_var.name);
+                    if !active_vault_keys.contains(&old_key) {
+                        let _ = v.clear(&old_key);
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(normalized)
+}
+
+/// Resolve all effective environment variables for spawning a provider instance,
+/// decrypting any sensitive values from `Vault` strictly in-process.
+pub fn resolve_instance_env(
+    instance: &ProviderInstanceConfig,
+    vault: Option<&Vault>,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for var in &instance.env {
+        if var.sensitive {
+            if !var.value.is_empty() {
+                out.push((var.name.clone(), var.value.clone()));
+            } else if let Some(v) = vault {
+                let key = env_vault_key(&instance.id, &var.name);
+                if let Ok(Some(bytes)) = v.load(&key) {
+                    if let Ok(secret) = String::from_utf8(bytes) {
+                        if !secret.is_empty() {
+                            out.push((var.name.clone(), secret));
+                        }
+                    }
+                }
+            }
+        } else if !var.value.is_empty() {
+            out.push((var.name.clone(), var.value.clone()));
+        }
+    }
+    out
+}
+
+/// Generate a unique slug for a newly added provider instance (e.g. `antigravity-2`, `codex-work`).
+pub fn allocate_instance_id(
+    existing: &[ProviderInstanceConfig],
+    driver: ProviderDriverKind,
+    requested_id: Option<&str>,
+    display_name: &str,
+) -> String {
+    let taken: HashSet<&str> = existing.iter().map(|i| i.id.as_str()).collect();
+    if let Some(explicit) = requested_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if is_valid_instance_id(explicit) && !taken.contains(explicit) {
+            return explicit.to_string();
+        }
+    }
+    let slug_base = slugify_from_name(driver, display_name);
+    if !taken.contains(slug_base.as_str()) {
+        return slug_base;
+    }
+    for n in 2..=999 {
+        let candidate = format!("{slug_base}-{n}");
+        if !taken.contains(candidate.as_str()) {
+            return candidate;
+        }
+    }
+    format!("{}-{}", driver.id(), &uuid::Uuid::new_v4().to_string()[..8])
+}
+
+fn slugify_from_name(driver: ProviderDriverKind, display_name: &str) -> String {
+    let base = driver.id();
+    let trimmed = display_name.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(driver.display_name()) {
+        return base.to_string();
+    }
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in trimmed.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-').to_string();
+    if is_valid_instance_id(&slug) {
+        slug
+    } else {
+        base.to_string()
+    }
+}
+
+/// Ensure a newly created multi-account instance gets a distinct display name if another
+/// instance already uses the same label (e.g. `"Antigravity"` -> `"Antigravity 2"`).
+fn allocate_display_name(existing: &[ProviderInstanceConfig], desired: &str) -> String {
+    let taken = |name: &str| {
+        existing
+            .iter()
+            .any(|inst| inst.effective_display_name().eq_ignore_ascii_case(name))
+    };
+    if !taken(desired) {
+        return desired.to_string();
+    }
+    for n in 2..=999 {
+        let candidate = format!("{desired} {n}");
+        if !taken(&candidate) {
+            return candidate;
+        }
+    }
+    desired.to_string()
+}
+
+/// Separate CLI home for an extra account of the same provider, so its official
+/// login is stored apart from the default account instead of overwriting it.
+fn isolated_account_home(instance_id: &str) -> Result<String, String> {
+    let base = crate::provider_hub::process::user_home_dir()
+        .ok_or_else(|| "Could not find the user home directory.".to_string())?;
+    let dir = base
+        .join(".local/share/locallm/accounts")
+        .join(instance_id);
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Could not create account folder {}: {e}", dir.display()))?;
+    Ok(dir.to_string_lossy().into_owned())
+}
+
+/// Create and append a new multi-instance provider to the config.
+pub fn create_instance(
+    store: &Store,
+    vault: Option<&Vault>,
+    input: CreateProviderInstanceInput,
+) -> Result<(ProviderHubConfig, ProviderInstanceConfig), String> {
+    if !input.driver.is_external() {
+        return Err("Built-in LocalLM Native cannot be added as an external instance.".into());
+    }
+    let mut cfg = load_config(store, vault)?;
+    let id = allocate_instance_id(
+        &cfg.instances,
+        input.driver,
+        input.id.as_deref(),
+        &input.display_name,
+    );
+    let base_name = if input.display_name.trim().is_empty() {
+        input.driver.display_name().to_string()
+    } else {
+        input.display_name.trim().to_string()
+    };
+    let display_name = allocate_display_name(&cfg.instances, &base_name);
+    let mut home_path = input.home_path.trim().to_string();
+    if home_path.is_empty() && cfg.instances.iter().any(|i| i.driver == input.driver) {
+        home_path = isolated_account_home(&id)?;
+    }
+    let inst = ProviderInstanceConfig {
+        id: id.clone(),
+        driver: input.driver,
+        display_name,
+        enabled: input.enabled.unwrap_or(true),
+        binary_path: input.binary_path.trim().to_string(),
+        home_path,
+        shadow_home_path: input.shadow_home_path.trim().to_string(),
+        launch_args: Vec::new(),
+        env: Vec::new(),
+        model: String::new(),
+        reasoning_effort: String::new(),
+        approval_mode: default_approval(),
+        custom_models: Vec::new(),
+        hidden_models: Vec::new(),
+    };
+    cfg.instances.push(inst.clone());
+    let saved = save_config(store, vault, &cfg)?;
+    let created = saved
+        .instance(&id)
+        .cloned()
+        .unwrap_or(inst);
+    Ok((saved, created))
+}
+
+/// Upsert a single provider instance by ID (updating fields & vault env vars).
+pub fn upsert_instance(
+    store: &Store,
+    vault: Option<&Vault>,
+    instance: ProviderInstanceConfig,
+) -> Result<ProviderHubConfig, String> {
+    let mut cfg = load_config(store, vault)?;
+    if let Some(slot) = cfg.instance_mut(&instance.id) {
+        *slot = instance;
+    } else {
+        cfg.instances.push(instance);
+    }
+    save_config(store, vault, &cfg)
+}
+
+/// Remove a provider instance by ID and clean up its Vault secrets and overrides.
+pub fn remove_instance(
+    store: &Store,
+    vault: Option<&Vault>,
+    instance_id: &str,
+) -> Result<ProviderHubConfig, String> {
+    let mut cfg = load_config(store, vault)?;
+    let before = cfg.instances.len();
+    cfg.instances.retain(|i| i.id != instance_id);
+    if cfg.instances.len() == before {
+        return Err(format!("Provider instance '{instance_id}' not found."));
+    }
+    cfg.favorites.retain(|f| f.instance_id != instance_id);
+    save_config(store, vault, &cfg)
+}
+
+/// Read per-conversation provider override (backwards-compatible with V1 JSON
+/// shapes `{"harness": "codex", ...}` or `"codex"`).
+pub fn conversation_override(
+    store: &Store,
+    conversation_id: &str,
+) -> Result<Option<ConversationProviderOverride>, String> {
+    if conversation_id.trim().is_empty() {
+        return Ok(None);
+    }
+    let raw: Option<Value> = store.setting(&conv_override_key(conversation_id))?;
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    if let Ok(full) = serde_json::from_value::<ConversationProviderOverride>(val.clone()) {
+        if !full.instance_id.trim().is_empty() {
+            return Ok(Some(full));
+        }
+    }
+    if let Some(s) = val.as_str() {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return Ok(Some(ConversationProviderOverride {
+                instance_id: trimmed.to_string(),
+                model: None,
+                reasoning_effort: None,
+                approval_mode: None,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+pub fn set_conversation_override(
+    store: &Store,
+    conversation_id: &str,
+    override_cfg: Option<ConversationProviderOverride>,
+) -> Result<(), String> {
+    if conversation_id.trim().is_empty() {
+        return Err("Conversation ID is required.".into());
+    }
+    if let Some(ref ov) = override_cfg {
+        if ov.instance_id.trim().is_empty()
+            || ov.instance_id.len() > 64
+            || ov.instance_id.chars().any(char::is_control)
+        {
+            return Err("Invalid provider instance ID override.".into());
+        }
+        if let Some(ref m) = ov.model {
+            if m.len() > 256 || m.chars().any(char::is_control) {
+                return Err("Invalid model override.".into());
+            }
+        }
+        if let Some(ref eff) = ov.reasoning_effort {
+            if !matches!(
+                eff.as_str(),
+                "" | "low" | "medium" | "high" | "xhigh" | "max"
+            ) {
+                return Err(format!("Unsupported reasoning effort '{eff}'."));
+            }
+        }
+        if let Some(ref mode) = ov.approval_mode {
+            if !mode.is_empty() && !is_valid_approval_mode(mode) {
+                return Err(format!("Unsupported approval mode '{mode}'."));
+            }
+        }
+    }
+    store.save_setting(&conv_override_key(conversation_id), &override_cfg)
+}
+
+/// Resolve the effective instance ID (`"locallm"` or external instance ID) for a conversation.
+pub fn effective_instance_id(
+    store: &Store,
+    vault: Option<&Vault>,
+    conversation_id: &str,
+) -> Result<String, String> {
+    if let Some(ov) = conversation_override(store, conversation_id)? {
+        return Ok(ov.instance_id);
+    }
+    let cfg = load_config(store, vault)?;
+    Ok(cfg.default_instance_id)
+}
+
+pub fn load_external_session(
+    store: &Store,
+    conversation_id: &str,
+    instance_id: &str,
+) -> Result<Option<String>, String> {
+    if conversation_id.trim().is_empty()
+        || instance_id.trim().is_empty()
+        || instance_id == ProviderDriverKind::Native.id()
+    {
+        return Ok(None);
+    }
+    store.setting(&conv_session_key(conversation_id, instance_id))
+}
+
+pub fn save_external_session(
+    store: &Store,
+    conversation_id: &str,
+    instance_id: &str,
+    session_id: Option<&str>,
+) -> Result<(), String> {
+    if conversation_id.trim().is_empty()
+        || instance_id.trim().is_empty()
+        || instance_id == ProviderDriverKind::Native.id()
+    {
+        return Ok(());
+    }
+    let clean = session_id
+        .map(str::trim)
+        .filter(|value| {
+            !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
+        })
+        .map(str::to_owned);
+    store.save_setting(&conv_session_key(conversation_id, instance_id), &clean)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider_hub::types::ProviderEnvVar;
+
+    fn temp_store_and_vault() -> (tempfile::TempDir, Store, Vault) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("locallm.db")).unwrap();
+        let vault = Vault::new(dir.path().join("vault"));
+        (dir, store, vault)
+    }
+
+    #[test]
+    fn sensitive_env_vars_are_stored_in_vault_and_redacted_in_sqlite() {
+        let (_dir, store, vault) = temp_store_and_vault();
+        let mut cfg = ProviderHubConfig::default();
+        let mut claude = ProviderInstanceConfig::default_for(ProviderDriverKind::Claude, true);
+        claude.env.push(ProviderEnvVar {
+            name: "ANTHROPIC_API_KEY".into(),
+            value: "sk-ant-secret-123".into(),
+            sensitive: true,
+            has_value: false,
+        });
+        claude.env.push(ProviderEnvVar {
+            name: "ANTHROPIC_BASE_URL".into(),
+            value: "https://proxy.example.com".into(),
+            sensitive: false,
+            has_value: false,
+        });
+        cfg.instances.push(claude);
+
+        let saved = save_config(&store, Some(&vault), &cfg).unwrap();
+        let stored_claude = saved.instance("claude-code").unwrap();
+        let secret_var = stored_claude
+            .env
+            .iter()
+            .find(|v| v.name == "ANTHROPIC_API_KEY")
+            .unwrap();
+        assert_eq!(secret_var.value, "", "plaintext secret must never remain in returned config");
+        assert!(secret_var.has_value);
+
+        // Reloading from SQLite confirms secret stays redacted there, yet resolves cleanly for spawning.
+        let reloaded = load_config(&store, Some(&vault)).unwrap();
+        let reloaded_claude = reloaded.instance("claude-code").unwrap();
+        assert_eq!(reloaded_claude.env[0].value, "");
+        assert!(reloaded_claude.env[0].has_value);
+
+        let resolved = resolve_instance_env(reloaded_claude, Some(&vault));
+        assert!(resolved.contains(&("ANTHROPIC_API_KEY".into(), "sk-ant-secret-123".into())));
+        assert!(resolved.contains(&(
+            "ANTHROPIC_BASE_URL".into(),
+            "https://proxy.example.com".into()
+        )));
+
+        // Removing the instance clears its encrypted secret from Vault too.
+        remove_instance(&store, Some(&vault), "claude-code").unwrap();
+        assert!(!vault
+            .contains(&env_vault_key("claude-code", "ANTHROPIC_API_KEY"))
+            .unwrap());
+    }
+
+    #[test]
+    fn migrates_legacy_v1_external_harnesses_config_cleanly() {
+        let (_dir, store, vault) = temp_store_and_vault();
+        let legacy = serde_json::json!({
+            "defaultHarness": "codex",
+            "connectors": {
+                "codex": {
+                    "enabled": true,
+                    "executable": "/custom/codex",
+                    "homeDir": "/home/me/.codex",
+                    "model": "gpt-5.4",
+                    "reasoningEffort": "high",
+                    "approvalMode": "auto-edit",
+                    "extraArgs": ["--profile", "work"],
+                    "customModels": [{ "id": "custom-1", "name": "Custom 1" }],
+                    "hiddenModels": ["old-model"]
+                }
+            },
+            "favorites": [{ "harness": "codex", "modelId": "gpt-5.4" }]
+        });
+        store.save_setting(LEGACY_HARNESS_CONFIG_KEY, &legacy).unwrap();
+
+        let migrated = load_config(&store, Some(&vault)).unwrap();
+        assert_eq!(migrated.default_instance_id, "codex");
+        let codex = migrated.instance("codex").unwrap();
+        assert!(codex.enabled);
+        assert_eq!(codex.binary_path, "/custom/codex");
+        assert_eq!(codex.home_path, "/home/me/.codex");
+        assert_eq!(codex.model, "gpt-5.4");
+        assert_eq!(codex.launch_args, vec!["--profile", "work"]);
+        assert_eq!(migrated.favorites.len(), 1);
+        assert_eq!(migrated.favorites[0].instance_id, "codex");
+    }
+
+    #[test]
+    fn creates_multiple_instances_of_same_driver_with_unique_ids() {
+        let (_dir, store, vault) = temp_store_and_vault();
+        let mut base = ProviderHubConfig::default();
+        base.instances
+            .push(ProviderInstanceConfig::default_for(ProviderDriverKind::Antigravity, true));
+        save_config(&store, Some(&vault), &base).unwrap();
+
+        let (_, second) = create_instance(
+            &store,
+            Some(&vault),
+            CreateProviderInstanceInput {
+                driver: ProviderDriverKind::Antigravity,
+                id: None,
+                display_name: "Antigravity".into(),
+                binary_path: String::new(),
+                home_path: "~/.gemini-work".into(),
+                shadow_home_path: String::new(),
+                enabled: Some(true),
+            },
+        )
+        .unwrap();
+        assert_eq!(second.id, "antigravity-2");
+
+        let (_, third) = create_instance(
+            &store,
+            Some(&vault),
+            CreateProviderInstanceInput {
+                driver: ProviderDriverKind::Antigravity,
+                id: None,
+                display_name: "Antigravity Personal".into(),
+                binary_path: String::new(),
+                home_path: "~/.gemini-personal".into(),
+                shadow_home_path: String::new(),
+                enabled: Some(true),
+            },
+        )
+        .unwrap();
+        assert_eq!(third.id, "antigravity-personal");
+    }
+
+    #[test]
+    fn second_account_with_empty_home_gets_isolated_account_dir() {
+        let (_dir, store, vault) = temp_store_and_vault();
+        let mut base = ProviderHubConfig::default();
+        base.instances
+            .push(ProviderInstanceConfig::default_for(ProviderDriverKind::Codex, true));
+        save_config(&store, Some(&vault), &base).unwrap();
+
+        let (_, second) = create_instance(
+            &store,
+            Some(&vault),
+            CreateProviderInstanceInput {
+                driver: ProviderDriverKind::Codex,
+                id: None,
+                display_name: "Codex Work".into(),
+                binary_path: String::new(),
+                home_path: String::new(),
+                shadow_home_path: String::new(),
+                enabled: Some(true),
+            },
+        )
+        .unwrap();
+        assert_eq!(second.id, "codex-work");
+        assert!(
+            second.home_path.ends_with("locallm/accounts/codex-work"),
+            "expected isolated account dir, got {}",
+            second.home_path
+        );
+    }
+
+    #[test]
+    fn second_account_with_default_name_auto_numbers_display_name() {
+        let (_dir, store, vault) = temp_store_and_vault();
+        let mut base = ProviderHubConfig::default();
+        base.instances
+            .push(ProviderInstanceConfig::default_for(ProviderDriverKind::Antigravity, true));
+        save_config(&store, Some(&vault), &base).unwrap();
+
+        let (_, second) = create_instance(
+            &store,
+            Some(&vault),
+            CreateProviderInstanceInput {
+                driver: ProviderDriverKind::Antigravity,
+                id: None,
+                display_name: "Antigravity".into(),
+                binary_path: String::new(),
+                home_path: String::new(),
+                shadow_home_path: String::new(),
+                enabled: Some(true),
+            },
+        )
+        .unwrap();
+        assert_eq!(second.id, "antigravity-2");
+        assert_eq!(second.display_name, "Antigravity 2");
+        assert!(second.home_path.ends_with("locallm/accounts/antigravity-2"));
+    }
+}

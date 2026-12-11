@@ -27,7 +27,7 @@ function parseCapacity(raw: string, min: number, max: number, label: string): nu
   if (!trimmed) return null;
   const value = Number(trimmed);
   if (!Number.isInteger(value) || value < min || value > max) {
-    throw new Error(`${label} must be a whole number between ${min.toLocaleString()} and ${max.toLocaleString()} tokens.`);
+    throw new Error(`${label} must be a whole number between ${min.toLocaleString('en-US')} and ${max.toLocaleString('en-US')} tokens.`);
   }
   return value;
 }
@@ -285,7 +285,7 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
                 <option value="supported">Supported</option>
                 <option value="unsupported">Unsupported</option>
               </select></label>
-              <label className="check-row"><input aria-label={`Model ${index + 1} image support`} type="checkbox" checked={row.supportsImages} onChange={event => updateRow(row.key, { supportsImages: event.target.checked })} />Images</label>
+              <label className="check-row"><input className="switch" aria-label={`Model ${index + 1} image support`} type="checkbox" checked={row.supportsImages} onChange={event => updateRow(row.key, { supportsImages: event.target.checked })} />Images</label>
               <div>
                 <button type="button" className="secondary" aria-label={`Test model ${index + 1} tool calling`} disabled={!savedId || !row.id || probes[row.key]?.pending} onClick={() => void runProbe(row, savedId ?? '')}>Test tool calling</button>
                 {probes[row.key]?.result && <p className="provider-hint">{probes[row.key]?.result?.supported ? 'Tool calls verified' : probes[row.key]?.result?.verified ? 'Tool calls not supported' : 'Probe failed'} — {probes[row.key]?.result?.detail}</p>}

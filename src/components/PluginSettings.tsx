@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
-import { api, errorMessage } from '../lib/api';
+import { api, errorMessage, nativeAvailable } from '../lib/api';
 import type { PluginView } from '../lib/types';
 
 const BLANK = (): PluginView => ({
@@ -26,79 +26,235 @@ const BLANK = (): PluginView => ({
 export function PluginSettings() {
   const [plugins, setPlugins] = useState<PluginView[]>([]);
   const [draft, setDraft] = useState<PluginView>(BLANK());
+  const [commandText, setCommandText] = useState('');
   const [status, setStatus] = useState('');
+  const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [loaded, setLoaded] = useState(false);
+  const [loaded, setLoaded] = useState(!nativeAvailable);
 
   useEffect(() => {
+    if (!nativeAvailable) return;
     let live = true;
-    void api.listPlugins()
-      .then(value => { if (live) { setPlugins(value); setLoaded(true); } })
-      .catch(error => { if (live) { setStatus(errorMessage(error)); setLoaded(true); } });
-    return () => { live = false; };
+    void api
+      .listPlugins()
+      .then(value => {
+        if (live) {
+          setPlugins(value);
+          setLoaded(true);
+        }
+      })
+      .catch(err => {
+        if (live) {
+          setError(errorMessage(err));
+          setLoaded(true);
+        }
+      });
+    return () => {
+      live = false;
+    };
   }, []);
 
+  const parsedCommand = commandText.trim() ? commandText.trim().split(/\s+/) : [];
+
   const save = async () => {
+    if (!nativeAvailable) return;
     setBusy(true);
     setStatus('');
+    setError('');
     try {
-      const saved = await api.savePlugin(draft);
+      const payload: PluginView = {
+        ...draft,
+        name: draft.name.trim(),
+        command: parsedCommand,
+      };
+      const saved = await api.savePlugin(payload);
       setPlugins(current => [...current.filter(plugin => plugin.name !== saved.name), saved]);
       setDraft(BLANK());
+      setCommandText('');
       setStatus(`Saved ${saved.name}.`);
-    } catch (error) {
-      setStatus(errorMessage(error));
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       setBusy(false);
     }
   };
 
   const remove = async (name: string) => {
+    if (!nativeAvailable) return;
     setBusy(true);
     setStatus('');
+    setError('');
     try {
       await api.removePlugin(name);
       setPlugins(current => current.filter(plugin => plugin.name !== name));
-    } catch (error) {
-      setStatus(errorMessage(error));
+      setStatus(`Removed ${name}.`);
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       setBusy(false);
     }
   };
 
-  const commandLine = draft.command.join(' ');
+  return (
+    <div className="settings-page plugin-settings">
+      <div className="page-heading">
+        <h1>Plugin tools</h1>
+        <p>
+          A plugin exposes one command to the model. It runs with your privileges, so it always
+          asks for approval and is disabled together with shell execution. The command is an
+          argument list — the model never supplies shell text.
+        </p>
+      </div>
 
-  if (!loaded) return <section className="settings-section"><p className="panel-empty">Loading plugins…</p></section>;
+      {!nativeAvailable && (
+        <p className="catalog-notice" role="status">
+          Open the desktop application to manage custom plugin tools.
+        </p>
+      )}
 
-  return <section className="settings-section plugin-settings">
-    <h2>Plugin tools</h2>
-    <p className="settings-hint">
-      A plugin exposes one command to the model. It runs with your privileges, so it always asks for approval and
-      it is disabled together with shell execution. The command is an argument list — the model never supplies
-      shell text.
-    </p>
-    {plugins.length === 0
-      ? <p className="panel-empty">No plugins installed.</p>
-      : <ul className="plugin-list">
-        {plugins.map(plugin => <li key={plugin.name} className={plugin.status === 'error' ? 'invalid' : ''}>
-          <div>
-            <strong>{plugin.name || plugin.path.split('/').pop()}</strong>
-            {plugin.status === 'error'
-              ? <p className="settings-error">{plugin.error}</p>
-              : <p className="settings-hint">{plugin.description || 'No description.'}</p>}
-            {plugin.status === 'ok' && <code className="plugin-command">{plugin.command.join(' ')}</code>}
-          </div>
-          {plugin.status === 'ok' && <button className="icon-button" aria-label={`Remove plugin ${plugin.name}`} disabled={busy} onClick={() => void remove(plugin.name)}><Trash2 size={15} /></button>}
-        </li>)}
-      </ul>}
-    <h3>Add a plugin</h3>
-    <div className="plugin-form">
-      <label>Name<input value={draft.name} placeholder="deploy" onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} /></label>
-      <label>Description<input value={draft.description} placeholder="Deploy the current build to staging." onChange={event => setDraft(current => ({ ...current, description: event.target.value }))} /></label>
-      <label>Command (argument list)<input value={commandLine} placeholder="bash scripts/deploy.sh" onChange={event => setDraft(current => ({ ...current, command: event.target.value.trim() ? event.target.value.trim().split(/\s+/) : [] }))} /></label>
-      <label>Timeout (seconds)<input type="number" min={1} max={600} value={draft.timeoutSeconds} onChange={event => setDraft(current => ({ ...current, timeoutSeconds: Number(event.target.value) || 60 }))} /></label>
-      <button className="primary" disabled={busy || !draft.name.trim() || !draft.command.length} onClick={() => void save()}><Plus size={15} /> Save plugin</button>
+      <section className="preference-section" aria-labelledby="plugins-installed-heading">
+        <div className="preference-section-heading">
+          <h2 id="plugins-installed-heading">Installed plugins</h2>
+        </div>
+        <div className="preference-group">
+          {!loaded ? (
+            <p className="panel-empty" role="status">
+              Loading plugins…
+            </p>
+          ) : plugins.length === 0 ? (
+            <p className="panel-empty">No plugins installed.</p>
+          ) : (
+            <ul className="plugin-list">
+              {plugins.map(plugin => (
+                <li
+                  key={plugin.name || plugin.path}
+                  className={plugin.status === 'error' ? 'invalid' : ''}
+                >
+                  <div>
+                    <span className="preference-title">
+                      {plugin.name || plugin.path.split('/').pop()}
+                    </span>
+                    {plugin.status === 'error' ? (
+                      <p className="settings-error">{plugin.error}</p>
+                    ) : (
+                      <p className="preference-desc">{plugin.description || 'No description.'}</p>
+                    )}
+                    {plugin.status === 'ok' && (
+                      <code className="plugin-command">{plugin.command.join(' ')}</code>
+                    )}
+                  </div>
+                  {plugin.status === 'ok' && (
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label={`Remove plugin ${plugin.name}`}
+                      disabled={!nativeAvailable || busy}
+                      onClick={() => void remove(plugin.name)}
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </section>
+
+      <section className="preference-section" aria-labelledby="plugins-add-heading">
+        <div className="preference-section-heading">
+          <h2 id="plugins-add-heading">Add a plugin</h2>
+        </div>
+        <form
+          onSubmit={event => {
+            event.preventDefault();
+            void save();
+          }}
+        >
+          <fieldset disabled={!nativeAvailable || busy}>
+            <div className="preference-group">
+              <div className="preference-row preference-row-block">
+                <div className="preference-copy">
+                  <label htmlFor="plugin-name">Name</label>
+                </div>
+                <input
+                  id="plugin-name"
+                  value={draft.name}
+                  placeholder="deploy"
+                  onChange={event => setDraft(current => ({ ...current, name: event.target.value }))}
+                />
+              </div>
+              <div className="preference-row preference-row-block">
+                <div className="preference-copy">
+                  <label htmlFor="plugin-description">Description</label>
+                </div>
+                <input
+                  id="plugin-description"
+                  value={draft.description}
+                  placeholder="Deploy the current build to staging."
+                  onChange={event =>
+                    setDraft(current => ({ ...current, description: event.target.value }))
+                  }
+                />
+              </div>
+              <div className="preference-row preference-row-block">
+                <div className="preference-copy">
+                  <label htmlFor="plugin-command">Command (argument list)</label>
+                  <p>Space-separated executable and fixed arguments.</p>
+                </div>
+                <input
+                  id="plugin-command"
+                  value={commandText}
+                  placeholder="bash scripts/deploy.sh"
+                  onChange={event => setCommandText(event.target.value)}
+                />
+              </div>
+              <div className="preference-row">
+                <div className="preference-copy">
+                  <label htmlFor="plugin-timeout">Timeout (seconds)</label>
+                </div>
+                <input
+                  id="plugin-timeout"
+                  type="number"
+                  min={1}
+                  max={600}
+                  value={draft.timeoutSeconds}
+                  onChange={event =>
+                    setDraft(current => ({
+                      ...current,
+                      timeoutSeconds: Math.max(
+                        1,
+                        Math.min(600, Number.parseInt(event.target.value, 10) || 60),
+                      ),
+                    }))
+                  }
+                />
+              </div>
+              <div className="preference-row-actions">
+                <button
+                  type="submit"
+                  className="primary"
+                  disabled={!nativeAvailable || busy || !draft.name.trim() || !parsedCommand.length}
+                >
+                  <Plus size={15} />
+                  <span>{busy ? 'Saving…' : 'Save plugin'}</span>
+                </button>
+              </div>
+            </div>
+          </fieldset>
+        </form>
+      </section>
+
+      {status && (
+        <p className="settings-status" role="status">
+          {status}
+        </p>
+      )}
+      {error && (
+        <p className="error-banner" role="alert">
+          {error}
+        </p>
+      )}
     </div>
-    {status && <p className="settings-status" role="status">{status}</p>}
-  </section>;
+  );
 }

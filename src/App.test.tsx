@@ -19,11 +19,15 @@ const mocks = vi.hoisted(() => ({
   listActiveRuns: vi.fn(),
   getSessionEvents: vi.fn(),
   contextPreflight: vi.fn(),
+  getProviderHubSnapshot: vi.fn(),
+  getConversationHarness: vi.fn(),
+  setConversationHarness: vi.fn(),
+  saveExternalHarnessConfig: vi.fn(),
 }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ save: mocks.save, open: vi.fn(), confirm: mocks.confirm }));
 vi.mock('./lib/api', () => ({ nativeAvailable: true, errorMessage: (e: unknown) => e instanceof Error ? e.message : String(e), api: {
   bootstrap: mocks.bootstrap, exportConversation: mocks.exportConversation,
-  compactionStatus: async () => ({ auto: true, keepLast: 10, checkpoint: null }),
+  compactionStatus: async () => ({ keepLast: 10, checkpoint: null }),
   saveRememberedTools: mocks.saveRememberedTools, saveConversationTools: mocks.saveConversationTools, conversationTools: mocks.conversationTools,
   setWorkspace: mocks.setWorkspace, workspaceIndex: mocks.workspaceIndex, removeProject: mocks.removeProject,
   saveTaskMeta: mocks.saveTaskMeta, deleteConversation: mocks.deleteConversation, createConversation: mocks.createConversation,
@@ -36,6 +40,10 @@ vi.mock('./lib/api', () => ({ nativeAvailable: true, errorMessage: (e: unknown) 
   listSkills: async () => [], getWorkspace: async () => ({ path: 'C:/workspace' }), hasDaytonaKey: async () => false,
   messages: mocks.messages, sendMessage: mocks.sendMessage,
   contextPreflight: mocks.contextPreflight,
+  getProviderHubSnapshot: mocks.getProviderHubSnapshot,
+  getConversationHarness: mocks.getConversationHarness,
+  setConversationHarness: mocks.setConversationHarness,
+  saveExternalHarnessConfig: mocks.saveExternalHarnessConfig,
 } }));
 const baseBootstrap = { conversations: [{ id: 'chat', title: 'Saved chat', updatedAt: 0 }], config: defaultRuntimeConfig,
   preferences: { runtimePath: '', modelPath: '', projectorPath: '', temperature: 1, topP: 0.95, maxTokens: 100, systemPrompt: '' }, runtime: { phase: 'stopped', message: '', modelPath: null },
@@ -68,6 +76,35 @@ beforeEach(() => {
   mocks.exportConversation.mockResolvedValue(undefined);
   mocks.getPreset.mockResolvedValue({ id: 'standard' });
   mocks.setPreset.mockResolvedValue(undefined);
+  mocks.getProviderHubSnapshot.mockResolvedValue({
+    checkedAt: 0,
+    drivers: [],
+    config: { defaultInstanceId: 'locallm', instances: [], projectOverrides: {}, favorites: [] },
+    statuses: [],
+  });
+  mocks.getConversationHarness.mockResolvedValue({
+    defaultHarness: 'locallm',
+    overrideHarness: null,
+    effectiveHarness: 'locallm',
+    effectiveModel: null,
+    effectiveReasoningEffort: null,
+    effectiveApprovalMode: 'default',
+    overrideModel: null,
+    overrideReasoningEffort: null,
+    externalSessionId: null,
+  });
+  mocks.setConversationHarness.mockResolvedValue({
+    defaultHarness: 'locallm',
+    overrideHarness: null,
+    effectiveHarness: 'locallm',
+    effectiveModel: null,
+    effectiveReasoningEffort: null,
+    effectiveApprovalMode: 'default',
+    overrideModel: null,
+    overrideReasoningEffort: null,
+    externalSessionId: null,
+  });
+  mocks.saveExternalHarnessConfig.mockImplementation(async cfg => cfg);
 });
 async function openChat() {
   render(<App />);
@@ -243,6 +280,106 @@ describe('conversation permission modes', () => {
       await userEvent.click(screen.getByRole('button', { name: /New conversation/ }));
       expect(mode).toHaveValue(accessMode);
     }
+  });
+  it('adapts composer permission modes to the active coding agent (Antigravity 4 modes) and preserves model/effort overrides', async () => {
+    mocks.getProviderHubSnapshot.mockResolvedValue({
+      checkedAt: Date.now(),
+      drivers: [],
+      config: {
+        defaultInstanceId: 'antigravity',
+        projectOverrides: {},
+        favorites: [],
+        instances: [
+          {
+            id: 'antigravity',
+            driver: 'antigravity',
+            displayName: 'Antigravity',
+            enabled: true,
+            binaryPath: 'agy',
+            homePath: '',
+            shadowHomePath: '',
+            launchArgs: [],
+            env: [],
+            model: 'gemini-4-hydrogen',
+            reasoningEffort: 'xhigh',
+            approvalMode: 'default',
+            customModels: [],
+            hiddenModels: [],
+          },
+        ],
+      },
+      statuses: [
+        {
+          instanceId: 'antigravity',
+          driver: 'antigravity',
+          displayName: 'Antigravity',
+          enabled: true,
+          isDefault: true,
+          installed: true,
+          resolvedPath: '/usr/local/bin/agy',
+          version: '1.5.24',
+          protocol: 'ACP',
+          safetyNote: 'Official agy CLI.',
+          auth: { status: 'authenticated', email: null, planLabel: 'Google', method: 'google', hint: 'Google' },
+          models: [
+            {
+              id: 'gemini-4-hydrogen',
+              name: 'Gemini 4 Hydrogen',
+              description: '',
+              isDefault: true,
+              isCustom: false,
+              hidden: false,
+              supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+              defaultEffort: 'high',
+            },
+          ],
+          supportedModes: ['default', 'accept-edits', 'auto', 'plan'],
+          checkedAt: Date.now(),
+          error: null,
+          connected: true,
+        },
+      ],
+    });
+    mocks.getConversationHarness.mockResolvedValue({
+      defaultHarness: 'antigravity',
+      overrideHarness: 'antigravity',
+      effectiveHarness: 'antigravity',
+      effectiveModel: 'gemini-4-hydrogen',
+      effectiveReasoningEffort: 'xhigh',
+      effectiveApprovalMode: 'default',
+      overrideModel: 'gemini-4-hydrogen',
+      overrideReasoningEffort: 'xhigh',
+      externalSessionId: null,
+    });
+    mocks.setConversationHarness.mockResolvedValue({
+      defaultHarness: 'antigravity',
+      overrideHarness: 'antigravity',
+      effectiveHarness: 'antigravity',
+      effectiveModel: 'gemini-4-hydrogen',
+      effectiveReasoningEffort: 'xhigh',
+      effectiveApprovalMode: 'accept-edits',
+      overrideModel: 'gemini-4-hydrogen',
+      overrideReasoningEffort: 'xhigh',
+      externalSessionId: null,
+    });
+
+    await openChat();
+    const trigger = await screen.findByRole('button', { name: 'Permission mode: Default' });
+    await userEvent.click(trigger);
+
+    expect(screen.getByText('4 modes')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Plan' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Auto' })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Accept edits' }));
+    await waitFor(() =>
+      expect(mocks.setConversationHarness).toHaveBeenCalledWith('chat', 'antigravity', {
+        model: 'gemini-4-hydrogen',
+        reasoningEffort: 'xhigh',
+        approvalMode: 'accept-edits',
+      }),
+    );
+    expect(await screen.findByRole('button', { name: 'Permission mode: Accept edits' })).toBeInTheDocument();
   });
 });
 

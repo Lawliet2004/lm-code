@@ -1,17 +1,26 @@
 import { useEffect, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
-import { api, errorMessage } from '../lib/api';
+import { api, errorMessage, nativeAvailable } from '../lib/api';
 import type { PermissionRuleView } from '../lib/types';
 
 const ACTIONS: PermissionRuleView['action'][] = ['command', 'path', 'tool', 'host'];
 const EFFECTS: PermissionRuleView['effect'][] = ['allow', 'ask', 'deny'];
 
 const HINTS: Record<PermissionRuleView['action'], string> = {
-  command: 'A shell command prefix. "cargo test*" allows cargo test and cargo test --all. A trailing " *" also matches the bare command.',
+  command:
+    'A shell command prefix. "cargo test*" allows cargo test and cargo test --all. A trailing " *" also matches the bare command.',
   path: 'A workspace path. "**" crosses directories, "*" does not. "src/**" matches every file under src.',
   tool: 'A tool name, optionally with a trailing "*" to cover a family.',
   host: 'A web host. "*.example.com" matches api.example.com but not example.com.',
 };
+
+interface DraftRule extends PermissionRuleView {
+  draftId: string;
+}
+
+function makeDraft(rule: PermissionRuleView, idx: number): DraftRule {
+  return { ...rule, draftId: `rule-${idx}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` };
+}
 
 /**
  * Rule-based permissions.
@@ -22,64 +31,209 @@ const HINTS: Record<PermissionRuleView['action'], string> = {
  * a prompt even under full access. Rules are never written by the model.
  */
 export function PermissionRulesSettings() {
-  const [rules, setRules] = useState<PermissionRuleView[]>([]);
+  const [rules, setRules] = useState<DraftRule[]>([]);
   const [status, setStatus] = useState('');
+  const [error, setError] = useState('');
+  const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [loaded, setLoaded] = useState(false);
+  const [loaded, setLoaded] = useState(!nativeAvailable);
 
   useEffect(() => {
+    if (!nativeAvailable) return;
     let live = true;
-    void api.listPermissionRules()
-      .then(value => { if (live) { setRules(value); setLoaded(true); } })
-      .catch(error => { if (live) { setStatus(errorMessage(error)); setLoaded(true); } });
-    return () => { live = false; };
+    void api
+      .listPermissionRules()
+      .then(value => {
+        if (live) {
+          setRules(value.map(makeDraft));
+          setLoaded(true);
+          setDirty(false);
+        }
+      })
+      .catch(err => {
+        if (live) {
+          setError(errorMessage(err));
+          setLoaded(true);
+        }
+      });
+    return () => {
+      live = false;
+    };
   }, []);
 
-  const save = async (next: PermissionRuleView[]) => {
+  const save = async (next: DraftRule[]) => {
+    if (!nativeAvailable) return;
+    for (let i = 0; i < next.length; i += 1) {
+      if (!next[i].resource.trim()) {
+        setError(`Rule ${i + 1}: enter a resource pattern before saving.`);
+        return;
+      }
+    }
     setBusy(true);
     setStatus('');
+    setError('');
     try {
-      await api.savePermissionRules(next);
-      setRules(next);
+      const payload: PermissionRuleView[] = next.map(({ action, resource, effect }) => ({
+        action,
+        resource: resource.trim(),
+        effect,
+      }));
+      await api.savePermissionRules(payload);
+      setRules(payload.map(makeDraft));
+      setDirty(false);
       setStatus('Rules saved.');
-    } catch (error) {
-      setStatus(errorMessage(error));
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       setBusy(false);
     }
   };
 
   const update = (index: number, patch: Partial<PermissionRuleView>) => {
-    setRules(current => current.map((rule, position) => position === index ? { ...rule, ...patch } : rule));
+    setDirty(true);
+    setStatus('');
+    setError('');
+    setRules(current =>
+      current.map((rule, position) => (position === index ? { ...rule, ...patch } : rule)),
+    );
   };
 
-  if (!loaded) return <section className="settings-section"><p className="panel-empty">Loading rules…</p></section>;
+  return (
+    <div className="settings-page permission-rules">
+      <div className="page-heading">
+        <h1>Permission rules</h1>
+        <p>
+          Rules are checked before the access mode. The last matching rule wins. A rule can only
+          narrow what the access mode would allow on its own when it says <strong>allow</strong>;
+          the model can never write a rule.
+        </p>
+      </div>
 
-  return <section className="settings-section permission-rules">
-    <h2>Permission rules</h2>
-    <p className="settings-hint">
-      Rules are checked before the access mode. The last matching rule wins. A rule can only narrow what the
-      access mode would allow on its own when it says <strong>allow</strong>; the model can never write a rule.
-    </p>
-    {rules.length === 0
-      ? <p className="panel-empty">No rules. Every call follows the access mode.</p>
-      : <ul className="permission-rule-list">
-        {rules.map((rule, index) => <li key={index}>
-          <select aria-label={`Rule ${index + 1} action`} value={rule.action} onChange={event => update(index, { action: event.target.value as PermissionRuleView['action'] })}>
-            {ACTIONS.map(action => <option key={action} value={action}>{action}</option>)}
-          </select>
-          <input aria-label={`Rule ${index + 1} resource`} value={rule.resource} placeholder="pattern" title={HINTS[rule.action]} onChange={event => update(index, { resource: event.target.value })} />
-          <select aria-label={`Rule ${index + 1} effect`} value={rule.effect} onChange={event => update(index, { effect: event.target.value as PermissionRuleView['effect'] })}>
-            {EFFECTS.map(effect => <option key={effect} value={effect}>{effect}</option>)}
-          </select>
-          <button className="icon-button" aria-label={`Remove rule ${index + 1}`} onClick={() => void save(rules.filter((_, position) => position !== index))}><Trash2 size={15} /></button>
-        </li>)}
-      </ul>}
-    <p className="settings-hint">{HINTS[rules[0]?.action ?? 'command']}</p>
-    <div className="settings-actions">
-      <button className="secondary" disabled={busy} onClick={() => setRules(current => [...current, { action: 'command', resource: '', effect: 'allow' }])}><Plus size={15} /> Add rule</button>
-      <button className="primary" disabled={busy || !rules.length} onClick={() => void save(rules)}>Save rules</button>
+      {!nativeAvailable && (
+        <p className="catalog-notice" role="status">
+          Open the desktop application to configure permission rules.
+        </p>
+      )}
+
+      <section className="preference-section" aria-labelledby="permission-rules-heading">
+        <div className="preference-section-heading">
+          <h2 id="permission-rules-heading">Rules</h2>
+          <p>{HINTS[rules[0]?.action ?? 'command']}</p>
+        </div>
+        <div className="preference-group">
+          {!loaded ? (
+            <p className="panel-empty" role="status">
+              Loading rules…
+            </p>
+          ) : rules.length === 0 ? (
+            <p className="panel-empty">No rules. Every call follows the access mode.</p>
+          ) : (
+            <ul className="permission-rule-list">
+              {rules.map((rule, index) => (
+                <li key={rule.draftId}>
+                  <select
+                    aria-label={`Rule ${index + 1} action`}
+                    disabled={!nativeAvailable || busy}
+                    value={rule.action}
+                    onChange={event =>
+                      update(index, {
+                        action: event.target.value as PermissionRuleView['action'],
+                      })
+                    }
+                  >
+                    {ACTIONS.map(action => (
+                      <option key={action} value={action}>
+                        {action}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    aria-label={`Rule ${index + 1} resource`}
+                    disabled={!nativeAvailable || busy}
+                    value={rule.resource}
+                    placeholder="pattern"
+                    title={HINTS[rule.action]}
+                    onChange={event => update(index, { resource: event.target.value })}
+                  />
+                  <select
+                    aria-label={`Rule ${index + 1} effect`}
+                    disabled={!nativeAvailable || busy}
+                    value={rule.effect}
+                    onChange={event =>
+                      update(index, {
+                        effect: event.target.value as PermissionRuleView['effect'],
+                      })
+                    }
+                  >
+                    {EFFECTS.map(effect => (
+                      <option key={effect} value={effect}>
+                        {effect}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label={`Remove rule ${index + 1}`}
+                    disabled={!nativeAvailable || busy}
+                    onClick={() => {
+                      setDirty(true);
+                      setStatus('');
+                      setRules(current =>
+                        current.filter((_, position) => position !== index),
+                      );
+                    }}
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="preference-row-actions">
+            <button
+              type="button"
+              className="secondary"
+              disabled={!nativeAvailable || busy || !loaded}
+              onClick={() => {
+                setDirty(true);
+                setStatus('');
+                setRules(current => [
+                  ...current,
+                  makeDraft({ action: 'command', resource: '', effect: 'allow' }, current.length),
+                ]);
+              }}
+            >
+              <Plus size={15} />
+              <span>Add rule</span>
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={!nativeAvailable || busy || !loaded || !dirty}
+              onClick={() => void save(rules)}
+            >
+              {busy ? 'Saving…' : 'Save rules'}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {dirty && !busy && (
+        <p className="settings-status" role="status">
+          Unsaved changes.
+        </p>
+      )}
+      {status && !dirty && (
+        <p className="settings-status" role="status">
+          {status}
+        </p>
+      )}
+      {error && (
+        <p className="error-banner" role="alert">
+          {error}
+        </p>
+      )}
     </div>
-    {status && <p className="settings-status" role="status">{status}</p>}
-  </section>;
+  );
 }

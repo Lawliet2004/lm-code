@@ -157,6 +157,36 @@ impl StreamContent {
 /// into a native Messages request. The internal `system` message becomes the
 /// top-level `system` string; `tool` role messages become `tool_result`
 /// blocks; `assistant.tool_calls` become `tool_use` blocks.
+/// Dynamic family-version check for Anthropic adaptive thinking (`claude-(opus|sonnet)-<major>-<minor>`
+/// where `(major, minor) >= (4, 6)`, optionally followed by a dated `-20...` snapshot suffix).
+/// Avoids hardcoding individual model IDs while leaving custom/proxy suffixes untouched.
+fn supports_adaptive_thinking(model_id: &str) -> bool {
+    let rest = model_id
+        .strip_prefix("claude-opus-")
+        .or_else(|| model_id.strip_prefix("claude-sonnet-"));
+    let Some(rest) = rest else {
+        return false;
+    };
+    let mut parts = rest.split('-');
+    let (Some(major_str), Some(minor_str)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    let (Ok(major), Ok(minor)) = (major_str.parse::<u32>(), minor_str.parse::<u32>()) else {
+        return false;
+    };
+    if (major, minor) < (4, 6) {
+        return false;
+    }
+    match parts.next() {
+        None => true,
+        Some(suffix) => {
+            parts.next().is_none()
+                && suffix.starts_with("20")
+                && suffix.chars().all(|c| c.is_ascii_digit())
+        }
+    }
+}
+
 pub fn to_messages_request(
     internal: &Value,
     model_id: &str,
@@ -325,19 +355,9 @@ pub fn to_messages_request(
             request["tool_choice"]["disable_parallel_tool_use"] = json!(true);
         }
     }
-    // Adaptive mode avoids imposing a manual thinking budget on models that
-    // reject it. Older/unknown models keep their default protocol.
-    let adaptive = [
-        "claude-sonnet-4-6",
-        "claude-opus-4-6",
-        "claude-opus-4-7",
-        "claude-sonnet-4-7",
-        "claude-opus-4-8",
-        "claude-sonnet-4-8",
-    ]
-    .iter()
-    .any(|prefix| model_id == *prefix || model_id.starts_with(&format!("{prefix}-20")));
-    if adaptive {
+    // Adaptive thinking applies dynamically to Claude Opus/Sonnet 4.6+ and 5.x+
+    // families rather than a hardcoded static model list.
+    if supports_adaptive_thinking(model_id) {
         let effort = match internal["locallm_reasoning_mode"].as_str() {
             Some("quick") => Some("low"),
             Some("auto") => Some("medium"),

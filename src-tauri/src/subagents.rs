@@ -1284,67 +1284,19 @@ pub async fn drive_child(
         if let Some(schema) = &request.output_schema {
             backend.constrain_output(&mut payload, schema)?;
         }
-        let mut payload = backend.payload(&payload)?;
+        let payload = backend.payload(&payload)?;
         // Every blocking await — token counting, request headers, the stream,
         // tool calls, approval — is selected against the child's cancel watch
         // so an interrupt lands promptly instead of after a deadman timeout.
-        let mut tokens = match tokio::select! {
+        let tokens = match tokio::select! {
             _ = cancel.cancelled() => return Err(INTERRUPTED.into()),
             result = tokio::time::timeout(Duration::from_secs(45), backend.count_tokens(&payload)) => result,
         } {
             Ok(result) => result?,
             Err(_) => return Err("Subagent context check timed out.".into()),
         };
-        if crate::compaction::should_compact(tokens, preferences.max_tokens, backend.context_capacity()) {
-            let mut compacted = false;
-            if let Some(prune) = crate::compaction::plan_stale_tool_prune(&messages, 4, 2048) {
-                if let Ok(store) = state.database() {
-                    if crate::compaction::commit_stale_tool_prune(&store, &request.conversation_id, &mut messages, prune).is_ok() {
-                        compacted = true;
-                    }
-                }
-            }
-            if !compacted {
-                if let Some(plan) = crate::compaction::plan_compaction(&messages, 1) {
-                    if let Ok(store) = state.database() {
-                        if crate::compaction::commit_plan(&store, &request.conversation_id, &mut messages, plan, 1, false).is_ok() {
-                            compacted = true;
-                        }
-                    }
-                }
-            }
-            if compacted {
-                let mut rebuilt = serde_json::json!({
-                    "messages": messages, "temperature": preferences.temperature,
-                    "top_p": preferences.top_p, "max_tokens": preferences.max_tokens,
-                    "stream": true, "cache_prompt": true, "stream_options":{"include_usage":true},
-                    "locallm_cache_key": crate::inference::prompt_cache_key(child_run_id),
-                });
-                if snapshot.inference_slots >= 2 {
-                    rebuilt["id_slot"] = serde_json::json!(1);
-                }
-                if backend.supports_tools() && !schemas.is_empty() {
-                    rebuilt["tools"] = serde_json::Value::Array(schemas.clone());
-                }
-                if let Some(schema) = &request.output_schema {
-                    backend.constrain_output(&mut rebuilt, schema)?;
-                }
-                payload = backend.payload(&rebuilt)?;
-                tokens = match tokio::select! {
-                    _ = cancel.cancelled() => return Err(INTERRUPTED.into()),
-                    result = tokio::time::timeout(Duration::from_secs(45), backend.check_context(&payload, preferences.max_tokens)) => result,
-                } {
-                    Ok(result) => result?,
-                    Err(_) => return Err("Subagent context check timed out.".into()),
-                };
-            } else {
-                backend.validate_response_tokens(preferences.max_tokens)?;
-                crate::context::validate_budget(tokens, preferences.max_tokens, backend.context_capacity())?;
-            }
-        } else {
-            backend.validate_response_tokens(preferences.max_tokens)?;
-            crate::context::validate_budget(tokens, preferences.max_tokens, backend.context_capacity())?;
-        }
+        backend.validate_response_tokens(preferences.max_tokens)?;
+        crate::context::validate_budget(tokens, preferences.max_tokens, backend.context_capacity())?;
         let answer_len_before = answer.len();
         let mut measurement = usage::ChildRound::new(snapshot, request, child_run_id, round);
         let response = match tokio::select! {
@@ -2101,66 +2053,18 @@ pub async fn drive_detached(
         if let Some(schema) = &request.output_schema {
             backend.constrain_output(&mut payload, schema)?;
         }
-        let mut payload = backend.payload(&payload)?;
+        let payload = backend.payload(&payload)?;
         // The interrupt watch is selected against every blocking await so a
         // detached child stops promptly instead of out its deadman timeout.
-        let mut tokens = match tokio::select! {
+        let tokens = match tokio::select! {
             _ = cancel.cancelled() => return Err(INTERRUPTED.into()),
             result = tokio::time::timeout(Duration::from_secs(45), backend.count_tokens(&payload)) => result,
         } {
             Ok(result) => result?,
             Err(_) => return Err("Subagent context check timed out.".into()),
         };
-        if crate::compaction::should_compact(tokens, preferences.max_tokens, backend.context_capacity()) {
-            let mut compacted = false;
-            if let Some(prune) = crate::compaction::plan_stale_tool_prune(&messages, 4, 2048) {
-                if let Ok(s) = store.lock() {
-                    if crate::compaction::commit_stale_tool_prune(&s, &request.conversation_id, &mut messages, prune).is_ok() {
-                        compacted = true;
-                    }
-                }
-            }
-            if !compacted {
-                if let Some(plan) = crate::compaction::plan_compaction(&messages, 1) {
-                    if let Ok(s) = store.lock() {
-                        if crate::compaction::commit_plan(&s, &request.conversation_id, &mut messages, plan, 1, false).is_ok() {
-                            compacted = true;
-                        }
-                    }
-                }
-            }
-            if compacted {
-                let mut rebuilt = serde_json::json!({
-                    "messages": messages, "temperature": preferences.temperature,
-                    "top_p": preferences.top_p, "max_tokens": preferences.max_tokens,
-                    "stream": true, "cache_prompt": true, "stream_options":{"include_usage":true},
-                    "locallm_cache_key": crate::inference::prompt_cache_key(child_run_id),
-                });
-                if snapshot.inference_slots >= 2 {
-                    rebuilt["id_slot"] = serde_json::json!(1);
-                }
-                if backend.supports_tools() && !schemas.is_empty() {
-                    rebuilt["tools"] = serde_json::Value::Array(schemas.clone());
-                }
-                if let Some(schema) = &request.output_schema {
-                    backend.constrain_output(&mut rebuilt, schema)?;
-                }
-                payload = backend.payload(&rebuilt)?;
-                tokens = match tokio::select! {
-                    _ = cancel.cancelled() => return Err(INTERRUPTED.into()),
-                    result = tokio::time::timeout(Duration::from_secs(45), backend.check_context(&payload, preferences.max_tokens)) => result,
-                } {
-                    Ok(result) => result?,
-                    Err(_) => return Err("Subagent context check timed out.".into()),
-                };
-            } else {
-                backend.validate_response_tokens(preferences.max_tokens)?;
-                crate::context::validate_budget(tokens, preferences.max_tokens, backend.context_capacity())?;
-            }
-        } else {
-            backend.validate_response_tokens(preferences.max_tokens)?;
-            crate::context::validate_budget(tokens, preferences.max_tokens, backend.context_capacity())?;
-        }
+        backend.validate_response_tokens(preferences.max_tokens)?;
+        crate::context::validate_budget(tokens, preferences.max_tokens, backend.context_capacity())?;
         let answer_len_before = answer.len();
         let mut measurement = usage::ChildRound::new(snapshot, request, child_run_id, round);
         let response = match tokio::select! {

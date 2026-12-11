@@ -1,0 +1,1043 @@
+//! Shared types, schema descriptors, and validation for LocalLM's modular Provider Hub.
+//!
+//! Designed after T3 Code's multi-instance provider architecture:
+//! - Drivers are self-describing (`DriverDescriptor`) so the UI renders runtime
+//!   fields, environment hints, and model capabilities dynamically.
+//! - Users can create multiple instances of any multi-instance driver (e.g.,
+//!   separate Codex accounts via shadow homes or multiple Antigravity profiles).
+//! - Zero hardcoded model catalogs live in types or drivers.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashSet};
+
+pub const CONFIG_KEY_V2: &str = "provider_hub.config.v2";
+pub const LEGACY_HARNESS_CONFIG_KEY: &str = "external_harnesses.config";
+
+pub const MAX_INSTANCES: usize = 32;
+pub const MAX_LAUNCH_ARGS: usize = 32;
+pub const MAX_ENV_VARS: usize = 64;
+pub const MAX_ARG_LEN: usize = 512;
+pub const MAX_CUSTOM_MODELS: usize = 64;
+pub const MAX_HIDDEN_MODELS: usize = 128;
+pub const MAX_FAVORITES: usize = 64;
+
+/// Built-in provider driver identifiers.
+///
+/// `Native` represents LocalLM's built-in llama.cpp + direct HTTP provider runtime.
+/// All other variants correspond to pluggable CLI/protocol driver modules under
+/// `provider_hub::drivers`.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub enum ProviderDriverKind {
+    #[default]
+    #[serde(rename = "locallm")]
+    Native,
+    #[serde(rename = "codex")]
+    Codex,
+    #[serde(rename = "claude-code", alias = "claude", alias = "claudeAgent")]
+    Claude,
+    #[serde(rename = "grok", alias = "grok-build")]
+    Grok,
+    #[serde(rename = "antigravity", alias = "gemini-cli", alias = "agy")]
+    Antigravity,
+    #[serde(rename = "opencode")]
+    OpenCode,
+}
+
+impl ProviderDriverKind {
+    pub const ALL_EXTERNAL: [ProviderDriverKind; 5] = [
+        ProviderDriverKind::Codex,
+        ProviderDriverKind::Claude,
+        ProviderDriverKind::Grok,
+        ProviderDriverKind::Antigravity,
+        ProviderDriverKind::OpenCode,
+    ];
+
+    /// Default instances seeded on a fresh installation (matching T3 Code's core set).
+    /// Additional drivers like OpenCode are available from "+ Add provider" or auto-shown
+    /// if detected.
+    pub const DEFAULT_SEED_DRIVERS: [ProviderDriverKind; 4] = [
+        ProviderDriverKind::Codex,
+        ProviderDriverKind::Claude,
+        ProviderDriverKind::Grok,
+        ProviderDriverKind::Antigravity,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            ProviderDriverKind::Native => "locallm",
+            ProviderDriverKind::Codex => "codex",
+            ProviderDriverKind::Claude => "claude-code",
+            ProviderDriverKind::Grok => "grok",
+            ProviderDriverKind::Antigravity => "antigravity",
+            ProviderDriverKind::OpenCode => "opencode",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            ProviderDriverKind::Native => "LocalLM Native",
+            ProviderDriverKind::Codex => "Codex",
+            ProviderDriverKind::Claude => "Claude",
+            ProviderDriverKind::Grok => "Grok",
+            ProviderDriverKind::Antigravity => "Antigravity",
+            ProviderDriverKind::OpenCode => "OpenCode",
+        }
+    }
+
+    pub fn protocol_label(self) -> &'static str {
+        match self {
+            ProviderDriverKind::Native => "Built-in",
+            ProviderDriverKind::Codex => "App Server",
+            ProviderDriverKind::Claude => "Stream JSON",
+            ProviderDriverKind::Grok => "Stream JSON",
+            ProviderDriverKind::Antigravity => "ACP",
+            ProviderDriverKind::OpenCode => "CLI JSON",
+        }
+    }
+
+    pub fn default_binary(self) -> Option<&'static str> {
+        match self {
+            ProviderDriverKind::Native => None,
+            ProviderDriverKind::Codex => Some("codex"),
+            ProviderDriverKind::Claude => Some("claude"),
+            ProviderDriverKind::Grok => Some("grok"),
+            ProviderDriverKind::Antigravity => Some("agy"),
+            ProviderDriverKind::OpenCode => Some("opencode"),
+        }
+    }
+
+    pub fn from_id(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "locallm" | "native" | "local" => Some(ProviderDriverKind::Native),
+            "codex" | "chatgpt" | "openai-codex" => Some(ProviderDriverKind::Codex),
+            "claude-code" | "claude" | "claudecode" | "claudeagent" => {
+                Some(ProviderDriverKind::Claude)
+            }
+            "grok" | "grok-build" | "xai" => Some(ProviderDriverKind::Grok),
+            "antigravity" | "anti-gravity" | "agy" | "gemini" | "gemini-cli" | "google-gemini" => {
+                Some(ProviderDriverKind::Antigravity)
+            }
+            "opencode" | "open-code" => Some(ProviderDriverKind::OpenCode),
+            _ => None,
+        }
+    }
+
+    pub fn is_external(self) -> bool {
+        !matches!(self, ProviderDriverKind::Native)
+    }
+}
+
+/// Declarative runtime setting field exposed by a driver so the frontend
+/// renders provider forms without hardcoded per-provider branches.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DriverFieldDescriptor {
+    pub key: String,
+    pub label: String,
+    pub description: String,
+    pub placeholder: String,
+    /// `"text" | "path" | "args" | "select"`
+    pub control: String,
+    #[serde(default)]
+    pub options: Vec<DriverSelectOption>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DriverSelectOption {
+    pub value: String,
+    pub label: String,
+}
+
+/// Declarative environment variable hint exposed by a driver.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DriverEnvFieldDescriptor {
+    pub name: String,
+    pub label: String,
+    pub description: String,
+    pub placeholder: String,
+    pub sensitive: bool,
+}
+
+/// Self-describing metadata for a registered driver.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DriverDescriptor {
+    pub kind: ProviderDriverKind,
+    pub display_name: String,
+    pub short_description: String,
+    pub protocol_label: String,
+    pub default_binary: String,
+    pub default_home_dir: String,
+    pub supports_multiple_instances: bool,
+    pub supports_shadow_home: bool,
+    pub supports_in_app_auth: bool,
+    pub featured: bool,
+    pub safety_note: String,
+    pub runtime_fields: Vec<DriverFieldDescriptor>,
+    pub env_fields: Vec<DriverEnvFieldDescriptor>,
+}
+
+/// Dynamically discovered or user-added model metadata.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderModelInfo {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default)]
+    pub is_custom: bool,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub supported_efforts: Vec<String>,
+    #[serde(default)]
+    pub default_effort: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomModelEntry {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// Per-instance environment variable. When `sensitive` is true, the plaintext
+/// secret is persisted exclusively in LocalLM's encrypted `Vault`; SQLite only
+/// retains metadata (`sensitive: true, has_value: true, value: ""`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderEnvVar {
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub sensitive: bool,
+    #[serde(default)]
+    pub has_value: bool,
+}
+
+/// Pinned favorite model keyed by provider instance ID (backwards-compatible
+/// with V1 `harness` field via serde alias).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FavoriteProviderModel {
+    #[serde(alias = "harness")]
+    pub instance_id: String,
+    pub model_id: String,
+}
+
+/// Configuration for a single provider instance (one of potentially many per driver).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderInstanceConfig {
+    pub id: String,
+    pub driver: ProviderDriverKind,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default, alias = "executable")]
+    pub binary_path: String,
+    #[serde(default, alias = "homeDir")]
+    pub home_path: String,
+    #[serde(default)]
+    pub shadow_home_path: String,
+    #[serde(default, alias = "extraArgs")]
+    pub launch_args: Vec<String>,
+    #[serde(default)]
+    pub env: Vec<ProviderEnvVar>,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub reasoning_effort: String,
+    #[serde(default = "default_approval_mode")]
+    pub approval_mode: String,
+    #[serde(default)]
+    pub custom_models: Vec<CustomModelEntry>,
+    #[serde(default)]
+    pub hidden_models: Vec<String>,
+}
+
+fn default_approval_mode() -> String {
+    "default".into()
+}
+
+impl ProviderInstanceConfig {
+    pub fn default_for(driver: ProviderDriverKind, enabled: bool) -> Self {
+        Self {
+            id: driver.id().to_string(),
+            driver,
+            display_name: driver.display_name().to_string(),
+            enabled,
+            binary_path: String::new(),
+            home_path: String::new(),
+            shadow_home_path: String::new(),
+            launch_args: Vec::new(),
+            env: Vec::new(),
+            model: String::new(),
+            reasoning_effort: String::new(),
+            approval_mode: default_approval_mode(),
+            custom_models: Vec::new(),
+            hidden_models: Vec::new(),
+        }
+    }
+
+    pub fn effective_display_name(&self) -> &str {
+        let trimmed = self.display_name.trim();
+        if trimmed.is_empty() {
+            self.driver.display_name()
+        } else {
+            trimmed
+        }
+    }
+}
+
+/// Top-level persisted Provider Hub configuration (`provider_hub.config.v2`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderHubConfig {
+    /// Active default instance ID (`"locallm"` for Native, or any configured instance ID).
+    #[serde(default = "default_instance_id")]
+    pub default_instance_id: String,
+    /// Ordered list of configured provider instances.
+    #[serde(default)]
+    pub instances: Vec<ProviderInstanceConfig>,
+    /// Per-project enablement overrides: `project_id -> (instance_id -> enabled)`.
+    #[serde(default)]
+    pub project_overrides: BTreeMap<String, BTreeMap<String, bool>>,
+    /// Pinned favorite models shown at the top of the model picker.
+    #[serde(default)]
+    pub favorites: Vec<FavoriteProviderModel>,
+}
+
+fn default_instance_id() -> String {
+    ProviderDriverKind::Native.id().to_string()
+}
+
+impl Default for ProviderHubConfig {
+    fn default() -> Self {
+        Self {
+            default_instance_id: default_instance_id(),
+            instances: Vec::new(),
+            project_overrides: BTreeMap::new(),
+            favorites: Vec::new(),
+        }
+    }
+}
+
+/// Give every non-primary Antigravity/Codex instance its own private credential
+/// directory so a second account can never reuse the first account's login.
+fn assign_isolated_profile(inst: &mut ProviderInstanceConfig) {
+    if inst.id == inst.driver.id() {
+        return;
+    }
+    let base = |kind: &str| format!("~/.locallm/providers/{kind}/{}", inst.id);
+    match inst.driver {
+        ProviderDriverKind::Antigravity if inst.home_path.is_empty() => {
+            inst.home_path = base("antigravity");
+        }
+        ProviderDriverKind::Codex if inst.shadow_home_path.is_empty() => {
+            inst.shadow_home_path = base("codex");
+        }
+        _ => {}
+    }
+}
+
+pub fn is_valid_instance_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.as_bytes()[0].is_ascii_alphabetic()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub fn is_valid_env_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && (name.as_bytes()[0].is_ascii_alphabetic() || name.as_bytes()[0] == b'_')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+pub fn is_valid_approval_mode(mode: &str) -> bool {
+    !mode.is_empty()
+        && mode.len() <= 64
+        && mode
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+impl ProviderHubConfig {
+    pub fn instance(&self, instance_id: &str) -> Option<&ProviderInstanceConfig> {
+        self.instances.iter().find(|item| item.id == instance_id)
+    }
+
+    pub fn instance_mut(&mut self, instance_id: &str) -> Option<&mut ProviderInstanceConfig> {
+        self.instances.iter_mut().find(|item| item.id == instance_id)
+    }
+
+    /// Resolve first matching instance either by exact `instance_id` or by `driver` kind.
+    pub fn resolve_instance(&self, id_or_driver: &str) -> Option<&ProviderInstanceConfig> {
+        if let Some(exact) = self.instance(id_or_driver) {
+            return Some(exact);
+        }
+        let kind = ProviderDriverKind::from_id(id_or_driver)?;
+        self.instances
+            .iter()
+            .find(|item| item.driver == kind && item.enabled)
+            .or_else(|| self.instances.iter().find(|item| item.driver == kind))
+    }
+
+    pub fn is_instance_enabled_for_project(
+        &self,
+        instance_id: &str,
+        project_id: Option<&str>,
+    ) -> bool {
+        if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(override_enabled) = self
+                .project_overrides
+                .get(pid)
+                .and_then(|map| map.get(instance_id))
+            {
+                return *override_enabled;
+            }
+        }
+        self.instance(instance_id).is_some_and(|i| i.enabled)
+    }
+
+    pub fn normalized(mut self) -> Self {
+        let mut seen_ids = HashSet::new();
+        self.instances.retain(|inst| {
+            inst.driver.is_external()
+                && is_valid_instance_id(inst.id.trim())
+                && seen_ids.insert(inst.id.trim().to_string())
+        });
+        for inst in &mut self.instances {
+            inst.id = inst.id.trim().to_string();
+            if inst.display_name.trim().is_empty() {
+                inst.display_name = inst.driver.display_name().to_string();
+            } else {
+                inst.display_name = inst.display_name.trim().to_string();
+            }
+            inst.binary_path = inst.binary_path.trim().to_string();
+            inst.home_path = inst.home_path.trim().to_string();
+            inst.shadow_home_path = inst.shadow_home_path.trim().to_string();
+            assign_isolated_profile(inst);
+            inst.model = inst.model.trim().to_string();
+            inst.reasoning_effort = inst.reasoning_effort.trim().to_string();
+            if inst.approval_mode.trim().is_empty() {
+                inst.approval_mode = default_approval_mode();
+            }
+            let mut seen_env = HashSet::new();
+            inst.env.retain(|e| {
+                let n = e.name.trim();
+                !n.is_empty() && seen_env.insert(n.to_string())
+            });
+            for e in &mut inst.env {
+                e.name = e.name.trim().to_string();
+            }
+        }
+
+        // If default_instance_id points to a removed instance, fall back cleanly to Native.
+        let default_clean = self.default_instance_id.trim().to_string();
+        if default_clean.is_empty()
+            || (default_clean != ProviderDriverKind::Native.id()
+                && !self.instances.iter().any(|i| i.id == default_clean))
+        {
+            self.default_instance_id = ProviderDriverKind::Native.id().to_string();
+        } else {
+            self.default_instance_id = default_clean;
+        }
+
+        // Ensure the active default external instance stays enabled.
+        if self.default_instance_id != ProviderDriverKind::Native.id() {
+            if let Some(inst) = self
+                .instances
+                .iter_mut()
+                .find(|i| i.id == self.default_instance_id)
+            {
+                inst.enabled = true;
+            }
+        }
+
+        // Deduplicate favorites and remove empty entries.
+        let mut seen_favs = HashSet::new();
+        self.favorites.retain(|fav| {
+            let iid = fav.instance_id.trim();
+            let mid = fav.model_id.trim();
+            !iid.is_empty()
+                && !mid.is_empty()
+                && seen_favs.insert((iid.to_string(), mid.to_string()))
+        });
+        for fav in &mut self.favorites {
+            fav.instance_id = fav.instance_id.trim().to_string();
+            fav.model_id = fav.model_id.trim().to_string();
+        }
+
+        // Drop project overrides referencing nonexistent instances.
+        let valid_ids: HashSet<String> = self.instances.iter().map(|i| i.id.clone()).collect();
+        self.project_overrides.retain(|pid, map| {
+            map.retain(|iid, _| valid_ids.contains(iid));
+            !pid.trim().is_empty() && !map.is_empty()
+        });
+
+        self
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.instances.len() > MAX_INSTANCES {
+            return Err(format!(
+                "Too many provider instances (maximum {MAX_INSTANCES})."
+            ));
+        }
+        let mut seen = HashSet::new();
+        let mut seen_paths: HashSet<(&str, String)> = HashSet::new();
+        for inst in &self.instances {
+            if !inst.driver.is_external() {
+                return Err(format!(
+                    "Provider instance '{}' cannot use built-in Native driver.",
+                    inst.id
+                ));
+            }
+            if !is_valid_instance_id(&inst.id) {
+                return Err(format!(
+                    "Invalid provider instance ID '{}'. Use 1–64 letters, digits, hyphens, or underscores.",
+                    inst.id
+                ));
+            }
+            if !seen.insert(inst.id.as_str()) {
+                return Err(format!("Duplicate provider instance ID '{}'.", inst.id));
+            }
+            if inst.display_name.len() > 120 || inst.display_name.chars().any(char::is_control) {
+                return Err(format!("Invalid display name for '{}'.", inst.id));
+            }
+            for (field_name, value) in [
+                ("Binary path", &inst.binary_path),
+                ("Home path", &inst.home_path),
+                ("Shadow home path", &inst.shadow_home_path),
+            ] {
+                if value.len() > MAX_ARG_LEN || value.chars().any(char::is_control) {
+                    return Err(format!(
+                        "{field_name} for '{}' contains invalid characters or exceeds length limit.",
+                        inst.id
+                    ));
+                }
+            }
+            for (field_name, value) in [
+                ("Home path", &inst.home_path),
+                ("Shadow home path", &inst.shadow_home_path),
+            ] {
+                let key = value.trim().trim_end_matches('/');
+                if !key.is_empty() && !seen_paths.insert((field_name, key.to_string())) {
+                    return Err(format!(
+                        "{field_name} '{key}' is used by more than one provider instance; each account needs its own."
+                    ));
+                }
+            }
+            if inst.model.len() > 256 || inst.model.chars().any(char::is_control) {
+                return Err(format!("Invalid model override for '{}'.", inst.model));
+            }
+            if !matches!(
+                inst.reasoning_effort.as_str(),
+                "" | "low" | "medium" | "high" | "xhigh" | "max"
+            ) {
+                return Err(format!(
+                    "Unsupported reasoning effort '{}' for '{}'.",
+                    inst.reasoning_effort, inst.id
+                ));
+            }
+            if !is_valid_approval_mode(&inst.approval_mode) {
+                return Err(format!(
+                    "Unsupported approval mode '{}' for '{}'.",
+                    inst.approval_mode, inst.id
+                ));
+            }
+            if inst.launch_args.len() > MAX_LAUNCH_ARGS {
+                return Err(format!(
+                    "Too many launch arguments for '{}' (maximum {MAX_LAUNCH_ARGS}).",
+                    inst.id
+                ));
+            }
+            for arg in &inst.launch_args {
+                if arg.is_empty() || arg.len() > MAX_ARG_LEN || arg.chars().any(char::is_control) {
+                    return Err(format!("Invalid launch argument for '{}'.", inst.id));
+                }
+            }
+            if inst.env.len() > MAX_ENV_VARS {
+                return Err(format!(
+                    "Too many environment variables for '{}' (maximum {MAX_ENV_VARS}).",
+                    inst.id
+                ));
+            }
+            for var in &inst.env {
+                if !is_valid_env_name(&var.name) {
+                    return Err(format!(
+                        "Invalid environment variable name '{}' for '{}'.",
+                        var.name, inst.id
+                    ));
+                }
+                if var.value.len() > 4096 || var.value.chars().any(|c| c == '\0') {
+                    return Err(format!(
+                        "Invalid environment variable value for '{}' on '{}'.",
+                        var.name, inst.id
+                    ));
+                }
+            }
+            if inst.custom_models.len() > MAX_CUSTOM_MODELS {
+                return Err(format!(
+                    "Too many custom models for '{}' (maximum {MAX_CUSTOM_MODELS}).",
+                    inst.id
+                ));
+            }
+            for custom in &inst.custom_models {
+                if custom.id.trim().is_empty()
+                    || custom.id.len() > 256
+                    || custom.id.chars().any(char::is_control)
+                    || custom.name.len() > 256
+                    || custom.name.chars().any(char::is_control)
+                {
+                    return Err(format!("Invalid custom model entry for '{}'.", inst.id));
+                }
+            }
+            if inst.hidden_models.len() > MAX_HIDDEN_MODELS {
+                return Err(format!(
+                    "Too many hidden models for '{}' (maximum {MAX_HIDDEN_MODELS}).",
+                    inst.id
+                ));
+            }
+            for hidden in &inst.hidden_models {
+                if hidden.len() > 256 || hidden.chars().any(char::is_control) {
+                    return Err(format!("Invalid hidden model ID for '{}'.", inst.id));
+                }
+            }
+        }
+        if self.favorites.len() > MAX_FAVORITES {
+            return Err(format!(
+                "Too many favorite models (maximum {MAX_FAVORITES})."
+            ));
+        }
+        for fav in &self.favorites {
+            if fav.model_id.trim().is_empty()
+                || fav.model_id.len() > 256
+                || fav.model_id.chars().any(char::is_control)
+            {
+                return Err("Invalid favorite model entry.".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Live authentication metadata discovered from a provider CLI/protocol.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderAuthStatus {
+    /// `"authenticated" | "unauthenticated" | "unknown"`
+    pub status: String,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub plan_label: Option<String>,
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub hint: String,
+}
+
+impl ProviderAuthStatus {
+    pub fn is_authenticated(&self) -> bool {
+        self.status == "authenticated"
+    }
+
+    pub fn summary_label(&self) -> Option<String> {
+        if !self.is_authenticated() {
+            return None;
+        }
+        match (
+            self.plan_label.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            self.email.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        ) {
+            (Some(plan), Some(email)) => Some(format!("{plan} · {email}")),
+            (Some(plan), None) => Some(plan.to_string()),
+            (None, Some(email)) => Some(email.to_string()),
+            (None, None) => Some(if self.hint.trim().is_empty() {
+                "Authenticated".into()
+            } else {
+                self.hint.clone()
+            }),
+        }
+    }
+}
+
+/// Live health, auth, and discovered model snapshot for a single provider instance.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderInstanceStatus {
+    pub instance_id: String,
+    pub driver: ProviderDriverKind,
+    pub display_name: String,
+    pub enabled: bool,
+    pub is_default: bool,
+    pub installed: bool,
+    pub resolved_path: Option<String>,
+    pub version: Option<String>,
+    pub protocol: String,
+    pub safety_note: String,
+    pub auth: ProviderAuthStatus,
+    /// Dynamically discovered models merged with user custom/hidden preferences.
+    /// Empty when disabled, uninstalled, or unauthenticated (unless custom models added).
+    pub models: Vec<ProviderModelInfo>,
+    pub supported_modes: Vec<String>,
+    pub checked_at: i64,
+    pub error: Option<String>,
+    /// True only when the provider is enabled, installed and live-authenticated.
+    /// This is the single source of truth for model visibility in every picker.
+    #[serde(default)]
+    pub connected: bool,
+}
+
+/// Single model-visibility rule: a provider is connected only when it is
+/// enabled, its official binary is installed, and live auth succeeded.
+pub fn is_provider_connected(enabled: bool, installed: bool, auth: &ProviderAuthStatus) -> bool {
+    enabled && installed && auth.is_authenticated()
+}
+
+/// Apply the visibility rule to discovered + custom models. Unconnected
+/// providers expose zero models (custom entries included).
+pub fn visible_models_for(
+    connected: bool,
+    discovered: Vec<ProviderModelInfo>,
+    hidden_models: &[String],
+    custom_models: &[CustomModelEntry],
+) -> Vec<ProviderModelInfo> {
+    if !connected {
+        return Vec::new();
+    }
+    merge_user_model_prefs(discovered, hidden_models, custom_models)
+}
+
+/// Complete snapshot returned to the Providers settings UI in one round-trip.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderHubSnapshot {
+    pub config: ProviderHubConfig,
+    pub drivers: Vec<DriverDescriptor>,
+    pub statuses: Vec<ProviderInstanceStatus>,
+    pub checked_at: i64,
+}
+
+/// Result of running a connection test on a provider instance.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderInstanceTestResult {
+    pub instance_id: String,
+    pub driver: ProviderDriverKind,
+    pub ok: bool,
+    pub resolved_path: Option<String>,
+    pub version: Option<String>,
+    pub message: String,
+}
+
+/// Live state of an in-app provider CLI authorization flow.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderAuthFlowState {
+    pub instance_id: String,
+    pub flow_id: Option<String>,
+    /// `"idle" | "starting" | "waiting" | "verifying" | "succeeded" | "failed" | "cancelled"`
+    pub phase: String,
+    pub auth_url: Option<String>,
+    pub device_code: Option<String>,
+    #[serde(default)]
+    pub awaiting_input: bool,
+    #[serde(default)]
+    pub input_prompt: Option<String>,
+    pub command: String,
+    pub message: String,
+    pub output_lines: Vec<String>,
+    pub updated_at: i64,
+}
+
+impl ProviderAuthFlowState {
+    pub fn idle(instance_id: impl Into<String>) -> Self {
+        Self {
+            instance_id: instance_id.into(),
+            flow_id: None,
+            phase: "idle".into(),
+            auth_url: None,
+            device_code: None,
+            awaiting_input: false,
+            input_prompt: None,
+            command: String::new(),
+            message: String::new(),
+            output_lines: Vec::new(),
+            updated_at: crate::store::now(),
+        }
+    }
+}
+
+/// Input payload for creating a new multi-instance provider.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateProviderInstanceInput {
+    pub driver: ProviderDriverKind,
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub binary_path: String,
+    #[serde(default)]
+    pub home_path: String,
+    #[serde(default)]
+    pub shadow_home_path: String,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+/// Per-conversation provider override stored in SQLite.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationProviderOverride {
+    /// Instance ID (`"locallm"`, `"codex"`, `"antigravity-work"`, `"grok"`, etc.)
+    #[serde(alias = "harness")]
+    pub instance_id: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub approval_mode: Option<String>,
+}
+
+/// Normalized streaming events emitted by CLI/protocol parsers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExternalEvent {
+    SessionId(String),
+    TextDelta(String),
+    /// Full message text block emitted alongside or instead of incremental deltas.
+    TextSnapshot(String),
+    TextFinal(String),
+    ReasoningDelta(String),
+    ToolStarted {
+        call_id: String,
+        name: String,
+        command: Option<String>,
+        arguments: Value,
+    },
+    ToolOutput {
+        call_id: String,
+        stream: String,
+        chunk: String,
+    },
+    ToolFinished {
+        call_id: String,
+        exit_code: Option<i32>,
+        output: Option<String>,
+        error: Option<String>,
+    },
+    Usage {
+        input_tokens: u64,
+        output_tokens: u64,
+    },
+    Error(String),
+    Done,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CliInvocation {
+    pub executable: std::path::PathBuf,
+    pub args: Vec<String>,
+    pub env_vars: Vec<(String, String)>,
+    pub env_removals: Vec<String>,
+    pub stdin_prompt: Option<String>,
+    pub cwd: std::path::PathBuf,
+}
+
+/// Merge user `hidden_models` and `custom_models` preferences onto a dynamically
+/// discovered model list. Never injects hardcoded catalog models.
+pub fn merge_user_model_prefs(
+    mut models: Vec<ProviderModelInfo>,
+    hidden_models: &[String],
+    custom_models: &[CustomModelEntry],
+) -> Vec<ProviderModelInfo> {
+    let hidden_set: HashSet<&str> = hidden_models
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    for m in &mut models {
+        if hidden_set.contains(m.id.as_str()) {
+            m.hidden = true;
+        }
+    }
+    let mut existing: HashSet<String> = models.iter().map(|m| m.id.clone()).collect();
+    for custom in custom_models {
+        let id = custom.id.trim();
+        if id.is_empty() {
+            continue;
+        }
+        let label = if custom.name.trim().is_empty() {
+            id.to_string()
+        } else {
+            custom.name.trim().to_string()
+        };
+        if existing.insert(id.to_string()) {
+            models.push(ProviderModelInfo {
+                id: id.to_string(),
+                name: label,
+                description: "Custom model".into(),
+                is_default: false,
+                is_custom: true,
+                hidden: hidden_set.contains(id),
+                supported_efforts: vec![
+                    "low".into(),
+                    "medium".into(),
+                    "high".into(),
+                    "xhigh".into(),
+                ],
+                default_effort: None,
+            });
+        }
+    }
+    if !models.is_empty() && !models.iter().any(|m| m.is_default && !m.hidden) {
+        if let Some(first) = models.iter_mut().find(|m| !m.hidden) {
+            first.is_default = true;
+        }
+    }
+    models
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instance_id_and_env_validation_rejects_malicious_inputs() {
+        assert!(is_valid_instance_id("codex"));
+        assert!(is_valid_instance_id("antigravity-work_2"));
+        assert!(!is_valid_instance_id(""));
+        assert!(!is_valid_instance_id("123-start-digit"));
+        assert!(!is_valid_instance_id("../escape"));
+        assert!(!is_valid_instance_id("has space"));
+
+        assert!(is_valid_env_name("ANTHROPIC_API_KEY"));
+        assert!(is_valid_env_name("_CUSTOM_1"));
+        assert!(!is_valid_env_name(""));
+        assert!(!is_valid_env_name("1BAD"));
+        assert!(!is_valid_env_name("BAD-HYPHEN"));
+        assert!(!is_valid_env_name("BAD=VAL"));
+
+        for valid in [
+            "default",
+            "plan",
+            "auto-edit",
+            "full-auto",
+            "accept-edits",
+            "auto",
+            "acceptEdits",
+            "dontAsk",
+            "bypassPermissions",
+            "workspace-write",
+        ] {
+            assert!(is_valid_approval_mode(valid), "expected valid mode {valid}");
+        }
+        assert!(!is_valid_approval_mode(""));
+        assert!(!is_valid_approval_mode("bad mode"));
+        assert!(!is_valid_approval_mode("plan;rm -rf"));
+    }
+
+    #[test]
+    fn visibility_filter_only_keeps_connected_providers() {
+        let auth_ok = ProviderAuthStatus { status: "authenticated".into(), ..Default::default() };
+        let auth_no = ProviderAuthStatus { status: "unauthenticated".into(), ..Default::default() };
+        let not_inst = ProviderAuthStatus { status: "not_installed".into(), ..Default::default() };
+        assert!(is_provider_connected(true, true, &auth_ok));
+        assert!(!is_provider_connected(false, true, &auth_ok));
+        assert!(!is_provider_connected(true, false, &auth_ok));
+        assert!(!is_provider_connected(true, true, &auth_no));
+        assert!(!is_provider_connected(true, false, &not_inst));
+
+        let custom = vec![CustomModelEntry { id: "claude-custom".into(), name: String::new() }];
+        assert!(visible_models_for(false, Vec::new(), &[], &custom).is_empty(),
+            "unconnected providers must expose zero models, custom ones included");
+        assert_eq!(visible_models_for(true, Vec::new(), &[], &custom).len(), 1);
+    }
+
+    #[test]
+    fn merge_user_model_prefs_keeps_empty_when_no_discovered_or_custom_models() {
+        let merged = merge_user_model_prefs(Vec::new(), &[], &[]);
+        assert!(merged.is_empty(), "must never inject hardcoded models");
+    }
+
+    #[test]
+    fn project_override_takes_precedence_over_instance_enabled() {
+        let mut cfg = ProviderHubConfig::default();
+        cfg.instances
+            .push(ProviderInstanceConfig::default_for(ProviderDriverKind::Codex, true));
+        cfg.project_overrides
+            .entry("proj-a".into())
+            .or_default()
+            .insert("codex".into(), false);
+
+        assert!(cfg.is_instance_enabled_for_project("codex", None));
+        assert!(!cfg.is_instance_enabled_for_project("codex", Some("proj-a")));
+        assert!(cfg.is_instance_enabled_for_project("codex", Some("proj-b")));
+    }
+}
+
+#[cfg(test)]
+mod multi_account_tests {
+    use super::*;
+
+    fn cfg(ids: &[(&str, ProviderDriverKind)]) -> ProviderHubConfig {
+        let mut c = ProviderHubConfig::default();
+        for (id, d) in ids {
+            let mut i = ProviderInstanceConfig::default_for(*d, true);
+            i.id = (*id).into();
+            c.instances.push(i);
+        }
+        c
+    }
+
+    #[test]
+    fn extra_accounts_get_distinct_private_profiles() {
+        let c = cfg(&[
+            ("antigravity", ProviderDriverKind::Antigravity),
+            ("antigravity_2", ProviderDriverKind::Antigravity),
+            ("antigravity_3", ProviderDriverKind::Antigravity),
+            ("codex", ProviderDriverKind::Codex),
+            ("codex_2", ProviderDriverKind::Codex),
+        ])
+        .normalized();
+        assert_eq!(c.instance("antigravity").unwrap().home_path, "");
+        assert_ne!(
+            c.instance("antigravity_2").unwrap().home_path,
+            c.instance("antigravity_3").unwrap().home_path
+        );
+        assert!(!c.instance("antigravity_2").unwrap().home_path.is_empty());
+        assert_eq!(c.instance("codex").unwrap().shadow_home_path, "");
+        assert!(!c.instance("codex_2").unwrap().shadow_home_path.is_empty());
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn duplicate_profile_paths_are_rejected() {
+        let mut c = cfg(&[
+            ("antigravity_2", ProviderDriverKind::Antigravity),
+            ("antigravity_3", ProviderDriverKind::Antigravity),
+        ])
+        .normalized();
+        c.instances[1].home_path = c.instances[0].home_path.clone();
+        assert!(c.validate().unwrap_err().contains("more than one"));
+    }
+}

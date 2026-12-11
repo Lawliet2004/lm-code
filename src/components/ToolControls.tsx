@@ -1,59 +1,85 @@
-import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, Check, ChevronDown, ChevronRight, Eye, Shield, ShieldCheck, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Compass,
+  Eye,
+  FileCheck2,
+  Shield,
+  ShieldCheck,
+  Sparkles,
+  X,
+  Zap,
+} from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
-import type { AccessMode, ConnectorView, ToolApproval, ToolSelection } from '../lib/types';
+import {
+  resolveAgentModeContext,
+  type AgentModeOption,
+  type ModeTone,
+} from '../lib/agentModes';
+import { ProviderIcon } from '../settings/providers/ProviderIcon';
+import type {
+  AccessMode,
+  ConnectorView,
+  HarnessApprovalMode,
+  HarnessDetectionStatus,
+  HarnessKind,
+  ProviderConnection,
+  ToolApproval,
+  ToolSelection,
+} from '../lib/types';
 import { MarkdownView } from './MarkdownView';
 
 const connectorName = (item: ConnectorView) => (item.authType === 'local' ? item.description : item.id);
 const workspaceName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path;
 const WORKSPACE_TOOL_COUNT = 28;
 
-interface ModeOption {
-  key: AccessMode;
-  label: string;
-  shortLabel: string;
-  badge: string;
-  desc: string;
-  Icon: typeof ShieldCheck;
+function modeOptionIcon(option: AgentModeOption, isNative: boolean) {
+  if (isNative) {
+    if (option.id === 'autoApprove') return Eye;
+    if (option.id === 'fullAccess') return AlertCircle;
+    return ShieldCheck;
+  }
+  switch (option.tone) {
+    case 'plan':
+      return Compass;
+    case 'edits':
+      return FileCheck2;
+    case 'auto':
+      return option.id === 'dontAsk' ? Zap : Sparkles;
+    case 'danger':
+      return AlertCircle;
+    default:
+      return ShieldCheck;
+  }
 }
 
-const PERMISSION_OPTIONS: ModeOption[] = [
-  {
-    key: 'ask',
-    label: 'Ask for approval',
-    shortLabel: 'Ask',
-    badge: 'Safe',
-    desc: 'Every tool action asks first. Review and approve before any tool runs.',
-    Icon: ShieldCheck,
-  },
-  {
-    key: 'autoApprove',
-    label: 'Auto-approve reads',
-    shortLabel: 'Auto reads',
-    badge: 'Reads only',
-    desc: 'Workspace reads run automatically. Writes, code, and connectors ask.',
-    Icon: Eye,
-  },
-  {
-    key: 'fullAccess',
-    label: 'Full access',
-    shortLabel: 'Full access',
-    badge: 'Unrestricted',
-    desc: 'Selected tools run automatically unless their settings require approval.',
-    Icon: AlertCircle,
-  },
-];
+function toneClass(tone: ModeTone): string {
+  return `tone-${tone}`;
+}
 
 export function PermissionSelector({
   accessMode = 'ask',
   onAccessModeChange,
+  activeHarness = 'locallm',
+  externalHarnesses,
+  approvalMode,
+  onApprovalModeChange,
+  selectedProvider,
   busy = false,
   nativeAvailable: isNativeAvailable = true,
   onOpen,
 }: {
   accessMode?: AccessMode;
   onAccessModeChange?: (mode: AccessMode) => void;
+  activeHarness?: HarnessKind;
+  externalHarnesses?: HarnessDetectionStatus[];
+  approvalMode?: string | null;
+  onApprovalModeChange?: (mode: HarnessApprovalMode) => void;
+  selectedProvider?: ProviderConnection | null;
   busy?: boolean;
   nativeAvailable?: boolean;
   onOpen?: () => void;
@@ -61,8 +87,36 @@ export function PermissionSelector({
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  const context = useMemo(
+    () =>
+      resolveAgentModeContext({
+        activeHarness,
+        externalHarnesses,
+        accessMode,
+        approvalMode,
+        selectedProvider,
+      }),
+    [activeHarness, externalHarnesses, accessMode, approvalMode, selectedProvider],
+  );
+
+  const currentOption =
+    context.options.find(opt => opt.id === context.activeId) ?? context.options[0];
+  const CurrentIcon = modeOptionIcon(currentOption, context.isNativeAccessMode);
+  const hasHandler = context.isNativeAccessMode
+    ? Boolean(onAccessModeChange)
+    : Boolean(onApprovalModeChange);
+  const disabled = !isNativeAvailable || busy || !hasHandler;
 
   useEffect(() => {
+    if (!open) return;
+    const list = listRef.current;
+    if (list) {
+      const selected = list.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+      const first = list.querySelector<HTMLButtonElement>('.permission-option');
+      (selected ?? first)?.focus();
+    }
     function dismiss(event: PointerEvent) {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
         setOpen(false);
@@ -70,11 +124,7 @@ export function PermissionSelector({
     }
     document.addEventListener('pointerdown', dismiss);
     return () => document.removeEventListener('pointerdown', dismiss);
-  }, []);
-
-  const currentOption = PERMISSION_OPTIONS.find(opt => opt.key === accessMode) || PERMISSION_OPTIONS[0];
-  const CurrentIcon = currentOption.Icon;
-  const disabled = !isNativeAvailable || busy || !onAccessModeChange;
+  }, [open]);
 
   function handleToggle() {
     if (disabled) return;
@@ -85,18 +135,59 @@ export function PermissionSelector({
     });
   }
 
-  function handleSelect(mode: AccessMode) {
-    onAccessModeChange?.(mode);
+  function handleSelect(modeId: string) {
+    if (context.isNativeAccessMode) {
+      onAccessModeChange?.(modeId as AccessMode);
+    } else {
+      onApprovalModeChange?.(modeId as HarnessApprovalMode);
+    }
     setOpen(false);
     triggerRef.current?.focus();
   }
 
+  function handleOptionKeyDown(event: React.KeyboardEvent<HTMLButtonElement>, index: number) {
+    const buttons = listRef.current?.querySelectorAll<HTMLButtonElement>('.permission-option');
+    if (!buttons || buttons.length === 0) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      buttons[(index + 1) % buttons.length]?.focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      buttons[(index - 1 + buttons.length) % buttons.length]?.focus();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      buttons[0]?.focus();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      buttons[buttons.length - 1]?.focus();
+    }
+  }
+
+  const liveAnnouncement = context.isNativeAccessMode
+    ? context.activeId === 'fullAccess'
+      ? 'Selected tools run automatically unless their settings require approval.'
+      : context.activeId === 'autoApprove'
+      ? 'Workspace reads run automatically. Other actions ask.'
+      : 'Every tool action asks first.'
+    : `${context.title}: ${currentOption.label}. ${currentOption.desc}`;
+
+  const showDriverMark =
+    !context.isNativeAccessMode &&
+    context.driver &&
+    context.driver !== 'locallm';
+
   return (
     <div
       ref={containerRef}
-      className={`permission-bar permission-menu-container permission-${accessMode}`}
+      className={`permission-bar permission-menu-container permission-${context.activeId} ${toneClass(currentOption.tone)}`}
       onKeyDown={event => {
         if (event.key === 'Escape' && open) {
+          event.preventDefault();
           event.stopPropagation();
           setOpen(false);
           triggerRef.current?.focus();
@@ -107,38 +198,50 @@ export function PermissionSelector({
         Permissions
         <select
           aria-label="Permission mode"
-          value={accessMode}
+          value={context.activeId}
           disabled={disabled}
-          onChange={event => onAccessModeChange?.(event.target.value as AccessMode)}
+          onChange={event => {
+            if (context.isNativeAccessMode) {
+              onAccessModeChange?.(event.target.value as AccessMode);
+            } else {
+              onApprovalModeChange?.(event.target.value as HarnessApprovalMode);
+            }
+          }}
           tabIndex={-1}
         >
-          <option value="ask">Ask for approval</option>
-          <option value="autoApprove">Auto-approve reads</option>
-          <option value="fullAccess">Full access</option>
+          {context.options.map(opt => (
+            <option key={opt.id} value={opt.id}>
+              {opt.label}
+            </option>
+          ))}
         </select>
       </label>
       <span className="sr-only" aria-live="polite">
-        {accessMode === 'fullAccess'
-          ? 'Selected tools run automatically unless their settings require approval.'
-          : accessMode === 'autoApprove'
-          ? 'Workspace reads run automatically. Other actions ask.'
-          : 'Every tool action asks first.'}
+        {liveAnnouncement}
       </span>
 
       <button
         ref={triggerRef}
         type="button"
-        className={`permission-trigger ${open ? 'active' : ''} ${accessMode === 'fullAccess' ? 'permission-trigger-full' : ''}`}
+        className={`permission-trigger ${toneClass(currentOption.tone)} ${open ? 'active is-open' : ''} ${context.isElevated ? 'permission-trigger-full' : ''}`}
         aria-label={`Permission mode: ${currentOption.label}`}
         aria-haspopup="dialog"
         aria-expanded={open}
         disabled={disabled}
         onClick={handleToggle}
-        title={`Permission mode: ${currentOption.label}`}
+        title={`${context.title} · ${currentOption.label}`}
       >
-        <CurrentIcon size={14} className={`permission-mode-icon icon-${accessMode}`} />
-        <span className="permission-trigger-label">{currentOption.label}</span>
-        <ChevronDown size={13} className={`permission-chevron ${open ? 'open' : ''}`} />
+        <CurrentIcon
+          size={13.5}
+          className={`permission-mode-icon icon-${context.activeId} ${toneClass(currentOption.tone)}`}
+          aria-hidden="true"
+        />
+        <span className="permission-trigger-label">{currentOption.shortLabel}</span>
+        <ChevronDown
+          size={12}
+          className={`permission-chevron ${open ? 'open' : ''}`}
+          aria-hidden="true"
+        />
       </button>
 
       {open && (
@@ -149,12 +252,24 @@ export function PermissionSelector({
         >
           <div className="permission-popover-header">
             <div className="permission-popover-heading">
-              <span className="permission-popover-mark" aria-hidden="true">
-                <Shield size={14} />
+              <span
+                className={`permission-popover-mark ${toneClass(currentOption.tone)}`}
+                aria-hidden="true"
+              >
+                {showDriverMark && context.driver ? (
+                  <ProviderIcon driver={context.driver} size={14} />
+                ) : (
+                  <Shield size={14} />
+                )}
               </span>
               <div className="permission-popover-copy">
-                <span className="permission-popover-title">Permission mode</span>
-                <span className="permission-popover-subtitle">Choose when tools need approval</span>
+                <div className="permission-popover-title-row">
+                  <span className="permission-popover-title">{context.title}</span>
+                  <span className="permission-popover-count">
+                    {context.options.length} {context.options.length === 1 ? 'mode' : 'modes'}
+                  </span>
+                </div>
+                <span className="permission-popover-subtitle">{context.subtitle}</span>
               </div>
             </div>
             <button
@@ -170,48 +285,48 @@ export function PermissionSelector({
             </button>
           </div>
 
-          <div className="permission-modes" role="group" aria-label="Permission options">
-            {PERMISSION_OPTIONS.map(opt => {
-              const isSelected = opt.key === accessMode;
-              const OptIcon = opt.Icon;
+          <div
+            ref={listRef}
+            className="permission-modes-list"
+            role="group"
+            aria-label="Permission options"
+          >
+            {context.options.map((opt, index) => {
+              const isSelected = opt.id === context.activeId;
+              const OptIcon = modeOptionIcon(opt, context.isNativeAccessMode);
               return (
                 <button
-                  key={opt.key}
+                  key={opt.id}
                   type="button"
                   aria-label={opt.label}
                   aria-pressed={isSelected}
-                  title={opt.desc}
-                  className={`permission-mode-card option-${opt.key} ${isSelected ? 'selected' : ''}`}
-                  onClick={() => handleSelect(opt.key)}
+                  className={`permission-option option-${opt.id} ${toneClass(opt.tone)} ${isSelected ? 'selected' : ''}`}
+                  onClick={() => handleSelect(opt.id)}
+                  onKeyDown={event => handleOptionKeyDown(event, index)}
                 >
-                  <span className="permission-mode-card-top">
-                    <span className="permission-mode-card-icon" aria-hidden="true">
-                      <OptIcon size={17} />
-                    </span>
-                    {isSelected && (
-                      <span className="permission-mode-card-check" aria-hidden="true">
-                        <Check size={11} />
-                      </span>
-                    )}
+                  <span className="permission-option-icon" aria-hidden="true">
+                    <OptIcon size={14.5} />
                   </span>
-                  <span className="permission-mode-card-label">{opt.shortLabel}</span>
-                  <span className="permission-mode-card-badge">{opt.badge}</span>
+                  <span className="permission-option-copy">
+                    <span className="permission-option-top">
+                      <strong>{opt.label}</strong>
+                      <span className="permission-option-badge">{opt.badge}</span>
+                    </span>
+                    <small>{opt.desc}</small>
+                  </span>
+                  {isSelected && (
+                    <span className="permission-option-check" aria-hidden="true">
+                      <Check size={11.5} />
+                    </span>
+                  )}
                 </button>
               );
             })}
           </div>
 
-          <div className={`permission-mode-detail option-${accessMode}`}>
-            <CurrentIcon size={14} className="permission-mode-detail-icon" aria-hidden="true" />
-            <span className="permission-mode-detail-copy">
-              <strong>{currentOption.label}</strong>
-              <span>{currentOption.desc}</span>
-            </span>
-          </div>
-
           <div className="permission-popover-footer">
             <ShieldCheck size={13} aria-hidden="true" />
-            <span>The model cannot grant itself access.</span>
+            <span>{context.footer}</span>
           </div>
         </div>
       )}
@@ -405,7 +520,14 @@ function McpInputDialog({ request, sessionLabel, onResolve }: { request: ToolApp
   const [values, setValues] = useState<Record<string, McpFieldValue>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => {
+    const element = dialog.current;
+    if (!element) return;
+    if (!element.open) {
+      if (typeof element.showModal === 'function') element.showModal();
+      else element.setAttribute('open', '');
+    }
+  }, []);
   const label = (field: import('../lib/types').McpInputField) => field.title || field.name;
   const set = (name: string, value: McpFieldValue) => setValues(current => ({ ...current, [name]: value }));
   async function decide(action: 'accept' | 'decline' | 'cancel', content?: Record<string, unknown>) {
@@ -521,7 +643,14 @@ export function ApprovalDialog({ request, sessionLabel, onResolve, onResolveAskU
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [freeform, setFreeform] = useState('');
-  useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => {
+    const element = dialog.current;
+    if (!element) return;
+    if (!element.open) {
+      if (typeof element.showModal === 'function') element.showModal();
+      else element.setAttribute('open', '');
+    }
+  }, []);
   async function resolve(allow: boolean) {
     setBusy(true); setError('');
     try { await onResolve(allow); }

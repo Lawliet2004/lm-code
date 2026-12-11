@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import { api } from "../lib/api";
 import type { PresentationMode, PresentationModes } from "../lib/types";
 export const PRESENTATION_DEFAULT_CHANGED = "locallm:presentation-default-changed";
@@ -26,7 +27,10 @@ export function usePresentationMode(conversation: string) {
     let active = true;
     const token = ++revision.current;
     setSettings(defaults);
-    if (api.getPresentationMode)
+    const canReadNative =
+      isTauri() ||
+      Boolean(api.getPresentationMode && "mock" in api.getPresentationMode);
+    if (canReadNative && api.getPresentationMode)
       void api
         .getPresentationMode(conversation === "new" ? null : conversation)
         .then((value) => {

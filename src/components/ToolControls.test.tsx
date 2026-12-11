@@ -214,6 +214,190 @@ describe('tool controls', () => {
     await userEvent.keyboard('{Escape}');
     expect(screen.queryByRole('dialog', { name: 'Select permission mode' })).not.toBeInTheDocument();
   });
+
+  it('adapts permission modes per coding agent (Antigravity 4 ACP modes, Codex, Claude Code, Grok, OpenCode, OpenAI API)', async () => {
+    const onApprovalModeChange = vi.fn();
+    const baseHarness = {
+      installed: true,
+      resolvedPath: '/usr/local/bin/agent',
+      version: '1.0.0',
+      authDetected: true,
+      connected: true,
+      authLabel: 'Account',
+      authHint: 'Account',
+      safetyNote: 'Official CLI.',
+      enabled: true,
+      isDefault: false,
+      models: [],
+      error: null,
+    };
+
+    const harnesses = [
+      {
+        ...baseHarness,
+        id: 'antigravity',
+        driver: 'antigravity' as const,
+        name: 'Antigravity',
+        protocol: 'ACP',
+        supportedModes: ['default', 'accept-edits', 'auto', 'plan'],
+      },
+      {
+        ...baseHarness,
+        id: 'codex',
+        driver: 'codex' as const,
+        name: 'Codex',
+        protocol: 'App Server',
+        supportedModes: ['default', 'plan', 'auto-edit', 'full-auto'],
+      },
+      {
+        ...baseHarness,
+        id: 'claude-code',
+        driver: 'claude-code' as const,
+        name: 'Claude',
+        protocol: 'Stream JSON',
+        supportedModes: ['default', 'plan', 'acceptEdits', 'dontAsk', 'bypassPermissions'],
+      },
+      {
+        ...baseHarness,
+        id: 'grok',
+        driver: 'grok' as const,
+        name: 'Grok',
+        protocol: 'Stream JSON',
+        supportedModes: ['default', 'plan', 'acceptEdits', 'auto', 'dontAsk', 'bypassPermissions'],
+      },
+      {
+        ...baseHarness,
+        id: 'opencode',
+        driver: 'opencode' as const,
+        name: 'OpenCode',
+        protocol: 'CLI JSON',
+        supportedModes: ['default', 'auto'],
+      },
+    ];
+
+    // 1. Antigravity: adapts to its 4 parameters
+    const { rerender } = render(
+      <PermissionSelector
+        activeHarness="antigravity"
+        externalHarnesses={harnesses}
+        approvalMode="default"
+        onApprovalModeChange={onApprovalModeChange}
+      />,
+    );
+    await userEvent.click(screen.getByRole('button', { name: /Permission mode: Default/ }));
+    expect(screen.getByText('4 modes')).toBeInTheDocument();
+    expect(screen.getByText('Synced via agy acp · session/set_mode')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Accept edits' }));
+    expect(onApprovalModeChange).toHaveBeenCalledWith('accept-edits');
+
+    // 2. Codex: sandbox & approval modes
+    rerender(
+      <PermissionSelector
+        activeHarness="codex"
+        externalHarnesses={harnesses}
+        approvalMode="auto-edit"
+        onApprovalModeChange={onApprovalModeChange}
+      />,
+    );
+    await userEvent.click(screen.getByRole('button', { name: /Permission mode: Workspace auto/ }));
+    expect(screen.getByText('Codex sandbox & approval policy')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Read-only' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Full access' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Close permission menu' }));
+
+    // 3. Claude Code: 5 permission modes including Don't ask & Bypass permissions
+    rerender(
+      <PermissionSelector
+        activeHarness="claude-code"
+        externalHarnesses={harnesses}
+        approvalMode="dontAsk"
+        onApprovalModeChange={onApprovalModeChange}
+      />,
+    );
+    await userEvent.click(screen.getByRole('button', { name: /Permission mode: Don't ask/ }));
+    expect(screen.getByText('5 modes')).toBeInTheDocument();
+    expect(screen.getByText('Passed via claude --permission-mode')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Bypass permissions' }));
+    expect(onApprovalModeChange).toHaveBeenCalledWith('bypassPermissions');
+
+    // 4. Grok: 6 CLI permission modes
+    rerender(
+      <PermissionSelector
+        activeHarness="grok"
+        externalHarnesses={harnesses}
+        approvalMode="auto"
+        onApprovalModeChange={onApprovalModeChange}
+      />,
+    );
+    await userEvent.click(screen.getByRole('button', { name: /Permission mode: Auto/ }));
+    expect(screen.getByText('6 modes')).toBeInTheDocument();
+    expect(screen.getByText('Passed via grok --permission-mode')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Close permission menu' }));
+
+    // 5. OpenCode: 2 modes
+    rerender(
+      <PermissionSelector
+        activeHarness="opencode"
+        externalHarnesses={harnesses}
+        approvalMode="default"
+        onApprovalModeChange={onApprovalModeChange}
+      />,
+    );
+    await userEvent.click(screen.getByRole('button', { name: /Permission mode: Default/ }));
+    expect(screen.getByText('2 modes')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Auto-approve' }));
+    expect(onApprovalModeChange).toHaveBeenCalledWith('auto');
+
+    // 6. OpenAI HTTP API provider under locallm
+    rerender(
+      <PermissionSelector
+        activeHarness="locallm"
+        accessMode="ask"
+        onAccessModeChange={vi.fn()}
+        selectedProvider={{
+          id: 'openai',
+          name: 'OpenAI',
+          apiFormat: 'openai-responses',
+          baseUrl: 'https://api.openai.com/v1',
+          hasApiKey: true,
+          verified: true,
+          lastTestedAt: null,
+          models: [],
+        }}
+      />,
+    );
+    await userEvent.click(screen.getByRole('button', { name: /Permission mode: Ask for approval/ }));
+    expect(screen.getByText('OpenAI · Permissions')).toBeInTheDocument();
+    expect(screen.getByText('Tool approval policy for OpenAI')).toBeInTheDocument();
+  });
+
+  it('supports keyboard navigation inside the permission popover', async () => {
+    const onApprovalModeChange = vi.fn();
+    render(
+      <PermissionSelector
+        activeHarness="antigravity"
+        approvalMode="default"
+        onApprovalModeChange={onApprovalModeChange}
+      />,
+    );
+
+    const trigger = screen.getByRole('button', { name: /Permission mode: Default/ });
+    await userEvent.click(trigger);
+
+    const defaultBtn = screen.getByRole('button', { name: 'Default' });
+    const planBtn = screen.getByRole('button', { name: 'Plan' });
+    expect(defaultBtn).toHaveFocus();
+
+    await userEvent.keyboard('{ArrowDown}');
+    expect(planBtn).toHaveFocus();
+
+    await userEvent.keyboard('{End}');
+    expect(screen.getByRole('button', { name: 'Auto' })).toHaveFocus();
+
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Select permission mode' })).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
   it('renders tool profile preset selector and calls onPresetChange', async () => {
     const onPresetChange = vi.fn();
     render(

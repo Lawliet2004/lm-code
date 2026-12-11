@@ -2,6 +2,7 @@ import { build } from 'vite';
 
 await build({
   configFile: false,
+  publicDir: false,
   logLevel: 'warn',
   ssr: { noExternal: ['fflate'] },
   build: {

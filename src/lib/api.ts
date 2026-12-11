@@ -232,7 +232,6 @@ export const api = {
   setPreset: (conversationId: string, preset: string) => invoke<Preset>('set_preset', { conversationId, preset }),
   compactConversation: (conversationId: string) => invoke<CompactionOutcome>('compact_conversation_cmd', { conversationId }),
   compactionStatus: (conversationId: string) => invoke<CompactionStatus>('compaction_status', { conversationId }),
-  setCompactionAuto: (conversationId: string, enabled: boolean) => invoke<void>('set_compaction_auto', { conversationId, enabled }),
   saveArtifactCopy: (path: string, content: string, mimeType: string) => invoke<void>('save_artifact_copy', { path, content, mimeType }),
   getArtifact: (id: string) => invoke<ArtifactRecord | null>('get_artifact', { id }),
   previewExecutionArtifact: (root: string, path: string, sha256: string) => invoke<{ content: string; mimeType: string }>('preview_execution_artifact', { root, path, sha256 }),
@@ -305,6 +304,141 @@ export const api = {
   listPlugins: () => invoke<PluginView[]>('list_plugins'),
   savePlugin: (plugin: PluginView) => invoke<PluginView>('save_plugin', { plugin }),
   removePlugin: (name: string) => invoke<void>('remove_plugin', { name }),
+  getWorkMode: (conversationId: string | null = null) =>
+    invoke<import('./types').WorkModeSettings>('get_work_mode', { conversationId }),
+  setWorkMode: (
+    conversationId: string | null,
+    mode: import('./types').WorkMode | null,
+    domainProfile: import('./types').KnowledgeDomainProfile | null = null,
+  ) =>
+    invoke<import('./types').WorkModeSettings>('set_work_mode', {
+      conversationId,
+      mode,
+      domainProfile,
+    }),
+  listKnowledgeArtifacts: (conversationId: string | null = null, savedOnly = false) =>
+    invoke<import('./types').KnowledgeArtifactRecord[]>('list_knowledge_artifacts', {
+      conversationId,
+      savedOnly,
+    }),
+  saveKnowledgeArtifact: (artifact: import('./types').KnowledgeArtifactInput) =>
+    invoke<import('./types').KnowledgeArtifactRecord>('save_knowledge_artifact', { artifact }),
+  deleteKnowledgeArtifact: (id: string) =>
+    invoke<void>('delete_knowledge_artifact', { id }),
+  getLearningProgress: (conversationId: string | null = null) =>
+    invoke<import('./types').LearningProgressRecord[]>('get_learning_progress', {
+      conversationId,
+    }),
+  saveLearningProgress: (progress: import('./types').LearningProgressInput) =>
+    invoke<import('./types').LearningProgressRecord>('save_learning_progress', { progress }),
+  listCustomTemplates: () =>
+    invoke<import('./types').CustomTemplateRecord[]>('list_custom_templates'),
+  saveCustomTemplate: (template: import('./types').CustomTemplateInput) =>
+    invoke<import('./types').CustomTemplateRecord>('save_custom_template', { template }),
+  deleteCustomTemplate: (id: string) =>
+    invoke<void>('delete_custom_template', { id }),
+  getExternalHarnessConfig: () =>
+    invoke<import('./types').ExternalHarnessConfig>('get_external_harness_config'),
+  saveExternalHarnessConfig: (config: import('./types').ExternalHarnessConfig) =>
+    invoke<import('./types').ExternalHarnessConfig>('save_external_harness_config', { config }),
+  detectExternalHarnesses: () =>
+    invoke<import('./types').HarnessDetectionStatus[]>('detect_external_harnesses'),
+  listHarnessModels: (harness: string) =>
+    invoke<import('./types').HarnessModelInfo[]>('list_harness_models', { harness }),
+  testExternalHarness: (harness: string) =>
+    invoke<import('./types').HarnessTestResult>('test_external_harness', { harness }),
+  launchHarnessLogin: (harness: string) =>
+    invoke<import('./types').HarnessLoginLaunchResult>('launch_harness_login', { harness }),
+  getConversationHarness: (conversationId: string | null = null) =>
+    invoke<import('./types').ConversationHarnessState>('get_conversation_harness', { conversationId }),
+  setConversationHarness: (
+    conversationId: string,
+    harness: string | null,
+    options?: { model?: string | null; reasoningEffort?: string | null; approvalMode?: string | null },
+  ) =>
+    invoke<import('./types').ConversationHarnessState>('set_conversation_harness', {
+      conversationId,
+      harness,
+      model: options?.model ?? null,
+      reasoningEffort: options?.reasoningEffort ?? null,
+      approvalMode: options?.approvalMode ?? null,
+    }),
+  clearHarnessSession: (conversationId: string, harness?: string | null) =>
+    invoke<void>('clear_harness_session', { conversationId, harness: harness ?? null }),
+  listProviderDrivers: () =>
+    invoke<import('./types').DriverDescriptor[]>('list_provider_drivers'),
+  getProviderHubSnapshot: () =>
+    invoke<import('./types').ProviderHubSnapshot>('get_provider_hub_snapshot'),
+  saveProviderHubConfig: (config: import('./types').ProviderHubConfig) =>
+    invoke<import('./types').ProviderHubConfig>('save_provider_hub_config', { config }),
+  createProviderInstance: (input: import('./types').CreateProviderInstanceInput) =>
+    invoke<import('./types').ProviderHubSnapshot>('create_provider_instance', { input }),
+  upsertProviderInstance: (instance: import('./types').ProviderInstanceConfig) =>
+    invoke<import('./types').ProviderHubSnapshot>('upsert_provider_instance', { instance }),
+  removeProviderInstance: (instanceId: string) =>
+    invoke<import('./types').ProviderHubSnapshot>('remove_provider_instance', { instanceId }),
+  setProjectProviderOverride: (projectId: string, instanceId: string, enabled: boolean | null) =>
+    invoke<import('./types').ProviderHubConfig>('set_project_provider_override', {
+      projectId,
+      instanceId,
+      enabled,
+    }),
+  probeProviderInstance: (instanceId: string) =>
+    invoke<import('./types').ProviderInstanceStatus>('probe_provider_instance', { instanceId }),
+  listProviderInstanceModels: (instanceId: string) =>
+    invoke<import('./types').ProviderModelInfo[]>('list_provider_instance_models', { instanceId }),
+  testProviderInstance: (instanceId: string) =>
+    invoke<import('./types').ProviderInstanceTestResult>('test_provider_instance', { instanceId }),
+  startProviderAuth: (instanceId: string) =>
+    invoke<import('./types').ProviderAuthFlowState>('start_provider_auth', { instanceId }),
+  openProviderAuthTerminal: (instanceId: string) =>
+    invoke<import('./types').ProviderAuthFlowState>('open_provider_auth_terminal', { instanceId }),
+  submitProviderAuthInput: (instanceId: string, input: string) =>
+    invoke<import('./types').ProviderAuthFlowState>('submit_provider_auth_input', {
+      instanceId,
+      input,
+    }),
+  cancelProviderAuth: (instanceId: string) =>
+    invoke<import('./types').ProviderAuthFlowState>('cancel_provider_auth', { instanceId }),
+  getProviderAuthState: (instanceId: string) =>
+    invoke<import('./types').ProviderAuthFlowState>('get_provider_auth_state', { instanceId }),
+  logoutProviderInstance: (instanceId: string) =>
+    invoke<import('./types').ProviderInstanceStatus>('logout_provider_instance', { instanceId }),
+  onProviderAuth: (onState: (state: import('./types').ProviderAuthFlowState) => void) =>
+    listen<import('./types').ProviderAuthFlowState>('locallm://provider-auth', event => {
+      onState(event.payload);
+    }),
+  getVoiceAgentConfig: () =>
+    invoke<import('./types').VoiceAgentConfig>('get_voice_agent_config'),
+  saveVoiceAgentConfig: (config: import('./types').VoiceAgentConfig) =>
+    invoke<import('./types').VoiceAgentConfig>('save_voice_agent_config', { config }),
+  getVoiceAgentState: () =>
+    invoke<import('./types').VoiceStateSnapshot>('get_voice_agent_state'),
+  voiceAgentDiagnostics: () =>
+    invoke<import('./types').VoiceDiagnostics>('voice_agent_diagnostics'),
+  voiceAgentToggle: () =>
+    invoke<import('./types').VoiceStateSnapshot>('voice_agent_toggle'),
+  voiceAgentStart: () =>
+    invoke<import('./types').VoiceStateSnapshot>('voice_agent_start'),
+  voiceAgentStop: () =>
+    invoke<import('./types').VoiceStateSnapshot>('voice_agent_stop'),
+  voiceAgentSubmitText: (transcript: string) =>
+    invoke<import('./types').VoiceStateSnapshot>('voice_agent_submit_text', { transcript }),
+  voiceAgentSubmitAudio: (wavBase64: string) =>
+    invoke<import('./types').VoiceStateSnapshot>('voice_agent_submit_audio', { wavBase64 }),
+  installVoiceShortcut: (hotkey?: string | null) =>
+    invoke<import('./types').VoiceShortcutInstallResult>('install_voice_shortcut', { hotkey: hotkey ?? null }),
+  listAudioInputs: () =>
+    invoke<import('./types').AudioInputDevice[]>('list_audio_inputs'),
+  testMicrophone: () =>
+    invoke<import('./types').MicrophoneTestResult>('test_microphone'),
+  resetVoiceConversation: () =>
+    invoke<void>('reset_voice_conversation'),
+  quitApp: () => invoke<void>('quit_app'),
+  onVoiceState: (onState: (state: import('./types').VoiceStateSnapshot) => void) =>
+    listen<import('./types').VoiceStateSnapshot>('locallm://voice-state', event => {
+      onState(event.payload);
+    }),
 };
 
 export function errorMessage(error: unknown): string {

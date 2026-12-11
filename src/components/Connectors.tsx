@@ -56,7 +56,7 @@ export function Connectors() {
   }
   const filtered = items.filter(item => `${item.id} ${item.description}`.toLowerCase().includes(query.toLowerCase()));
   return <div className="settings-page catalog-page">
-    <div className="page-heading"><p className="eyebrow">EXTEND YOUR WORKSPACE</p><h1>Connectors</h1><p>Connect your accounts and discover the tools they provide.</p></div>
+    <div className="page-heading"><h1>Connectors</h1><p>Connect your accounts and discover the tools they provide.</p></div>
     <div className="catalog-toolbar"><label className="search-field"><Search size={16} /><input type="search" aria-label="Search connectors" placeholder="Search connectors…" value={query} onChange={e => setQuery(e.target.value)} /></label><span>{filtered.length} connectors</span></div>
     <p className="catalog-notice">Credentials are encrypted on this device. Connected services reconnect when you reopen the app; disconnect to keep a service off. Services that need renewed authorization may ask you to sign in again. Actions follow your conversation's permission mode. Connecting a remote service sends tool arguments to that service; it never runs code on this device.</p>
     <LocalConnectorForm key={editing?.id ?? 'new'} initial={editing} onCancel={editing ? () => setEditing(undefined) : undefined} onSaved={async () => { setEditing(undefined); setItems(await api.listConnectors()); }} />
@@ -70,10 +70,10 @@ export function Connectors() {
           <div className="connector-actions">
             {item.authType === 'local' && !item.connected && <button type="button" className="secondary" disabled={!nativeAvailable || !!pending} onClick={() => void editLocal(item)}>Edit configuration</button>}
             {!item.connected && <button className="primary" disabled={!nativeAvailable || !!pending || (item.authType === 'apiKey' && !item.hasCredential && !tokens[item.id])}>{pending === item.id ? signingIn ? 'Waiting for sign-in…' : 'Connecting…' : item.authType === 'oauth' && !item.hasCredential ? 'Sign in' : 'Connect'}</button>}
-            {(item.connected || item.connectionError) && <button type="button" className="secondary" disabled={!!pending} onClick={() => void disconnect(item, false)}>Disconnect</button>}
+            {(item.connected || item.connectionError) && <button type="button" className="secondary" disabled={!nativeAvailable || !!pending} onClick={() => void disconnect(item, false)}>Disconnect</button>}
             {item.authType === 'local' && !item.connected && <><button type="button" className="secondary" disabled={!nativeAvailable || !!pending} onClick={() => void disconnect(item, false)}>Stop session</button><button type="button" className="secondary" disabled={!nativeAvailable || !!pending} onClick={() => void removeLocal(item)}>Remove server</button></>}
-            {item.hasCredential && <button type="button" className="secondary" disabled={!!pending} onClick={() => void disconnect(item, true)}>Forget credentials</button>}
-            {item.authType === 'oauth' && item.hasCredential && <button type="button" className="secondary" disabled={!!pending} onClick={() => void connect(item, true)}>Sign in again</button>}
+            {item.hasCredential && <button type="button" className="secondary" disabled={!nativeAvailable || !!pending} onClick={() => void disconnect(item, true)}>Forget credentials</button>}
+            {item.authType === 'oauth' && item.hasCredential && <button type="button" className="secondary" disabled={!nativeAvailable || !!pending} onClick={() => void connect(item, true)}>Sign in again</button>}
             {pending === item.id && signingIn && <button type="button" className="secondary" onClick={() => void api.cancelConnectorSignIn().catch(e => setError(errorMessage(e)))}>Cancel sign-in</button>}
           </div>
         </form>

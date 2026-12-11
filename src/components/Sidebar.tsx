@@ -16,7 +16,7 @@ import { api, errorMessage, nativeAvailable } from '../lib/api';
 import { allProjects, conversationProjectId, groupByProject } from '../lib/projects';
 import type { Conversation, Hit, Project, WorkspaceIndex } from '../lib/types';
 
-export type Page = 'chat' | 'general' | 'appearance' | 'models' | 'connectors' | 'skills' | 'execution' | 'bash' | 'python' | 'development-tools' | 'language-servers' | 'weather' | 'web-search' | 'inference' | 'diagnostics' | 'security' | 'git' | 'browser-use' | 'computer-use' | 'tools' | 'hooks' | 'permission-rules' | 'plugins';
+export type Page = 'chat' | 'general' | 'knowledge' | 'voice-agent' | 'appearance' | 'models' | 'harnesses' | 'connectors' | 'skills' | 'execution' | 'bash' | 'python' | 'development-tools' | 'language-servers' | 'weather' | 'web-search' | 'inference' | 'diagnostics' | 'security' | 'git' | 'browser-use' | 'computer-use' | 'tools' | 'hooks' | 'permission-rules' | 'plugins';
 
 interface Props {
   page: Page;
@@ -245,6 +245,10 @@ export function Sidebar(props: Props) {
   function handleNewChat() {
     if (newChatTarget) {
       props.onNew(newChatTarget);
+      return;
+    }
+    if (!nativeAvailable) {
+      props.onNew(null);
       return;
     }
     void addProject().then(id => { if (id) props.onNew(id); });

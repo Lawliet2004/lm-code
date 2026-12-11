@@ -9,7 +9,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-const AUTO_KEY_PREFIX: &str = "compaction_auto:";
 const KEEP_LAST_KEY: &str = "compaction_keep_last";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -285,28 +284,10 @@ pub struct CompactionOutcome {
     pub note: String,
 }
 
-/// Enabled by default; an explicit per-conversation preference is preserved.
-pub fn auto_enabled(store: &crate::store::Store, conversation_id: &str) -> bool {
-    store
-        .setting::<Option<bool>>(&format!("{AUTO_KEY_PREFIX}{conversation_id}"))
-        .unwrap_or(None)
-        .unwrap_or(true)
-}
-
-pub const AUTO_THRESHOLD_PERCENT: u64 = 80;
-
 /// Global capability switch. Corrupt capability settings fail closed: an
 /// unreadable kill switch disables compaction rather than enabling it.
 pub fn capability_enabled(store: &crate::store::Store) -> bool {
     crate::capabilities::is_enabled(store, "compaction").unwrap_or(false)
-}
-
-pub fn should_compact(input: u64, reserve: u32, capacity: u32) -> bool {
-    capacity > 0
-        && input.saturating_add(u64::from(reserve))
-            >= u64::from(capacity)
-                .saturating_mul(AUTO_THRESHOLD_PERCENT)
-                .div_ceil(100)
 }
 
 /// A planned compaction: the kept buffer (with the checkpoint notice already
@@ -324,7 +305,7 @@ pub struct CompactionPlan {
 /// Stage-1 micro-compaction plan: archives bulky stale tool outputs older than
 /// the most recent `keep_recent_tools` tool messages into one artifact while
 /// preserving every conversation turn, assistant reasoning trace, and active
-/// handle. Only invoked once the 80% compaction threshold triggers, keeping
+/// handle. Only invoked during emergency provider overflow recovery, keeping
 /// normal rounds 100% cache-stable.
 pub struct StaleToolPrunePlan {
     pub id: String,
@@ -629,14 +610,6 @@ fn persist_live_cutoff(
     })
 }
 
-pub fn set_auto(
-    store: &crate::store::Store,
-    conversation_id: &str,
-    enabled: bool,
-) -> Result<(), String> {
-    store.save_setting(&format!("{AUTO_KEY_PREFIX}{conversation_id}"), &enabled)
-}
-
 pub fn keep_last(store: &crate::store::Store) -> usize {
     let val = store.setting::<u32>(KEEP_LAST_KEY).unwrap_or(0);
     if val == 0 {
@@ -815,23 +788,9 @@ pub async fn compaction_status(
 ) -> Result<serde_json::Value, String> {
     let store = state.database()?;
     Ok(serde_json::json!({
-        "auto": capability_enabled(&store) && auto_enabled(&store, &conversation_id),
         "keepLast": keep_last(&store),
         "checkpoint": store.compaction(&conversation_id)?,
     }))
-}
-
-#[tauri::command]
-pub async fn set_compaction_auto(
-    state: tauri::State<'_, crate::AppState>,
-    conversation_id: String,
-    enabled: bool,
-) -> Result<(), String> {
-    let store = state.database()?;
-    if !capability_enabled(&store) {
-        return Err("Context compaction is disabled in Tools settings. Re-enable the compaction capability first.".into());
-    }
-    set_auto(&store, &conversation_id, enabled)
 }
 
 #[cfg(test)]
@@ -840,11 +799,11 @@ mod tests {
     use crate::store::Message;
 
     #[test]
-    fn eighty_percent_includes_response_headroom_and_handles_boundaries() {
-        assert!(!should_compact(699, 100, 1000));
-        assert!(should_compact(700, 100, 1000));
-        assert!(should_compact(u64::MAX, 100, 1000));
-        assert!(!should_compact(100, 100, 0));
+    fn context_budget_allows_usage_past_eighty_percent_without_auto_compacting() {
+        assert!(crate::context::validate_budget(750, 100, 1000).is_ok());
+        assert!(crate::context::validate_budget(899, 100, 1000).is_ok());
+        assert!(crate::context::validate_budget(900, 100, 1000).is_ok());
+        assert!(crate::context::validate_budget(901, 100, 1000).is_err());
     }
 
     #[test]
@@ -1109,7 +1068,7 @@ mod tests {
     }
 
     #[test]
-    fn repeated_compaction_stays_recoverable_and_auto_flag_round_trips() {
+    fn repeated_compaction_stays_recoverable() {
         let (store, id) = store_with(&[
             ("user", "one", 1),
             ("assistant", "two", 2),
@@ -1122,11 +1081,6 @@ mod tests {
             ("user", "nine", 9),
             ("assistant", "ten", 10),
         ]);
-        assert!(auto_enabled(&store, &id));
-        set_auto(&store, &id, false).unwrap();
-        assert!(!auto_enabled(&store, &id));
-        set_auto(&store, &id, true).unwrap();
-        assert!(auto_enabled(&store, &id));
         let first = compact_now(&store, &id, 4).unwrap();
         let second = compact_now(&store, &id, 2).unwrap();
         assert!(second.cutoff >= first.cutoff);

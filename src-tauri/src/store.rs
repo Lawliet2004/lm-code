@@ -737,6 +737,7 @@ impl Store {
             }
         }
         crate::presentation::initialize(&connection)?;
+        crate::knowledge::initialize(&connection)?;
         // Every additive step above has succeeded; record the version so the
         // next open knows what has already run.
         Self::set_schema_version(&connection, Self::SCHEMA_VERSION)?;

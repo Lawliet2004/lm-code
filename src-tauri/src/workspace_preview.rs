@@ -54,6 +54,12 @@ impl Manager {
             sessions.remove(id);
         }
     }
+
+    pub fn stop_all(&self) {
+        if let Ok(mut sessions) = self.sessions.lock() {
+            sessions.clear();
+        }
+    }
     pub async fn open(
         &self,
         owner: &str,
