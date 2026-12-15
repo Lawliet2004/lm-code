@@ -1,8 +1,8 @@
+import type { ProviderHub } from '../hooks/useProviderHub';
 import type { Page } from '../components/Sidebar';
 import type {
   AccessMode,
   Bootstrap,
-  ExternalHarnessConfig,
   HarnessDetectionStatus,
   HarnessKind,
   ModelSelection,
@@ -18,6 +18,7 @@ import { VoiceAgentSettings } from '../components/VoiceAgentSettings';
 import { KnowledgeWorkspace } from '../knowledge/KnowledgeWorkspace';
 import { AppearanceSettings } from '../components/AppearanceSettings';
 import { ToolsSettings } from '../components/ToolControls';
+import { Providers } from '../components/Providers';
 import { Models } from '../components/Models';
 import { SecuritySettings } from '../components/SecuritySettings';
 import { GitSettings } from '../components/GitSettings';
@@ -50,6 +51,7 @@ export interface SettingsRouterProps {
   savingTools: boolean;
   nativeAvailable: boolean;
   projects: Project[];
+  initialAccountId?: string;
   activeProjectId: string | null;
   activeProjectPath?: string;
   activeConversationId: string | null;
@@ -58,7 +60,7 @@ export interface SettingsRouterProps {
   activeHarness: HarnessKind;
   externalHarnesses: HarnessDetectionStatus[];
   voiceState: VoiceStateSnapshot | null;
-  onProvidersChanged: (config: ExternalHarnessConfig, statuses: HarnessDetectionStatus[]) => void;
+  providerHub: ProviderHub;
   onStartInChat: (prompt: string) => void;
   appearancePreferences: AppearancePreferences;
   theme: ResolvedTheme;
@@ -75,6 +77,11 @@ export interface SettingsRouterProps {
   onLoadModel: () => void;
   onUnloadModel: () => void;
   onSaveModelSelection: (selection: ModelSelection) => Promise<void>;
+  onSavePreferredModel: (selection: ModelSelection) => Promise<void>;
+  onSetDefaultProvider: (
+    instanceId: string,
+    options?: { modelId?: string; preferredModel?: ModelSelection; applyToDraft?: boolean },
+  ) => Promise<void>;
   onSaveConfig: (config: RuntimeConfig) => Promise<void>;
   onSavePreferences: (preferences: Preferences) => Promise<void>;
   onOpenGitReview: () => void;
@@ -98,6 +105,7 @@ export function SettingsRouter({
   nativeAvailable,
   projects,
   activeProjectId,
+  initialAccountId,
   activeProjectPath,
   activeConversationId,
   activeConversationTitle,
@@ -105,7 +113,7 @@ export function SettingsRouter({
   activeHarness,
   externalHarnesses,
   voiceState,
-  onProvidersChanged,
+  providerHub,
   onStartInChat,
   appearancePreferences,
   theme,
@@ -115,34 +123,42 @@ export function SettingsRouter({
   onChooseWorkspace,
   runningConversations,
   data,
-  modelSelection,
   requestedModel,
   onRequestedModelHandled,
   onRefreshBootstrap,
   onLoadModel,
   onUnloadModel,
   onSaveModelSelection,
+  onSavePreferredModel,
+  onSetDefaultProvider,
   onSaveConfig,
   onSavePreferences,
   onOpenGitReview,
 }: SettingsRouterProps) {
+  const renderGeneral = () => (
+    <GeneralSettings
+      accessMode={accessMode}
+      onAccessMode={onAccessMode}
+      busy={busy}
+      nativeAvailable={nativeAvailable}
+      projectPath={activeProjectPath}
+      modelLabel={modelLabel}
+      scopeLabel={activeConversationTitle}
+      activeHarness={activeHarness}
+      externalHarnesses={externalHarnesses}
+      providerHub={providerHub}
+      providers={data.providers}
+      preferredModel={data.preferredModel}
+      runtimeModelPath={data.runtime.modelPath}
+      onSetDefaultProvider={onSetDefaultProvider}
+      onChooseWorkspace={onChooseWorkspace}
+      onPage={navigate}
+    />
+  );
+
   switch (page) {
     case 'general':
-      return (
-        <GeneralSettings
-          accessMode={accessMode}
-          onAccessMode={onAccessMode}
-          busy={busy}
-          nativeAvailable={nativeAvailable}
-          projectPath={activeProjectPath}
-          modelLabel={modelLabel}
-          scopeLabel={activeConversationTitle}
-          activeHarness={activeHarness}
-          externalHarnesses={externalHarnesses}
-          onChooseWorkspace={onChooseWorkspace}
-          onPage={navigate}
-        />
-      );
+      return renderGeneral();
     case 'voice-agent':
       return (
         <VoiceAgentSettings
@@ -154,17 +170,29 @@ export function SettingsRouter({
     case 'harnesses':
       return (
         <ProviderSettingsPanel
+          initialAccountId={initialAccountId}
           projects={projects}
           activeProjectId={activeProjectId}
-          onChanged={onProvidersChanged}
+          hub={providerHub}
+          providers={data.providers}
+          preferredModel={data.preferredModel}
+          runtimeModelPath={data.runtime.modelPath}
+          onSavePreferredModel={onSavePreferredModel}
           onOpenVoice={() => navigate('voice-agent')}
+          onOpenApiProviders={() => navigate('api-providers')}
           onOpenModels={() => navigate('models')}
-          apiProviders={data.providers}
-          modelSelection={modelSelection}
-          apiBusy={busy}
-          onSaveModelSelection={onSaveModelSelection}
-          onRefreshApiProviders={onRefreshBootstrap}
         />
+      );
+    case 'api-providers':
+      return (
+        <div className="settings-page models-page">
+          <div className="page-heading">
+            <h1>API providers</h1>
+            <p>Use your own keys with LM Code’s built-in tools and permission settings. Pick a default model for new chats.</p>
+          </div>
+          <Providers providers={data.providers} selection={data.preferredModel}
+            busy={busy} onSaveSelection={onSavePreferredModel} onRefresh={onRefreshBootstrap} selectionLabel="Default" actionLabel="Set as default" />
+        </div>
       );
     case 'knowledge':
       return (
@@ -218,8 +246,6 @@ export function SettingsRouter({
                 : 'library'
           }
           onRefresh={onRefreshBootstrap}
-          providers={data.providers}
-          selection={modelSelection}
           requestedModel={requestedModel}
           onRequestedModelHandled={onRequestedModelHandled}
           config={data.config}
@@ -278,20 +304,6 @@ export function SettingsRouter({
     case 'skills':
       return <Skills />;
     default:
-      return (
-        <GeneralSettings
-          accessMode={accessMode}
-          onAccessMode={onAccessMode}
-          busy={busy}
-          nativeAvailable={nativeAvailable}
-          projectPath={activeProjectPath}
-          modelLabel={modelLabel}
-          scopeLabel={activeConversationTitle}
-          activeHarness={activeHarness}
-          externalHarnesses={externalHarnesses}
-          onChooseWorkspace={onChooseWorkspace}
-          onPage={navigate}
-        />
-      );
+      return renderGeneral();
   }
 }

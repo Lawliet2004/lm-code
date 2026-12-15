@@ -8,8 +8,8 @@ use crate::{
         types::{
             is_valid_approval_mode, is_valid_instance_id, ConversationProviderOverride,
             CreateProviderInstanceInput, CustomModelEntry, FavoriteProviderModel,
-            ProviderDriverKind, ProviderHubConfig, ProviderInstanceConfig, CONFIG_KEY_V2,
-            LEGACY_HARNESS_CONFIG_KEY,
+            ProviderDriverKind, ProviderHubConfig, ProviderInstanceConfig, ProviderInstanceStatus,
+            CONFIG_KEY_V2, LEGACY_HARNESS_CONFIG_KEY,
         },
     },
     store::Store,
@@ -86,37 +86,73 @@ fn default_approval() -> String {
     "default".into()
 }
 
-/// Build the initial default configuration for a fresh installation:
-/// seeds Codex, Claude, Grok, and Antigravity (plus OpenCode if detected on disk).
-/// Only drivers whose official CLI binary is actually installed default to `enabled: true`;
-/// uninstalled drivers start `enabled: false` ("Disabled") so users never see clutter
-/// or phantom unauthenticated models.
+/// New installations start with the two supported connected agents.
 pub fn seed_default_config() -> ProviderHubConfig {
-    let mut instances = Vec::new();
-    for driver in ProviderDriverKind::DEFAULT_SEED_DRIVERS {
-        let installed = resolve_binary(driver.default_binary(), "").is_some();
-        instances.push(ProviderInstanceConfig::default_for(driver, installed));
-    }
-    if resolve_binary(ProviderDriverKind::OpenCode.default_binary(), "").is_some() {
-        instances.push(ProviderInstanceConfig::default_for(
-            ProviderDriverKind::OpenCode,
-            true,
-        ));
-    }
     ProviderHubConfig {
-        default_instance_id: ProviderDriverKind::Native.id().to_string(),
-        instances,
-        project_overrides: BTreeMap::new(),
-        favorites: Vec::new(),
+        instances: ProviderDriverKind::DEFAULT_SEED_DRIVERS
+            .into_iter()
+            .map(|driver| ProviderInstanceConfig::default_for(driver, true))
+            .collect(),
+        ..Default::default()
     }
+}
+
+/// Select an agent once, after live discovery. Never redirect existing chats
+/// or replace settings edited while the first CLI probes were running.
+pub fn select_initial_agent(
+    store: &Store,
+    config: &mut ProviderHubConfig,
+    statuses: &mut [ProviderInstanceStatus],
+) -> Result<(), String> {
+    if *config != seed_default_config() {
+        return Ok(());
+    }
+    // Concurrent startup probes can both read the uninitialized configuration.
+    // Return the first completed selection to both callers.
+    if let Some(saved) = store.setting::<Option<ProviderHubConfig>>(CONFIG_KEY_V2)? {
+        if saved.instances == config.instances {
+            *config = saved;
+            for status in statuses {
+                status.is_default = status.instance_id == config.default_instance_id;
+            }
+        }
+        return Ok(());
+    }
+    let configured: bool = store.connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM settings WHERE key = ?1)
+            OR EXISTS(SELECT 1 FROM conversations)
+            OR EXISTS(SELECT 1 FROM providers WHERE verified OR id NOT IN ('chatgpt-subscription', 'grok-subscription'))",
+        [LEGACY_HARNESS_CONFIG_KEY],
+        |row| row.get(0),
+    ).map_err(|e| e.to_string())?;
+    if configured {
+        return Ok(());
+    }
+    if let Some(first) = statuses
+        .iter()
+        .find(|s| s.connected)
+        .or_else(|| statuses.iter().find(|s| s.installed))
+        .or_else(|| statuses.first())
+    {
+        config.default_instance_id = first.instance_id.clone();
+        for status in statuses {
+            status.is_default = status.instance_id == config.default_instance_id;
+        }
+        store.save_setting(CONFIG_KEY_V2, &config)?;
+    }
+    Ok(())
 }
 
 fn migrate_from_legacy(legacy: LegacyExternalHarnessConfig) -> ProviderHubConfig {
     let mut instances = Vec::new();
-    let mut seen = HashSet::new();
-    for driver in ProviderDriverKind::DEFAULT_SEED_DRIVERS {
+    for driver in ProviderDriverKind::ALL_EXTERNAL {
         let id = driver.id().to_string();
-        seen.insert(id.clone());
+        if driver == ProviderDriverKind::OpenCode
+            && !legacy.connectors.contains_key(&id)
+            && resolve_binary(driver.default_binary(), "").is_none()
+        {
+            continue;
+        }
         if let Some(old) = legacy.connectors.get(&id) {
             // If legacy connector had no binary installed and wasn't the active default,
             // disable it cleanly so missing CLIs don't clutter active connectors.
@@ -126,7 +162,8 @@ fn migrate_from_legacy(legacy: LegacyExternalHarnessConfig) -> ProviderHubConfig
                 id,
                 driver,
                 display_name: driver.display_name().to_string(),
-                enabled: old.enabled && (installed || is_default || !old.executable.trim().is_empty()),
+                enabled: old.enabled
+                    && (installed || is_default || !old.executable.trim().is_empty()),
                 binary_path: old.executable.clone(),
                 home_path: old.home_dir.clone(),
                 shadow_home_path: String::new(),
@@ -142,14 +179,6 @@ fn migrate_from_legacy(legacy: LegacyExternalHarnessConfig) -> ProviderHubConfig
             let installed = resolve_binary(driver.default_binary(), "").is_some();
             instances.push(ProviderInstanceConfig::default_for(driver, installed));
         }
-    }
-    if !seen.contains(ProviderDriverKind::OpenCode.id())
-        && resolve_binary(ProviderDriverKind::OpenCode.default_binary(), "").is_some()
-    {
-        instances.push(ProviderInstanceConfig::default_for(
-            ProviderDriverKind::OpenCode,
-            true,
-        ));
     }
     ProviderHubConfig {
         default_instance_id: legacy.default_harness.id().to_string(),
@@ -319,7 +348,13 @@ pub fn allocate_instance_id(
     requested_id: Option<&str>,
     display_name: &str,
 ) -> String {
-    let taken: HashSet<&str> = existing.iter().map(|i| i.id.as_str()).collect();
+    let mut taken: HashSet<&str> = existing.iter().map(|i| i.id.as_str()).collect();
+    taken.insert(ProviderDriverKind::Native.id());
+    for kind in ProviderDriverKind::ALL_EXTERNAL {
+        if kind != driver {
+            taken.insert(kind.id());
+        }
+    }
     if let Some(explicit) = requested_id.map(str::trim).filter(|s| !s.is_empty()) {
         if is_valid_instance_id(explicit) && !taken.contains(explicit) {
             return explicit.to_string();
@@ -330,7 +365,11 @@ pub fn allocate_instance_id(
         return slug_base;
     }
     for n in 2..=999 {
-        let candidate = format!("{slug_base}-{n}");
+        let suffix = format!("-{n}");
+        let candidate = format!(
+            "{}{suffix}",
+            &slug_base[..slug_base.len().min(64 - suffix.len())]
+        );
         if !taken.contains(candidate.as_str()) {
             return candidate;
         }
@@ -383,16 +422,17 @@ fn allocate_display_name(existing: &[ProviderInstanceConfig], desired: &str) -> 
     desired.to_string()
 }
 
-/// Separate CLI home for an extra account of the same provider, so its official
-/// login is stored apart from the default account instead of overwriting it.
-fn isolated_account_home(instance_id: &str) -> Result<String, String> {
-    let base = crate::provider_hub::process::user_home_dir()
-        .ok_or_else(|| "Could not find the user home directory.".to_string())?;
+/// Persist the path, not credentials. A new profile always has a fresh directory,
+/// including after reinstallation or deletion of an account with the same name.
+fn isolated_account_home(store: &Store, instance_id: &str) -> Result<String, String> {
+    let base = store
+        .connection
+        .path()
+        .and_then(|p| std::path::Path::new(p).parent())
+        .ok_or("Could not locate the account storage directory.")?;
     let dir = base
-        .join(".local/share/locallm/accounts")
-        .join(instance_id);
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| format!("Could not create account folder {}: {e}", dir.display()))?;
+        .join("accounts")
+        .join(format!("{instance_id}-{}", uuid::Uuid::new_v4()));
     Ok(dir.to_string_lossy().into_owned())
 }
 
@@ -403,15 +443,20 @@ pub fn create_instance(
     input: CreateProviderInstanceInput,
 ) -> Result<(ProviderHubConfig, ProviderInstanceConfig), String> {
     if !input.driver.is_external() {
-        return Err("Built-in LocalLM Native cannot be added as an external instance.".into());
+        return Err("Built-in LM Code cannot be added as an external instance.".into());
     }
     let mut cfg = load_config(store, vault)?;
-    let id = allocate_instance_id(
+    let mut id = allocate_instance_id(
         &cfg.instances,
         input.driver,
         input.id.as_deref(),
         &input.display_name,
     );
+    // Removed account IDs still occur in conversation overrides and remote
+    // session keys. Never bind those conversations to an unrelated sign-in.
+    if store.setting::<bool>(&format!("provider_hub.retired:{id}"))? {
+        id = format!("{}-{}", input.driver.id(), uuid::Uuid::new_v4());
+    }
     let base_name = if input.display_name.trim().is_empty() {
         input.driver.display_name().to_string()
     } else {
@@ -419,8 +464,11 @@ pub fn create_instance(
     };
     let display_name = allocate_display_name(&cfg.instances, &base_name);
     let mut home_path = input.home_path.trim().to_string();
-    if home_path.is_empty() && cfg.instances.iter().any(|i| i.driver == input.driver) {
-        home_path = isolated_account_home(&id)?;
+    if home_path.is_empty()
+        && input.shadow_home_path.trim().is_empty()
+        && cfg.instances.iter().any(|i| i.driver == input.driver)
+    {
+        home_path = isolated_account_home(store, &id)?;
     }
     let inst = ProviderInstanceConfig {
         id: id.clone(),
@@ -440,10 +488,7 @@ pub fn create_instance(
     };
     cfg.instances.push(inst.clone());
     let saved = save_config(store, vault, &cfg)?;
-    let created = saved
-        .instance(&id)
-        .cloned()
-        .unwrap_or(inst);
+    let created = saved.instance(&id).cloned().unwrap_or(inst);
     Ok((saved, created))
 }
 
@@ -474,6 +519,7 @@ pub fn remove_instance(
     if cfg.instances.len() == before {
         return Err(format!("Provider instance '{instance_id}' not found."));
     }
+    store.save_setting(&format!("provider_hub.retired:{instance_id}"), &true)?;
     cfg.favorites.retain(|f| f.instance_id != instance_id);
     save_config(store, vault, &cfg)
 }
@@ -528,6 +574,13 @@ pub fn set_conversation_override(
         {
             return Err("Invalid provider instance ID override.".into());
         }
+        if ov.instance_id != ProviderDriverKind::Native.id()
+            && load_config(store, None)?
+                .instance(&ov.instance_id)
+                .is_none()
+        {
+            return Err("This agent account is unavailable. Select another account.".into());
+        }
         if let Some(ref m) = ov.model {
             if m.len() > 256 || m.chars().any(char::is_control) {
                 return Err("Invalid model override.".into());
@@ -536,7 +589,7 @@ pub fn set_conversation_override(
         if let Some(ref eff) = ov.reasoning_effort {
             if !matches!(
                 eff.as_str(),
-                "" | "low" | "medium" | "high" | "xhigh" | "max"
+                "" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
             ) {
                 return Err(format!("Unsupported reasoning effort '{eff}'."));
             }
@@ -611,6 +664,89 @@ mod tests {
     }
 
     #[test]
+    fn initial_selection_prefers_connected_agent_and_respects_saved_default() {
+        let (_dir, store, vault) = temp_store_and_vault();
+        let mut config = load_config(&store, Some(&vault)).unwrap();
+        assert_eq!(config.instances.len(), 2);
+        let mut statuses = config
+            .instances
+            .iter()
+            .map(|i| ProviderInstanceStatus {
+                verification: None,
+                instance_id: i.id.clone(),
+                driver: i.driver,
+                display_name: i.display_name.clone(),
+                enabled: true,
+                installed: true,
+                is_default: false,
+                connected: i.driver == ProviderDriverKind::Antigravity,
+                resolved_path: None,
+                version: None,
+                protocol: String::new(),
+                safety_note: String::new(),
+                auth: Default::default(),
+                models: vec![],
+                supported_modes: vec![],
+                checked_at: 0,
+                error: None,
+            })
+            .collect::<Vec<_>>();
+        select_initial_agent(&store, &mut config, &mut statuses).unwrap();
+        assert_eq!(config.default_instance_id, "antigravity");
+        assert!(statuses[1].is_default);
+        statuses[0].connected = true;
+        let mut concurrent = seed_default_config();
+        select_initial_agent(&store, &mut concurrent, &mut statuses).unwrap();
+        assert_eq!(concurrent.default_instance_id, "antigravity");
+        select_initial_agent(&store, &mut config, &mut statuses).unwrap();
+        assert_eq!(
+            load_config(&store, None).unwrap().default_instance_id,
+            "antigravity"
+        );
+    }
+
+    #[test]
+    fn removed_account_never_rebinds_conversations_or_sessions() {
+        let (_dir, store, _vault) = temp_store_and_vault();
+        let add = || {
+            create_instance(
+                &store,
+                None,
+                CreateProviderInstanceInput {
+                    driver: ProviderDriverKind::Codex,
+                    id: None,
+                    display_name: "Work".into(),
+                    home_path: String::new(),
+                    binary_path: String::new(),
+                    shadow_home_path: String::new(),
+                    enabled: Some(true),
+                },
+            )
+            .unwrap()
+            .1
+        };
+        let old = add();
+        assert!(old.shadow_home_path.is_empty());
+        let selection = ConversationProviderOverride {
+            instance_id: old.id.clone(),
+            reasoning_effort: Some("minimal".into()),
+            ..Default::default()
+        };
+        set_conversation_override(&store, "chat", Some(selection.clone())).unwrap();
+        save_external_session(&store, "chat", &old.id, Some("private-session")).unwrap();
+        remove_instance(&store, None, &old.id).unwrap();
+        let new = add();
+        assert_ne!(old.home_path, new.home_path);
+        assert_ne!(old.id, new.id);
+        assert_eq!(effective_instance_id(&store, None, "chat").unwrap(), old.id);
+        assert_eq!(
+            load_external_session(&store, "chat", &new.id).unwrap(),
+            None
+        );
+        assert!(set_conversation_override(&store, "chat", Some(selection)).is_err());
+    }
+
+    #[test]
     fn sensitive_env_vars_are_stored_in_vault_and_redacted_in_sqlite() {
         let (_dir, store, vault) = temp_store_and_vault();
         let mut cfg = ProviderHubConfig::default();
@@ -636,7 +772,10 @@ mod tests {
             .iter()
             .find(|v| v.name == "ANTHROPIC_API_KEY")
             .unwrap();
-        assert_eq!(secret_var.value, "", "plaintext secret must never remain in returned config");
+        assert_eq!(
+            secret_var.value, "",
+            "plaintext secret must never remain in returned config"
+        );
         assert!(secret_var.has_value);
 
         // Reloading from SQLite confirms secret stays redacted there, yet resolves cleanly for spawning.
@@ -679,7 +818,9 @@ mod tests {
             },
             "favorites": [{ "harness": "codex", "modelId": "gpt-5.4" }]
         });
-        store.save_setting(LEGACY_HARNESS_CONFIG_KEY, &legacy).unwrap();
+        store
+            .save_setting(LEGACY_HARNESS_CONFIG_KEY, &legacy)
+            .unwrap();
 
         let migrated = load_config(&store, Some(&vault)).unwrap();
         assert_eq!(migrated.default_instance_id, "codex");
@@ -697,8 +838,10 @@ mod tests {
     fn creates_multiple_instances_of_same_driver_with_unique_ids() {
         let (_dir, store, vault) = temp_store_and_vault();
         let mut base = ProviderHubConfig::default();
-        base.instances
-            .push(ProviderInstanceConfig::default_for(ProviderDriverKind::Antigravity, true));
+        base.instances.push(ProviderInstanceConfig::default_for(
+            ProviderDriverKind::Antigravity,
+            true,
+        ));
         save_config(&store, Some(&vault), &base).unwrap();
 
         let (_, second) = create_instance(
@@ -738,8 +881,10 @@ mod tests {
     fn second_account_with_empty_home_gets_isolated_account_dir() {
         let (_dir, store, vault) = temp_store_and_vault();
         let mut base = ProviderHubConfig::default();
-        base.instances
-            .push(ProviderInstanceConfig::default_for(ProviderDriverKind::Codex, true));
+        base.instances.push(ProviderInstanceConfig::default_for(
+            ProviderDriverKind::Codex,
+            true,
+        ));
         save_config(&store, Some(&vault), &base).unwrap();
 
         let (_, second) = create_instance(
@@ -758,7 +903,7 @@ mod tests {
         .unwrap();
         assert_eq!(second.id, "codex-work");
         assert!(
-            second.home_path.ends_with("locallm/accounts/codex-work"),
+            second.home_path.contains("accounts/codex-work-"),
             "expected isolated account dir, got {}",
             second.home_path
         );
@@ -768,8 +913,10 @@ mod tests {
     fn second_account_with_default_name_auto_numbers_display_name() {
         let (_dir, store, vault) = temp_store_and_vault();
         let mut base = ProviderHubConfig::default();
-        base.instances
-            .push(ProviderInstanceConfig::default_for(ProviderDriverKind::Antigravity, true));
+        base.instances.push(ProviderInstanceConfig::default_for(
+            ProviderDriverKind::Antigravity,
+            true,
+        ));
         save_config(&store, Some(&vault), &base).unwrap();
 
         let (_, second) = create_instance(
@@ -788,6 +935,6 @@ mod tests {
         .unwrap();
         assert_eq!(second.id, "antigravity-2");
         assert_eq!(second.display_name, "Antigravity 2");
-        assert!(second.home_path.ends_with("locallm/accounts/antigravity-2"));
+        assert!(second.home_path.contains("accounts/antigravity-2-"));
     }
 }

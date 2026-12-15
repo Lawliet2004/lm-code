@@ -1,6 +1,23 @@
-# LocalLM
+# LM Code
 
-A local AI desktop workspace built with Rust, TypeScript, React and Tauri 2. Compatible GGUF models run through a managed llama.cpp process, with GPU offloading, chat, MCP connectors, skills and permission-controlled tools.
+LM Code is a desktop workspace for coding with ChatGPT and Antigravity. Each account uses its own CLI profile, model list and conversation sessions. The built-in agent also works with API keys and local GGUF models.
+
+## Connect an account
+
+1. Install the [ChatGPT coding CLI](https://developers.openai.com/codex/cli/) (`codex`) or [Antigravity CLI](https://antigravity.google/docs/cli/reference/) (`agy`).
+2. Open **Settings → Connected agents** in the desktop app.
+3. Select ChatGPT or Antigravity. The primary profile can use an existing CLI sign-in.
+4. Choose **Authorize** if sign-in is required. Complete sign-in with the provider.
+5. Use **Add account** for each additional profile. Give it a recognizable name and sign in separately. Additional Antigravity profiles currently require Linux.
+6. Open a project and choose the account and model in the composer.
+
+Click the account name in the model picker to switch profiles. The pencil opens the selected account’s display name in Settings. Enter a unique name such as Work or Personal and press Enter. A masked address helps identify accounts when the provider supplies an email.
+
+When the CLI path is blank, LM Code checks for a newer bundled ChatGPT CLI on Linux and macOS. An explicit binary path takes precedence. Saved profiles appear immediately while live status and models load in the background.
+
+The picker shows models reported by the selected signed-in account. Use refresh after a plan or availability change. If the account no longer reports a model, select an available one before sending. Switching accounts is manual. Each account keeps its own session for a conversation. Disconnect an account before removing it to clear its CLI login.
+
+Choose **API providers and local models** in the picker to use the built-in agent. Messages sent through a connected agent or a hosted API go to the selected service.
 
 **Status:** native Linux/X11 development verification and Windows-targeted packaging. See [the implementation report](docs/IMPLEMENTATION_REPORT.md) for current features, actual tests, measurements and platform limits, and [the full acceptance checklist](docs/SPEC.md) for broader release work. A successful build does not establish installer acceptance.
 
@@ -15,9 +32,9 @@ npm run tauri dev
 
 `npm run dev` starts a browser preview only. Model loading, persistence, credentials and tool execution require the native application.
 
-## Load the model
+## Local models
 
-In **Models & runtime → Model files**, use **Download model** and **Install CUDA runtime** for managed setup. The app reports required disk space, verifies pinned SHA-256 hashes and supports cancellation. After each operation completes, select **Use verified model** or **Use installed runtime**, save settings, then load the model. Existing managed model files are verified rather than overwritten; runtime installations use new directories. Full model network-transfer and crash-recovery acceptance remain outstanding.
+In **Settings → Local models → Model files**, use **Download model** and **Install CUDA runtime** for managed setup. The app reports required disk space, verifies pinned SHA-256 hashes and supports cancellation. After each operation completes, select **Use verified model** or **Use installed runtime**, save settings, then load the model. Existing managed model files are verified rather than overwritten; runtime installations use new directories. Full model network-transfer and crash-recovery acceptance remain outstanding.
 
 For development, the preparation script is also available:
 
@@ -27,19 +44,17 @@ powershell -ExecutionPolicy Bypass -File scripts/prepare-runtime.ps1 -IncludeMod
 
 This downloads pinned llama.cpp archives and the approximately 2.07 GB GGUF into `.local/`, verifies SHA-256 hashes, and extracts the runtime. Downloads and extracted files need additional disk space. Omit `-IncludeModel` to prepare only the runtime.
 
-In **Models & runtime**, choose absolute paths to the runtime executable (`llama-server` on Linux, `llama-server.exe` on Windows) and a compatible GGUF, save, then select **Load model**. Changes to load settings take effect after unloading and loading again. The page distinguishes saved settings from the loaded configuration. **Diagnostics → Retest tool calling** sends a real structured diagnostic request; unsupported results keep text chat available.
+In **Settings → Local models**, choose absolute paths to the runtime executable (`llama-server` on Linux, `llama-server.exe` on Windows) and a compatible GGUF, save, then select **Load model**. Changes to load settings take effect after unloading and loading again. The page distinguishes saved settings from the loaded configuration. **Diagnostics → Retest tool calling** sends a real structured diagnostic request; unsupported results keep text chat available.
 
 GPU layers `-1` requests all supported layers; `0` uses CPU layers. Context length, CPU threads, batch sizes, Flash Attention and K/V cache precision/placement control resource use. GPU telemetry is device-wide and may include other applications. See [runtime provenance](docs/RUNTIME.md) and [context limits](docs/CONTEXT.md).
 
 ## API providers
 
-In **Models & runtime → API providers**, choose **Add provider**. Pick an OpenRouter, Groq or Together shortcut, or choose **Custom provider** and enter a name, API format, base URL and API key. Every URL remains editable. Formats include OpenAI-compatible Chat Completions, native OpenAI Responses and native Claude Messages. Hosted APIs require HTTPS; custom OpenAI endpoints may omit a key when the server supports it. Claude endpoints require one. Use the provider's API root, including any prefix (for example `https://openrouter.ai/api/v1`), without `/chat/completions`, `/responses` or `/messages`. See [native Responses details and acceptance status](docs/NATIVE_RESPONSES.md).
+In **Settings → API providers**, choose **Add provider**. Pick an OpenRouter, Groq or Together shortcut, or choose **Custom provider** and enter a name, API format, base URL and API key. Every URL remains editable. Formats include OpenAI-compatible Chat Completions, native OpenAI Responses and native Claude Messages. Hosted APIs require HTTPS; custom OpenAI endpoints may omit a key when the server supports it. Claude endpoints require one. Use the provider's API root, including any prefix (for example `https://openrouter.ai/api/v1`), without `/chat/completions`, `/responses` or `/messages`. See [native Responses details and acceptance status](docs/NATIVE_RESPONSES.md).
 
 Use **Save & test connection** to discover models and import reported context/output limits and capabilities. Search large catalogs by model ID. If a model has no reported context capacity, set **Context tokens** under **Edit**, then choose **Use**. Manual model IDs and limits survive catalog refreshes. If the endpoint does not list models, enter a model ID manually and use **Test inference**, which sends a small test request and may incur a provider charge. **Save provider** stores the connection without a network request. Saving and testing require the desktop app.
 
 Keys are encrypted on your device with the encryption key protected by the OS credential store (on Linux, unlock GNOME Keyring or KWallet). Leaving the key blank while editing preserves it; entering a new key replaces it. Changing the URL or API format requires an explicit key for that destination. **Delete API key** removes just the credential and requires testing again; provider settings and chat history remain. **Remove** deletes the connection and its key. Chats that used a removed provider retain their history and require an explicit model choice before continuing.
-
-The local model remains the default. Selecting an API model sends the conversation to the configured service.
 
 ## Workspace panels
 
@@ -77,7 +92,7 @@ Browser and computer automation have separate **Settings → Browser Use** and *
 
 Answers lead the conversation. Reasoning and completed activity are collapsed, while pending approvals, errors, Stop and optional Pause remain available. Sources use stored titles, links, citation IDs and metadata; no dates or timing estimates are invented. Generated files share a viewer for text/code, Markdown, images and CSV/TSV tables, with Preview/Source, copy, save, open and close actions. HTML remains literal source. More than 16 files are disclosed with **Show all files**. Native Save uses a file dialog and atomic copy; native Open uses an in-app expanded viewer.
 
-**Generative UI** adds Auto, Text and Visual response modes to the existing chat using the official [OpenUI Lang](https://github.com/thesysdev/openui) renderer. Set the application default in Models & runtime settings. The home and chat composers intentionally have no response-mode selector. Visual answers can include charts, diagrams, quizzes, local simulations and coding views, with interactive state restored from SQLite. Formatting runs after the ordinary agent answer without tool authority; invalid output falls back to that original answer. Small local models may require bounded syntax repair or text fallback. See [generative UI](docs/GENUI.md) and [verification/measurements](docs/GENERATIVE_UI_IMPLEMENTATION.md).
+**Generative UI** adds Auto, Text and Visual response modes to the existing chat using the official [OpenUI Lang](https://github.com/thesysdev/openui) renderer. Set the application default in Settings → Local models settings. The home and chat composers intentionally have no response-mode selector. Visual answers can include charts, diagrams, quizzes, local simulations and coding views, with interactive state restored from SQLite. Formatting runs after the ordinary agent answer without tool authority; invalid output falls back to that original answer. Small local models may require bounded syntax repair or text fallback. See [generative UI](docs/GENUI.md) and [verification/measurements](docs/GENERATIVE_UI_IMPLEMENTATION.md).
 
 **Ctrl+Shift+P** or **File → Commands** opens the keyboard command palette. Existing Ctrl+K conversation search, Ctrl+N new conversation and Ctrl+, Settings shortcuts remain. Settings are grouped into General & appearance, Models & generation, Tools & execution, Privacy & permissions, Integrations and Diagnostics; language and Weather preferences remain searchable.
 

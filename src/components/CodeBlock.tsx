@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Check, Copy, WrapText } from 'lucide-react';
+import { Check, CodeXml, Copy, SquareTerminal, WrapText } from 'lucide-react';
+import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { highlightCode, languageLabel } from '../lib/highlight';
 
 export interface CodeBlockProps {
@@ -28,42 +29,40 @@ const STREAMING_HIGHLIGHT_LIMIT = 20_000;
  * Copy always returns the exact underlying source, not the rendered markup.
  */
 export const CodeBlock = memo(function CodeBlock({ code, language, actions, streaming = false, defaultWrap = false, className, ariaLabel, lineNumbers = false }: CodeBlockProps) {
-  const [copied, setCopied] = useState(false);
-  const [copyError, setCopyError] = useState(false);
+  const { copied, copyError, copyText } = useCopyFeedback();
   const [wrap, setWrap] = useState(defaultWrap);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-
-  useEffect(() => () => clearTimeout(timer.current), []);
-
+  const [overflows, setOverflows] = useState(false);
+  const viewport = useRef<HTMLPreElement>(null);
+  useEffect(() => {
+    const pre = viewport.current;
+    if (!pre || wrap) return;
+    const scroller = pre.closest<HTMLElement>('.code-block-numbered') ?? pre;
+    const measure = () => setOverflows(scroller.clientWidth ? scroller.scrollWidth > scroller.clientWidth : /[^\n]{121}/.test(code));
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(scroller);
+    return () => observer.disconnect();
+  }, [wrap, code, lineNumbers]);
   const highlighted = useMemo(
     () => highlightCode(code, streaming && code.length > STREAMING_HIGHLIGHT_LIMIT ? null : language),
     [code, language, streaming],
   );
 
-  const onCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopyError(false);
-      setCopied(true);
-      clearTimeout(timer.current);
-      timer.current = setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setCopyError(true);
-    }
-  };
-
   const label = languageLabel(language);
-  const lines = useMemo(() => code.split('\n'), [code]);
-  const hasLongLine = lines.some(line => line.length > 120);
+  const LanguageIcon = label === 'bash' || label === 'powershell' ? SquareTerminal : CodeXml;
+  const lines = useMemo(() => lineNumbers && !wrap ? code.split('\n', 2001) : [], [code, lineNumbers, wrap]);
+  const showNumbers = lines.length > 0 && lines.length <= 2000;
+  const canWrap = overflows || wrap;
 
   return (
     <div className={`code-block-wrapper${wrap ? ' is-wrap' : ''}${className ? ` ${className}` : ''}`} aria-label={ariaLabel ?? `${label} code block`}>
       <div className="code-block-header">
-        <span className="code-block-lang" data-language={highlighted.language ?? 'plain'}>{label}</span>
+        <span className="code-block-lang" data-language={highlighted.language ?? 'plain'}><LanguageIcon size={15} aria-hidden="true" />{label}</span>
         <span className="code-block-actions">
           {highlighted.truncated && <span className="code-block-note" title="Highlighting skipped for a large block">plain</span>}
           {actions}
-          {hasLongLine && (
+          {canWrap && (
             <button
               type="button"
               className="code-block-copy-btn"
@@ -72,27 +71,27 @@ export const CodeBlock = memo(function CodeBlock({ code, language, actions, stre
               aria-label={wrap ? 'Disable line wrap' : 'Wrap long lines'}
               title={wrap ? 'Disable line wrap' : 'Wrap long lines'}
             >
-              <WrapText size={12} />
+              <WrapText size={14} />
             </button>
           )}
           <button
             type="button"
             className="code-block-copy-btn"
-            onClick={() => void onCopy()}
+            onClick={() => void copyText('code', code)}
             aria-label="Copy code block"
             title="Copy code"
           >
-            {copied ? <Check size={12} className="text-success" /> : <Copy size={12} />}
-            <span>{copied ? 'Copied!' : 'Copy'}</span>
+            {copied ? <Check size={14} className="text-success" /> : <Copy size={14} />}
+            <span aria-live="polite">{copied ? 'Copied!' : 'Copy'}</span>
           </button>
         </span>
       </div>
       {copyError && <p className="code-block-copy-error" role="alert">Could not copy. Select the code and copy it manually.</p>}
-      <div className={lineNumbers ? "code-block-numbered" : undefined}>
-      {lineNumbers && lines.length <= 2000 && <pre className="code-block-line-numbers" aria-hidden="true">{lines.map((_,i)=>i+1).join('\n')}</pre>}
-      <pre className="code-block-pre" tabIndex={0} aria-label={`${label} source`}>
-        <code className={highlighted.language ? `hljs language-${highlighted.language}` : 'hljs'} dangerouslySetInnerHTML={{ __html: highlighted.html }} />
-      </pre>
+      <div className={showNumbers ? "code-block-numbered" : undefined}>
+        {showNumbers && <pre className="code-block-line-numbers" aria-hidden="true">{lines.map((_, i) => i + 1).join('\n')}</pre>}
+        <pre ref={viewport} className="code-block-pre" tabIndex={0} aria-label={`${label} source`}>
+          <code className={highlighted.language ? `hljs language-${highlighted.language}` : 'hljs'} dangerouslySetInnerHTML={{ __html: highlighted.html }} />
+        </pre>
       </div>
     </div>
   );

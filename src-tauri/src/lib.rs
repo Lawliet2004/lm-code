@@ -13,6 +13,7 @@ mod check_tools;
 mod authoring;
 mod verification_progress;
 mod claude_adapter;
+mod clipboard_image;
 mod commands;
 pub mod compaction;
 mod computer_use;
@@ -362,7 +363,7 @@ fn crash_log_path() -> Option<std::path::PathBuf> {
 pub fn run() {
     std::panic::set_hook(Box::new(|info| {
         let message = format!(
-            "[LocalLM PANIC] {}\nLocation: {}\nThread: {:?}\nTime: {:?}\n",
+            "[LM Code PANIC] {}\nLocation: {}\nThread: {:?}\nTime: {:?}\n",
             info,
             info.location()
                 .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
@@ -563,6 +564,7 @@ pub fn run() {
             daytona_settings::retry_daytona_cleanup,
             daytona_journal::pending_daytona_operations,
             commands::bootstrap,
+            clipboard_image::read_clipboard_image,
             hardware::hardware_status,
             execution::get_execution_config,
             process_tools::get_owned_process,
@@ -808,7 +810,7 @@ pub fn run() {
             // Inspector pages are untrusted browsing surfaces. They must not
             // invoke application commands, regardless of their URL or scripts.
             if invoke.message.webview_ref().label() != "main" {
-              invoke.resolver.reject("Web pages cannot use LocalLM native commands.");
+              invoke.resolver.reject("Web pages cannot use LM Code native commands.");
               true
             } else {
               handler(invoke)
@@ -816,7 +818,7 @@ pub fn run() {
           }
         })
         .build(tauri::generate_context!())
-        .expect("Unable to initialize LocalLM")
+        .expect("Unable to initialize LM Code")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 let state = app.state::<AppState>();

@@ -15,7 +15,7 @@ describe('TabDock', () => {
     renderDock();
     const nav = screen.getByRole('navigation', { name: 'Main navigation' });
     expect(nav).toHaveClass('app-dock');
-    for (const name of ['LocalLM home', 'Conversations', 'Models & runtime', 'Execution', 'Connectors', 'Skills', 'Tools', 'Use dark theme', 'Open settings']) {
+    for (const name of ['Conversations', 'Connected agents', 'Local models', 'Execution', 'Connectors', 'Skills', 'Tools', 'Use dark theme', 'Open settings']) {
       expect(screen.getByRole('button', { name })).toBeInTheDocument();
     }
   });
@@ -26,7 +26,7 @@ describe('TabDock', () => {
     expect(screen.getByRole('button', { name: 'Conversations' })).not.toHaveAttribute('aria-current');
     await userEvent.click(screen.getByRole('button', { name: 'Skills' }));
     expect(onPage).toHaveBeenCalledWith('skills');
-    await userEvent.click(screen.getByRole('button', { name: 'LocalLM home' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Conversations' }));
     expect(onPage).toHaveBeenCalledWith('chat');
   });
 

@@ -104,18 +104,21 @@ export function FlashcardDeck({ artifact, conversationId, messageId }: Flashcard
 
   const persistProgress = useCallback(
     (nextStatus: Record<string, 'known' | 'revision'>) => {
-      try {
-        localStorage.setItem(
-          storageKey(conversationId, artifact.id),
-          JSON.stringify({ status: nextStatus }),
-        );
-      } catch {
-        /* ignore quota */
-      }
       const nextKnown = artifact.cards.filter((c) => nextStatus[c.id] === 'known').length;
       const nextScore = artifact.cards.length
         ? Number(((nextKnown / artifact.cards.length) * 100).toFixed(1))
         : 0;
+      try {
+        localStorage.setItem(
+          storageKey(conversationId, artifact.id),
+          JSON.stringify({
+            status: nextStatus, title: artifact.title, total: artifact.cards.length,
+            mastered: nextKnown, score: nextScore, updatedAt: Date.now(),
+          }),
+        );
+      } catch {
+        /* ignore quota */
+      }
       if (nativeAvailable && api.saveLearningProgress) {
         void api
           .saveLearningProgress({

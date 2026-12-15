@@ -1,5 +1,4 @@
-import { useState } from 'react';
-import { Eye, EyeOff, Plus, RefreshCw, Star, Trash2 } from 'lucide-react';
+import { Eye, EyeOff, RefreshCw, Star } from 'lucide-react';
 import { EFFORT_LABELS } from '../../lib/providerHub';
 import type {
   FavoriteProviderModel,
@@ -9,16 +8,6 @@ import type {
 } from '../../lib/types';
 import { SettingsDetailSection, SettingsFieldRow } from '../SettingsLayout';
 
-const ALL_EFFORTS: { value: HarnessReasoningEffort; label: string }[] = [
-  { value: '', label: 'Model default' },
-  { value: 'low', label: 'Low' },
-  { value: 'medium', label: 'Medium' },
-  { value: 'high', label: 'High' },
-  { value: 'xhigh', label: 'Extra High' },
-  { value: 'max', label: 'Max' },
-];
-
-/** Dynamically discovered models section. Zero hardcoded fallback lists. */
 export function ProviderModelsSection({
   instance,
   status,
@@ -31,8 +20,6 @@ export function ProviderModelsSection({
   onSelectEffort,
   onToggleFavorite,
   onToggleHidden,
-  onAddCustomModel,
-  onRemoveCustomModel,
 }: {
   instance: ProviderInstanceConfig;
   status: ProviderInstanceStatus | undefined;
@@ -45,28 +32,17 @@ export function ProviderModelsSection({
   onSelectEffort: (effort: HarnessReasoningEffort) => void;
   onToggleFavorite: (modelId: string) => void;
   onToggleHidden: (modelId: string) => void;
-  onAddCustomModel: (id: string, name: string) => void;
-  onRemoveCustomModel: (modelId: string) => void;
 }) {
-  const [customId, setCustomId] = useState('');
-  const [customName, setCustomName] = useState('');
-
-  const models = status?.models ?? [];
-  const visibleCount = models.filter(m => !m.hidden).length;
   const authenticated = status?.auth.status === 'authenticated';
-
-  function handleAddCustom() {
-    const id = customId.trim();
-    if (!id) return;
-    onAddCustomModel(id, customName.trim() || id);
-    setCustomId('');
-    setCustomName('');
-  }
+  const models = authenticated ? status.models.filter(m => !m.isCustom) : [];
+  const visibleCount = models.filter(m => !m.hidden).length;
+  const active = models.find(m => !m.hidden && (instance.model ? m.id === instance.model : m.isDefault));
+  const efforts = active?.supportedEfforts ?? [];
 
   return (
     <SettingsDetailSection
-      title={`Models (${visibleCount}/${models.length} visible)`}
-      description="Discovered live from this authorized provider instance. No static model lists are hardcoded."
+      title={status ? `Models (${visibleCount}/${models.length} visible)` : 'Models'}
+      description="Only models available to this account are listed."
       action={
         <button
           type="button"
@@ -80,21 +56,24 @@ export function ProviderModelsSection({
         </button>
       }
     >
-      {models.length === 0 ? (
+      {!status && instance.enabled ? (
+        <div className="ph-empty-models" role="status">Checking this account’s models…</div>
+      ) : models.length === 0 ? (
         <div className="ph-empty-models" role="status">
           {!instance.enabled
             ? 'Enable this provider to probe its live model catalog.'
             : !status?.installed
               ? 'Install this provider CLI (or set Binary path) to discover models automatically.'
+              : status.verification
+                ? 'Models will be available after Google verification. Retry the account check when you finish.'
               : !authenticated
                 ? 'Authorize this provider above to discover its live available models.'
-                : 'No models were reported by the CLI yet. Click Refresh models or add a custom model ID below.'}
+                : 'No models reported for this account. Try Refresh models.'}
         </div>
       ) : (
         <div className="t3-model-table" role="list" aria-label={`${instance.displayName} models`}>
           {models.map(model => {
-            const isSelected =
-              instance.model === model.id || (!instance.model && model.isDefault);
+            const isSelected = active?.id === model.id;
             const isStarred = favorites.some(
               f => f.instanceId === instance.id && f.modelId === model.id,
             );
@@ -108,7 +87,6 @@ export function ProviderModelsSection({
                   <span className="t3-model-row-title">
                     <strong>{model.name}</strong>
                     <code className="t3-inline-code">{model.id}</code>
-                    {model.isCustom && <span className="t3-pill">Custom</span>}
                     {isSelected && <span className="t3-pill active">Active</span>}
                   </span>
                   {model.supportedEfforts.length > 0 && (
@@ -156,17 +134,6 @@ export function ProviderModelsSection({
                   >
                     {model.hidden ? <EyeOff size={14} /> : <Eye size={14} />}
                   </button>
-                  {model.isCustom && (
-                    <button
-                      type="button"
-                      className="icon-button"
-                      aria-label={`Delete custom model ${model.name}`}
-                      disabled={saving}
-                      onClick={() => onRemoveCustomModel(model.id)}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  )}
                 </div>
               </div>
             );
@@ -174,7 +141,7 @@ export function ProviderModelsSection({
         </div>
       )}
 
-      <SettingsFieldRow
+      {efforts.length > 0 && <SettingsFieldRow
         htmlFor={`ph-effort-${instance.id}`}
         label="Default reasoning effort"
         description="Applied when this provider runs a model with configurable reasoning."
@@ -186,41 +153,11 @@ export function ProviderModelsSection({
             disabled={saving}
             onChange={e => onSelectEffort(e.target.value as HarnessReasoningEffort)}
           >
-            {ALL_EFFORTS.map(opt => (
-              <option key={opt.value || 'default'} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
+            <option value="">Model default</option>
+            {efforts.map(level => <option key={level} value={level}>{EFFORT_LABELS[level] ?? level}</option>)}
           </select>
         }
-      />
-
-      <div className="t3-alias-row">
-        <input
-          type="text"
-          aria-label={`${instance.displayName} custom model ID`}
-          placeholder="Add custom model ID (e.g. gateway or alias slug)"
-          value={customId}
-          disabled={saving}
-          onChange={e => setCustomId(e.target.value)}
-        />
-        <input
-          type="text"
-          aria-label={`${instance.displayName} custom model name`}
-          placeholder="Display name (optional)"
-          value={customName}
-          disabled={saving}
-          onChange={e => setCustomName(e.target.value)}
-        />
-        <button
-          type="button"
-          className="secondary t3-compact-btn"
-          disabled={saving || !customId.trim()}
-          onClick={handleAddCustom}
-        >
-          <Plus size={13} /> Add model
-        </button>
-      </div>
+      />}
     </SettingsDetailSection>
   );
 }

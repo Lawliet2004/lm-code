@@ -35,7 +35,7 @@ const sampleSnapshot: ProviderHubSnapshot = {
   drivers: [
     {
       kind: 'codex',
-      displayName: 'Codex',
+      displayName: 'ChatGPT',
       shortDescription: 'Codex CLI',
       protocolLabel: 'App Server',
       defaultBinary: 'codex',
@@ -72,7 +72,7 @@ const sampleSnapshot: ProviderHubSnapshot = {
       {
         id: 'codex',
         driver: 'codex',
-        displayName: 'Codex',
+        displayName: 'ChatGPT',
         enabled: true,
         binaryPath: '',
         homePath: '',
@@ -107,7 +107,7 @@ const sampleSnapshot: ProviderHubSnapshot = {
     {
       instanceId: 'codex',
       driver: 'codex',
-      displayName: 'Codex',
+      displayName: 'ChatGPT',
       enabled: true,
       isDefault: true,
       installed: true,
@@ -205,26 +205,16 @@ beforeEach(() => {
     version: '1.5.24',
     message: 'Ready (1.5.24, ACP · 1 model). Google account',
   });
-  mocks.openProviderAuthTerminal.mockResolvedValue({
-    instanceId: 'codex',
-    flowId: null,
-    phase: 'waiting',
-    authUrl: null,
-    deviceCode: null,
-    command: 'codex login',
-    message: 'Opened konsole to sign in to Codex.',
-    outputLines: [],
-    updatedAt: Date.now(),
-  });
+
 });
 
 describe('HarnessConnectorsSettings', () => {
-  it('delegates to ProviderSettingsPanel, updates models/favorites/terminal sign-in, and notifies onChanged', async () => {
+  it('delegates to ProviderSettingsPanel, updates favorites for signed-in accounts, and notifies onChanged', async () => {
     const onChanged = vi.fn();
     render(<HarnessConnectorsSettings onChanged={onChanged} />);
 
-    expect(await screen.findByRole('heading', { name: 'Connections' })).toBeInTheDocument();
-    expect(onChanged).toHaveBeenCalled();
+    expect(await screen.findByRole('heading', { name: 'Connected agents' })).toBeInTheDocument();
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
 
     // Favorite a live Codex model
     await userEvent.click(screen.getByRole('button', { name: 'Add GPT-6-Luna to favorites' }));
@@ -236,25 +226,11 @@ describe('HarnessConnectorsSettings', () => {
       );
     });
 
-    // Add a custom model to Codex
-    await userEvent.type(screen.getByLabelText('Codex custom model ID'), 'gpt-custom-pro');
-    await userEvent.type(screen.getByLabelText('Codex custom model name'), 'GPT Custom Pro');
-    await userEvent.click(screen.getByRole('button', { name: 'Add model' }));
-    await waitFor(() => {
-      expect(mocks.upsertProviderInstance).toHaveBeenCalledWith(
-        expect.objectContaining({
-          id: 'codex',
-          customModels: [{ id: 'gpt-custom-pro', name: 'GPT Custom Pro' }],
-        }),
-      );
-    });
+    // Account catalogs cannot be extended with unverified aliases.
+    expect(screen.queryByRole('button', { name: 'Add model' })).not.toBeInTheDocument();
 
-    // Launch terminal sign-in
-    await userEvent.click(screen.getByRole('button', { name: 'Terminal sign-in' }));
-    await waitFor(() => {
-      expect(mocks.openProviderAuthTerminal).toHaveBeenCalledWith('codex');
-    });
-    expect((await screen.findAllByText(/Opened konsole to sign in/)).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByRole('button', { name: 'Terminal sign-in' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Disconnect' })).toBeEnabled();
 
     // Switch to Antigravity and test CLI
     await userEvent.click(screen.getByRole('button', { name: /Antigravity/ }));

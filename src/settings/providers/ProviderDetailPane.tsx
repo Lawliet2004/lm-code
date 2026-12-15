@@ -19,6 +19,7 @@ import { ProviderRuntimeForm } from './ProviderRuntimeForm';
 
 export function ProviderDetailPane({
   instance,
+  editingName,
   driver,
   status,
   authFlow,
@@ -45,6 +46,7 @@ export function ProviderDetailPane({
   onOpenUrl,
 }: {
   instance: ProviderInstanceConfig;
+  editingName?: boolean;
   driver: DriverDescriptor | undefined;
   status: ProviderInstanceStatus | undefined;
   authFlow: ProviderAuthFlowState | undefined;
@@ -57,7 +59,7 @@ export function ProviderDetailPane({
   refreshingModels: boolean;
   testing: boolean;
   authBusy: boolean;
-  onSaveInstance: (next: ProviderInstanceConfig, notice?: string) => Promise<void>;
+  onSaveInstance: (next: ProviderInstanceConfig, notice?: string) => Promise<boolean>;
   onSetDefault: () => void;
   onRemoveInstance: () => void;
   onRefreshModels: () => void;
@@ -72,13 +74,14 @@ export function ProviderDetailPane({
 }) {
   const [draft, setDraft] = useState<ProviderInstanceConfig>(instance);
   const [launchArgsText, setLaunchArgsText] = useState(instance.launchArgs.join(' '));
+  const [confirmRemoval, setConfirmRemoval] = useState(false);
   const [dirty, setDirty] = useState(false);
 
   useEffect(() => {
+    if (dirty) return;
     setDraft(instance);
     setLaunchArgsText(instance.launchArgs.join(' '));
-    setDirty(false);
-  }, [instance]);
+  }, [instance, dirty]);
 
   function patchDraft(patch: Partial<ProviderInstanceConfig>) {
     setDraft(current => ({ ...current, ...patch }));
@@ -86,21 +89,22 @@ export function ProviderDetailPane({
   }
 
   async function commitDraft() {
+    if (!draft.displayName.trim() || saving) return;
     const parsedArgs = launchArgsText
       .split(/\s+/)
       .map(s => s.trim())
       .filter(Boolean);
     const cleanedEnv = draft.env.filter(v => v.name.trim().length > 0);
-    await onSaveInstance(
+    const saved = await onSaveInstance(
       {
         ...draft,
-        displayName: draft.displayName.trim() || driver?.displayName || draft.driver,
+        displayName: draft.displayName.trim(),
         launchArgs: parsedArgs,
         env: cleanedEnv,
       },
-      `Saved ${draft.displayName.trim() || driver?.displayName || draft.id} configuration.`,
+      `Saved ${draft.displayName.trim()}.`,
     );
-    setDirty(false);
+    if (saved) setDirty(false);
   }
 
   async function commitImmediate(patch: Partial<ProviderInstanceConfig>, notice?: string) {
@@ -112,9 +116,7 @@ export function ProviderDetailPane({
         .map(s => s.trim())
         .filter(Boolean),
     };
-    setDraft(next);
-    setDirty(false);
-    await onSaveInstance(next, notice);
+    if (await onSaveInstance(next, notice)) setDirty(false);
   }
 
   const version = formatProviderVersion(status?.version);
@@ -125,11 +127,10 @@ export function ProviderDetailPane({
         <div className="ph-detail-header-left">
           <ProviderIcon driver={draft.driver} size={20} />
           <h2>{draft.displayName || driver?.displayName || draft.id}</h2>
-          {status?.protocol && <span className="t3-pill">{status.protocol}</span>}
+          {driver && draft.displayName !== driver.displayName && <span className="ph-driver-name">{driver.displayName}</span>}
           {isDefault && <span className="t3-pill active">Default</span>}
         </div>
         <div className="ph-detail-header-right">
-          {version && <span className="ph-instance-version">{version}</span>}
           {!isDefault && (
             <button
               type="button"
@@ -145,7 +146,7 @@ export function ProviderDetailPane({
             <button
               type="button"
               className="primary t3-compact-btn"
-              disabled={saving}
+              disabled={saving || !draft.displayName.trim()}
               onClick={() => void commitDraft()}
             >
               <Save size={12} />
@@ -159,7 +160,7 @@ export function ProviderDetailPane({
               aria-label={`Remove ${draft.displayName}`}
               title={`Remove ${draft.displayName}`}
               disabled={saving}
-              onClick={onRemoveInstance}
+              onClick={() => setConfirmRemoval(true)}
             >
               <Trash2 size={14} />
             </button>
@@ -167,6 +168,13 @@ export function ProviderDetailPane({
         </div>
       </div>
 
+      {confirmRemoval && (
+        <div className="t3-row-actions" role="alert">
+          <span>Remove {instance.displayName}? Existing chats will need a new account. Disconnect first to clear saved credentials.</span>
+          <button className="secondary" type="button" onClick={() => setConfirmRemoval(false)}>Cancel</button>
+          <button className="secondary ph-danger-btn" type="button" disabled={saving} onClick={onRemoveInstance}>Remove account</button>
+        </div>
+      )}
       <ProviderAuthSection
         instance={draft}
         status={status}
@@ -181,6 +189,7 @@ export function ProviderDetailPane({
         onCancelAuth={onCancelAuth}
         onLogout={onLogout}
         onTest={onTest}
+        refreshing={refreshingModels}
         onRetry={onRefreshModels}
         onOpenUrl={onOpenUrl}
       />
@@ -189,12 +198,14 @@ export function ProviderDetailPane({
         <SettingsFieldRow
           htmlFor={`ph-display-name-${draft.id}`}
           label="Display name"
-          description="Shown in the Providers sidebar and model picker."
+          description="Shown in chat and the model picker."
           control={
             <input
               id={`ph-display-name-${draft.id}`}
               type="text"
               aria-label="Display name"
+              data-initial-focus={editingName || undefined}
+              onFocus={editingName ? event => event.currentTarget.select() : undefined}
               value={draft.displayName}
               maxLength={120}
               disabled={saving}
@@ -210,6 +221,37 @@ export function ProviderDetailPane({
         />
       </div>
 
+      <ProviderModelsSection
+        instance={draft}
+        status={status}
+        favorites={favorites}
+        refreshing={refreshingModels}
+        saving={saving}
+        nativeAvailable={nativeAvailable}
+        onRefreshModels={onRefreshModels}
+        onSelectModel={modelId =>
+          void commitImmediate({ model: modelId, reasoningEffort: '' }, `Active model set to ${modelId}.`)
+        }
+        onSelectEffort={(reasoningEffort: HarnessReasoningEffort) =>
+          void commitImmediate({ reasoningEffort }, 'Default reasoning effort updated.')
+        }
+        onToggleFavorite={onToggleFavorite}
+        onToggleHidden={modelId => {
+          const isHidden = draft.hiddenModels.includes(modelId);
+          const nextHidden = isHidden
+            ? draft.hiddenModels.filter(id => id !== modelId)
+            : [...draft.hiddenModels, modelId];
+          void commitImmediate({
+            hiddenModels: nextHidden,
+            ...(!isHidden && draft.model === modelId ? { model: '', reasoningEffort: '' } : {}),
+          });
+        }}
+
+      />
+
+      <details className="ph-advanced">
+        <summary>CLI paths, permissions and environment</summary>
+        <p className="ph-field-desc">{status?.protocol} {version}</p>
       <ProviderRuntimeForm
         instance={draft}
         driver={driver}
@@ -232,54 +274,13 @@ export function ProviderDetailPane({
         onChangeEnv={nextEnv => patchDraft({ env: nextEnv })}
       />
 
-      <ProviderModelsSection
-        instance={draft}
-        status={status}
-        favorites={favorites}
-        refreshing={refreshingModels}
-        saving={saving}
-        nativeAvailable={nativeAvailable}
-        onRefreshModels={onRefreshModels}
-        onSelectModel={modelId =>
-          void commitImmediate({ model: modelId }, `Active model set to ${modelId}.`)
-        }
-        onSelectEffort={(reasoningEffort: HarnessReasoningEffort) =>
-          void commitImmediate({ reasoningEffort }, 'Default reasoning effort updated.')
-        }
-        onToggleFavorite={onToggleFavorite}
-        onToggleHidden={modelId => {
-          const isHidden = draft.hiddenModels.includes(modelId);
-          const nextHidden = isHidden
-            ? draft.hiddenModels.filter(id => id !== modelId)
-            : [...draft.hiddenModels, modelId];
-          void commitImmediate({ hiddenModels: nextHidden });
-        }}
-        onAddCustomModel={(id, name) => {
-          const nextCustom = [
-            ...draft.customModels.filter(m => m.id !== id),
-            { id, name },
-          ];
-          void commitImmediate(
-            { customModels: nextCustom },
-            `Added custom model “${name}”.`,
-          );
-        }}
-        onRemoveCustomModel={modelId => {
-          const nextCustom = draft.customModels.filter(m => m.id !== modelId);
-          const nextModel = draft.model === modelId ? '' : draft.model;
-          void commitImmediate(
-            { customModels: nextCustom, model: nextModel },
-            `Removed custom model “${modelId}”.`,
-          );
-        }}
-      />
-
+      </details>
       {dirty && (
         <div className="t3-row-actions">
           <button
             type="button"
             className="primary t3-compact-btn"
-            disabled={saving}
+            disabled={saving || !draft.displayName.trim()}
             onClick={() => void commitDraft()}
           >
             <Save size={13} />

@@ -1,21 +1,15 @@
 import { changedFiles } from '../lib/toolActivity';
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ChevronDown, FileDiff } from 'lucide-react';
 import { DiffLines, diffCounts } from './DiffView';
 import type { Message, RunRecord, SessionEvent, TaskOutcome } from '../lib/types';
-import { isPlanStateTool } from './PlanChecklist';
 import { activityTools } from './ActivityTimeline';
-
-function toolNameOf(message: Message): string {
-  try { const value = JSON.parse(message.content); const name = (value.request || value).name; return typeof name === 'string' ? name : ''; }
-  catch { return ''; }
-}
 
 export function WorkSummary({ messages, events = [], run, children, showActivity = true, onResume }: { messages: Message[]; events?: SessionEvent[]; run?: RunRecord | null; children: ReactNode; showActivity?: boolean; onResume?: (taskId?: string) => void }) {
   const [filesOpen, setFilesOpen] = useState(true);
   const [reviewOpen, setReviewOpen] = useState(false);
   const { tools, files } = useMemo(() => {
-    const tools = activityTools(events, messages).filter(message => !isPlanStateTool(toolNameOf(message)));
+    const tools = showActivity ? activityTools(events, messages) : [];
     const edits = new Map<string, { path: string; kinds: Set<string>; diffs: { id: string; diff: string }[]; added: number; removed: number }>();
     for (const message of tools) for (const change of changedFiles(message)) {
       const path = change.destination ? `${change.path} → ${change.destination}` : change.path;
@@ -29,7 +23,8 @@ export function WorkSummary({ messages, events = [], run, children, showActivity
       edits.set(path, edit);
     }
     return { tools, files: [...edits.values()] };
-  }, [messages, events]);
+  }, [messages, events, showActivity]);
+  const hasDiffs = files.some(file => file.diffs.length > 0);
   const totals = files.reduce((sum, file) => ({ added: sum.added + file.added, removed: sum.removed + file.removed }), { added: 0, removed: 0 });
   const end = [...events].reverse().find(event => event.eventType === 'turn_end');
   const start = events.find(event => event.eventType === 'turn_start' && event.runId === end?.runId);
@@ -57,7 +52,7 @@ export function WorkSummary({ messages, events = [], run, children, showActivity
     {showActivity && (tools.length > 0 || duration || label !== 'Work details') && <div className="work-summary" aria-label="Recorded work summary">
       <span>{label}</span>
       {tools.length > 0 && <span> · {tools.length} {tools.length === 1 ? 'action' : 'actions'}</span>}
-      {files.length > 0 && <span> · {files.length} {files.length === 1 ? 'file' : 'files'} changed <span className="diff-added">+{totals.added}</span> <span className="diff-removed">−{totals.removed}</span></span>}
+      {files.length > 0 && <span> · {files.length} {files.length === 1 ? 'file' : 'files'} changed{hasDiffs && <> <span className="diff-added">+{totals.added}</span> <span className="diff-removed">−{totals.removed}</span></>}</span>}
     </div>}
     {(resumable || unresolved.length > 0 || delivered && (outcome?.partial || verification === 'verified' || verification === 'unverified')) && <div className="task-outcome" aria-label="Task outcome">
       <div className="work-summary" role="status">
@@ -76,19 +71,30 @@ export function WorkSummary({ messages, events = [], run, children, showActivity
       </details>}
       {resumable && onResume && <button type="button" className="secondary" onClick={() => onResume(outcome?.resumeTaskId ?? undefined)}>Resume task</button>}
     </div>}
-    {files.length > 0 && <section className="file-change-list" aria-label="File changes">
-      <div className="file-changes-header"><span className="file-changes-icon" aria-hidden="true"><FileDiff size={22} /></span><div className="file-changes-title"><span>Changed {files.length} {files.length === 1 ? 'file' : 'files'}</span><span className="file-change-counts" title="Recorded additions and deletions across these edits"><span className="diff-added">+{totals.added}</span> <span className="diff-removed">−{totals.removed}</span></span></div><button type="button" className="secondary file-changes-view" aria-expanded={reviewOpen} onClick={() => { setReviewOpen(!reviewOpen); setFilesOpen(true); }}>{reviewOpen ? 'Hide diffs' : 'View diffs'}</button></div>
+    {files.length > 0 && <div className="file-change-stage"><section className="file-change-list" aria-label="File changes">
+      <div className="file-changes-header">
+        <span className="file-changes-icon" aria-hidden="true"><FileDiff size={22} /></span>
+        <div className="file-changes-title">
+          <span>Changed {files.length} {files.length === 1 ? 'file' : 'files'}</span>
+          {hasDiffs && <span className="file-change-counts" title="Recorded additions and deletions across these edits">
+            <span className="diff-added">+{totals.added}</span> <span className="diff-removed">−{totals.removed}</span>
+          </span>}
+        </div>
+        {hasDiffs && <button type="button" className="secondary file-changes-view" aria-expanded={reviewOpen && filesOpen} onClick={() => {
+          setReviewOpen(!reviewOpen || !filesOpen);
+          setFilesOpen(true);
+        }}>{reviewOpen && filesOpen ? 'Hide diffs' : 'View diffs'}</button>}
+      </div>
       {filesOpen && <div className="file-changes-body">{files.map(edit => {
         const split = Math.max(edit.path.lastIndexOf('/'), edit.path.lastIndexOf('\\')) + 1;
         return <div className="file-change-card" key={edit.path}>
-          <FileReview open={reviewOpen}>
+          <FileReview open={reviewOpen} path={edit.path} diffs={edit.diffs}>
             <summary className="file-change-heading"><span className="file-change-path" title={edit.path}><span>{edit.path.slice(0, split)}</span><strong>{edit.path.slice(split)}</strong></span><span className="file-change-counts">{edit.diffs.length ? <><span className="diff-added">+{edit.added}</span> <span className="diff-removed">−{edit.removed}</span></> : <span>{[...edit.kinds].join(', ')}</span>}</span></summary>
-            <FileDiffs diffs={edit.diffs} path={edit.path} reviewOpen={reviewOpen} />
           </FileReview>
         </div>;
       })}</div>}
       <button type="button" className="file-changes-toggle" aria-expanded={filesOpen} onClick={() => setFilesOpen(!filesOpen)}>{filesOpen ? 'Collapse files' : 'Expand files'}<ChevronDown size={16} className={filesOpen ? 'is-open' : ''} aria-hidden="true" /></button>
-    </section>}
+    </section></div>}
   </div>;
 }
 
@@ -97,14 +103,18 @@ function operationLabel(kind: string): string {
   return OPERATION_LABELS[kind] ?? (kind.replace(/[_-]+/g, ' ').trim() || 'Operation');
 }
 
-const FileReviewContext = createContext(false);
-function FileReview({ open, children }: { open: boolean; children: ReactNode }) {
+function FileReview({ open, children, path, diffs }: { open: boolean; children: ReactNode; path: string; diffs: { id: string; diff: string }[] }) {
   const [expanded, setExpanded] = useState(open);
   const [inspected, setInspected] = useState(open);
   useEffect(() => { setExpanded(open); if (open) setInspected(true); }, [open]);
-  return <details className="file-change-review" open={expanded} onToggle={event => { setExpanded(event.currentTarget.open); if (event.currentTarget.open) setInspected(true); }}><FileReviewContext.Provider value={expanded || inspected}>{children}</FileReviewContext.Provider></details>;
-}
-function FileDiffs({ diffs, path }: { diffs: { id: string; diff: string }[]; path: string; reviewOpen: boolean }) {
-  const inspected = useContext(FileReviewContext);
-  return inspected ? <div className="diff-viewport file-change-diff">{diffs.length ? diffs.map(diff => <DiffLines key={diff.id} diff={diff.diff} path={path} />) : <p className="muted">The tool recorded this change without a line diff.</p>}</div> : null;
+  return <details className="file-change-review" open={expanded} onToggle={event => {
+    setExpanded(event.currentTarget.open);
+    if (event.currentTarget.open) setInspected(true);
+  }}>
+    {children}
+    {(expanded || inspected) && <div className="diff-viewport file-change-diff">
+      {diffs.length ? diffs.map(diff => <DiffLines key={diff.id} diff={diff.diff} path={path} />)
+        : <p className="muted">The tool recorded this change without a line diff.</p>}
+    </div>}
+  </details>;
 }

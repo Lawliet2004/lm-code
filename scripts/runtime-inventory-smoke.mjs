@@ -9,7 +9,7 @@ try {
   const items = await invoke('list_installed_runtimes');
   const item = items.find(item => item.complete);
   expect(item).toBeTruthy();
-  await page.getByRole('button', { name: 'Models & runtime', exact: true }).click();
+  await page.getByRole('button', { name: 'Local models', exact: true }).click();
   const panel = page.getByRole('region', { name: 'CUDA runtime download' });
   await panel.getByText(/^Installed runtimes \(/).click();
   await panel.getByRole('button', { name: `Select ${item.id.slice(-8)}`, exact: true }).click();

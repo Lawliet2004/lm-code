@@ -66,7 +66,7 @@ export function ProviderEnvSection({
   return (
     <SettingsDetailSection
       title="Environment"
-      description="Variables passed exclusively to this instance. Sensitive values are stored encrypted in LocalLM's Vault."
+      description="Variables passed exclusively to this instance. Sensitive values are stored encrypted in LM Code's Vault."
       action={
         <button
           type="button"

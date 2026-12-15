@@ -3,40 +3,82 @@
 //! Matches T3 Code's Codex architecture:
 //! - Live `codex app-server` JSON-RPC 2.0 discovery (`model/list`, `account/read`)
 //! - Native persistent-protocol streaming turns (`thread/start`, `thread/resume`,
-//!   `turn/start`, `turn/interrupt`) with `codex exec --json` fallback
+//!   `turn/start`, `turn/interrupt`)
 //! - Shadow home symlink overlay (`shadow_home_path`) isolating `auth.json` and
 //!   `models_cache.json` per instance while sharing sessions/skills/plugins
 //! - Zero hardcoded model lists.
 
-use crate::{
-    chat::{ChatEvent, ToolStreamEvent},
-    provider_hub::{
-        config::save_external_session,
-        process::{
-            extract_content_text, non_empty_str, probe_cli_version, read_json_line, resolve_binary,
-            wrap_stdio_command, write_json_line, DEFAULT_PROBE_TIMEOUT,
-        },
-        registry::{
-            BoxFuture, DriverAuthCommand, DriverProbeOutput, NativeTurnContext, ProtocolTurnResult,
-            ProviderDriver,
-        },
-        shadow_home::{materialize_codex_shadow_home, resolve_codex_home_layout},
-        types::{
-            CliInvocation, DriverDescriptor, DriverEnvFieldDescriptor, DriverFieldDescriptor,
-            ExternalEvent, ProviderAuthStatus, ProviderDriverKind, ProviderInstanceConfig,
-            ProviderModelInfo,
-        },
+use super::native::{input, require_model, Rpc, Turn};
+use crate::provider_hub::{
+    process::{
+        extract_content_text, non_empty_str, probe_cli_version, resolve_binary,
+        DEFAULT_PROBE_TIMEOUT,
+    },
+    registry::{
+        BoxFuture, DriverAuthCommand, DriverProbeOutput, NativeTurnContext, ProtocolTurnResult,
+        ProviderDriver,
+    },
+    shadow_home::{materialize_codex_shadow_home, resolve_codex_home_layout},
+    types::{
+        CliInvocation, DriverDescriptor, DriverEnvFieldDescriptor, DriverFieldDescriptor,
+        ProviderAuthStatus, ProviderDriverKind, ProviderInstanceConfig, ProviderModelInfo,
     },
 };
 use serde_json::{json, Value};
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-    time::Duration,
-};
-use tokio::{io::BufReader, process::Command};
+use std::{collections::HashSet, path::Path, time::Duration};
+use tokio::process::Command;
 
 pub struct CodexDriver;
+
+const AUTH_ENV: &[&str] = &["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
+
+/// Resolve automatic selection once per app launch. All operations use the
+/// same executable, including login, discovery, new turns and session resume.
+/// Only the per-operation copy is changed, never the saved path.
+pub(crate) async fn select_cli(instance: &mut ProviderInstanceConfig) {
+    if instance.driver != ProviderDriverKind::Codex || !instance.binary_path.trim().is_empty() {
+        return;
+    }
+    let bundled = [
+        "/usr/lib/chatgpt/resources/codex",
+        "/Applications/ChatGPT.app/Contents/Resources/codex",
+        "/Applications/Codex.app/Contents/Resources/codex",
+    ]
+    .into_iter()
+    .map(Path::new)
+    .find(|path| super::super::process::is_executable_file(path));
+    let Some(bundled) = bundled else {
+        return;
+    };
+    if let Some(installed) = resolve_binary(Some("codex"), "") {
+        if installed == bundled {
+            return;
+        }
+        static USE_BUNDLED: tokio::sync::OnceCell<bool> = tokio::sync::OnceCell::const_new();
+        let newer = USE_BUNDLED
+            .get_or_init(|| async {
+                let (cli, app) = tokio::join!(
+                    probe_cli_version(&installed, &[], &[]),
+                    probe_cli_version(bundled, &[], &[])
+                );
+                version_parts(app.as_deref().ok()) > version_parts(cli.as_deref().ok())
+            })
+            .await;
+        if !newer {
+            return;
+        }
+    }
+    instance.binary_path = bundled.to_string_lossy().into_owned();
+}
+
+fn version_parts(version: Option<&str>) -> Option<[u32; 3]> {
+    let mut parts = version?.split('-').next()?.split('.');
+    Some([
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next().unwrap_or("0").parse().ok()?,
+    ])
+}
 
 fn inherited_codex_home(resolved_env: &[(String, String)]) -> Option<String> {
     resolved_env
@@ -50,17 +92,13 @@ fn inherited_codex_home(resolved_env: &[(String, String)]) -> Option<String> {
 fn build_codex_env(
     instance: &ProviderInstanceConfig,
     resolved_env: &[(String, String)],
-) -> (Vec<(String, String)>, PathBuf) {
+) -> Vec<(String, String)> {
     let mut env = resolved_env.to_vec();
     let layout = resolve_codex_home_layout(
         &instance.home_path,
         &instance.shadow_home_path,
         inherited_codex_home(resolved_env).as_deref(),
     );
-    let active_dir = layout
-        .effective_home
-        .clone()
-        .unwrap_or_else(|| layout.shared_home.clone());
     if let Some(effective) = layout.effective_home {
         env.retain(|(k, _)| k != "CODEX_HOME");
         env.push((
@@ -68,10 +106,10 @@ fn build_codex_env(
             effective.to_string_lossy().into_owned(),
         ));
     }
-    (env, active_dir)
+    env
 }
 
-/// Parse `codex app-server` `model/list` (or `models_cache.json`) into dynamic models.
+/// Parse `codex app-server` `model/list` into dynamic models.
 pub fn parse_codex_app_server_models(result: &Value) -> Vec<ProviderModelInfo> {
     let list = result
         .get("data")
@@ -90,7 +128,7 @@ pub fn parse_codex_app_server_models(result: &Value) -> Vec<ProviderModelInfo> {
         let Some(id) = id else {
             continue;
         };
-        if !seen.insert(id.clone()) {
+        if item["hidden"] == true || !seen.insert(id.clone()) {
             continue;
         }
         let name = non_empty_str(item.get("displayName"))
@@ -98,10 +136,6 @@ pub fn parse_codex_app_server_models(result: &Value) -> Vec<ProviderModelInfo> {
             .or_else(|| non_empty_str(item.get("name")))
             .unwrap_or_else(|| id.clone());
         let description = non_empty_str(item.get("description")).unwrap_or_default();
-        let hidden = item
-            .get("hidden")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
         let is_default = item
             .get("isDefault")
             .or_else(|| item.get("is_default"))
@@ -132,15 +166,10 @@ pub fn parse_codex_app_server_models(result: &Value) -> Vec<ProviderModelInfo> {
             description,
             is_default,
             is_custom: false,
-            hidden,
+            hidden: false,
             supported_efforts,
             default_effort,
         });
-    }
-    if !out.is_empty() && !out.iter().any(|m| m.is_default) {
-        if let Some(first_visible) = out.iter_mut().find(|m| !m.hidden) {
-            first_visible.is_default = true;
-        }
     }
     out
 }
@@ -150,32 +179,34 @@ pub fn parse_codex_account_read(result: &Value) -> ProviderAuthStatus {
     let Some(account) = result.get("account").filter(|v| !v.is_null()) else {
         return ProviderAuthStatus {
             status: "unauthenticated".into(),
+            usage_label: None,
             email: None,
             plan_label: None,
             method: None,
-            hint: "Authorize Codex with your ChatGPT account or OpenAI API key.".into(),
+            hint: "Sign in with ChatGPT or an OpenAI API key.".into(),
         };
     };
     let kind = non_empty_str(account.get("type")).unwrap_or_default();
     let email = non_empty_str(account.get("email"));
-    let plan = non_empty_str(account.get("planType"))
-        .or_else(|| non_empty_str(account.get("plan_type")));
+    let plan =
+        non_empty_str(account.get("planType")).or_else(|| non_empty_str(account.get("plan_type")));
 
     let plan_label = match plan.as_deref().map(|s| s.to_ascii_lowercase()).as_deref() {
-        Some("free") => "ChatGPT Free Subscription".to_string(),
-        Some("plus") => "ChatGPT Plus Subscription".to_string(),
-        Some("pro") => "ChatGPT Pro Subscription".to_string(),
-        Some("team") => "ChatGPT Team Subscription".to_string(),
+        Some("free") => "ChatGPT Free".to_string(),
+        Some("plus") => "ChatGPT Plus".to_string(),
+        Some("pro") => "ChatGPT Pro".to_string(),
+        Some("team") => "ChatGPT Team".to_string(),
         Some("enterprise") => "ChatGPT Enterprise".to_string(),
         _ if kind.eq_ignore_ascii_case("chatgpt") => "ChatGPT Subscription".to_string(),
         _ if kind.eq_ignore_ascii_case("apikey") || kind.eq_ignore_ascii_case("api_key") => {
             "OpenAI API Key".to_string()
         }
-        _ => "Codex Account".to_string(),
+        _ => "ChatGPT account".to_string(),
     };
 
     ProviderAuthStatus {
         status: "authenticated".into(),
+        usage_label: None,
         email,
         plan_label: Some(plan_label.clone()),
         method: (!kind.is_empty()).then_some(kind),
@@ -183,261 +214,52 @@ pub fn parse_codex_account_read(result: &Value) -> ProviderAuthStatus {
     }
 }
 
-/// Parse `codex exec --json` stdout line.
-pub fn parse_codex_exec_event(line: &str) -> Vec<ExternalEvent> {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
+/// Every page is read on this profile's authenticated connection. Never use a
+/// local cache or accept a partial catalog if pagination stalls.
+async fn live_models(rpc: &mut Rpc) -> Result<Vec<ProviderModelInfo>, String> {
+    let mut params = json!({"includeHidden":false});
+    let mut cursors = HashSet::new();
+    let mut ids = HashSet::new();
+    let mut models = Vec::new();
+    loop {
+        let page = rpc.call("model/list", params.clone()).await?;
+        models.extend(
+            parse_codex_app_server_models(&page)
+                .into_iter()
+                .filter(|m| ids.insert(m.id.clone())),
+        );
+        let Some(next) = page["nextCursor"].as_str().filter(|s| !s.is_empty()) else {
+            return Ok(models);
+        };
+        if !cursors.insert(next.to_owned()) || cursors.len() > 100 {
+            return Err("ChatGPT returned an invalid model list cursor.".into());
+        }
+        params["cursor"] = json!(next);
     }
-    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-        return Vec::new();
-    };
-    let mut events = Vec::new();
-
-    if let Some(thread_id) =
-        non_empty_str(val.get("thread_id")).or_else(|| non_empty_str(val.get("session_id")))
-    {
-        events.push(ExternalEvent::SessionId(thread_id));
-    }
-
-    match val.get("type").and_then(Value::as_str).unwrap_or("") {
-        "thread.started" => {
-            if let Some(id) = non_empty_str(val.pointer("/thread/id")) {
-                events.push(ExternalEvent::SessionId(id));
-            }
-        }
-        "item.started" => {
-            if let Some(item) = val.get("item") {
-                let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
-                let call_id = non_empty_str(item.get("id"))
-                    .unwrap_or_else(|| format!("codex-item-{}", uuid::Uuid::new_v4()));
-                match item_type {
-                    "command_execution" => {
-                        let command = non_empty_str(item.get("command"));
-                        events.push(ExternalEvent::ToolStarted {
-                            call_id,
-                            name: "command_execution".into(),
-                            command: command.clone(),
-                            arguments: json!({ "command": command }),
-                        });
-                    }
-                    "file_change" => {
-                        let changes = item.get("changes").cloned().unwrap_or_else(|| json!([]));
-                        events.push(ExternalEvent::ToolStarted {
-                            call_id,
-                            name: "file_change".into(),
-                            command: None,
-                            arguments: json!({ "changes": changes }),
-                        });
-                    }
-                    "mcp_tool_call" => {
-                        let tool_name = non_empty_str(item.get("tool"))
-                            .or_else(|| non_empty_str(item.get("name")))
-                            .unwrap_or_else(|| "mcp_tool_call".into());
-                        let arguments = item
-                            .get("arguments")
-                            .cloned()
-                            .unwrap_or_else(|| json!({}));
-                        events.push(ExternalEvent::ToolStarted {
-                            call_id,
-                            name: tool_name,
-                            command: None,
-                            arguments,
-                        });
-                    }
-                    _ => {}
-                }
-            }
-        }
-        "item.updated" => {
-            if let Some(item) = val.get("item") {
-                if item.get("type").and_then(Value::as_str) == Some("command_execution") {
-                    if let Some(delta) = item
-                        .get("delta")
-                        .or_else(|| item.get("output_delta"))
-                        .and_then(Value::as_str)
-                    {
-                        if !delta.is_empty() {
-                            let call_id = non_empty_str(item.get("id"))
-                                .unwrap_or_else(|| "codex-cmd".into());
-                            events.push(ExternalEvent::ToolOutput {
-                                call_id,
-                                stream: "stdout".into(),
-                                chunk: delta.to_string(),
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        "item.completed" => {
-            if let Some(item) = val.get("item") {
-                let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
-                let call_id = non_empty_str(item.get("id"))
-                    .unwrap_or_else(|| format!("codex-item-{}", uuid::Uuid::new_v4()));
-                match item_type {
-                    "agent_message" | "assistant_message" | "message" => {
-                        let text = item
-                            .get("text")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| extract_content_text(item.get("content")));
-                        if !text.is_empty() {
-                            events.push(ExternalEvent::TextDelta(text));
-                        }
-                    }
-                    "reasoning" => {
-                        let text = item
-                            .get("text")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| extract_content_text(item.get("summary")));
-                        if !text.is_empty() {
-                            events.push(ExternalEvent::ReasoningDelta(text));
-                        }
-                    }
-                    "command_execution" => {
-                        let output = item
-                            .get("aggregated_output")
-                            .or_else(|| item.get("output"))
-                            .and_then(Value::as_str)
-                            .map(str::to_owned);
-                        let exit_code = item
-                            .get("exit_code")
-                            .and_then(Value::as_i64)
-                            .map(|code| code as i32);
-                        let failed =
-                            item.get("status").and_then(Value::as_str) == Some("failed")
-                                || exit_code.is_some_and(|code| code != 0);
-                        events.push(ExternalEvent::ToolFinished {
-                            call_id,
-                            exit_code,
-                            output: output.clone(),
-                            error: if failed {
-                                Some(
-                                    output
-                                        .filter(|s| !s.trim().is_empty())
-                                        .unwrap_or_else(|| "Command failed".into()),
-                                )
-                            } else {
-                                None
-                            },
-                        });
-                    }
-                    "file_change" => {
-                        let summary = item
-                            .get("changes")
-                            .and_then(Value::as_array)
-                            .map(|changes| {
-                                changes
-                                    .iter()
-                                    .filter_map(|c| {
-                                        let path = c.get("path").and_then(Value::as_str)?;
-                                        let kind = c
-                                            .get("kind")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("edit");
-                                        Some(format!("{kind}: {path}"))
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .join("\n")
-                            })
-                            .filter(|s| !s.is_empty());
-                        events.push(ExternalEvent::ToolFinished {
-                            call_id,
-                            exit_code: Some(0),
-                            output: summary,
-                            error: None,
-                        });
-                    }
-                    "mcp_tool_call" => {
-                        let error = non_empty_str(item.pointer("/error/message"))
-                            .or_else(|| non_empty_str(item.get("error")));
-                        let output = item.get("result").map(|res| {
-                            res.as_str()
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| res.to_string())
-                        });
-                        events.push(ExternalEvent::ToolFinished {
-                            call_id,
-                            exit_code: Some(if error.is_some() { 1 } else { 0 }),
-                            output,
-                            error,
-                        });
-                    }
-                    _ => {}
-                }
-            }
-        }
-        "turn.completed" => {
-            if let Some(usage) = val.get("usage") {
-                let input_tokens = usage
-                    .get("input_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let output_tokens = usage
-                    .get("output_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                if input_tokens > 0 || output_tokens > 0 {
-                    events.push(ExternalEvent::Usage {
-                        input_tokens,
-                        output_tokens,
-                    });
-                }
-            }
-            events.push(ExternalEvent::Done);
-        }
-        "turn.failed" | "error" => {
-            let msg = non_empty_str(val.pointer("/error/message"))
-                .or_else(|| non_empty_str(val.get("message")))
-                .unwrap_or_else(|| "Codex turn failed.".into());
-            events.push(ExternalEvent::Error(msg));
-        }
-        _ => {}
-    }
-
-    events
 }
 
-fn read_models_cache_in_dir(dir: &Path) -> Vec<ProviderModelInfo> {
-    let primary = dir.join("models_cache.json");
-    if let Ok(raw) = std::fs::read_to_string(&primary) {
-        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-            let parsed = parse_codex_app_server_models(&val);
-            if !parsed.is_empty() {
-                return parsed;
-            }
-        }
-    }
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with("models_cache.") && name.ends_with(".json") {
-                if let Ok(raw) = std::fs::read_to_string(entry.path()) {
-                    if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                        let parsed = parse_codex_app_server_models(&val);
-                        if !parsed.is_empty() {
-                            return parsed;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    Vec::new()
-}
-
-fn fallback_auth_presence(_active_dir: &Path, _env: &[(String, String)]) -> ProviderAuthStatus {
-    // A stray env var or auth.json file is NOT proof of a live login. Only the
-    // official `codex app-server` protocol answer counts.
-    ProviderAuthStatus {
-        status: "unauthenticated".into(),
-        email: None,
-        plan_label: None,
-        method: None,
-        hint: "Could not confirm Codex login. Click Authorize or run `codex login`.".into(),
-    }
+/// Only label windows the app-server actually returned. Plan duration and
+/// usage are account data and can vary independently of the plan name.
+fn usage_label(response: &Value) -> Option<String> {
+    let limits = response
+        .pointer("/rateLimitsByLimitId/codex")
+        .filter(|v| v.is_object())
+        .or_else(|| response.get("rateLimits"))?;
+    let labels = [("primary", "Primary"), ("secondary", "Secondary")]
+        .into_iter()
+        .filter_map(|(window, fallback)| {
+            let limit = limits.get(window)?;
+            let used = limit.get("usedPercent")?.as_u64()?;
+            let period = match limit.get("windowDurationMins").and_then(Value::as_u64) {
+                None | Some(0) => fallback.to_owned(),
+                Some(n) if n % 1440 == 0 => format!("{}d", n / 1440),
+                Some(n) if n % 60 == 0 => format!("{}h", n / 60),
+                Some(n) => format!("{n}m"),
+            };
+            Some(format!("{period} {used}% used"))
+        })
+        .collect::<Vec<_>>();
+    (!labels.is_empty()).then(|| labels.join(" · "))
 }
 
 async fn probe_codex_app_server(
@@ -446,575 +268,329 @@ async fn probe_codex_app_server(
     launch_args: &[String],
 ) -> Result<(Option<String>, ProviderAuthStatus, Vec<ProviderModelInfo>), String> {
     let mut cmd = Command::new(executable);
-    cmd.args(["app-server", "-c", "thread_unload_delay_secs=0"]);
-    cmd.args(launch_args);
-    for (k, v) in env {
-        cmd.env(k, v);
+    cmd.args(["app-server", "-c", "thread_unload_delay_secs=0"])
+        .args(launch_args);
+    for key in AUTH_ENV {
+        cmd.env_remove(key);
     }
-    let mut child = wrap_stdio_command(cmd, false)
-        .spawn()
-        .map_err(|e| format!("Could not start codex app-server: {e}"))?;
-    let mut stdin = child.stdin().take().ok_or("codex stdin unavailable")?;
-    let stdout = child.stdout().take().ok_or("codex stdout unavailable")?;
-    let mut reader = BufReader::new(stdout);
-    let mut buf = Vec::new();
-
-    let run = async {
-        write_json_line(
-            &mut stdin,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "clientInfo": { "name": "locallm", "title": "LocalLM", "version": "0.1.0" },
-                    "capabilities": { "experimentalApi": true }
-                }
-            }),
-        )
-        .await?;
-
-        let mut version: Option<String> = None;
-        while let Some(msg) = read_json_line(&mut reader, &mut buf).await? {
-            if msg.get("id").and_then(Value::as_i64) == Some(1) {
-                if let Some(ua) = non_empty_str(msg.pointer("/result/userAgent")) {
-                    if let Some(ver) = ua
-                        .split('/')
-                        .nth(1)
-                        .and_then(|s| s.split_whitespace().next())
-                    {
-                        version = Some(ver.to_string());
-                    }
-                }
-                break;
-            }
-        }
-
-        write_json_line(
-            &mut stdin,
-            &json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
-        )
-        .await?;
-        write_json_line(
-            &mut stdin,
-            &json!({ "jsonrpc": "2.0", "id": 2, "method": "model/list", "params": {} }),
-        )
-        .await?;
-        write_json_line(
-            &mut stdin,
-            &json!({ "jsonrpc": "2.0", "id": 3, "method": "account/read", "params": {} }),
-        )
-        .await?;
-
-        let mut got_models = false;
-        let mut got_account = false;
+    cmd.envs(env.iter().map(|(k, v)| (k, v)));
+    let mut rpc = Rpc::spawn(cmd, "ChatGPT")?;
+    let probe = async {
+        let init = rpc.call("initialize", json!({
+            "clientInfo": {"name":"lm-code", "title":"LM Code", "version":env!("CARGO_PKG_VERSION")},
+            "capabilities": {"experimentalApi":true}
+        })).await?;
+        let version = init["userAgent"]
+            .as_str()
+            .and_then(|ua| ua.split('/').nth(1)?.split_whitespace().next())
+            .map(str::to_owned);
+        rpc.send(json!({"jsonrpc":"2.0", "method":"initialized", "params":{}}))
+            .await?;
+        let account = rpc.call("account/read", json!({})).await?;
+        let auth = parse_codex_account_read(&account);
         let mut models = Vec::new();
-        let mut auth = ProviderAuthStatus::default();
-        while !(got_models && got_account) {
-            let Some(msg) = read_json_line(&mut reader, &mut buf).await? else {
-                break;
-            };
-            match msg.get("id").and_then(Value::as_i64) {
-                Some(2) => {
-                    got_models = true;
-                    if let Some(res) = msg.get("result") {
-                        models = parse_codex_app_server_models(res);
-                    }
-                }
-                Some(3) => {
-                    got_account = true;
-                    if let Some(res) = msg.get("result") {
-                        auth = parse_codex_account_read(res);
-                    }
-                }
-                _ => {}
+        if auth.is_authenticated() {
+            models = live_models(&mut rpc).await?;
+        }
+        Ok((version, auth, models))
+    };
+    let mut result = tokio::time::timeout(DEFAULT_PROBE_TIMEOUT, probe).await;
+    // Optional usage data must never invalidate a completed account check.
+    if let Ok(Ok((_, auth, _))) = &mut result {
+        if auth.is_authenticated() && auth.method.as_deref() == Some("chatgpt") {
+            if let Ok(Ok(limits)) = tokio::time::timeout(
+                Duration::from_secs(2),
+                rpc.call("account/rateLimits/read", json!({})),
+            )
+            .await
+            {
+                auth.usage_label = usage_label(&limits);
             }
         }
-        Ok::<_, String>((version, auth, models))
-    };
-
-    let result = tokio::time::timeout(DEFAULT_PROBE_TIMEOUT, run)
-        .await
-        .map_err(|_| "codex app-server probe timed out.".to_string())?;
-    let _ = child.start_kill();
-    let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
-    result
+    }
+    rpc.stop().await;
+    result.map_err(|_| "ChatGPT account check timed out.".to_string())?
 }
 
-async fn run_codex_app_server_turn(ctx: NativeTurnContext<'_>) -> Result<ProtocolTurnResult, String> {
-    let (env, _) = build_codex_env(ctx.instance, ctx.resolved_env);
-    let mut cmd = Command::new(ctx.executable);
-    cmd.args(["app-server", "-c", "thread_unload_delay_secs=0"]);
-    cmd.args(&ctx.instance.launch_args);
-    for (k, v) in &env {
-        cmd.env(k, v);
-    }
-    cmd.current_dir(ctx.cwd);
-
-    let mut child = wrap_stdio_command(cmd, false)
-        .spawn()
-        .map_err(|e| format!("Could not start codex app-server: {e}"))?;
-    let mut stdin = child.stdin().take().ok_or("codex stdin unavailable")?;
-    let stdout = child.stdout().take().ok_or("codex stdout unavailable")?;
-    let mut reader = BufReader::new(stdout);
-    let mut buf = Vec::new();
-    let mut next_id: i64 = 1;
-
-    let init_id = next_id;
-    next_id += 1;
-    if write_json_line(
-        &mut stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": init_id,
-            "method": "initialize",
-            "params": {
-                "clientInfo": { "name": "locallm", "title": "LocalLM", "version": "0.1.0" },
-                "capabilities": { "experimentalApi": true }
-            }
-        }),
-    )
-    .await
-    .is_err()
-    {
-        let _ = child.start_kill();
-        return Err("UNSUPPORTED_PROTOCOL".into());
-    }
-
-    let init_ok = tokio::time::timeout(Duration::from_secs(6), async {
-        while let Some(msg) = read_json_line(&mut reader, &mut buf).await? {
-            if msg.get("id").and_then(Value::as_i64) == Some(init_id) {
-                return Ok::<bool, String>(msg.get("result").is_some());
-            }
-        }
-        Ok(false)
-    })
-    .await
-    .unwrap_or(Ok(false))?;
-
-    if !init_ok {
-        let _ = child.start_kill();
-        return Err("UNSUPPORTED_PROTOCOL".into());
-    }
-
-    write_json_line(
-        &mut stdin,
-        &json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
-    )
-    .await?;
-
-    let mut thread_id: Option<String> = None;
-    if let Some(saved_id) = ctx.resume_session_id.filter(|s| !s.trim().is_empty()) {
-        let rid = next_id;
-        next_id += 1;
-        write_json_line(
-            &mut stdin,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": rid,
-                "method": "thread/resume",
-                "params": {
-                    "threadId": saved_id.trim(),
-                    "cwd": ctx.cwd.to_string_lossy()
-                }
-            }),
-        )
-        .await?;
-        while let Some(msg) = read_json_line(&mut reader, &mut buf).await? {
-            if msg.get("id").and_then(Value::as_i64) == Some(rid) {
-                if let Some(id) = non_empty_str(msg.pointer("/result/thread/id")) {
-                    thread_id = Some(id);
-                }
-                break;
-            }
-        }
-    }
-
-    if thread_id.is_none() {
-        let sid = next_id;
-        next_id += 1;
-        let mut params = json!({ "cwd": ctx.cwd.to_string_lossy() });
-        if let Some(m) = ctx.model.filter(|s| !s.trim().is_empty()) {
-            params["model"] = json!(m.trim());
-        }
-        write_json_line(
-            &mut stdin,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": sid,
-                "method": "thread/start",
-                "params": params
-            }),
-        )
-        .await?;
-        while let Some(msg) = read_json_line(&mut reader, &mut buf).await? {
-            if msg.get("id").and_then(Value::as_i64) == Some(sid) {
-                if let Some(err) = msg.get("error") {
-                    let detail = non_empty_str(err.get("message"))
-                        .unwrap_or_else(|| "Codex could not start a thread.".into());
-                    let _ = child.start_kill();
-                    return Err(detail);
-                }
-                thread_id = non_empty_str(msg.pointer("/result/thread/id"));
-                break;
-            }
-        }
-    }
-
-    let Some(active_thread_id) = thread_id else {
-        let _ = child.start_kill();
-        return Err("Codex app-server did not return a thread ID.".into());
-    };
-    if let Ok(store) = ctx.state.database() {
-        let _ = save_external_session(
-            &store,
-            ctx.conversation_id,
-            &ctx.instance.id,
-            Some(&active_thread_id),
-        );
-    }
-
-    let turn_req_id = next_id;
-    next_id += 1;
-    let (approval_policy, sandbox_policy) = match ctx.approval_mode {
-        "plan" | "read-only" => ("on-request", json!({ "type": "readOnly" })),
-        "full-auto" | "danger-full-access" | "bypassPermissions" => {
-            ("never", json!({ "type": "dangerFullAccess" }))
-        }
-        "auto-edit" | "workspace-write" | "accept-edits" | "acceptEdits" | "auto" => (
-            "never",
-            json!({
-                "type": "workspaceWrite",
-                "writableRoots": [ctx.cwd.to_string_lossy()],
-                "networkAccess": false
-            }),
-        ),
-        _ => (
-            "on-request",
-            json!({
-                "type": "workspaceWrite",
-                "writableRoots": [ctx.cwd.to_string_lossy()],
-                "networkAccess": false
-            }),
-        ),
-    };
-    let mut turn_params = json!({
-        "threadId": active_thread_id,
-        "input": [{ "type": "text", "text": ctx.prompt }],
-        "cwd": ctx.cwd.to_string_lossy(),
-        "approvalPolicy": approval_policy,
-        "sandboxPolicy": sandbox_policy
-    });
-    if let Some(m) = ctx.model.filter(|s| !s.trim().is_empty()) {
-        turn_params["model"] = json!(m.trim());
-    }
-    if let Some(eff) = ctx.effort.filter(|s| !s.trim().is_empty()) {
-        turn_params["effort"] = json!(eff.trim());
-    }
-    write_json_line(
-        &mut stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": turn_req_id,
-            "method": "turn/start",
-            "params": turn_params
+async fn run_codex_app_server_turn(
+    ctx: NativeTurnContext<'_>,
+) -> Result<ProtocolTurnResult, String> {
+    let input = input(&ctx)?;
+    let mut rpc = Rpc::launch(&ctx)?;
+    rpc.call(
+        "initialize",
+        json!({
+            "clientInfo":{"name":"lm-code","title":"LM Code","version":env!("CARGO_PKG_VERSION")},
+            "capabilities":{"experimentalApi":true}
         }),
     )
     .await?;
+    rpc.send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}))
+        .await?;
 
-    let mut answer = String::new();
-    let mut reasoning = String::new();
-    let mut saw_deltas = false;
-    let mut active_turn_id: Option<String> = None;
-    let mut cancelled = false;
-    let mut turn_error: Option<String> = None;
-    let activity = format!("Running {}…", ctx.instance.effective_display_name());
-
+    if let Some(model) = ctx.model {
+        let account = rpc.call("account/read", json!({})).await?;
+        if !parse_codex_account_read(&account).is_authenticated() {
+            return Err("Sign in to ChatGPT to use this account.".into());
+        }
+        let models = tokio::time::timeout(DEFAULT_PROBE_TIMEOUT, live_models(&mut rpc))
+            .await
+            .map_err(|_| "ChatGPT model discovery timed out.".to_string())??;
+        require_model(model, &models, &ctx.instance.hidden_models)?;
+    }
+    let (approval, sandbox) = match ctx.approval_mode {
+        "plan" | "read-only" => ("never", "read-only"),
+        "full-auto" | "danger-full-access" | "bypassPermissions" => ("never", "danger-full-access"),
+        "auto-edit" | "workspace-write" | "accept-edits" | "acceptEdits" | "auto" => {
+            ("never", "workspace-write")
+        }
+        _ => ("on-request", "workspace-write"),
+    };
+    let mut params = json!({"cwd":ctx.cwd,"approvalPolicy":approval,"approvalsReviewer":"user","sandbox":sandbox,"model":ctx.model});
+    let thread = if let Some(saved) = ctx.resume_session_id {
+        params["threadId"] = json!(saved);
+        params["excludeTurns"] = json!(true);
+        rpc.call("thread/resume", params).await.map_err(|err| {
+            format!("{err} Start a new chat or clear this account’s saved session to start fresh.")
+        })?
+    } else {
+        rpc.call("thread/start", params).await?
+    };
+    let id =
+        non_empty_str(thread.pointer("/thread/id")).ok_or("ChatGPT did not return a thread ID.")?;
+    let mut turn = Turn::new(ctx, id.clone())?;
+    let start_id=rpc.request("turn/start",json!({
+        "threadId":id,"input":input,"cwd":turn.ctx.cwd,"model":turn.ctx.model,"effort":turn.ctx.effort,
+        "approvalPolicy":approval,"approvalsReviewer":"user"
+    })).await?;
+    let mut turn_id = None;
+    let mut current_message = None;
     loop {
-        if *ctx.cancellation.borrow() {
-            cancelled = true;
-            if let Some(tid) = active_turn_id.as_deref() {
-                let _ = write_json_line(
-                    &mut stdin,
-                    &json!({
-                        "jsonrpc": "2.0",
-                        "id": next_id,
-                        "method": "turn/interrupt",
-                        "params": { "threadId": active_thread_id, "turnId": tid }
-                    }),
-                )
-                .await;
+        if turn.result.cancelled || *turn.ctx.cancellation.borrow() {
+            turn.result.cancelled = true;
+            if let Some(tid) = turn_id {
+                let _ = rpc
+                    .request("turn/interrupt", json!({"threadId":id,"turnId":tid}))
+                    .await;
             }
-            let _ = child.start_kill();
             break;
         }
-
-        let next_msg = tokio::select! {
+        let msg = tokio::select! {
             biased;
-            _ = ctx.cancellation.changed() => {
-                cancelled = true;
-                if let Some(tid) = active_turn_id.as_deref() {
-                    let _ = write_json_line(
-                        &mut stdin,
-                        &json!({
-                            "jsonrpc": "2.0",
-                            "id": next_id,
-                            "method": "turn/interrupt",
-                            "params": { "threadId": active_thread_id, "turnId": tid }
-                        }),
-                    ).await;
-                }
-                let _ = child.start_kill();
-                break;
-            }
-            res = read_json_line(&mut reader, &mut buf) => res,
+            _=turn.ctx.cancellation.changed()=>{turn.result.cancelled=true;continue;},
+            result=rpc.next()=>match result {
+                Ok(msg)=>msg,
+                Err(e)=>{turn.result.error=Some(e);break;}
+            },
         };
-
-        let Some(msg) = next_msg? else {
-            break;
-        };
-
-        if msg.get("id").and_then(Value::as_i64) == Some(turn_req_id) {
-            if let Some(err) = msg.get("error") {
-                turn_error = Some(
-                    non_empty_str(err.get("message"))
-                        .unwrap_or_else(|| "Codex could not start turn.".into()),
+        let method = msg["method"].as_str().unwrap_or_default();
+        let params = &msg["params"];
+        if method.is_empty() && msg["id"] == start_id {
+            if msg.get("error").is_some() {
+                turn.result.error = Some(
+                    non_empty_str(msg.pointer("/error/message"))
+                        .unwrap_or_else(|| "ChatGPT rejected this turn.".into()),
                 );
                 break;
             }
-            active_turn_id = non_empty_str(msg.pointer("/result/turn/id"));
+            turn_id = non_empty_str(msg.pointer("/result/turn/id"));
             continue;
         }
-
-        if msg.get("id").is_some() && msg.get("method").is_some() {
-            let req_id = msg.get("id").cloned().unwrap_or(json!(0));
-            let decision = if matches!(ctx.approval_mode, "plan" | "read-only") {
-                "decline"
-            } else {
-                "accept"
-            };
-            let _ = write_json_line(
-                &mut stdin,
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": { "decision": decision }
-                }),
-            )
-            .await;
-            continue;
-        }
-
-        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
-        let params = msg.get("params").unwrap_or(&Value::Null);
-        match method {
-            "turn/started" => {
-                if active_turn_id.is_none() {
-                    active_turn_id = non_empty_str(params.pointer("/turn/id"));
-                }
+        if params["threadId"].as_str().is_some_and(|s| s != id) {
+            if let Some(key) = msg.get("id") {
+                rpc.unsupported(key).await?;
             }
-            "item/agentMessage/delta" => {
-                if let Some(delta) = params.get("delta").and_then(Value::as_str) {
-                    if !delta.is_empty() {
-                        saw_deltas = true;
-                        answer.push_str(delta);
-                        *ctx.seq += 1;
-                        let _ = ctx.channel.send(ChatEvent::new(
-                            ctx.run,
-                            Some("external_harness"),
-                            *ctx.seq,
-                            &activity,
-                            ctx.assistant_id,
-                            delta,
-                            "",
-                            None,
-                            None,
-                        ));
-                        if let Ok(store) = ctx.state.database() {
-                            let _ = store.update_message(
-                                ctx.assistant_id,
-                                &answer,
-                                &reasoning,
-                                "streaming",
-                            );
-                        }
+            continue;
+        }
+        if let Some(key) = msg.get("id") {
+            let result = match method {
+                "item/commandExecution/requestApproval"
+                | "item/fileChange/requestApproval"
+                | "item/permissions/requestApproval" => {
+                    let item = params["itemId"].as_str().unwrap_or("approval");
+                    let name = method.split('/').nth(1).unwrap_or("approval");
+                    let allowed = turn.approve(item, name, params).await?;
+                    if name == "permissions" {
+                        let permissions = if allowed {
+                            params["permissions"].clone()
+                        } else {
+                            json!({})
+                        };
+                        json!({"permissions":permissions,"scope":"turn"})
+                    } else {
+                        json!({"decision":if allowed{"accept"}else{"decline"}})
                     }
                 }
+                "item/tool/requestUserInput" => {
+                    codex_questions(&mut turn, &params["questions"]).await?
+                }
+                _ => {
+                    rpc.unsupported(key).await?;
+                    continue;
+                }
+            };
+            rpc.send(json!({"jsonrpc":"2.0","id":key,"result":result}))
+                .await?;
+            continue;
+        }
+        match method {
+            "turn/started" => turn_id = non_empty_str(params.pointer("/turn/id")),
+            "item/agentMessage/delta" | "item/plan/delta" => {
+                let item = non_empty_str(params.get("itemId"));
+                if current_message != item && !turn.result.answer.is_empty() {
+                    turn.delta("\n\n", false);
+                }
+                current_message = item;
+                turn.delta(params["delta"].as_str().unwrap_or_default(), false);
             }
             "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
-                if let Some(delta) = params.get("delta").and_then(Value::as_str) {
-                    if !delta.is_empty() {
-                        reasoning.push_str(delta);
-                        *ctx.seq += 1;
-                        let _ = ctx.channel.send(ChatEvent::new(
-                            ctx.run,
-                            Some("external_harness"),
-                            *ctx.seq,
-                            &format!("{} is thinking…", ctx.instance.effective_display_name()),
-                            ctx.assistant_id,
-                            "",
-                            delta,
-                            None,
-                            None,
-                        ));
-                    }
-                }
+                turn.delta(params["delta"].as_str().unwrap_or_default(), true)
             }
-            "item/started" => {
-                if let Some(item) = params.get("item") {
-                    let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
-                    let call_id = non_empty_str(item.get("id"))
-                        .unwrap_or_else(|| format!("codex-{}", uuid::Uuid::new_v4()));
-                    if matches!(
-                        kind,
-                        "commandExecution"
-                            | "command_execution"
-                            | "fileChange"
-                            | "file_change"
-                            | "mcpToolCall"
-                    ) {
-                        let cmd_str = non_empty_str(item.get("command"));
-                        *ctx.seq += 1;
-                        let mut ev = ChatEvent::new(
-                            ctx.run,
-                            Some("external_tool"),
-                            *ctx.seq,
-                            &format!("{}: {kind}", ctx.instance.effective_display_name()),
-                            ctx.assistant_id,
-                            "",
-                            "",
-                            None,
-                            None,
-                        );
-                        ev.state = Some("ExecutingTools".into());
-                        ev.tool_stream = Some(ToolStreamEvent::Started {
-                            tool_call_id: call_id,
-                            tool_name: kind.to_string(),
-                            command: cmd_str,
-                            language: None,
-                            cwd: Some(ctx.cwd.to_string_lossy().into_owned()),
-                            arguments: item.clone(),
+            "item/started" | "item/completed" => {
+                let item = &params["item"];
+                let Some(call) = item["id"].as_str() else {
+                    continue;
+                };
+                let kind = item["type"].as_str().unwrap_or_default();
+                let finished = method == "item/completed";
+                if matches!(kind, "agentMessage" | "plan")
+                    && finished
+                    && current_message.as_deref() != Some(call)
+                {
+                    if let Some(text) = non_empty_str(item.get("text")) {
+                        if !turn.result.answer.is_empty() {
+                            turn.delta("\n\n", false);
+                        }
+                        turn.delta(&text, false);
+                        current_message = Some(call.into());
+                    }
+                } else if matches!(
+                    kind,
+                    "commandExecution"
+                        | "fileChange"
+                        | "mcpToolCall"
+                        | "webSearch"
+                        | "dynamicToolCall"
+                        | "collabAgentToolCall"
+                        | "imageView"
+                ) {
+                    let mut args = item.clone();
+                    for field in ["aggregatedOutput", "result", "results", "contentItems"] {
+                        args.as_object_mut().unwrap().remove(field);
+                    }
+                    turn.start(call, kind, non_empty_str(item.get("command")), args);
+                    if finished {
+                        let output = item["aggregatedOutput"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| {
+                                extract_content_text(item.pointer("/result/content"))
+                            });
+                        turn.output(call, &output, true);
+                        let exit = item["exitCode"].as_i64().map(|n| n as i32);
+                        let error = non_empty_str(item.pointer("/error/message")).or_else(|| {
+                            match item["status"].as_str() {
+                                Some(status @ ("failed" | "declined" | "cancelled")) => {
+                                    Some(format!("{kind} {status}."))
+                                }
+                                _ => None,
+                            }
                         });
-                        let _ = ctx.channel.send(ev);
+                        let mut data = json!({"durationMs":item["durationMs"]});
+                        if kind == "webSearch" {
+                            data["sources"] = item["results"].clone();
+                            data["query"] = item["query"].clone();
+                        }
+                        if item["status"] == "declined" {
+                            turn.deny(call, kind, item);
+                        }
+                        if kind == "fileChange" && error.is_none() {
+                            data["changes"] = item["changes"].clone();
+                        }
+                        turn.finish(call, exit, error, data);
                     }
                 }
             }
             "item/commandExecution/outputDelta" => {
-                let call_id =
-                    non_empty_str(params.get("itemId")).unwrap_or_else(|| "codex-cmd".into());
-                if let Some(chunk) = params.get("delta").and_then(Value::as_str) {
-                    if !chunk.is_empty() {
-                        *ctx.seq += 1;
-                        let mut ev = ChatEvent::new(
-                            ctx.run,
-                            Some("external_tool"),
-                            *ctx.seq,
-                            &activity,
-                            ctx.assistant_id,
-                            "",
-                            "",
-                            None,
-                            None,
-                        );
-                        ev.tool_stream = Some(ToolStreamEvent::OutputChunk {
-                            tool_call_id: call_id,
-                            stream: "stdout".into(),
-                            chunk: chunk.to_string(),
-                        });
-                        let _ = ctx.channel.send(ev);
-                    }
-                }
-            }
-            "item/completed" => {
-                if let Some(item) = params.get("item") {
-                    let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
-                    let call_id =
-                        non_empty_str(item.get("id")).unwrap_or_else(|| "codex-item".into());
-                    match kind {
-                        "agentMessage" | "agent_message" if !saw_deltas => {
-                            if let Some(text) = non_empty_str(item.get("text")) {
-                                answer.push_str(&text);
-                                *ctx.seq += 1;
-                                let _ = ctx.channel.send(ChatEvent::new(
-                                    ctx.run,
-                                    Some("external_harness"),
-                                    *ctx.seq,
-                                    &activity,
-                                    ctx.assistant_id,
-                                    &text,
-                                    "",
-                                    None,
-                                    None,
-                                ));
-                            }
-                        }
-                        "commandExecution"
-                        | "command_execution"
-                        | "fileChange"
-                        | "file_change"
-                        | "mcpToolCall" => {
-                            let exit_code = item
-                                .get("exitCode")
-                                .or_else(|| item.get("exit_code"))
-                                .and_then(Value::as_i64)
-                                .map(|c| c as i32);
-                            *ctx.seq += 1;
-                            let mut ev = ChatEvent::new(
-                                ctx.run,
-                                Some("external_tool"),
-                                *ctx.seq,
-                                &activity,
-                                ctx.assistant_id,
-                                "",
-                                "",
-                                None,
-                                None,
-                            );
-                            ev.tool_stream = Some(ToolStreamEvent::Finished {
-                                tool_call_id: call_id,
-                                exit_code,
-                                duration_ms: ctx.started.elapsed().as_millis(),
-                                error: non_empty_str(item.pointer("/error/message")),
-                            });
-                            let _ = ctx.channel.send(ev);
-                        }
-                        _ => {}
-                    }
+                if let (Some(call), Some(text)) =
+                    (params["itemId"].as_str(), params["delta"].as_str())
+                {
+                    turn.output(call, text, false);
                 }
             }
             "turn/completed" => {
-                if params.pointer("/turn/status").and_then(Value::as_str) == Some("failed") {
-                    turn_error = non_empty_str(params.pointer("/turn/error/message"))
-                        .or_else(|| Some("Codex turn failed.".into()));
+                match params.pointer("/turn/status").and_then(Value::as_str) {
+                    Some("completed") => {}
+                    Some("interrupted") => turn.result.cancelled = true,
+                    _ => {
+                        turn.result.error = Some(
+                            non_empty_str(params.pointer("/turn/error/message"))
+                                .unwrap_or_else(|| "ChatGPT turn failed.".into()),
+                        )
+                    }
                 }
                 break;
             }
-            "error" => {
-                let will_retry = params
-                    .get("willRetry")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                if !will_retry {
-                    turn_error = non_empty_str(params.pointer("/error/message"))
+            "error" if params["willRetry"] != true => {
+                turn.result.error = Some(
+                    non_empty_str(params.pointer("/error/message"))
                         .or_else(|| non_empty_str(params.get("message")))
-                        .or_else(|| Some("Codex app-server error.".into()));
-                    break;
-                }
+                        .unwrap_or_else(|| "The ChatGPT connection failed.".into()),
+                );
+                break;
             }
             _ => {}
         }
     }
+    rpc.stop().await;
+    Ok(turn.complete())
+}
 
-    let _ = child.start_kill();
-    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-
-    Ok(ProtocolTurnResult {
-        answer,
-        reasoning,
-        session_id: Some(active_thread_id),
-        cancelled,
-        error: turn_error,
-    })
+async fn codex_questions(turn: &mut Turn<'_>, questions: &Value) -> Result<Value, String> {
+    let mut answers = json!({});
+    for question in questions.as_array().into_iter().flatten() {
+        let (Some(key), Some(text)) = (question["id"].as_str(), question["question"].as_str())
+        else {
+            continue;
+        };
+        if question["isSecret"] == true || *turn.ctx.cancellation.borrow() {
+            continue;
+        }
+        let options: Vec<_> = question["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|o| o["label"].as_str())
+            .collect();
+        let ctx = &mut turn.ctx;
+        let (id, decision) = ctx.state.ask_user.request_choice()?;
+        let _guard = ctx.state.ask_user.guard(&id);
+        let prompt = json!({"kind":"ask_user","id":id,"connector":"ChatGPT","name":"ask_user","arguments":{"question":text,"options":options}});
+        ctx.channel
+            .send(crate::chat::ChatEvent::progress(
+                &ctx.run.id,
+                "external_tool",
+                ctx.assistant_id,
+                "Awaiting answer",
+                Some(prompt),
+            ))
+            .map_err(|e| e.to_string())?;
+        let answer = tokio::select! {
+            _=ctx.cancellation.changed()=>None,
+            result=tokio::time::timeout(crate::approval::CHOICE_WAIT,decision)=>result.ok().and_then(Result::ok).flatten(),
+        };
+        let _ = ctx.channel.send(crate::chat::ChatEvent::progress(
+            &ctx.run.id,
+            "external_tool",
+            ctx.assistant_id,
+            "Question closed",
+            Some(json!({"id":id,"closed":true})),
+        ));
+        if let Some(choice) = answer {
+            answers[key] = json!({"answers":[choice]});
+        }
+    }
+    Ok(json!({"answers":answers}))
 }
 
 impl ProviderDriver for CodexDriver {
@@ -1025,8 +601,8 @@ impl ProviderDriver for CodexDriver {
     fn descriptor(&self) -> DriverDescriptor {
         DriverDescriptor {
             kind: ProviderDriverKind::Codex,
-            display_name: "Codex".into(),
-            short_description: "OpenAI Codex CLI over native App Server with ChatGPT or API key sign-in.".into(),
+            display_name: "ChatGPT".into(),
+            short_description: "Sign in with ChatGPT through the official `codex` CLI.".into(),
             protocol_label: "App Server".into(),
             default_binary: "codex".into(),
             default_home_dir: "~/.codex".into(),
@@ -1039,7 +615,7 @@ impl ProviderDriver for CodexDriver {
                 DriverFieldDescriptor {
                     key: "binaryPath".into(),
                     label: "Binary path".into(),
-                    description: "Path to the Codex binary used by this instance.".into(),
+                    description: "Path to the `codex` executable for this account.".into(),
                     placeholder: "codex".into(),
                     control: "path".into(),
                     options: Vec::new(),
@@ -1047,7 +623,7 @@ impl ProviderDriver for CodexDriver {
                 DriverFieldDescriptor {
                     key: "homePath".into(),
                     label: "CODEX_HOME path".into(),
-                    description: "Custom Codex home and config directory.".into(),
+                    description: "Directory for this account’s settings and credentials.".into(),
                     placeholder: "~/.codex".into(),
                     control: "path".into(),
                     options: Vec::new(),
@@ -1055,7 +631,7 @@ impl ProviderDriver for CodexDriver {
                 DriverFieldDescriptor {
                     key: "shadowHomePath".into(),
                     label: "Shadow home path".into(),
-                    description: "Account-specific Codex home. Keeps auth.json separate while sharing state from CODEX_HOME.".into(),
+                    description: "Keeps auth.json separate while sharing state from CODEX_HOME.".into(),
                     placeholder: "~/.codex-t3/personal".into(),
                     control: "path".into(),
                     options: Vec::new(),
@@ -1098,6 +674,9 @@ impl ProviderDriver for CodexDriver {
             &instance.shadow_home_path,
             inherited_codex_home(resolved_env).as_deref(),
         );
+        if let Some(home) = &layout.effective_home {
+            crate::provider_hub::process::prepare_account_dir(home)?;
+        }
         materialize_codex_shadow_home(&layout)
     }
 
@@ -1125,11 +704,7 @@ impl ProviderDriver for CodexDriver {
                 };
                 return out;
             }
-            if let Err(err) = self.prepare_runtime(instance, resolved_env) {
-                out.error = Some(err);
-                return out;
-            }
-            let (env, active_dir) = build_codex_env(instance, resolved_env);
+            let env = build_codex_env(instance, resolved_env);
             let resolved = resolve_binary(Some("codex"), &instance.binary_path);
             out.installed = resolved.is_some();
             out.resolved_path = resolved.clone();
@@ -1137,20 +712,27 @@ impl ProviderDriver for CodexDriver {
             let Some(bin) = resolved else {
                 out.auth = ProviderAuthStatus {
                     status: "not_installed".into(),
-                    hint: "Install Codex CLI (`codex`) or set Binary path.".into(),
+                    hint: "Install the `codex` CLI or set its path.".into(),
                     ..Default::default()
                 };
                 return out;
             };
 
+            if let Err(err) = self.prepare_runtime(instance, resolved_env) {
+                out.auth.hint = err.clone();
+                out.error = Some(err);
+                return out;
+            }
             match probe_codex_app_server(&bin, &env, &instance.launch_args).await {
                 Ok((ver, auth, models)) => {
                     out.version = ver;
                     out.auth = auth;
                     out.models = models;
                 }
-                Err(_) => {
-                    out.auth = fallback_auth_presence(&active_dir, &env);
+                Err(error) => {
+                    out.auth.hint = error.clone();
+                    out.error = Some(error);
+                    return out;
                 }
             }
 
@@ -1161,10 +743,6 @@ impl ProviderDriver for CodexDriver {
                 }
             }
 
-            // Fallback ONLY to the live CLI's own local cache file (never hardcoded models).
-            if out.models.is_empty() && out.auth.is_authenticated() {
-                out.models = read_models_cache_in_dir(&active_dir);
-            }
             out
         })
     }
@@ -1173,9 +751,9 @@ impl ProviderDriver for CodexDriver {
         &self,
         instance: &ProviderInstanceConfig,
         resolved_env: &[(String, String)],
-        prompt: &str,
+        _prompt: &str,
         cwd: &Path,
-        resume_session_id: Option<&str>,
+        _resume_session_id: Option<&str>,
     ) -> Result<CliInvocation, String> {
         if !instance.enabled {
             return Err(format!(
@@ -1185,68 +763,19 @@ impl ProviderDriver for CodexDriver {
         }
         self.prepare_runtime(instance, resolved_env)?;
         let executable = resolve_binary(Some("codex"), &instance.binary_path).ok_or_else(|| {
-            "Codex CLI (`codex`) was not found. Install it or set Binary path in Settings → Providers."
+            "The `codex` CLI was not found. Install it or set Binary path in Settings → Connected agents."
                 .to_string()
         })?;
-        let (env_vars, _) = build_codex_env(instance, resolved_env);
+        let env_vars = build_codex_env(instance, resolved_env);
 
-        let mut args = vec!["exec".to_string()];
-        if let Some(session_id) = resume_session_id.filter(|s| !s.trim().is_empty()) {
-            args.push("resume".into());
-            args.push("--json".into());
-            if !instance.model.trim().is_empty() {
-                args.push("-m".into());
-                args.push(instance.model.trim().to_string());
-            }
-            if !instance.reasoning_effort.trim().is_empty() {
-                args.push("-c".into());
-                args.push(format!(
-                    "model_reasoning_effort=\"{}\"",
-                    instance.reasoning_effort.trim()
-                ));
-            }
-            args.extend(instance.launch_args.iter().cloned());
-            args.push(session_id.trim().to_string());
-            args.push("-".into());
-        } else {
-            args.push("--json".into());
-            args.push("--skip-git-repo-check".into());
-            args.push("-C".into());
-            args.push(cwd.to_string_lossy().into_owned());
-            if !instance.model.trim().is_empty() {
-                args.push("-m".into());
-                args.push(instance.model.trim().to_string());
-            }
-            if !instance.reasoning_effort.trim().is_empty() {
-                args.push("-c".into());
-                args.push(format!(
-                    "model_reasoning_effort=\"{}\"",
-                    instance.reasoning_effort.trim()
-                ));
-            }
-            match instance.approval_mode.as_str() {
-                "plan" | "read-only" => {
-                    args.push("-s".into());
-                    args.push("read-only".into());
-                }
-                "full-auto" | "danger-full-access" | "bypassPermissions" => {
-                    args.push("--dangerously-bypass-approvals-and-sandbox".into());
-                }
-                _ => {
-                    args.push("-s".into());
-                    args.push("workspace-write".into());
-                }
-            }
-            args.extend(instance.launch_args.iter().cloned());
-            args.push("-".into());
-        }
-
+        let mut args = vec!["app-server".to_string()];
+        args.extend(instance.launch_args.iter().cloned());
         Ok(CliInvocation {
             executable,
             args,
             env_vars,
-            env_removals: Vec::new(),
-            stdin_prompt: Some(prompt.to_string()),
+            env_removals: AUTH_ENV.iter().map(|key| key.to_string()).collect(),
+            stdin_prompt: None,
             cwd: cwd.to_path_buf(),
         })
     }
@@ -1258,10 +787,6 @@ impl ProviderDriver for CodexDriver {
         Some(Box::pin(run_codex_app_server_turn(ctx)))
     }
 
-    fn parse_stream_line(&self, line: &str) -> Vec<ExternalEvent> {
-        parse_codex_exec_event(line)
-    }
-
     fn build_login_command(
         &self,
         instance: &ProviderInstanceConfig,
@@ -1269,15 +794,15 @@ impl ProviderDriver for CodexDriver {
     ) -> Result<DriverAuthCommand, String> {
         self.prepare_runtime(instance, resolved_env)?;
         let executable = resolve_binary(Some("codex"), &instance.binary_path)
-            .ok_or_else(|| "Codex CLI (`codex`) was not found on PATH.".to_string())?;
-        let (env_vars, _) = build_codex_env(instance, resolved_env);
+            .ok_or_else(|| "The `codex` CLI was not found on PATH.".to_string())?;
+        let env_vars = build_codex_env(instance, resolved_env);
         let args = vec!["login".into()];
         let display_command = format!("{} login", executable.display());
         Ok(DriverAuthCommand {
             executable,
             args,
             env_vars,
-            env_removals: Vec::new(),
+            env_removals: AUTH_ENV.iter().map(|k| k.to_string()).collect(),
             display_command,
             requires_tty: false,
             accepts_stdin: false,
@@ -1292,16 +817,17 @@ impl ProviderDriver for CodexDriver {
         resolved_env: &[(String, String)],
     ) -> Option<Result<DriverAuthCommand, String>> {
         Some((|| {
+            self.prepare_runtime(instance, resolved_env)?;
             let executable = resolve_binary(Some("codex"), &instance.binary_path)
-                .ok_or_else(|| "Codex CLI (`codex`) was not found on PATH.".to_string())?;
-            let (env_vars, _) = build_codex_env(instance, resolved_env);
+                .ok_or_else(|| "The `codex` CLI was not found on PATH.".to_string())?;
+            let env_vars = build_codex_env(instance, resolved_env);
             let args = vec!["logout".into()];
             let display_command = format!("{} logout", executable.display());
             Ok(DriverAuthCommand {
                 executable,
                 args,
                 env_vars,
-                env_removals: Vec::new(),
+                env_removals: AUTH_ENV.iter().map(|k| k.to_string()).collect(),
                 display_command,
                 requires_tty: false,
                 accepts_stdin: false,
@@ -1317,6 +843,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn compares_numeric_cli_versions_and_ignores_invalid_versions() {
+        assert!(version_parts(Some("0.177.3")) > version_parts(Some("0.175.0")));
+        assert!(version_parts(Some("0.177.9")) < version_parts(Some("0.177.10")));
+        assert!(version_parts(Some("0.177.3")) < version_parts(Some("1.0.0")));
+        assert_eq!(version_parts(Some("unavailable")), None);
+    }
+
+    #[tokio::test]
+    async fn respects_manually_selected_executables() {
+        let mut instance = ProviderInstanceConfig::default_for(ProviderDriverKind::Codex, true);
+        instance.binary_path = "/custom/bin/codex".into();
+        select_cli(&mut instance).await;
+        assert_eq!(instance.binary_path, "/custom/bin/codex");
+    }
+
+    #[test]
     fn parses_codex_account_and_models_without_hardcoded_fallback() {
         let acct = parse_codex_account_read(&json!({
             "account": {
@@ -1327,7 +869,7 @@ mod tests {
         }));
         assert!(acct.is_authenticated());
         assert_eq!(acct.email.as_deref(), Some("dev@example.com"));
-        assert_eq!(acct.plan_label.as_deref(), Some("ChatGPT Free Subscription"));
+        assert_eq!(acct.plan_label.as_deref(), Some("ChatGPT Free"));
 
         let unauth = parse_codex_account_read(&json!({ "account": null }));
         assert!(!unauth.is_authenticated());
@@ -1347,6 +889,55 @@ mod tests {
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "gpt-5.4");
         assert_eq!(models[0].supported_efforts, vec!["low", "high"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn profile_is_consistent_for_login_probe_usage_and_logout() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let binary = temp.path().join("codex");
+        std::fs::write(&binary, r#"#!/bin/sh
+while read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) echo '{"id":1,"result":{"userAgent":"lm-code/0.175.0"}}';;
+    *'"method":"account/read"'*) echo '{"id":2,"result":{"account":{"type":"chatgpt","email":"work@example.org","planType":"pro"}}}';;
+    *'"cursor":"more"'*) echo '{"id":4,"result":{"data":[{"id":"live"},{"id":"second","isDefault":true}]}}';;
+    *'"method":"model/list"'*) echo '{"id":3,"result":{"data":[{"id":"private","hidden":true,"isDefault":true},{"id":"live"}],"nextCursor":"more"}}';;
+    *'"method":"account/rateLimits/read"'*) echo '{"id":5,"result":{"rateLimits":{"primary":{"usedPercent":12,"windowDurationMins":300},"secondary":{"usedPercent":80,"windowDurationMins":10080}}}}';;
+  esac
+done
+"#).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut instance = ProviderInstanceConfig::default_for(ProviderDriverKind::Codex, true);
+        instance.id = "work".into();
+        instance.binary_path = binary.to_string_lossy().into_owned();
+        instance.home_path = temp.path().join("work").to_string_lossy().into_owned();
+        let login = CodexDriver.build_login_command(&instance, &[]).unwrap();
+        let logout = CodexDriver
+            .build_logout_command(&instance, &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(login.env_vars, logout.env_vars);
+        assert!(login
+            .env_vars
+            .contains(&("CODEX_HOME".into(), instance.home_path.clone())));
+        assert!(login.env_removals.contains(&"OPENAI_API_KEY".into()));
+        let status = CodexDriver.probe(&instance, &[], temp.path()).await;
+        assert!(status.auth.is_authenticated(), "{:?}", status.error);
+        assert_eq!(
+            status.auth.usage_label.as_deref(),
+            Some("5h 12% used · 7d 80% used")
+        );
+        assert_eq!(status.models.len(), 2);
+        assert_eq!(status.models[0].id, "live");
+        assert!(!status.models[0].is_default);
+        assert_eq!(status.models[1].id, "second");
+        assert!(status.models[1].is_default);
+        assert!(require_model("private", &status.models, &[]).is_err());
+        assert!(require_model("second", &status.models, &[]).is_ok());
+        assert!(require_model("second", &status.models, &["second".into()]).is_err());
+        assert!(usage_label(&json!({"rateLimits":{}})).is_none());
     }
 
     #[tokio::test]

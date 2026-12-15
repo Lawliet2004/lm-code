@@ -13,6 +13,8 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { CodeBlock } from './CodeBlock';
+import { DiffLines } from './DiffView';
 import { open } from '@tauri-apps/plugin-dialog';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 import {
@@ -669,6 +671,12 @@ export function ApprovalDialog({ request, sessionLabel, onResolve, onResolveAskU
   const isPlanApproval = request.kind === 'plan_approval';
   const question = typeof request.arguments.question === 'string' ? request.arguments.question : '';
   const options = Array.isArray(request.arguments.options) ? (request.arguments.options as unknown[]).filter((o): o is string => typeof o === 'string') : [];
+  const raw = request.arguments.rawInput;
+  const input = raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? { ...raw, ...request.arguments } as Record<string, unknown> : request.arguments;
+  const command = typeof input.command === 'string' ? input.command : typeof input.CommandLine === 'string' ? input.CommandLine : null;
+  const cwd = input.cwd ?? input.Cwd;
+  const changes = Array.isArray(request.arguments.changes) ? request.arguments.changes : [];
   const sourceSnapshot = request.arguments.approved_source;
   const sourceCode = typeof request.arguments.code === 'string' ? request.arguments.code
     : sourceSnapshot && typeof sourceSnapshot === 'object' && 'code' in sourceSnapshot && typeof sourceSnapshot.code === 'string' ? sourceSnapshot.code : null;
@@ -713,8 +721,25 @@ export function ApprovalDialog({ request, sessionLabel, onResolve, onResolveAskU
     {sessionLabel && <p className="approval-session">Conversation: {sessionLabel}</p>}
     {request.localServerName && <p>This local server runs with your account’s file and network permissions. Review the arguments before allowing this action. Server ID: <code>{request.connector}</code></p>}
     {request.purpose && <p className="approval-purpose">Current task: {request.purpose}</p>}
-    <p><strong>{request.name}</strong></p><p>{request.connector === 'Local execution' ? 'This code runs unsandboxed with your account’s permissions. It can access files outside the workspace and the network. Review the complete code before allowing it.' : request.connector === 'Daytona' ? 'Cloud execution is unavailable. This call will not be sent. Historical cloud records stay readable.' : request.connector === 'Computer' ? 'This action can read your screen or control the focused desktop app. Coordinates use the primary monitor. Review the arguments before allowing it.' : request.connector === 'Browser' ? 'This action controls this conversation’s isolated browser. It may read pages, enter text, submit forms, or capture a screenshot.' : request.connector === 'Workspace' ? 'This action will access the workspace folder on your computer using the arguments below.' : request.connector === 'Skills' ? 'Read a verified file from an active skill’s local package. This does not execute scripts or contact a service.' : 'The arguments below will be sent to this service. The action may read or change external data.'}</p>
-    {sourceCode !== null ? <><p>Language: {String(request.arguments.language ?? 'python')} · Timeout: {request.arguments.timeout_seconds === undefined ? 'Configured limit' : `${String(request.arguments.timeout_seconds)} seconds`}</p>{typeof request.arguments.file === 'string' && <p>Script: {request.arguments.file}. The file must still match this source when execution begins.</p>}<pre className="approval-code">{sourceCode}</pre><details><summary>Full request</summary><pre className="approval-arguments">{JSON.stringify(request.arguments, null, 2)}</pre></details></> : <pre className="approval-arguments">{JSON.stringify(request.arguments, null, 2)}</pre>}
+    <p><strong>{request.name}</strong></p><p>{request.connector === 'Local execution' ? 'This code runs unsandboxed with your account’s permissions. It can access files outside the workspace and the network. Review the complete code before allowing it.' : request.connector === 'Daytona' ? 'Cloud execution is unavailable. This call will not be sent. Historical cloud records stay readable.' : request.connector === 'Computer' ? 'This action can read your screen or control the focused desktop app. Coordinates use the primary monitor. Review the arguments before allowing it.' : request.connector === 'Browser' ? 'This action controls this conversation’s isolated browser. It may read pages, enter text, submit forms, or capture a screenshot.' : request.connector === 'Workspace' ? 'This action will access the workspace folder on your computer using the arguments below.' : request.connector === 'Skills' ? 'Read a verified file from an active skill’s local package. This does not execute scripts or contact a service.' : command ? 'Review the command and working directory. This action may change files or access the network.' : changes.length ? 'Review the proposed file changes and the full request before allowing this action.' : 'The arguments below will be sent to this service. The action may read or change external data.'}</p>
+    {typeof cwd === 'string' && <p>Working directory <code>{cwd}</code></p>}
+    {changes.map((change, index) => typeof change?.diff === 'string' && typeof change.path === 'string'
+      ? <section key={index} className="approval-patch">
+          <code>{change.path}</code>
+          <DiffLines diff={change.diff} path={change.path} />
+        </section> : null)}
+    {command && <CodeBlock code={command} language="bash" defaultWrap ariaLabel="Requested command" />}
+    {sourceCode !== null && <>
+      <p>Language: {String(request.arguments.language ?? 'python')} · Timeout: {request.arguments.timeout_seconds === undefined ? 'Configured limit' : `${String(request.arguments.timeout_seconds)} seconds`}</p>
+      {typeof request.arguments.file === 'string' && <p>Script: {request.arguments.file}. The file must still match this source when execution begins.</p>}
+      <CodeBlock code={sourceCode} language={String(request.arguments.language ?? 'python')} defaultWrap ariaLabel="Requested script" />
+    </>}
+    {sourceCode !== null || command || changes.length > 0
+      ? <details open={changes.length > 0 || Boolean(command && Object.keys(request.arguments).some(key => !['command', 'CommandLine', 'cwd', 'Cwd'].includes(key)))}>
+          <summary>Full request</summary>
+          <pre className="approval-arguments">{JSON.stringify(request.arguments, null, 2)}</pre>
+        </details>
+      : <pre className="approval-arguments">{JSON.stringify(request.arguments, null, 2)}</pre>}
     {error && <p role="alert">{error}</p>}
     <div className="connector-actions"><button type="button" autoFocus className="secondary" disabled={busy} onClick={() => void resolve(false)}>Deny</button><button type="button" className="primary" disabled={busy} onClick={() => void resolve(true)}>Allow once</button></div>
   </dialog>;

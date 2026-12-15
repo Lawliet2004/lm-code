@@ -255,3 +255,39 @@ Here is your chart:
     }
   });
 });
+
+describe('Study formats from chat', () => {
+  it('accepts charts with nested labels and datasets and infers ECharts series types', () => {
+    const chart = parseKnowledgeFence('locallm-chart', JSON.stringify({
+      type: 'line', data: { labels: ['Jan', 'Feb'], datasets: [{ label: 'Rainfall', data: [12, 20] }] },
+    }));
+    expect(chart).toMatchObject({ ok: true, artifact: {
+      chartType: 'line', categories: ['Jan', 'Feb'], series: [{name: 'Rainfall', data: [12, 20]}],
+    } });
+    expect(parseKnowledgeFence('locallm-chart', JSON.stringify({
+      series: [{ type: 'pie', data: [1, 2] }],
+    }))).toMatchObject({ ok: true, artifact: { chartType: 'pie' } });
+  });
+
+  it('keeps data flow links and gives each edge a distinct ID', () => {
+    const graph = parseKnowledgeFence('locallm-flow', JSON.stringify({
+      nodes: [{id: 'a'}, {id: 'b'}],
+      links: [{id: 'x', source: 'a', target: 'b'}, {id: 'x', source: 'b', target: 'a'}],
+    }));
+    expect(graph).toMatchObject({ ok: true, artifact: { edges: [{from: 'a'}, {from: 'b'}] } });
+    if (graph.ok && graph.artifact.kind === 'flow') {
+      expect(new Set(graph.artifact.edges.map(e => e.id)).size).toBe(2);
+    }
+  });
+
+  it('preserves difficulty and avoids guessing answers when the key is missing', () => {
+    const questions = [
+      {prompt: 'Missing key', options: ['A', 'B']},
+      {prompt: 'Invalid key', type: 'true_false', answer: 'maybe'},
+      {prompt: 'Valid key', type: 'true_false', answer: false, difficulty: 'advanced'},
+    ];
+    expect(parseKnowledgeFence('locallm-quiz', JSON.stringify({questions}))).toMatchObject({
+      ok: true, artifact: {questions: [{prompt: 'Valid key', answer: false, difficulty: 'advanced'}]},
+    });
+  });
+});

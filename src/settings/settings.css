@@ -3,6 +3,11 @@
    Consumes tokens.css variables so light/dark themes and accents stay unified. */
 
 .settings-modal {
+  --settings-line: color-mix(in srgb, var(--text) 16%, var(--surface));
+  --settings-control-line: color-mix(in srgb, var(--text) 30%, var(--input));
+  --settings-panel: color-mix(in srgb, var(--elevated) 60%, var(--surface));
+  --settings-caption: color-mix(in srgb, var(--text) 70%, var(--surface));
+  --settings-tone: var(--accent);
   width: min(1160px, calc(100vw - 48px));
   height: min(780px, calc(100dvh - 72px));
   max-width: none;
@@ -36,8 +41,8 @@
   min-height: 0;
   overflow: hidden;
   padding: 14px 10px 10px;
-  background: var(--sidebar);
-  border-right: 1px solid var(--border);
+  background: color-mix(in srgb, var(--sidebar) 84%, var(--background));
+  border-right: 1px solid var(--settings-line);
 }
 
 .settings-modal .settings-search {
@@ -56,7 +61,7 @@
 
 .settings-modal .settings-search:focus-within {
   border-color: var(--accent);
-  box-shadow: var(--ring);
+  box-shadow: none;
 }
 
 .settings-modal .settings-search svg {
@@ -132,7 +137,21 @@
 }
 
 .settings-modal .settings-navigation-group + .settings-navigation-group {
-  margin-top: 16px;
+  margin-top: 4px;
+}
+
+.settings-modal .settings-navigation-group:first-child {
+  margin-bottom: 12px;
+}
+
+.settings-modal .settings-navigation-group > .settings-group-toggle {
+  font-weight: 550;
+  color: var(--text);
+  min-height: 36px;
+}
+
+.settings-modal .settings-group-toggle[aria-expanded="true"] svg {
+  transform: rotate(90deg);
 }
 
 .settings-modal .settings-navigation-group > p {
@@ -165,28 +184,12 @@
   color: var(--text);
 }
 
-.settings-modal .settings-navigation-group > button.selected {
-  background: var(--active);
-  color: var(--text);
-  font-weight: 500;
-}
-
 .settings-modal .settings-navigation-group > button svg {
   width: 16px;
   height: 16px;
   stroke-width: 1.65;
   opacity: 0.82;
   flex-shrink: 0;
-}
-
-.settings-modal .settings-navigation-group > button.selected svg {
-  opacity: 1;
-  color: var(--text);
-}
-
-.settings-modal .settings-navigation button.settings-child {
-  padding-inline-start: 28px;
-  font-size: 12.5px;
 }
 
 .settings-modal .settings-no-results {
@@ -227,7 +230,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 60%, var(--background));
 }
 
 .settings-topbar {
@@ -237,7 +240,7 @@
   gap: 12px;
   height: 50px;
   padding: 0 22px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--settings-line);
   background: var(--surface);
   flex-shrink: 0;
 }
@@ -352,7 +355,7 @@
 
 .desktop-app .settings-modal .page-heading h1,
 .settings-modal .page-heading h1 {
-  font-size: 20px;
+  font-size: 24px;
   font-weight: 600;
   line-height: 1.3;
   letter-spacing: -0.02em;
@@ -381,7 +384,10 @@
 }
 
 .settings-page .preference-section-heading h2 {
-  font-size: 14.5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
   font-weight: 600;
   letter-spacing: -0.01em;
   margin: 0;
@@ -395,15 +401,15 @@
   line-height: 1.5;
 }
 
-.settings-page .preference-group {
-  background: var(--elevated);
-  border: 1px solid var(--border);
+.settings-modal .settings-page .preference-group {
+  background: var(--settings-panel);
+  border: 1px solid var(--settings-line);
   border-radius: 12px;
   box-shadow: none;
   overflow: hidden;
 }
 
-.settings-page .preference-group.overflow-visible {
+.settings-modal .settings-page .preference-group.overflow-visible {
   overflow: visible;
 }
 
@@ -418,12 +424,12 @@
 
 :root[data-density='compact'] .settings-page .preference-group > .preference-row,
 :root[data-density='compact'] .preference-row {
-  min-height: 65px;
-  padding-block: 11px;
+  min-height: 48px;
+  padding-block: 9px;
 }
 
-.settings-page .preference-group > * + * {
-  border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+.settings-modal .preference-group > * + * {
+  border-top: 1px solid var(--settings-line);
 }
 
 .settings-page .preference-copy {
@@ -435,8 +441,8 @@
 .settings-page .preference-copy > label,
 .settings-page .preference-copy > span:first-child {
   display: block;
-  font-size: 13.5px;
-  font-weight: 500;
+  font-size: 14px;
+  font-weight: 550;
   line-height: 1.35;
   color: var(--text);
   margin: 0;
@@ -446,9 +452,9 @@
 .settings-page .preference-copy p {
   display: block;
   margin: 3px 0 0;
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--secondary);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--settings-caption, var(--secondary));
   max-width: 62ch;
   overflow-wrap: anywhere;
 }
@@ -469,56 +475,71 @@
   flex-shrink: 0;
 }
 
-/* Unified Controls inside Settings */
-.settings-page input[type='checkbox'].switch {
-  appearance: none;
-  -webkit-appearance: none;
-  position: relative;
-  width: 38px;
-  height: 22px;
-  padding: 0;
-  margin: 0;
-  flex-shrink: 0;
-  border-radius: 999px;
-  border: 1px solid var(--border-strong);
-  background: color-mix(in srgb, var(--border-strong) 45%, var(--surface));
-  cursor: pointer;
-  transition:
-    background-color var(--dur) var(--ease),
-    border-color var(--dur) var(--ease),
-    box-shadow var(--dur) var(--ease),
-    opacity var(--dur) var(--ease);
+.settings-page .general-default-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
 }
 
-.settings-page input[type='checkbox'].switch::before {
+.settings-page .general-default-footer .preference-footnote {
+  margin: 0;
+}
+
+.settings-page .general-default-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Unified Controls inside Settings */
+/* Switch position and contrast carry the state even with a muted custom palette. */
+.settings-modal .settings-page input[type='checkbox'].switch {
+  appearance: none;
+  position: relative;
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  width: 42px;
+  min-width: 42px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  margin: 0;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--text) 48%, var(--surface));
+  background: color-mix(in srgb, var(--text) 12%, var(--surface));
+  cursor: pointer;
+  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+
+.settings-modal .settings-page input[type='checkbox'].switch::before {
   content: '';
   position: absolute;
-  top: 1px;
-  left: 1px;
+  top: 2px;
+  left: 2px;
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: var(--elevated);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22), 0 0 0 1px rgba(0, 0, 0, 0.04);
+  background: var(--secondary);
+  box-shadow: none;
   transition: transform var(--dur) var(--ease);
 }
 
-.settings-page input[type='checkbox'].switch:checked {
-  background: var(--accent);
-  border-color: var(--accent);
+.settings-modal .settings-page input[type='checkbox'].switch:checked {
+  background: var(--button-bg);
+  border-color: var(--button-bg);
 }
 
-.settings-page input[type='checkbox'].switch:checked::before {
-  transform: translateX(16px);
+.settings-modal .settings-page input[type='checkbox'].switch:checked::before {
+  transform: translateX(18px);
+  background: var(--button-text);
 }
 
-.settings-page input[type='checkbox'].switch:focus-visible {
-  border-color: var(--accent);
-  box-shadow: var(--ring);
-}
-
-.settings-page input[type='checkbox'].switch:disabled {
-  opacity: 0.5;
+.settings-modal .settings-page input[type='checkbox'].switch:disabled {
+  opacity: .5;
   cursor: not-allowed;
 }
 
@@ -740,7 +761,7 @@
 }
 
 .settings-page.ph-page .ph-header-title-group h1 {
-  font-size: 20px;
+  font-size: 24px;
   font-weight: 600;
   letter-spacing: -0.02em;
 }
@@ -776,6 +797,292 @@
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+/* The same color identifies a destination in the rail and the content pane. */
+.settings-modal[data-group="Models & providers"],
+.settings-modal [data-group="Models & providers"],
+.settings-modal [data-page="general"],
+.settings-modal #default-provider-heading,
+.settings-modal #appearance-layout-heading { --settings-tone: var(--cat-command); }
+
+.settings-modal[data-group="Tools & permissions"],
+.settings-modal [data-group="Tools & permissions"],
+.settings-modal #permissions-heading,
+.settings-modal #appearance-motion-heading { --settings-tone: var(--cat-edit); }
+
+.settings-modal[data-group="Web & automation"],
+.settings-modal [data-group="Web & automation"],
+.settings-modal [data-page="voice-agent"],
+.settings-modal #workspace-heading,
+.settings-modal #appearance-wallpaper-heading { --settings-tone: var(--cat-web); }
+
+.settings-modal[data-group="Connectors & skills"],
+.settings-modal [data-group="Connectors & skills"],
+.settings-modal [data-page="knowledge"],
+.settings-modal #project-documents-title,
+.settings-modal #appearance-text-heading { --settings-tone: var(--cat-read); }
+
+.settings-modal[data-page="appearance"],
+.settings-modal [data-page="appearance"],
+.settings-modal[data-group="Developer tools"],
+.settings-modal [data-group="Developer tools"] { --settings-tone: var(--cat-reasoning); }
+
+.settings-modal .settings-navigation-group[data-group="General"] { --settings-tone: var(--accent); }
+
+.settings-modal .settings-navigation-group > button[data-page] svg,
+.settings-modal .preference-section-heading h2 > svg {
+  color: var(--settings-tone);
+  opacity: 1;
+  flex-shrink: 0;
+}
+
+.settings-modal .settings-navigation-group > button.selected {
+  color: var(--text);
+  background: color-mix(in srgb, var(--settings-tone) 13%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--settings-tone) 34%, transparent);
+  font-weight: 600;
+}
+
+.settings-modal .settings-group-toggle[aria-expanded] {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--settings-caption);
+}
+
+.settings-modal .settings-navigation-group > .settings-group-toggle ~ button {
+  padding-inline-start: 26px;
+}
+
+.settings-modal .settings-page .preference-group .preference-row-block {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  text-align: left;
+  gap: 10px;
+}
+
+.settings-modal .preference-row-block > .preference-copy { flex: none; }
+.settings-modal .preference-row-block > :is(input, textarea, .field-pair) { width: 100%; }
+.settings-modal .settings-page .preference-row > .preference-copy { min-width: 0; }
+
+.settings-modal .settings-page :is(select, textarea, input:not([type]),
+  input:is([type="text"], [type="url"], [type="number"], [type="password"], [type="email"])) {
+  border: 1px solid var(--settings-control-line);
+  border-radius: var(--radius-sm);
+  background-color: var(--input);
+  color: var(--text);
+  max-width: 100%;
+}
+
+.settings-modal .settings-page :is(.studio-search-field, .settings-search) input {
+  border: 0;
+  background: transparent;
+}
+
+.settings-modal .studio-search-field > span { border-color: var(--settings-control-line); }
+.settings-modal .studio-search-field > span:focus-within { border-color: var(--focus-border); }
+.settings-modal .studio-search-field input:focus-visible { outline: none; }
+
+.settings-modal .appearance-theme-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.settings-modal .appearance-theme-heading select { width: auto; }
+
+.settings-modal .settings-page .secondary {
+  border: 1px solid var(--settings-control-line);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.settings-modal .settings-page .secondary:hover:enabled {
+  background: var(--hover);
+  border-color: var(--secondary);
+}
+
+.settings-modal .settings-page .primary:hover:enabled {
+  background: color-mix(in srgb, var(--button-bg) 92%, var(--button-text));
+}
+
+.settings-modal :is(button, summary, select, textarea, input):focus-visible {
+  outline: 2px solid var(--focus-border);
+  outline-offset: 2px;
+}
+
+.settings-modal .settings-search input:focus-visible { outline: none; }
+.settings-modal .settings-page .preference-nav:focus-visible { outline-offset: -3px; }
+.settings-modal .settings-page :is(input, select, textarea):disabled { cursor: not-allowed; }
+
+.settings-modal :is(.segmented, .kw-mode-segmented, .studio-switch) {
+  border-color: var(--settings-control-line);
+  background: var(--overlay);
+}
+
+.settings-modal .segment input[value="autoApprove"] + span { --choice: var(--permission-reads); }
+.settings-modal .segment input[value="fullAccess"] + span { --choice: var(--permission-full); }
+.settings-modal .segment > span { padding: 6px 4px; }
+.settings-modal .segment input:checked + span,
+.settings-modal .kw-mode-btn[aria-pressed="true"],
+.settings-modal .studio-switch [aria-selected="true"] {
+  color: var(--choice, var(--accent));
+  font-weight: 600;
+  background: color-mix(in srgb, var(--choice, var(--accent)) 12%, var(--surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--choice, var(--accent)) 55%, transparent);
+}
+
+.settings-modal .segment input:focus-visible + span {
+  outline: 2px solid var(--focus-border);
+  outline-offset: 1px;
+}
+
+.settings-mode-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.settings-mode-options button {
+  --mode-color: var(--cat-command);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  text-align: left;
+  border: 1px solid var(--settings-line);
+  border-radius: 12px;
+  padding: 16px;
+  background: var(--settings-panel);
+  color: var(--text);
+}
+
+.settings-mode-options button + button { --mode-color: var(--cat-read); }
+.settings-mode-options button > svg { color: var(--mode-color); }
+.settings-mode-options strong { font-size: 14px; font-weight: 600; }
+.settings-mode-options small {
+  display: block;
+  margin-top: 5px;
+  color: var(--settings-caption);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.settings-mode-options button:hover:enabled { border-color: var(--mode-color); }
+.settings-mode-options button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--mode-color) 10%, var(--settings-panel));
+  border-color: var(--mode-color);
+}
+
+.settings-mode-mark {
+  width: 17px;
+  height: 17px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid var(--settings-control-line);
+}
+
+.settings-mode-options [aria-pressed="true"] .settings-mode-mark {
+  background: var(--mode-color);
+  border-color: var(--mode-color);
+  color: var(--surface);
+}
+
+.settings-modal .settings-path { font-family: var(--font-mono); font-size: 12px; }
+.settings-modal .preference-footnote.permission-caution { color: var(--warn); }
+.settings-modal .project-documents .preference-nav { gap: 12px; }
+.project-documents .preference-nav[aria-expanded="true"] > svg { transform: rotate(180deg); }
+.project-documents #project-document-options > .preference-row { padding: 16px 18px; }
+.project-documents .field-row { flex-wrap: wrap; }
+.project-documents .project-documents-learn { margin-top: 6px; font-size: 12.5px; }
+.project-documents-learn summary { color: var(--accent); cursor: pointer; }
+.settings-modal .project-documents .document-remove { color: var(--error); }
+.settings-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--settings-caption);
+}
+
+.settings-state::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.settings-state[data-active="true"] { color: var(--cat-read); }
+
+.settings-modal .settings-page :is(.studio-pane, .model-status, .runtime-card, .runtime-advanced,
+  .provider-card, .provider-editor, .ph-master-detail, .ph-detail-section-body,
+  .appearance-reading-preview, .appearance-studio-preview, .appearance-palette-controls, .appearance-motion-preview) {
+  border: 1px solid var(--settings-line);
+  box-shadow: none;
+  border-radius: 12px;
+}
+
+.settings-modal .models-page .model-icon {
+  background: var(--cat-command-soft);
+  border-color: var(--cat-command-border);
+  color: var(--cat-command);
+}
+
+.settings-modal .model-status .status-dot { box-shadow: none; }
+.settings-modal .model-status[data-phase="ready"] .status-dot { background: var(--cat-read); }
+.settings-modal .model-status[data-phase="loading"] .status-dot { background: var(--warn); }
+.settings-modal .model-status[data-phase="error"] .status-dot { background: var(--error); }
+.settings-modal .model-status .model-setup-link {
+  margin-top: 6px;
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.settings-modal .settings-page .tabs {
+  overflow-x: auto;
+  border-bottom: 1px solid var(--settings-line);
+}
+
+.settings-modal .settings-page .tabs button[aria-selected="true"] {
+  color: var(--accent);
+  border-bottom-color: currentColor;
+  font-weight: 600;
+}
+
+.settings-modal .appearance-settings .theme-option.is-selected .theme-option-label {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.settings-modal .appearance-settings .appearance-accent[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.settings-modal .appearance-settings .appearance-accent {
+  font-size: 11.5px;
+  padding: 8px;
+}
+
+@media (max-width: 940px) {
+  .settings-mode-options { grid-template-columns: minmax(0, 1fr); }
+  .settings-modal .settings-page .appearance-accent-row { flex-direction: column; align-items: stretch; }
+}
+
+@media (forced-colors: active) {
+  .settings-modal .settings-page input[type='checkbox'].switch { appearance: auto; }
+  .settings-modal .settings-page input[type='checkbox'].switch::before { display: none; }
+  .settings-mode-options [aria-pressed="true"], .settings-modal .segment input:checked + span {
+    outline: 2px solid Highlight;
+  }
 }
 
 /* Responsive Breakpoints */
@@ -833,6 +1140,10 @@
     flex-shrink: 0;
   }
 
+  .settings-modal .settings-navigation-group:first-child {
+    margin-bottom: 0;
+  }
+
   .settings-modal .settings-navigation-group + .settings-navigation-group {
     margin-top: 0;
     padding-left: 10px;
@@ -851,7 +1162,7 @@
     padding: 5px 9px;
   }
 
-  .settings-modal .settings-navigation button.settings-child {
+  .settings-modal .settings-navigation-group > .settings-group-toggle ~ button {
     padding-inline-start: 9px;
   }
 
@@ -885,6 +1196,16 @@
   .settings-page .preference-row > select {
     max-width: 100%;
     width: 100%;
+  }
+
+  .settings-page .kw-mode-segmented {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .settings-page .kw-mode-btn {
+    flex: 1 1 auto;
+    white-space: normal;
   }
 
   .settings-page .segmented {

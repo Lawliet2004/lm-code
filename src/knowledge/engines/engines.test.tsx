@@ -276,6 +276,11 @@ describe('Interactive Knowledge Work engines', () => {
         rows: expect.arrayContaining([expect.arrayContaining(['Updated Cell'])]),
       }),
     );
+    await user.click(screen.getByRole('button', { name: 'Add row' }));
+    const added = matrix.artifact.rows!.length + 1;
+    expect(screen.getByLabelText(`${matrix.artifact.columns![0]} row ${added}`)).toBeVisible();
+    await user.click(screen.getByRole('button', { name: `Remove row ${added}` }));
+    expect(screen.queryByLabelText(`${matrix.artifact.columns![0]} row ${added}`)).toBeNull();
     unmountMatrix();
   });
 

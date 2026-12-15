@@ -1,8 +1,12 @@
 import { useEffect, useState } from 'react';
+import { maskedEmail, transientAgentError } from '../../lib/providerHub';
+import { useCopyFeedback } from '../../hooks/useCopyFeedback';
 import {
   Check,
   Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
   LogIn,
   LogOut,
   Terminal,
@@ -22,6 +26,7 @@ export function ProviderAuthSection({
   testResult,
   nativeAvailable,
   testing,
+  refreshing,
   authBusy,
   onAuthorize,
   onOpenTerminalAuth,
@@ -38,6 +43,7 @@ export function ProviderAuthSection({
   testResult: ProviderInstanceTestResult | undefined;
   nativeAvailable: boolean;
   testing: boolean;
+  refreshing?: boolean;
   authBusy: boolean;
   onAuthorize: () => void;
   onOpenTerminalAuth: () => void;
@@ -49,7 +55,7 @@ export function ProviderAuthSection({
   onOpenUrl: (url: string) => void;
 }) {
   const [emailVisible, setEmailVisible] = useState(false);
-  const [copiedLink, setCopiedLink] = useState(false);
+  const { copied, copyError, copyText } = useCopyFeedback();
   const [authCodeInput, setAuthCodeInput] = useState('');
   const [submittingCode, setSubmittingCode] = useState(false);
 
@@ -59,13 +65,26 @@ export function ProviderAuthSection({
   }, [instance.id, authFlow?.flowId]);
 
   const auth = status?.auth;
+  const verificationUrl = status?.verification?.url;
   const authenticated = auth?.status === 'authenticated';
+  const interrupted = auth?.status !== 'unauthenticated' && !authenticated && transientAgentError(status?.error);
   const activeFlow =
-    authFlow &&
+    instance.enabled && !authenticated && authFlow &&
     (authFlow.phase === 'starting' ||
       authFlow.phase === 'waiting' ||
       authFlow.phase === 'verifying');
-  const failedFlow = authFlow?.phase === 'failed';
+  const failedFlow = instance.enabled && !authenticated && authFlow?.phase === 'failed';
+  const copiedLink = !!authFlow?.flowId && copied === authFlow.flowId;
+
+  // A separate terminal has no completion event. Recheck this account when
+  // the user comes back, or let them explicitly refresh from the status panel.
+  const waitingInTerminal = activeFlow && authFlow.phase === 'waiting' &&
+    !authFlow.authUrl && !authFlow.deviceCode && !authFlow.awaitingInput;
+  useEffect(() => {
+    if (!waitingInTerminal || !onRetry) return;
+    window.addEventListener('focus', onRetry);
+    return () => window.removeEventListener('focus', onRetry);
+  }, [waitingInTerminal, onRetry]);
 
   async function handleSubmitCode(e: React.FormEvent) {
     e.preventDefault();
@@ -77,16 +96,6 @@ export function ProviderAuthSection({
       setAuthCodeInput('');
     } finally {
       setSubmittingCode(false);
-    }
-  }
-
-  async function copyAuthUrl(url: string) {
-    try {
-      await navigator.clipboard?.writeText(url);
-      setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 1800);
-    } catch {
-      // Clipboard may be unavailable in restricted environments.
     }
   }
 
@@ -102,24 +111,28 @@ export function ProviderAuthSection({
               <span>Checking provider status…</span>
             ) : !status.installed ? (
               <span>Not installed — {auth?.hint || 'Install the official CLI or set Binary path below.'}</span>
+            ) : interrupted ? (
+              <span>Connection interrupted</span>
             ) : authenticated ? (
               <>
-                <span>Authenticated</span>
+                <span>{status.verification ? 'Signed in · Google verification required' : 'Authenticated'}</span>
                 {auth?.email && (
                   <>
                     <span>as</span>
                     <button
                       type="button"
-                      className={`ph-email-redact ${emailVisible ? '' : 'blurred'}`}
+                      className="ph-email-redact"
                       aria-label={emailVisible ? 'Hide account email' : 'Reveal account email'}
                       title={emailVisible ? 'Click to hide email' : 'Click to reveal email'}
                       onClick={() => setEmailVisible(v => !v)}
                     >
-                      {auth.email}
+                      {emailVisible ? auth.email : maskedEmail(auth.email)}
+                      {emailVisible ? <EyeOff size={13} /> : <Eye size={13} />}
                     </button>
                   </>
                 )}
-                {auth?.planLabel && <span>· {auth.planLabel}</span>}
+                {auth?.planLabel && <span>{auth.planLabel}</span>}
+                {auth.usageLabel && <span>· {auth.usageLabel}</span>}
               </>
             ) : (
               <span>{auth?.hint || 'Sign in required to discover models and run turns.'}</span>
@@ -128,7 +141,7 @@ export function ProviderAuthSection({
         </div>
 
         <div className="t3-row-actions">
-          {instance.enabled && status?.installed && !authenticated && !activeFlow && (
+          {instance.enabled && status?.installed && !authenticated && !interrupted && !activeFlow && (
             <button
               type="button"
               className="primary t3-compact-btn"
@@ -139,7 +152,7 @@ export function ProviderAuthSection({
               Authorize
             </button>
           )}
-          {instance.enabled && status?.installed && !activeFlow && (
+          {instance.enabled && status?.installed && !authenticated && !interrupted && !activeFlow && (
             <button
               type="button"
               className="secondary t3-compact-btn"
@@ -175,7 +188,7 @@ export function ProviderAuthSection({
           <button
             type="button"
             className="secondary t3-compact-btn"
-            disabled={!nativeAvailable || testing}
+            disabled={!instance.enabled || !nativeAvailable || testing}
             onClick={onTest}
           >
             {testing ? 'Testing…' : 'Test CLI'}
@@ -190,7 +203,12 @@ export function ProviderAuthSection({
           aria-live="polite"
         >
           <span className="ph-field-label">{authFlow.message}</span>
-          {(authFlow.authUrl || authFlow.deviceCode) && (
+          {waitingInTerminal && onRetry && (
+            <button type="button" className="secondary t3-compact-btn" onClick={onRetry}>
+              Check sign-in
+            </button>
+          )}
+          {activeFlow && authFlow.phase !== 'verifying' && (authFlow.authUrl || authFlow.deviceCode) && (
             <div className="ph-auth-flow-actions">
               {authFlow.authUrl && (
                 <>
@@ -205,10 +223,10 @@ export function ProviderAuthSection({
                   <button
                     type="button"
                     className={`${authFlow.awaitingInput ? 'primary' : 'secondary'} t3-compact-btn`}
-                    onClick={() => void copyAuthUrl(authFlow.authUrl!)}
+                    onClick={() => void copyText(authFlow.flowId ?? instance.id, authFlow.authUrl!)}
                   >
                     {copiedLink ? <Check size={12} /> : <Copy size={12} />}
-                    {copiedLink ? 'Copied link' : 'Copy sign-in link'}
+                    {copiedLink ? 'Copied link' : copyError ? 'Copy failed. Retry' : 'Copy sign-in link'}
                   </button>
                 </>
               )}
@@ -228,13 +246,15 @@ export function ProviderAuthSection({
               <div className="ph-auth-input-row">
                 <input
                   id={`ph-auth-code-${instance.id}`}
-                  type="text"
+                  type="password"
                   className="ph-mono"
                   aria-label="Authorization code or callback URL"
                   placeholder="Paste authorization code (4/0A…) or callback URL"
                   value={authCodeInput}
                   disabled={!nativeAvailable || authBusy || submittingCode}
-                  autoComplete="off"
+                  autoComplete="one-time-code"
+                  autoCapitalize="none"
+                  maxLength={4096}
                   spellCheck={false}
                   onChange={e => setAuthCodeInput(e.target.value)}
                 />
@@ -248,8 +268,11 @@ export function ProviderAuthSection({
               </div>
             </form>
           )}
-          {authFlow.outputLines.length > 0 && (
-            <pre className="ph-auth-log">{authFlow.outputLines.slice(-8).join('\n')}</pre>
+          {failedFlow && authFlow.outputLines.length > 0 && (
+            <details>
+              <summary>Sign-in details</summary>
+              <pre className="ph-auth-log">{authFlow.outputLines.slice(-8).join('\n')}</pre>
+            </details>
           )}
         </div>
       )}
@@ -257,17 +280,23 @@ export function ProviderAuthSection({
       {status?.error && (
         <div className="error-banner" role="alert">
           <span>{status.error}</span>
+          {verificationUrl && (
+            <button type="button" className="secondary t3-compact-btn"
+              onClick={() => onOpenUrl(verificationUrl)}>
+              <ExternalLink size={13} /> Verify with Google
+            </button>
+          )}
           <button
             type="button"
             className="secondary t3-compact-btn"
-            disabled={!nativeAvailable || testing}
+            disabled={!nativeAvailable || testing || refreshing}
             onClick={onRetry ?? onTest}
           >
-            Retry
+            {refreshing ? 'Checking…' : 'Retry'}
           </button>
         </div>
       )}
-      {testResult && (
+      {testResult && !status?.verification && (
         <p className={testResult.ok ? 't3-inline-status' : 'error-banner'} role="status">
           {testResult.message}
         </p>

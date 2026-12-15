@@ -1,8 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { Check, Cpu, Plus, RefreshCw, X } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../../lib/api';
-import { formatCheckedAgo, snapshotToLegacyState } from '../../lib/providerHub';
+import {
+  buildUpdatedDefaultConfig,
+  formatCheckedAgo,
+  formatDriverLabel,
+  resolveDefaultProviderSummary,
+  snapshotToLegacyState,
+} from '../../lib/providerHub';
 import type {
   CreateProviderInstanceInput,
   ExternalHarnessConfig,
@@ -15,89 +21,91 @@ import type {
   ProviderInstanceConfig,
   ProviderInstanceTestResult,
 } from '../../lib/types';
-import { Providers } from '../../components/Providers';
+import { mergeAccounts, useProviderHub, type ProviderHub } from '../../hooks/useProviderHub';
 import { SettingsScopeBar } from '../SettingsLayout';
 import { AddProviderModal } from './AddProviderModal';
+import { DefaultProviderControl } from './DefaultProviderControl';
 import { ProviderDetailPane } from './ProviderDetailPane';
 import { ProviderInstanceList } from './ProviderInstanceList';
 import './providers.css';
 
 export function ProviderSettingsPanel({
   projects,
-  activeProjectId,
+  hub,
+  initialAccountId,
+  providers,
+  preferredModel,
+  runtimeModelPath,
+  onSavePreferredModel,
   onChanged,
+  onOpenApiProviders,
   onOpenModels,
-  apiProviders,
-  modelSelection,
-  apiBusy,
-  onSaveModelSelection,
-  onRefreshApiProviders,
 }: {
+  hub?: ProviderHub;
   projects?: Project[];
   activeProjectId?: string | null;
+  initialAccountId?: string;
+  providers?: ProviderConnection[];
+  preferredModel?: ModelSelection;
+  runtimeModelPath?: string | null;
+  onSavePreferredModel?: (selection: ModelSelection) => Promise<void>;
   onChanged?: (config: ExternalHarnessConfig, statuses: HarnessDetectionStatus[]) => void;
   onOpenVoice?: () => void;
+  onOpenApiProviders?: () => void;
   onOpenModels?: () => void;
-  apiProviders?: ProviderConnection[];
-  modelSelection?: ModelSelection;
-  apiBusy?: boolean;
-  onSaveModelSelection?: (selection: ModelSelection) => Promise<void>;
-  onRefreshApiProviders?: () => Promise<void>;
 }) {
-  const [snapshot, setSnapshot] = useState<ProviderHubSnapshot | null>(null);
-  const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(null);
-  const [scopeProjectId, setScopeProjectId] = useState<string | null>(activeProjectId ?? null);
+  const standalone = useProviderHub(!hub);
+  const { snapshot, setSnapshot, refresh: refreshAll, loading, error: probeError } = hub ?? standalone;
+  const [preferredId, setSelectedInstanceId] = useState<string | null>(initialAccountId ?? null);
+  const config = snapshot?.config;
+  const selectedInstanceId = config?.instances.find(i => i.id === preferredId)?.id
+    ?? config?.instances.find(i => i.id === config.defaultInstanceId)?.id
+    ?? config?.instances[0]?.id;
+  const [scopeProjectId, setScopeProjectId] = useState<string | null>(null);
   const [authFlows, setAuthFlows] = useState<Record<string, ProviderAuthFlowState>>({});
   const [tests, setTests] = useState<Record<string, ProviderInstanceTestResult>>({});
   const [refreshingModelsId, setRefreshingModelsId] = useState('');
   const [testingId, setTestingId] = useState('');
   const [authBusyId, setAuthBusyId] = useState('');
-  const [loading, setLoading] = useState(nativeAvailable);
   const [saving, setSaving] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
-  function applySnapshot(next: ProviderHubSnapshot, preferredSelection?: string) {
-    setSnapshot(next);
-    setSelectedInstanceId(current => {
-      if (preferredSelection && next.config.instances.some(i => i.id === preferredSelection)) {
-        return preferredSelection;
-      }
-      if (current && next.config.instances.some(i => i.id === current)) {
-        return current;
-      }
-      if (
-        next.config.defaultInstanceId !== 'locallm' &&
-        next.config.instances.some(i => i.id === next.config.defaultInstanceId)
-      ) {
-        return next.config.defaultInstanceId;
-      }
-      return next.config.instances[0]?.id ?? null;
-    });
-    if (onChanged) {
-      const legacy = snapshotToLegacyState(next);
-      onChanged(legacy.config, legacy.statuses);
-    }
-  }
-
-  async function refreshAll() {
-    if (!nativeAvailable || typeof api.getProviderHubSnapshot !== 'function') return;
-    setLoading(true);
-    setError('');
-    try {
-      const snap = await api.getProviderHubSnapshot();
-      applySnapshot(snap);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setLoading(false);
-    }
-  }
-
+  const changed = useRef(onChanged);
+  changed.current = onChanged;
   useEffect(() => {
-    void refreshAll();
-  }, []);
+    if (!snapshot || !changed.current) return;
+    const { config, statuses } = snapshotToLegacyState(snapshot);
+    changed.current?.(config, statuses);
+  }, [snapshot]);
+
+  function applySnapshot(next: ProviderHubSnapshot, preferredSelection?: string) {
+    setSnapshot(previous => mergeAccounts({ ...next, statuses: previous?.statuses ?? [] }, next.statuses));
+    if (preferredSelection) setSelectedInstanceId(preferredSelection);
+  }
+
+  function rememberFlow(flow: ProviderAuthFlowState) {
+    setAuthFlows(current => {
+      const prior = current[flow.instanceId];
+      // A start/submit command can resolve after its newer event has arrived.
+      if (prior?.updatedAt > flow.updatedAt) return current;
+      if (prior?.flowId === flow.flowId && prior.updatedAt === flow.updatedAt) {
+        if (flow.phase === 'starting' || ['succeeded', 'failed', 'cancelled'].includes(prior.phase)) return current;
+      }
+      return { ...current, [flow.instanceId]: flow };
+    });
+  }
+
+  // Return to an in-progress sign-in after navigating away from Settings.
+  useEffect(() => {
+    if (!nativeAvailable || !selectedInstanceId || typeof api.getProviderAuthState !== 'function') return;
+    let active = true;
+    void api.getProviderAuthState(selectedInstanceId).then(flow => {
+      if (active && ['starting', 'waiting', 'verifying'].includes(flow.phase)) rememberFlow(flow);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [selectedInstanceId]);
 
   // Subscribe to live in-app CLI authorization events and auto-refresh on completion.
   useEffect(() => {
@@ -107,7 +115,7 @@ export function ProviderSettingsPanel({
     void api
       .onProviderAuth(flow => {
         if (!active) return;
-        setAuthFlows(current => ({ ...current, [flow.instanceId]: flow }));
+        rememberFlow(flow);
         if (flow.phase === 'succeeded') {
           setNotice(flow.message || 'Authorized provider. Refreshing live models…');
           void refreshSingleInstance(flow.instanceId);
@@ -126,24 +134,18 @@ export function ProviderSettingsPanel({
 
   async function refreshSingleInstance(instanceId: string) {
     if (!nativeAvailable || typeof api.probeProviderInstance !== 'function') return;
+    setError('');
     setRefreshingModelsId(instanceId);
     try {
       const probed = await api.probeProviderInstance(instanceId);
+      setTests(current => {
+        const next = { ...current };
+        delete next[instanceId];
+        return next;
+      });
       setSnapshot(current => {
-        if (!current) return current;
-        const nextStatuses = current.statuses.some(s => s.instanceId === instanceId)
-          ? current.statuses.map(s => (s.instanceId === instanceId ? probed : s))
-          : [...current.statuses, probed];
-        const nextSnap: ProviderHubSnapshot = {
-          ...current,
-          statuses: nextStatuses,
-          checkedAt: probed.checkedAt || Date.now(),
-        };
-        if (onChanged) {
-          const legacy = snapshotToLegacyState(nextSnap);
-          onChanged(legacy.config, legacy.statuses);
-        }
-        return nextSnap;
+        if (!current?.config.instances.some(i => i.id === instanceId)) return current;
+        return mergeAccounts({ ...current, checkedAt: probed.checkedAt || Date.now() }, [probed]);
       });
     } catch (e) {
       setError(errorMessage(e));
@@ -164,6 +166,7 @@ export function ProviderSettingsPanel({
           nextEnabled,
         );
         applySnapshot({ ...snapshot, config: nextCfg });
+        if (nextEnabled) await refreshSingleInstance(instance.id);
       } else if (typeof api.upsertProviderInstance === 'function') {
         const nextSnap = await api.upsertProviderInstance({
           ...instance,
@@ -179,29 +182,53 @@ export function ProviderSettingsPanel({
   }
 
   async function handleSaveInstance(nextInstance: ProviderInstanceConfig, successNotice?: string) {
-    if (!nativeAvailable || typeof api.upsertProviderInstance !== 'function') return;
+    if (!snapshot || !nativeAvailable || typeof api.upsertProviderInstance !== 'function') return false;
     setSaving(true);
     setError('');
     try {
-      const nextSnap = await api.upsertProviderInstance(nextInstance);
-      applySnapshot(nextSnap, nextInstance.id);
+      // The pane shows effective project access, while edits retain global access.
+      const globalInstance = snapshot.config.instances.find(i => i.id === nextInstance.id);
+      if (!globalInstance) throw new Error('This account is no longer available.');
+      const updated = { ...nextInstance, enabled: globalInstance.enabled };
+      if (snapshot.config.instances.some(i => i.id !== updated.id &&
+        i.displayName.trim().toLowerCase() === updated.displayName.trim().toLowerCase())) {
+        throw new Error('An account already uses this name. Choose a different name.');
+      }
+      // Changing a label does not change the executable or authenticated identity.
+      if (JSON.stringify({ ...globalInstance, displayName: updated.displayName }) === JSON.stringify(updated)) {
+        const config = await api.saveProviderHubConfig({
+          ...snapshot.config, instances: snapshot.config.instances.map(i => i.id === updated.id ? updated : i),
+        });
+        setSnapshot(current => current && mergeAccounts({ ...current, config }, []));
+      } else {
+        applySnapshot(await api.upsertProviderInstance(updated), updated.id);
+      }
       if (successNotice) setNotice(successNotice);
+      return true;
     } catch (e) {
       setError(errorMessage(e));
+      return false;
     } finally {
       setSaving(false);
     }
   }
 
-  async function handleSetDefault(instanceId: string, label: string) {
+  async function handleSetDefault(instanceId: string, label?: string) {
     if (!snapshot || !nativeAvailable || typeof api.saveProviderHubConfig !== 'function') return;
     setSaving(true);
     setError('');
     try {
-      const savedCfg = await api.saveProviderHubConfig({
-        ...snapshot.config,
-        defaultInstanceId: instanceId,
-      });
+      const targetInstance = snapshot.config.instances.find(i => i.id === instanceId);
+      const resolvedLabel =
+        label ??
+        (instanceId === 'locallm'
+          ? 'LM Code'
+          : targetInstance?.displayName.trim() ||
+            formatDriverLabel(targetInstance?.driver ?? instanceId));
+      const prevStatus = snapshot.statuses.find(s => s.instanceId === instanceId);
+      const savedCfg = await api.saveProviderHubConfig(
+        buildUpdatedDefaultConfig(snapshot.config, snapshot.statuses, instanceId),
+      );
       const nextSnap: ProviderHubSnapshot = {
         ...snapshot,
         config: savedCfg,
@@ -212,7 +239,53 @@ export function ProviderSettingsPanel({
         })),
       };
       applySnapshot(nextSnap, instanceId === 'locallm' ? undefined : instanceId);
-      setNotice(`Default provider set to ${label}.`);
+      setNotice(`Default provider set to ${resolvedLabel}.`);
+      if (instanceId !== 'locallm' && (!prevStatus?.enabled || prevStatus.models.length === 0)) {
+        void refreshSingleInstance(instanceId);
+      }
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleSetDefaultExternalModel(instanceId: string, modelId: string) {
+    if (!snapshot || !nativeAvailable || typeof api.saveProviderHubConfig !== 'function') return;
+    setSaving(true);
+    setError('');
+    try {
+      const savedCfg = await api.saveProviderHubConfig(
+        buildUpdatedDefaultConfig(snapshot.config, snapshot.statuses, instanceId, modelId),
+      );
+      const nextSnap: ProviderHubSnapshot = {
+        ...snapshot,
+        config: savedCfg,
+      };
+      applySnapshot(nextSnap, instanceId);
+      setNotice(modelId ? `Default model set to ${modelId}.` : 'Default model reset to provider default.');
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleSetDefaultBuiltInModel(selection: ModelSelection) {
+    if (!nativeAvailable) return;
+    setSaving(true);
+    setError('');
+    try {
+      if (onSavePreferredModel) {
+        await onSavePreferredModel(selection);
+      } else if (typeof api.savePreferredModel === 'function') {
+        await api.savePreferredModel(selection);
+      }
+      setNotice(
+        selection.providerId
+          ? `Default model set to ${selection.modelId}.`
+          : 'Default model set to Local model.',
+      );
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -278,7 +351,7 @@ export function ProviderSettingsPanel({
     try {
       const nextSnap = await api.removeProviderInstance(instanceId);
       applySnapshot(nextSnap);
-      setNotice(`Removed provider instance “${displayName}”.`);
+      setNotice(`Removed account “${displayName}”.`);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -286,56 +359,17 @@ export function ProviderSettingsPanel({
     }
   }
 
-  async function handleAuthorize(instanceId: string) {
-    if (!nativeAvailable || typeof api.startProviderAuth !== 'function') return;
+  async function runAuth(instanceId: string, action: (id: string) => Promise<ProviderAuthFlowState>) {
+    if (!nativeAvailable) return;
     setAuthBusyId(instanceId);
     setError('');
+    setNotice('');
     try {
-      const flow = await api.startProviderAuth(instanceId);
-      setAuthFlows(current => ({ ...current, [instanceId]: flow }));
+      rememberFlow(await action(instanceId));
     } catch (e) {
       setError(errorMessage(e));
     } finally {
-      setAuthBusyId('');
-    }
-  }
-
-  async function handleOpenTerminalAuth(instanceId: string) {
-    if (!nativeAvailable || typeof api.openProviderAuthTerminal !== 'function') return;
-    setAuthBusyId(instanceId);
-    setError('');
-    try {
-      const flow = await api.openProviderAuthTerminal(instanceId);
-      setAuthFlows(current => ({ ...current, [instanceId]: flow }));
-      setNotice(flow.message);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setAuthBusyId('');
-    }
-  }
-
-  async function handleCancelAuth(instanceId: string) {
-    if (!nativeAvailable || typeof api.cancelProviderAuth !== 'function') return;
-    try {
-      const flow = await api.cancelProviderAuth(instanceId);
-      setAuthFlows(current => ({ ...current, [instanceId]: flow }));
-    } catch (e) {
-      setError(errorMessage(e));
-    }
-  }
-
-  async function handleSubmitAuthInput(instanceId: string, input: string) {
-    if (!nativeAvailable || typeof api.submitProviderAuthInput !== 'function') return;
-    setAuthBusyId(instanceId);
-    setError('');
-    try {
-      const flow = await api.submitProviderAuthInput(instanceId, input);
-      setAuthFlows(current => ({ ...current, [instanceId]: flow }));
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setAuthBusyId('');
+      setAuthBusyId(current => current === instanceId ? '' : current);
     }
   }
 
@@ -347,17 +381,18 @@ export function ProviderSettingsPanel({
       const nextStatus = await api.logoutProviderInstance(instanceId);
       setSnapshot(current => {
         if (!current) return current;
-        const nextSnap = {
-          ...current,
-          statuses: current.statuses.map(s => (s.instanceId === instanceId ? nextStatus : s)),
-        };
-        if (onChanged) {
-          const legacy = snapshotToLegacyState(nextSnap);
-          onChanged(legacy.config, legacy.statuses);
-        }
-        return nextSnap;
+        return mergeAccounts(current, [nextStatus]);
       });
-      setNotice('Signed out of provider.');
+      setAuthFlows(current => {
+        const next = { ...current };
+        delete next[instanceId];
+        return next;
+      });
+      if (nextStatus.auth.status === 'authenticated') {
+        setError('The CLI still reports a connected account. Check its sign-in settings.');
+      } else {
+        setNotice('Signed out.');
+      }
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -371,7 +406,9 @@ export function ProviderSettingsPanel({
     setError('');
     try {
       const result = await api.testProviderInstance(instanceId);
-      setTests(current => ({ ...current, [instanceId]: result }));
+      const { status, ...summary } = result;
+      if (status) setSnapshot(current => current && mergeAccounts(current, [status]));
+      setTests(current => ({ ...current, [instanceId]: summary }));
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -380,15 +417,21 @@ export function ProviderSettingsPanel({
   }
 
   function handleOpenAuthUrl(url: string) {
+    if (!/^https:\/\//i.test(url)) { setError('Sign-in requires an HTTPS address.'); return; }
     void openUrl(url).catch(() => {
       window.open(url, '_blank', 'noopener,noreferrer');
     });
   }
 
-  const config = snapshot?.config;
   const drivers = snapshot?.drivers ?? [];
   const statuses = snapshot?.statuses ?? [];
-  const selectedInstance = config?.instances.find(i => i.id === selectedInstanceId) ?? null;
+  const account = config?.instances.find(i => i.id === selectedInstanceId);
+  const projectAccess = scopeProjectId && account
+    ? config?.projectOverrides?.[scopeProjectId]?.[account.id] : undefined;
+  const selectedInstance = useMemo(
+    () => account && projectAccess !== undefined ? { ...account, enabled: projectAccess } : account,
+    [account, projectAccess],
+  );
   const selectedStatus = selectedInstance
     ? statuses.find(s => s.instanceId === selectedInstance.id)
     : undefined;
@@ -399,20 +442,14 @@ export function ProviderSettingsPanel({
 
   return (
     <div className="settings-page ph-page">
-      <SettingsScopeBar
-        projects={projects}
-        selectedProjectId={scopeProjectId}
-        onSelectProjectId={setScopeProjectId}
-      />
-
       <div className="ph-header-bar">
         <div className="ph-header-title-group">
-          <h1>Connections</h1>
+          <h1>Connected agents</h1>
           <button
             type="button"
             className="secondary t3-compact-btn"
             aria-label="Add account"
-            title="Add another Codex, Claude, Antigravity, Grok or OpenCode account"
+            title="Add a ChatGPT, Claude, Grok, Antigravity, or OpenCode account"
             disabled={!nativeAvailable || saving || drivers.length === 0}
             onClick={() => setAddModalOpen(true)}
           >
@@ -432,6 +469,13 @@ export function ProviderSettingsPanel({
         </button>
       </div>
 
+      {projects && projects.length > 0 && (
+        <SettingsScopeBar
+          projects={projects}
+          selectedProjectId={scopeProjectId}
+          onSelectProjectId={setScopeProjectId}
+        />
+      )}
       {notice && (
         <div className="t3-inline-status" role="status">
           <span>{notice}</span>
@@ -445,14 +489,30 @@ export function ProviderSettingsPanel({
           </button>
         </div>
       )}
-      {error && (
+      {(error || probeError) && (
         <p className="error-banner" role="alert">
-          {error}
+          {error || probeError}
         </p>
       )}
 
       {config ? (
-        <div className="ph-master-detail">
+        <>
+          <DefaultProviderControl
+            variant="banner"
+            config={config}
+            statuses={statuses}
+            providers={providers}
+            preferredModel={preferredModel}
+            runtimeModelPath={runtimeModelPath}
+            busy={saving}
+            nativeAvailable={nativeAvailable}
+            onSelectDefaultProvider={id => handleSetDefault(id)}
+            onSelectDefaultExternalModel={handleSetDefaultExternalModel}
+            onSelectDefaultBuiltInModel={
+              onSavePreferredModel ? handleSetDefaultBuiltInModel : undefined
+            }
+          />
+          <div className="ph-master-detail">
           <ProviderInstanceList
             config={config}
             statuses={statuses}
@@ -461,15 +521,15 @@ export function ProviderSettingsPanel({
             busy={saving || !nativeAvailable}
             onSelect={setSelectedInstanceId}
             onToggleEnabled={(inst, enabled) => void handleToggleEnabled(inst, enabled)}
-            onAddProvider={() => setAddModalOpen(true)}
           />
 
           {selectedInstance ? (
             <ProviderDetailPane
               key={selectedInstance.id}
+              editingName={initialAccountId === selectedInstance.id}
               instance={selectedInstance}
               driver={selectedDriver}
-              status={selectedStatus}
+              status={!selectedInstance.enabled && selectedStatus ? { ...selectedStatus, models: [] } : selectedStatus}
               authFlow={authFlows[selectedInstance.id]}
               testResult={tests[selectedInstance.id]}
               favorites={config.favorites}
@@ -489,10 +549,10 @@ export function ProviderSettingsPanel({
               }
               onRefreshModels={() => void refreshSingleInstance(selectedInstance.id)}
               onToggleFavorite={modelId => void handleToggleFavorite(selectedInstance.id, modelId)}
-              onAuthorize={() => void handleAuthorize(selectedInstance.id)}
-              onOpenTerminalAuth={() => void handleOpenTerminalAuth(selectedInstance.id)}
-              onSubmitAuthInput={input => handleSubmitAuthInput(selectedInstance.id, input)}
-              onCancelAuth={() => void handleCancelAuth(selectedInstance.id)}
+              onAuthorize={() => void runAuth(selectedInstance.id, api.startProviderAuth)}
+              onOpenTerminalAuth={() => void runAuth(selectedInstance.id, api.openProviderAuthTerminal)}
+              onSubmitAuthInput={input => runAuth(selectedInstance.id, id => api.submitProviderAuthInput(id, input))}
+              onCancelAuth={() => void runAuth(selectedInstance.id, api.cancelProviderAuth)}
               onLogout={() => void handleLogout(selectedInstance.id)}
               onTest={() => void handleTest(selectedInstance.id)}
               onOpenUrl={handleOpenAuthUrl}
@@ -503,43 +563,28 @@ export function ProviderSettingsPanel({
             </div>
           )}
         </div>
+        </>
       ) : (
         <div className="ph-empty-models" role="status">
-          {loading ? 'Loading providers…' : 'Open LocalLM desktop app to manage CLI providers.'}
+          {loading ? 'Loading accounts…' : nativeAvailable ? 'Refresh to load your accounts.' : 'Open the LM Code desktop app to connect accounts.'}
         </div>
-      )}
-
-      {apiProviders && modelSelection && onSaveModelSelection && onRefreshApiProviders && (
-        <section className="preference-section" aria-labelledby="api-keys-heading">
-          <div className="preference-section-heading">
-            <h2 id="api-keys-heading">API keys</h2>
-            <p>Direct HTTP endpoints verified with your own API key.</p>
-          </div>
-          <Providers
-            providers={apiProviders}
-            selection={modelSelection}
-            busy={Boolean(apiBusy)}
-            onSaveSelection={onSaveModelSelection}
-            onRefresh={onRefreshApiProviders}
-          />
-        </section>
       )}
 
       <section className="preference-section" aria-labelledby="native-runtime-heading">
         <div className="preference-section-heading">
-          <h2 id="native-runtime-heading">Built-in LocalLM &amp; API runtime</h2>
-          <p>Switch back to local GGUF models or direct HTTP API endpoints at any time.</p>
+          <h2 id="native-runtime-heading">Built-in tools</h2>
+          <p>Use an API key or local model as the default for new chats.</p>
         </div>
         <div className="preference-group">
           <div className="preference-row">
             <div className="preference-copy">
               <span className="preference-title ph-inline-title">
                 <Cpu size={14} aria-hidden="true" />
-                LocalLM Native runtime
+                LM Code
               </span>
               <span className="preference-desc">
                 {isNativeDefault
-                  ? 'Currently active as the default chat and voice provider.'
+                  ? `Currently active as the default chat and voice provider (${resolveDefaultProviderSummary({ config: { defaultInstanceId: 'locallm', instances: [], projectOverrides: {}, favorites: [] }, providers, preferredModel, runtimeModelPath }).modelLabel}).`
                   : 'Use your local llama.cpp GGUF models or direct API keys as default.'}
               </span>
             </div>
@@ -553,9 +598,18 @@ export function ProviderSettingsPanel({
                   type="button"
                   className="secondary t3-compact-btn"
                   disabled={saving}
-                  onClick={() => void handleSetDefault('locallm', 'LocalLM Native')}
+                  onClick={() => void handleSetDefault('locallm', 'LM Code Native')}
                 >
-                  Use LocalLM Native
+                  Use built-in tools
+                </button>
+              )}
+              {onOpenApiProviders && (
+                <button
+                  type="button"
+                  className="secondary t3-compact-btn"
+                  onClick={onOpenApiProviders}
+                >
+                  API providers
                 </button>
               )}
               {onOpenModels && (
@@ -564,7 +618,7 @@ export function ProviderSettingsPanel({
                   className="secondary t3-compact-btn"
                   onClick={onOpenModels}
                 >
-                  Models &amp; API keys
+                  Local models
                 </button>
               )}
             </div>

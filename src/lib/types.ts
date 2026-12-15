@@ -557,7 +557,7 @@ export type HarnessApprovalMode =
   | 'workspace-write'
   | 'danger-full-access'
   | (string & {});
-export type HarnessReasoningEffort = '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type HarnessReasoningEffort = '' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 export interface DriverSelectOption {
   value: string;
@@ -635,6 +635,7 @@ export interface FavoriteModel {
 }
 
 export interface ProviderAuthStatus {
+  usageLabel?: string | null;
   status: 'authenticated' | 'unauthenticated' | 'unknown' | string;
   email: string | null;
   planLabel: string | null;
@@ -667,6 +668,7 @@ export interface ProviderHubConfig {
 }
 
 export interface ProviderInstanceStatus {
+  verification?: { url: string | null };
   instanceId: string;
   driver: ProviderDriverKind;
   displayName: string;
@@ -682,7 +684,7 @@ export interface ProviderInstanceStatus {
   supportedModes: string[];
   checkedAt: number;
   error: string | null;
-  /** Backend visibility rule: enabled && installed && live-authenticated. */
+  /** Ready for prompts, including any provider verification checks. */
   connected?: boolean;
 }
 
@@ -694,6 +696,7 @@ export interface ProviderHubSnapshot {
 }
 
 export interface ProviderInstanceTestResult {
+  status?: ProviderInstanceStatus;
   instanceId: string;
   driver: ProviderDriverKind;
   ok: boolean;
@@ -739,12 +742,14 @@ export interface HarnessConnectorSettings {
 }
 
 export interface ExternalHarnessConfig {
+  projectOverrides?: ProviderHubConfig['projectOverrides'];
   defaultHarness: string;
   connectors: Record<string, HarnessConnectorSettings>;
   favorites: FavoriteModel[];
 }
 
 export interface HarnessDetectionStatus {
+  verificationRequired?: boolean;
   id: string;
   driver?: ProviderDriverKind;
   name: string;

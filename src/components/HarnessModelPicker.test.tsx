@@ -4,11 +4,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { HarnessModelPicker } from './HarnessModelPicker';
 import type { ExternalHarnessConfig, HarnessDetectionStatus } from '../lib/types';
 
+async function chooseAccount(name: RegExp) {
+  await userEvent.click(screen.getByRole('button', { name }));
+}
+
 const sampleHarnesses: HarnessDetectionStatus[] = [
   {
     id: 'codex',
     driver: 'codex',
-    name: 'Codex',
+    name: 'ChatGPT',
     installed: true,
     resolvedPath: '/home/user/.local/bin/codex',
     version: '0.174.0',
@@ -133,7 +137,7 @@ const sampleConfig: ExternalHarnessConfig = {
 };
 
 describe('HarnessModelPicker', () => {
-  it('dynamically renders multi-instance providers (Codex, Grok, Antigravity Work) and hides unconnected Claude entirely', async () => {
+  it('shows only the chosen account’s live models and favorites, excluding disabled or signed-out accounts', async () => {
     const onSelectHarnessSelection = vi.fn(async () => {});
     const onToggleFavorite = vi.fn(async () => {});
     const onConfigureHarnesses = vi.fn();
@@ -156,20 +160,23 @@ describe('HarnessModelPicker', () => {
       />,
     );
 
-    expect(screen.getByText('Favorites')).toBeInTheDocument();
-    expect(screen.getAllByText('Gemini 4 Hydrogen').length).toBeGreaterThanOrEqual(2);
-    expect(screen.getAllByText('Antigravity Work').length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText('Favorites')).not.toBeInTheDocument();
+    expect(screen.queryByText('Gemini 4 Hydrogen')).not.toBeInTheDocument();
     expect(screen.getByText('GPT-6-Luna')).toBeInTheDocument();
     expect(screen.getByText('GPT-5.6-Luna')).toBeInTheDocument();
-    expect(screen.getByText('grok-4.7')).toBeInTheDocument();
+    expect(screen.queryByText('grok-4.7')).not.toBeInTheDocument();
     expect(screen.queryByText('Claude')).not.toBeInTheDocument();
-    expect(screen.queryByText(/Authorize Claude/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Claude Opus/i)).not.toBeInTheDocument();
+    await chooseAccount(/^Antigravity Work/);
+    expect(screen.getByText('Favorites')).toBeInTheDocument();
+    expect(screen.getByText('Gemini 4 Hydrogen')).toBeInTheDocument();
+    expect(screen.queryByText('GPT-6-Luna')).not.toBeInTheDocument();
+    await chooseAccount(/^Grok/);
 
     // Star a Grok model
     await userEvent.click(screen.getByRole('button', { name: 'Star grok-4.7' }));
     expect(onToggleFavorite).toHaveBeenCalledWith({ harness: 'grok', modelId: 'grok-4.7' });
 
+    await chooseAccount(/^ChatGPT/);
     // Search filters down to matching models
     await userEvent.type(screen.getByLabelText('Search models or providers'), '5.6');
     expect(screen.getByText('GPT-5.6-Luna')).toBeInTheDocument();
@@ -183,6 +190,15 @@ describe('HarnessModelPicker', () => {
       reasoningEffort: 'medium',
     });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('identifies a signed-in Google account that cannot serve prompts', () => {
+    const blocked = { ...sampleHarnesses[0], id: 'antigravity-3', name: 'Antigravity 3', connected: false, verificationRequired: true };
+    render(<HarnessModelPicker externalHarnesses={[blocked]} externalHarnessConfig={sampleConfig}
+      activeHarness={blocked.id} onSelectHarnessSelection={vi.fn()} providers={[]} downloadedModels={[]}
+      onConfigure={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByRole('button', { name: /Antigravity 3 Verification required/ })).toBeDisabled();
+    expect(screen.queryByText('GPT-6-Luna')).toBeNull();
   });
 
   it('shows no models for unconnected providers and an empty state when nothing is connected', () => {
@@ -199,10 +215,23 @@ describe('HarnessModelPicker', () => {
         onClose={vi.fn()}
       />,
     );
-    expect(screen.getByText('Connect a provider in Settings → Connections')).toBeInTheDocument();
+    expect(screen.getByText('Connect an account in Settings → Connected agents')).toBeInTheDocument();
     expect(screen.queryByText('GPT-6-Luna')).not.toBeInTheDocument();
     expect(screen.queryByText('grok-4.7')).not.toBeInTheDocument();
     expect(screen.queryByText('Gemini 4 Hydrogen')).not.toBeInTheDocument();
+  });
+
+  it('never guesses models from a stale favorite, a custom alias, a hidden entry or a different account', () => {
+    const account = sampleHarnesses[0];
+    render(<HarnessModelPicker
+      externalHarnesses={[{ ...account, models: [
+        { ...account.models[0], isCustom: true }, { ...account.models[1], hidden: true },
+      ] }, sampleHarnesses[2]]}
+      externalHarnessConfig={{ ...sampleConfig, favorites: [{ harness: 'codex', modelId: account.models[0].id }] }}
+      activeHarness="codex" onSelectHarnessSelection={vi.fn()} downloadedModels={[]} onConfigure={vi.fn()} onClose={vi.fn()}
+    />);
+    expect(screen.getByText(/No models available/)).toBeInTheDocument();
+    expect(screen.queryByText(/Luna|Hydrogen|CLI default|^Local model$/i)).not.toBeInTheDocument();
   });
 
   it('shows a zero-results message for unmatched queries and clears search cleanly', async () => {
@@ -230,7 +259,7 @@ describe('HarnessModelPicker', () => {
     expect(screen.getByText('GPT-6-Luna')).toBeInTheDocument();
   });
 
-  it('lists models from multiple connected Antigravity accounts together and selects the exact account instance', async () => {
+  it('switches between two Antigravity catalogs without leaking models between accounts', async () => {
     const onSelectHarnessSelection = vi.fn(async () => {});
     const onClose = vi.fn();
     const multiAntigravity: HarnessDetectionStatus[] = [
@@ -311,9 +340,10 @@ describe('HarnessModelPicker', () => {
       />,
     );
 
-    expect(screen.getByText('Antigravity')).toBeInTheDocument();
-    expect(screen.getByText('Antigravity 2')).toBeInTheDocument();
     expect(screen.getByText('Gemini 4 Hydrogen')).toBeInTheDocument();
+    expect(screen.queryByText('Gemini 4 Neon')).not.toBeInTheDocument();
+    await chooseAccount(/^Antigravity 2/);
+    expect(screen.queryByText('Gemini 4 Hydrogen')).not.toBeInTheDocument();
     expect(screen.getByText('Gemini 4 Neon')).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: /^Gemini 4 Neon/ }));
@@ -324,4 +354,132 @@ describe('HarnessModelPicker', () => {
     });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+});
+
+it('identifies accounts and scopes Astra search and rename to the selected profile', async () => {
+  const configure = vi.fn();
+  const personal = { ...sampleHarnesses[0], name: 'Personal' };
+  const work = { ...personal, name: 'Work', id: 'codex-work', authLabel: 'ChatGPT Pro · work@example.org',
+    models: [{ ...personal.models[0], id: 'gpt-6.3-astra', name: 'GPT-6.3-Astra' }] };
+  render(<HarnessModelPicker externalHarnesses={[personal, work]} activeHarness="codex"
+    downloadedModels={[]} onConfigureHarnesses={configure} onConfigure={vi.fn()} onClose={vi.fn()}
+    onSelectHarnessSelection={vi.fn()} />);
+  expect(screen.queryByText('GPT-6.3-Astra')).not.toBeInTheDocument();
+  await chooseAccount(/^Work/);
+  expect(screen.getByText(/wo•••@example.org/)).toBeVisible();
+  expect(screen.queryByText(/work@example.org/)).not.toBeInTheDocument();
+  await chooseAccount(/^Personal/);
+  await userEvent.type(screen.getByLabelText('Search models or providers'), 'GPT 6.3 Astra');
+  expect(screen.getByText('GPT-6.3-Astra')).toBeVisible();
+  await chooseAccount(/^Work/);
+  await userEvent.click(screen.getByRole('button', { name: 'Rename Work' }));
+  expect(configure).toHaveBeenCalledWith('codex-work');
+});
+
+it('shows the default provider badge and lets the user set any provider or model as default', async () => {
+  const onSetDefaultProvider = vi.fn(async () => {});
+  const openCodeStatus: HarnessDetectionStatus = {
+    id: 'opencode',
+    driver: 'opencode',
+    name: 'OpenCode',
+    installed: true,
+    resolvedPath: '/usr/bin/opencode',
+    version: '2.2.6',
+    authDetected: true,
+    connected: true,
+    authLabel: 'OpenCode configured',
+    authHint: 'OpenCode configured',
+    protocol: 'CLI JSON',
+    safetyNote: 'Official opencode CLI.',
+    enabled: true,
+    isDefault: true,
+    models: [
+      {
+        id: 'opencode/beam-free',
+        name: 'beam-free (opencode)',
+        description: '',
+        isDefault: true,
+        isCustom: false,
+        hidden: false,
+        supportedEfforts: [],
+        defaultEffort: null,
+      },
+    ],
+    supportedModes: ['default', 'auto'],
+    error: null,
+  };
+  const openCodeDefaultConfig: ExternalHarnessConfig = {
+    defaultHarness: 'opencode',
+    connectors: {
+      opencode: {
+        enabled: true,
+        executable: '',
+        homeDir: '',
+        model: 'opencode/beam-free',
+        reasoningEffort: '',
+        approvalMode: 'default',
+        extraArgs: [],
+        customModels: [],
+        hiddenModels: [],
+      },
+    },
+    favorites: [],
+  };
+
+  render(
+    <HarnessModelPicker
+      externalHarnesses={[openCodeStatus, ...sampleHarnesses]}
+      externalHarnessConfig={openCodeDefaultConfig}
+      activeHarness="opencode"
+      activeHarnessModel="opencode/beam-free"
+      preferredModel={{ providerId: null, modelId: '' }}
+      onSelectHarnessSelection={vi.fn(async () => {})}
+      onSetDefaultProvider={onSetDefaultProvider}
+      providers={[
+        {
+          id: 'openai-api',
+          name: 'OpenAI',
+          apiFormat: 'openai-responses',
+          baseUrl: 'https://api.openai.com/v1',
+          hasApiKey: true,
+          verified: true,
+          lastTestedAt: 1,
+          models: [{ id: 'gpt-4o', contextLength: 128000, maxOutputTokens: 16384, toolSupport: 'supported' }],
+        },
+      ]}
+      downloadedModels={[]}
+      onConfigure={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+
+  // OpenCode is marked Default in account bar and model row
+  expect(screen.getAllByText('Default').length).toBeGreaterThanOrEqual(2);
+
+  // Switch to ChatGPT and set it (and a specific model) as default
+  await chooseAccount(/^ChatGPT/);
+  await userEvent.click(screen.getByRole('button', { name: 'Set ChatGPT as default' }));
+  expect(onSetDefaultProvider).toHaveBeenCalledWith('codex', undefined);
+
+  await userEvent.click(screen.getByRole('button', { name: 'Set GPT-5.6-Luna as default' }));
+  expect(onSetDefaultProvider).toHaveBeenCalledWith('codex', { modelId: 'gpt-5.6-luna' });
+
+  // Switch to built-in API providers & local models and set an API model as default
+  await chooseAccount(/^OpenAI/);
+  await userEvent.click(screen.getByRole('button', { name: 'Set gpt-4o as default' }));
+  expect(onSetDefaultProvider).toHaveBeenCalledWith('locallm', {
+    preferredModel: { providerId: 'openai-api', modelId: 'gpt-4o' },
+  });
+});
+
+it('selects a model from another provider directly from search', async () => {
+  const select = vi.fn();
+  render(<HarnessModelPicker externalHarnesses={sampleHarnesses} activeHarness="codex"
+    downloadedModels={[]} onConfigure={vi.fn()} onClose={vi.fn()} onSelectHarnessSelection={select} />);
+  const search = screen.getByRole('searchbox');
+  await userEvent.type(search, 'Gemini 4 Hydrogen{Enter}');
+  expect(select).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    harness: sampleHarnesses.find(h => h.name === 'Antigravity Work')!.id,
+    model: sampleHarnesses.find(h => h.name === 'Antigravity Work')!.models[0].id,
+  }));
 });

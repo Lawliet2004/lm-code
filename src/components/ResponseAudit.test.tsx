@@ -31,12 +31,13 @@ describe('response audit regressions', () => {
     expect(toolKindOf('visit', { url: ['https://example.com'], goal: 'read' })).toBe('web');
   });
 
-  it('keeps consequential writes out of exploration folding', () => {
+  it('summarizes writes as edits and keeps each operation inspectable', () => {
     render(<ActivityTimeline events={[]} messages={[
       tool('a', 'file_write', { path: 'a.md' }, { ok: true }),
       tool('b', 'file_write', { path: 'b.md' }, { ok: true }),
     ]} renderTool={m => <span>{m.id}</span>} renderMessage={m => <span>{m.content}</span>} />);
     expect(screen.queryByText('Read 2 files')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Made 2 edits' }));
     expect(screen.getByText('a')).toBeInTheDocument();
     expect(screen.getByText('b')).toBeInTheDocument();
   });

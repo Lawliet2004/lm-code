@@ -1,8 +1,8 @@
 //! Background Voice Agent (ChatGPT / Revoice style).
 //!
-//! Runs even when LocalLM's main window is hidden in the system tray:
+//! Runs even when LM Code's main window is hidden in the system tray:
 //! - Wakes via global desktop hotkey (`locallm-voice-trigger` -> Unix domain
-//!   socket `$XDG_RUNTIME_DIR/locallm-voice.sock` or `locallm --voice-toggle`)
+//!   socket `$XDG_RUNTIME_DIR/locallm-voice.sock` or `lm-code --voice-toggle`)
 //! - Captures microphone audio natively via PipeWire (`pw-record`) / ALSA
 //!   (`arecord`) / `ffmpeg` with real-time RMS silence VAD
 //! - Transcribes via local Whisper, OpenAI Whisper API, official Gemini API,
@@ -463,7 +463,7 @@ pub fn format_spoken_summary(markdown: &str) -> String {
 
     let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut final_text = if collapsed.is_empty() && saw_code_block {
-        "Done. I generated the code in LocalLM.".to_string()
+        "Done. I generated the code in LM Code.".to_string()
     } else {
         collapsed
     };
@@ -571,7 +571,7 @@ pub fn voice_socket_path(data_dir: &Path) -> PathBuf {
     data_dir.join("locallm-voice.sock")
 }
 
-/// Fast synchronous trigger client used by CLI flags (`locallm --voice-toggle`)
+/// Fast synchronous trigger client used by CLI flags (`lm-code --voice-toggle`)
 /// before starting GTK/WebKit.
 #[cfg(unix)]
 pub fn send_socket_trigger(socket_path: &Path, command: &str) -> Result<String, String> {
@@ -580,7 +580,7 @@ pub fn send_socket_trigger(socket_path: &Path, command: &str) -> Result<String, 
 
     let mut stream = UnixStream::connect(socket_path).map_err(|error| {
         format!(
-            "LocalLM voice daemon is not listening at {}: {error}",
+            "LM Code voice daemon is not listening at {}: {error}",
             socket_path.display()
         )
     })?;
@@ -931,7 +931,7 @@ pub fn send_desktop_notification(title: &str, body: &str) {
     {
         if find_on_path("notify-send").is_some() {
             let _ = std::process::Command::new("notify-send")
-                .args(["-a", "LocalLM Voice", "-t", "4500", title, body])
+                .args(["-a", "LM Code Voice", "-t", "4500", title, body])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -1076,7 +1076,7 @@ fn resolve_cloud_key_and_base(
     config: &VoiceAgentConfig,
     for_gemini: bool,
 ) -> Option<(String, String)> {
-    // 1. User-selected provider from LocalLM's encrypted vault
+    // 1. User-selected provider from LM Code's encrypted vault
     if let Ok(store) = state.database() {
         if let Ok(providers) = store.providers() {
             let candidate = config
@@ -1542,7 +1542,7 @@ pub async fn process_voice_transcript(
                             let _ = window.set_focus();
                         }
                     }
-                    Ok(("Showed LocalLM".into(), "Opening LocalLM.".into()))
+                    Ok(("Showed LM Code".into(), "Opening LM Code.".into()))
                 }
                 DesktopIntent::HideWindow => {
                     if let Some(handle) = app {
@@ -1550,7 +1550,7 @@ pub async fn process_voice_transcript(
                             let _ = window.hide();
                         }
                     }
-                    Ok(("Hid LocalLM".into(), "Running in the background.".into()))
+                    Ok(("Hid LM Code".into(), "Running in the background.".into()))
                 }
                 DesktopIntent::SwitchHarness { harness } => {
                     let store = state.database()?;
@@ -1586,7 +1586,7 @@ pub async fn process_voice_transcript(
                         .and_then(|store| external_harnesses::default_harness_kind(&store).ok())
                         .unwrap_or(default_harness);
                     if config.desktop_notifications {
-                        send_desktop_notification("LocalLM Voice", &reply);
+                        send_desktop_notification("LM Code Voice", &reply);
                     }
                     state.voice_agent.update_state(app, |s| {
                         s.phase = VoicePhase::Speaking;
@@ -1602,7 +1602,7 @@ pub async fn process_voice_transcript(
                 }
                 Err(error) => {
                     if config.desktop_notifications {
-                        send_desktop_notification("LocalLM Voice", &error);
+                        send_desktop_notification("LM Code Voice", &error);
                     }
                     state.voice_agent.update_state(app, |s| {
                         s.phase = VoicePhase::Error;
@@ -1614,7 +1614,7 @@ pub async fn process_voice_transcript(
         }
     }
 
-    // 2. Route to the active harness (Antigravity / Codex / Claude Code / LocalLM)
+    // 2. Route to the active harness (Antigravity / Codex / Claude Code / LM Code)
     let conversation_id = {
         let store = state.database()?;
         ensure_voice_conversation(&store, &mut config)?
@@ -1632,7 +1632,7 @@ pub async fn process_voice_transcript(
 
     if config.desktop_notifications {
         send_desktop_notification(
-            &format!("LocalLM → {}", effective.display_name()),
+            &format!("LM Code → {}", effective.display_name()),
             clean,
         );
     }
@@ -1657,7 +1657,7 @@ pub async fn process_voice_transcript(
         }
         Err(error) => {
             if config.desktop_notifications {
-                send_desktop_notification("LocalLM Voice Error", &error);
+                send_desktop_notification("LM Code Voice Error", &error);
             }
             state.voice_agent.update_state(app, |s| {
                 s.phase = VoicePhase::Error;
@@ -1691,7 +1691,7 @@ pub async fn run_native_voice_capture_cycle(
     }
     if config.desktop_notifications {
         send_desktop_notification(
-            "LocalLM Voice Listening",
+            "LM Code Voice Listening",
             &format!("Speak now ({})…", default_harness.display_name()),
         );
     }
@@ -1725,7 +1725,7 @@ pub async fn run_native_voice_capture_cycle(
         Ok(text) => text,
         Err(error) => {
             if config.desktop_notifications {
-                send_desktop_notification("LocalLM Voice STT", &error);
+                send_desktop_notification("LM Code Voice STT", &error);
             }
             state.voice_agent.update_state(app, |s| {
                 s.phase = VoicePhase::Error;
@@ -1788,7 +1788,7 @@ pub fn install_desktop_shortcut(
             .replace('\\', "\\\\")
             .replace('"', "\\\"");
         let desktop_content = format!(
-            "[Desktop Entry]\nType=Application\nName=LocalLM Voice Agent\nComment=Toggle LocalLM background voice assistant\nExec=\"{}\"\nIcon=audio-input-microphone\nNoDisplay=true\nTerminal=false\n",
+            "[Desktop Entry]\nType=Application\nName=LM Code Voice Agent\nComment=Toggle LM Code background voice assistant\nExec=\"{}\"\nIcon=audio-input-microphone\nNoDisplay=true\nTerminal=false\n",
             quoted_script
         );
         std::fs::write(&desktop_path, desktop_content)
@@ -1796,7 +1796,7 @@ pub fn install_desktop_shortcut(
 
         let mut kde_registered = false;
         if find_on_path("kwriteconfig6").is_some() {
-            let kde_binding = format!("{clean_hotkey},none,Toggle LocalLM Voice Agent");
+            let kde_binding = format!("{clean_hotkey},none,Toggle LM Code Voice Agent");
             let status = std::process::Command::new("kwriteconfig6")
                 .args([
                     "--file",
@@ -1822,7 +1822,7 @@ pub fn install_desktop_shortcut(
 
         let message = if kde_registered {
             format!(
-                "Installed trigger script and registered `{clean_hotkey}` in KDE Plasma shortcuts. If Plasma caches shortcuts, toggle it once in System Settings → Shortcuts → LocalLM Voice Agent."
+                "Installed trigger script and registered `{clean_hotkey}` in KDE Plasma shortcuts. If Plasma caches shortcuts, toggle it once in System Settings → Shortcuts → LM Code Voice Agent."
             )
         } else {
             format!(
@@ -1942,7 +1942,7 @@ pub fn voice_agent_diagnostics(state: State<'_, AppState>) -> Result<VoiceDiagno
 
     let trigger_cmd = trigger_script_path()
         .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "locallm --voice-toggle".into());
+        .unwrap_or_else(|| "lm-code --voice-toggle".into());
 
     Ok(VoiceDiagnostics {
         platform: std::env::consts::OS.to_string(),
@@ -2294,7 +2294,7 @@ mod tests {
         let only_code = "```python\nprint(123)\n```";
         assert_eq!(
             format_spoken_summary(only_code),
-            "Done. I generated the code in LocalLM."
+            "Done. I generated the code in LM Code."
         );
     }
 
@@ -2356,7 +2356,19 @@ mod tests {
         let script = dir.path().join("mock-codex.sh");
         std::fs::write(
             &script,
-            "#!/bin/sh\nif [ \"$1\" = \"app-server\" ]; then exit 1; fi\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"thr-voice-1\"}'\nprintf '%s\\n' '{\"type\":\"item.completed\",\"item\":{\"id\":\"m1\",\"type\":\"agent_message\",\"text\":\"Your repository has zero uncommitted errors.\"}}'\nprintf '%s\\n' '{\"type\":\"turn.completed\"}'\n",
+            r#"#!/bin/sh
+[ "$1" = app-server ] || exit 1
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{"id":1,"result":{}}' ;;
+    *'"thread/start"'*) echo '{"id":2,"result":{"thread":{"id":"thr-voice-1"}}}' ;;
+    *'"turn/start"'*)
+      echo '{"id":3,"result":{"turn":{"id":"turn"}}}'
+      echo '{"method":"item/completed","params":{"item":{"id":"m1","type":"agentMessage","text":"Your repository has zero uncommitted errors."}}}'
+      echo '{"method":"turn/completed","params":{"turn":{"status":"completed"}}}' ;;
+  esac
+done
+"#,
         )
         .unwrap();
         let mut perms = std::fs::metadata(&script).unwrap().permissions();
@@ -2379,7 +2391,7 @@ mod tests {
         }
 
         // Voice command switches default harness to Codex.
-        let switched = process_voice_transcript(&state, None, "switch harness to codex")
+        let switched = process_voice_transcript(&state, None, "switch harness to chatgpt")
             .await
             .unwrap();
         assert_eq!(switched.active_harness, HarnessKind::Codex);

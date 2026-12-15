@@ -5,7 +5,7 @@
 //! Zero hardcoded model catalogs.
 
 use crate::provider_hub::{
-    process::{non_empty_str, probe_cli_version, resolve_binary, strip_ansi},
+    process::{non_empty_str, probe_cli_version, probe_models_command, resolve_binary, strip_ansi},
     registry::{BoxFuture, DriverAuthCommand, DriverProbeOutput, ProviderDriver},
     types::{
         CliInvocation, DriverDescriptor, DriverFieldDescriptor, ExternalEvent, ProviderAuthStatus,
@@ -13,8 +13,7 @@ use crate::provider_hub::{
     },
 };
 use serde_json::{json, Value};
-use std::{collections::HashSet, path::Path, process::Stdio, time::Duration};
-use tokio::process::Command;
+use std::{collections::HashSet, path::Path};
 
 pub struct OpenCodeDriver;
 
@@ -198,28 +197,25 @@ impl ProviderDriver for OpenCodeDriver {
                 Err(err) => out.error = Some(err),
             }
 
-            let mut cmd = Command::new(&bin);
-            cmd.arg("models")
-                .env("NO_COLOR", "1")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            for (k, v) in resolved_env {
-                cmd.env(k, v);
-            }
-            if let Ok(Ok(res)) = tokio::time::timeout(Duration::from_secs(8), cmd.output()).await {
-                let parsed = parse_opencode_models_output(&String::from_utf8_lossy(&res.stdout));
-                if !parsed.is_empty() {
-                    out.auth = ProviderAuthStatus {
-                        status: "authenticated".into(),
-                        plan_label: Some("OpenCode configured".into()),
-                        method: Some("opencode".into()),
-                        hint: format!("{} live models available", parsed.len()),
-                        ..Default::default()
-                    };
-                    out.models = parsed;
+            let res = match probe_models_command(&bin, resolved_env, "OpenCode").await {
+                Ok(output) => output,
+                Err(error) => {
+                    out.auth.hint = error.clone();
+                    out.error = Some(error);
                     return out;
                 }
+            };
+            let parsed = parse_opencode_models_output(&String::from_utf8_lossy(&res.stdout));
+            if !parsed.is_empty() {
+                out.auth = ProviderAuthStatus {
+                    status: "authenticated".into(),
+                    plan_label: Some("OpenCode configured".into()),
+                    method: Some("opencode".into()),
+                    hint: format!("{} live models available", parsed.len()),
+                    ..Default::default()
+                };
+                out.models = parsed;
+                return out;
             }
 
             out.auth = ProviderAuthStatus {

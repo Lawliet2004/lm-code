@@ -1,4 +1,4 @@
-.transcript-prompt { display: none; }
+/* Transcript positioning is independent of the composer and home view. */
 .chat-content {
   display: flex;
   flex: 1;
@@ -6,175 +6,480 @@
   min-width: 0;
   min-height: 0;
 }
-
 .chat-transcript {
-  --transcript-text-size: max(11px, calc(var(--chat-font-size, 16px) - 2.5px));
-  --transcript-padding: 18px;
-  width: min(calc(100% - 32px), calc(var(--chat-max-width, 824px) + 64px));
-  margin-inline: auto;
+  --transcript-padding: clamp(18px, 5cqi, 40px);
+  --transcript-column: min(100%, var(--chat-max-width));
   color: var(--text);
-  font: var(--transcript-text-size)/1.6 var(--font-mono);
 }
-.workspace-conversation:has(> .workspace-panel-container > .panel-toggles:not([hidden])) .chat-transcript {
-  width: min(calc(100% - 84px), calc(var(--chat-max-width, 824px) + 64px));
-}
-
-.desktop-app .chat-transcript > .chat-scroll,
-.chat-transcript > .chat-scroll { padding: 18px var(--transcript-padding) 8px; scrollbar-gutter: auto; }
-.workspace-conversation:has(> .workspace-panel-container > .panel-toggles:not([hidden])) .chat-transcript > .chat-scroll {
-  padding-inline-end: var(--transcript-padding);
+.desktop-app .chat-transcript > .chat-scroll {
+  padding: 20px 0 4px;
+  scrollbar-gutter: stable both-edges;
 }
 .chat-transcript > .chat-scroll:focus-visible { outline: 1px solid var(--focus-border); outline-offset: -1px; }
 .desktop-app .chat-transcript .messages,
-.chat-transcript .messages { max-width: none; margin: 0; padding: 0; }
-.chat-transcript .conversation-turn { margin: 0 0 10px; }
-.desktop-app .chat-transcript .activity-feed,
-.chat-transcript .activity-feed { --activity-indent: 18px; margin: 0; gap: 8px; font: inherit; }
-.chat-transcript .message-byline { display: none; }
-.desktop-app .chat-transcript .message-user,
-.chat-transcript .message-user {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: baseline;
-  column-gap: 8px;
-  width: 100%;
+.chat-transcript .transcript-status {
+  box-sizing: border-box;
+  width: var(--transcript-column);
   max-width: none;
-  padding: 8px 12px;
-  margin: 0 0 10px;
-  border: 0;
-  border-radius: 6px;
+  margin-inline: auto;
+  padding: 0 var(--transcript-padding);
+}
+.workspace-conversation:has(> .workspace-panel-container > .panel-toggles:not([hidden])) .chat-transcript .messages {
+  padding-inline-end: max(44px, var(--transcript-padding));
+}
+.chat-transcript .conversation-turn:last-child { margin-bottom: 12px; }
+.chat-transcript .activity-feed { --activity-indent: 30px; --activity-icon-size: 22px; margin: 0; gap: 3px; }
+.transcript-prompt, .chat-transcript .message-byline { display: none; }
+.desktop-app .chat-transcript .message-user {
+  width: fit-content;
+  max-width: min(86%, 66ch);
+  margin: 4px 0 21px auto;
+  border-radius: 18px;
+  padding: 10px 16px;
   background: var(--hover);
-  color: var(--text);
-  font: inherit;
 }
-.chat-transcript .transcript-prompt { display: block; color: var(--accent); font-weight: 700; }
-.chat-transcript .message-user > :not(.transcript-prompt, .message-byline) { grid-column: 2; }
-.desktop-app .chat-transcript .message-user > .copy-message { inset-block-start: 4px; inset-inline-end: 4px; }
-.chat-transcript .message-user:has(> .copy-message) { padding-inline-end: 36px; }
-.desktop-app .chat-transcript .message .markdown,
-.chat-transcript .message .markdown { color: inherit; font: inherit; }
-:root:is([data-chat-font=system], [data-chat-font=serif]) .desktop-app .chat-transcript .message .markdown { font-family: var(--chat-font); }
-.chat-transcript .markdown p { white-space: pre-wrap; }
-.desktop-app .chat-transcript .activity-feed > .message-assistant,
-.chat-transcript .activity-feed > .message-assistant { margin: 0; padding: 0; border: 0; }
-.desktop-app .chat-transcript .activity-feed > .message-tool { padding: 0; }
-.chat-transcript .message .copy-message { opacity: 0; }
-.chat-transcript .message:is(:hover, :focus-within) .copy-message { opacity: 1; }
-.desktop-app .chat-transcript .message-assistant .copy-message { position: absolute; inset-block-end: 0; inset-inline-end: 0; margin: 0; background: var(--surface); }
-.chat-transcript .response-streaming-indicator { font-size: inherit; }
+.desktop-app .chat-transcript .message-user .markdown { line-height: 1.55; }
+.desktop-app .chat-transcript .message-user > .copy-message {
+  top: 50%;
+  inset-inline-end: 100%;
+  transform: translateY(-50%);
+}
+.desktop-app .chat-transcript .message-user:not(:hover, :focus-within) > .copy-message { opacity: 0; }
+.desktop-app .chat-transcript .message-assistant .markdown { line-height: 1.7; }
+.desktop-app .chat-transcript .message-assistant .copy-message { margin-block-start: 8px; color: var(--muted); }
+.desktop-app .chat-transcript .message-assistant .copy-message:hover { color: var(--text); }
+.chat-transcript .message-user .markdown p { white-space: pre-wrap; }
+.chat-transcript .activity-feed .message-commentary .markdown { font-size: .95em; }
+.chat-transcript .activity-feed .message-assistant:last-child { padding-bottom: 0; }
+.chat-transcript .response-streaming-indicator { font-size: .85em; }
 
-.chat-transcript .tool-dot {
-  width: .76em;
-  height: .76em;
-  flex: 0 0 .76em;
-  margin-block-start: .42em;
-  border-radius: 50%;
-  background: var(--terminal-green);
-}
-.chat-transcript :is(.running, .awaiting_approval) .tool-dot { background: var(--warn); }
-.chat-transcript .failed .tool-dot { background: var(--error); }
-.chat-transcript .interrupted .tool-dot { background: var(--muted); }
-.chat-transcript .activity-feed .command-run-card > summary.card-header,
-.chat-transcript .activity-feed .file-result > summary,
-.chat-transcript .activity-feed details.trace-thought-details > summary.trace-thought-pill {
-  min-height: 0;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  align-items: start;
-  color: var(--text);
-  font: inherit;
-}
-.chat-transcript .activity-feed .command-run-card .header-left { gap: 8px; align-items: start; }
-.chat-transcript .command-run-card .activity-entry-label,
-.chat-transcript .file-result-label { font: inherit; }
-.chat-transcript :is(.activity-kind, .file-result-label strong) { font-weight: 700; color: var(--text); }
-.chat-transcript .tool-target,
-.chat-transcript .tool-target :is(.command-preview, .cmd-title, .file-result-path) { color: var(--muted); font: inherit; }
-.chat-transcript .command-run-card .header-right { gap: 7px; }
+/* Visually align the icon, the action, and its expandable evidence. */
+.desktop-app .chat-transcript .activity-feed .header-left { gap: 8px; }
+.chat-transcript .command-run-card .activity-kind,
+.chat-transcript .file-result-label strong { font-weight: 550; color: var(--text); }
+.chat-transcript .command-run-card .tool-target { color: var(--muted); }
+.chat-transcript .command-run-card .tool-target code { color: var(--secondary); font-size: var(--code-font-size); }
+.chat-transcript [data-kind=web] .cmd-title { font-family: var(--font-sans); }
+.chat-transcript .command-run-card .trace-diff-counts .diff-added,
+.chat-transcript .work-summary .diff-added { color: var(--diff-add-fg); }
+.chat-transcript .command-run-card .trace-diff-counts .diff-removed,
+.chat-transcript .work-summary .diff-removed { color: var(--diff-del-fg); }
+.chat-transcript .command-run-card .command-copy { min-width: 26px; min-height: 26px; justify-content: center; }
+.chat-transcript .command-run-card.awaiting_approval .card-body { border-color: var(--cat-edit-border); }
+.chat-transcript .command-run-card.failed .card-body { border-color: color-mix(in srgb, var(--error) 36%, var(--border)); }
 .chat-transcript .command-run-card .status-badge.success { color: var(--terminal-green); }
-.chat-transcript .command-run-card .trace-chevron,
-.chat-transcript .file-result .trace-chevron,
-.chat-transcript .reasoning-activity .trace-chevron { margin-block-start: .26em; }
-.chat-transcript :is(.command-run-card, .file-result, .trace-thought-details):not([open]) > summary .trace-chevron,
-.chat-transcript .command-copy,
-.chat-transcript .command-run-card.completed:not([open]) :is(.status-badge.success, .duration-pill) { opacity: 0; }
-.chat-transcript :is(.command-run-card, .file-result, .trace-thought-details):is(:hover, :focus-within) > summary .trace-chevron,
-.chat-transcript .command-run-card:is(:hover, :focus-within) :is(.command-copy, .status-badge.success, .duration-pill) { opacity: 1; }
-
+.chat-transcript .command-run-card.completed:not([open]) .duration-pill { color: var(--muted); }
+.chat-transcript .file-result-range { white-space: nowrap; font-size: 11px; }
+.chat-transcript .file-result-label .file-result-path { margin-inline-start: .25em; }
 .chat-transcript .activity-excerpt {
-  margin: 2px 0 0;
-  padding: 0 0 0 18px;
-  border: 0;
+  margin-block-end: 5px;
+  font: 12px/1.55 var(--font-sans);
   color: var(--muted);
-  font: inherit;
 }
-.chat-transcript .transcript-branch { position: relative; margin-block: 2px 0; padding-inline-start: 15px; }
-.chat-transcript .activity-excerpt.transcript-branch { padding-inline-start: 33px; }
-.chat-transcript .transcript-branch::before { content: '└'; position: absolute; inset-inline-start: 0; }
-.chat-transcript .activity-excerpt.transcript-branch::before { inset-inline-start: 18px; }
-.chat-transcript .command-output-excerpt pre { color: var(--muted); font: inherit; }
+.chat-transcript .command-output-excerpt pre { color: var(--secondary); font-size: max(11px, calc(var(--code-font-size) - 1px)); }
 .chat-transcript .command-output-excerpt .output-check { color: var(--terminal-green); }
-.chat-transcript .search-excerpt { gap: 0; margin: 0; padding-inline-start: 15px; font: inherit; }
-.chat-transcript .search-excerpt li::before { content: '• '; }
-.chat-transcript .diff-excerpt { padding: 0; }
-.chat-transcript .diff-excerpt > .transcript-branch { margin-inline-start: 18px; }
-.chat-transcript .diff-excerpt .diff-lines { font: inherit; }
-.chat-transcript .diff-excerpt .diff-line { border-radius: 0; padding-inline: 0 8px; }
-.chat-transcript .diff-excerpt .diff-content span { color: inherit; }
+.chat-transcript .transcript-branch { margin-block: 1px 4px; }
+.chat-transcript .search-excerpt { margin: 0; padding: 0; gap: 2px; color: var(--secondary); }
+.chat-transcript .search-excerpt li { min-width: 0; }
+.chat-transcript .diff-excerpt .diff-lines { border-radius: var(--radius-xs); overflow: hidden; }
 .chat-transcript .diff-excerpt .diff-gutter:empty { display: none; }
-.chat-transcript .diff-excerpt .diff-gutter { width: 4ch; }
+.chat-transcript .activity-feed .reasoning-excerpt { font: 13px/1.55 var(--chat-font); color: var(--muted); }
+.chat-transcript .trace-thought-content .markdown { font: 14px/1.6 var(--chat-font); }
+.desktop-app .chat-transcript .assistant-work > .work-summary { margin: 6px 0 0; color: var(--muted); }
+.desktop-app .chat-transcript .assistant-work .file-change-list { margin: 12px 0; }
 
-.chat-transcript .transcript-thought-mark,
-.chat-transcript .reasoning-activity [aria-label="Reasoning in progress"] .trace-thought-label { color: var(--warn); }
-.chat-transcript .activity-feed .trace-thought-details .trace-thought-label { font: inherit; }
-.chat-transcript .activity-feed .trace-thought-details .trace-thought-content,
-.chat-transcript .reasoning-excerpt {
-  margin: 2px 0 0;
-  padding: 0 0 0 12px;
-  border-inline-start: 2px solid var(--border-strong);
-  color: var(--secondary);
-  font: italic var(--transcript-text-size)/1.6 var(--font-mono);
-}
-.chat-transcript .trace-thought-content .markdown { color: inherit; font: inherit; }
-.chat-transcript .reasoning-activity { position: relative; }
-.chat-transcript .reasoning-activity[data-active=false]:has(.reasoning-excerpt) summary.trace-thought-pill {
-  position: absolute;
-  inset-block-start: 0;
-  inset-inline-end: 0;
-  z-index: 1;
-  padding-inline: 5px;
-  background: var(--surface);
-  opacity: 0;
-}
-.chat-transcript .reasoning-activity:is(:hover, :focus-within)[data-active=false] summary.trace-thought-pill { opacity: 1; }
-.chat-transcript :is(.activity-live, .activity-draft) { margin: 0; padding: 0; min-height: 0; font: inherit; }
-.desktop-app .chat-transcript .assistant-work > .work-summary { margin: 8px 0 0; font: inherit; color: var(--muted); }
-.chat-transcript .work-summary :is(.diff-added, .diff-removed) { color: var(--muted); }
-
-.transcript-status {
+/* Keep live state and navigation in reach without covering message actions. */
+.chat-transcript .transcript-status {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 1px 16px;
-  padding: 4px var(--transcript-padding) 6px;
+  gap: 2px 14px;
+  min-height: 30px;
+  padding-block: 4px;
   color: var(--muted);
-  font: 12px/1.4 var(--font-mono);
+  font: 12px/1.45 var(--font-sans);
+  font-variant-numeric: tabular-nums;
 }
-.transcript-status > span:first-child { min-width: 11ch; }
-.transcript-status > span:nth-child(2) { min-width: 12ch; }
-.transcript-actions { display: flex; gap: 12px; margin-inline-start: auto; }
-.transcript-actions button { display: inline-flex; align-items: center; gap: 5px; padding: 0; color: inherit; font: inherit; }
-.transcript-actions button:is(:hover, :focus-visible) { color: var(--text); }
+.transcript-status > span::first-letter, .transcript-actions button::first-letter { text-transform: uppercase; }
+.transcript-actions { display: flex; align-items: center; gap: 8px; margin-inline-start: auto; }
+.transcript-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--hover);
+  border: 0;
+  border-radius: var(--radius-pill);
+  padding: 4px 10px;
+  color: var(--secondary);
+  font: inherit;
+  cursor: pointer;
+}
+.transcript-actions button:is(:hover, :focus-visible) { background: var(--active); color: var(--text); }
 .transcript-actions button:focus-visible { outline: 1px solid var(--focus-border); outline-offset: 3px; }
 
-@media (prefers-reduced-motion: no-preference) {
-  @supports (background-clip: text) or (-webkit-background-clip: text) {
-    :root:not([data-motion=reduced]) .chat-transcript .activity-sweep :is(.activity-kind, .tool-target, code) { color: inherit; }
+@media (hover: none) {
+  .desktop-app .chat-transcript .message-user:not(:hover, :focus-within) > .copy-message { opacity: 1; }
+}
+@container (max-width: 520px) {
+  .chat-transcript .activity-feed { --activity-indent: 24px; --activity-icon-size: 19px; }
+  .chat-transcript .transcript-status { gap: 4px 9px; }
+  .desktop-app .chat-transcript .activity-feed .command-run-card .card-body { margin-inline-start: 0; }
+  .desktop-app .chat-transcript .activity-feed .command-run-card .header-right { max-width: 88px; gap: 3px; }
+  .chat-transcript .command-run-card.completed:not([open]) .duration-pill { display: none; }
+  .desktop-app .chat-transcript .message-user { max-width: calc(100% - 35px); }
+}
+
+/* The tool list and its summary share a baseline. Keep the detail elements
+   mounted while folding so expanded tabs, focus and scroll positions survive. */
+.assistant-work {
+  --fold-time: calc(340ms * var(--motion-scale));
+  --fold-ease: cubic-bezier(.32, .1, .21, 1);
+  min-width: 0;
+}
+.activity-fold, .command-tail, .diff-tail {
+  display: grid;
+  grid-template-rows: 1fr;
+  min-width: 0;
+}
+:is(.activity-fold, .command-tail, .diff-tail) > div {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  overflow: clip;
+  overflow-clip-margin: 12px;
+}
+.activity-heading > div { overflow: visible; }
+.activity-fold[data-open=false],
+.activity-batch[data-settled=true] :is(.command-tail[data-live=false], .diff-tail),
+.activity-steps .message-tool:not(:last-child) .command-tail[data-live=false] {
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  opacity: 0;
+}
+.activity-batch-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 5px 6px 5px 0;
+  color: var(--muted);
+  font: 400 var(--step-size)/1.5 var(--font-sans);
+  text-align: start;
+  border-radius: var(--radius-xs);
+}
+.activity-batch-toggle:is(:hover, :focus-visible) { color: var(--text); background: var(--hover); }
+.activity-batch-toggle > :first-child { width: var(--activity-icon-size); }
+.activity-batch-toggle > :last-child { transition: transform var(--dur) var(--ease); color: var(--muted); }
+.activity-batch-toggle[aria-expanded=true] > :last-child { transform: rotate(90deg); }
+.activity-check { color: var(--terminal-green); }
+/* Indent only the children of an expandable summary. */
+.activity-batch[data-grouped=true] .activity-steps {
+  margin-inline-start: 9px;
+  padding-inline-start: clamp(12px, 3cqi, 18px);
+  border-inline-start: 1px solid var(--border);
+}
+.activity-batch-toggle > span { min-width: 0; overflow-wrap: anywhere; }
+.activity-batch-toggle > svg { flex: none; }
+.chat-transcript .command-run-card.running .activity-kind { color: var(--text); }
+.chat-transcript .command-run-card.running .command-preview { color: var(--code-fg); }
+.chat-transcript .command-run-card .trace-chevron,
+.chat-transcript .file-result .trace-chevron { color: var(--muted); }
+.chat-transcript .command-tail[data-live=true] .activity-excerpt { border-color: var(--cat-command-border); }
+.chat-transcript .diff-tail .activity-excerpt { border-color: var(--cat-edit-border); }
+.chat-transcript .diff-excerpt .diff-line { border-radius: 0; }
+.chat-transcript .command-output-excerpt pre { line-height: 1.65; }
+.chat-transcript .command-tail[data-live=true] pre code:last-of-type {
+  display: inline-block;
+  vertical-align: top;
+  max-width: calc(100% - 1.1em);
+}
+.terminal-cursor {
+  display: inline-block;
+  width: .48em;
+  height: 1em;
+  margin-inline-start: .25em;
+  vertical-align: -.12em;
+  border-radius: 1px;
+  background: var(--cat-command);
+}
+@container (max-width: 520px) {
+  .desktop-app .chat-transcript .activity-feed .file-result > summary { gap: 5px; }
+  .desktop-app .chat-transcript .activity-feed .file-result-range { max-width: 26%; white-space: normal; }
+  .desktop-app .chat-transcript .activity-feed .command-run-card > summary.card-header { column-gap: 6px; }
+  .desktop-app .chat-transcript .activity-feed .command-run-card .header-left { gap: 5px; }
+}
+
+/* One small marker for live prose. Terminal output has its own caret. */
+.chat-transcript .activity-marker {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  color: var(--secondary);
+}
+.activity-marker > span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.activity-marker > span[data-active=false] { background: transparent; border: 1.5px solid currentColor; }
+.chat-transcript :is(.activity-live, .response-streaming-indicator) {
+  gap: 8px;
+  font: 500 13px/20px var(--font-sans);
+  color: var(--secondary);
+}
+.chat-transcript .activity-live .activity-live-text { color: inherit; }
+.chat-transcript .activity-live .activity-badge, .chat-transcript .thought-elapsed {
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
+  font: 400 12px/18px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.chat-transcript .activity-live .activity-badge { letter-spacing: normal; text-transform: none; }
+.chat-transcript .activity-sweep { color: var(--text); }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root:not([data-motion=reduced]) .activity-marker > span[data-active=true] {
+    animation: activity-pulse calc(1.6s * var(--motion-scale)) ease-in-out infinite;
+  }
+  :root:not([data-motion=reduced]) .chat-transcript .activity-sweep {
+    animation: activity-emphasis calc(2.2s * var(--motion-scale)) ease-in-out infinite;
+  }
+  .terminal-cursor { animation: terminal-blink calc(1.15s * var(--motion-scale)) steps(1, end) infinite; }
+  .activity-fold, .command-tail, .diff-tail {
+    transition: grid-template-rows var(--fold-time) var(--fold-ease), opacity var(--dur) ease, visibility var(--fold-time);
+  }
+  /* The new heading fades in at full size. Avoid clipping its text or
+     shrinking both the list and the previews inside it on the same frame. */
+  .activity-heading[data-open=true] {
+    transition-delay: 0s, calc(90ms * var(--motion-scale)), 0s;
+  }
+  .activity-batch[data-settled=true] .activity-fold[data-open=false] :is(.command-tail, .diff-tail) {
+    transition-duration: 0s;
+    transition-delay: var(--fold-time);
+  }
+  /* Use the space released by the tool list instead of momentarily stacking
+     the full file review and outgoing log in a narrow transcript. */
+  .activity-feed:has(.activity-batch[data-started-live=true]) ~ .file-change-stage {
+    display: grid;
+    grid-template-rows: 1fr;
+    animation: file-review-in var(--fold-time) var(--fold-ease) backwards;
+  }
+  .file-change-stage > .file-change-list { min-height: 0; }
+  .chat-transcript .activity-live[data-between-tools=true] {
+    animation: activity-wait var(--dur) ease 500ms backwards;
+  }
+  .activity-fold[data-open=false] { transition-duration: var(--fold-time), calc(125ms * var(--motion-scale)), var(--fold-time); }
+  .activity-batch[data-started-live=true] .activity-check path {
+    animation: activity-check-in calc(260ms * var(--motion-scale)) var(--fold-ease) backwards;
+  }
+  .activity-batch[data-started-live=true] .activity-heading .activity-check path {
+    animation-delay: calc(90ms * var(--motion-scale));
+  }
+  .activity-batch[data-started-live=true] .diff-excerpt .diff-line {
+    animation: diff-arrival calc(280ms * var(--motion-scale)) var(--fold-ease) backwards;
+  }
+  .activity-batch[data-started-live=true] .diff-excerpt .diff-line.add { animation-delay: calc(65ms * var(--motion-scale)); }
+  .command-tail[data-live=true] code, .command-run-card.running .terminal-line:nth-last-child(-n+3) {
+    animation: log-arrival var(--dur) var(--ease) backwards;
+  }
+  .command-tail[data-live=true] code:nth-child(2) { animation-delay: calc(24ms * var(--motion-scale)); }
+  .command-tail[data-live=true] code:nth-child(3) { animation-delay: calc(48ms * var(--motion-scale)); }
+  .command-tail[data-live=true] code:nth-child(n+4) { animation-delay: calc(72ms * var(--motion-scale)); }
+  .command-run-card.running .activity-entry-label, .activity-draft:has(.activity-sweep) > div {
+    animation: action-arrival var(--dur) var(--ease) backwards;
   }
 }
-@container (max-width: 600px) {
-  .chat-transcript { --transcript-padding: 12px; width: calc(100% - 20px); }
-  .transcript-status { gap: 4px 12px; }
-  .transcript-status > span:first-child, .transcript-status > span:nth-child(2) { min-width: 0; }
+@keyframes activity-wait { from { opacity: 0; visibility: hidden; } to { opacity: 1; visibility: visible; } }
+@keyframes file-review-in {
+  from { grid-template-rows: 0fr; opacity: 0; }
+  to { grid-template-rows: 1fr; opacity: 1; }
+}
+@keyframes activity-emphasis { 50% { color: var(--secondary); } }
+@keyframes activity-pulse { 50% { opacity: .42; } }
+@keyframes terminal-blink { 55% { opacity: .18; } }
+@keyframes activity-check-in {
+  from { stroke-dasharray: 26; stroke-dashoffset: 26; }
+  to { stroke-dasharray: 26; stroke-dashoffset: 0; }
+}
+@keyframes action-arrival { from { opacity: .5; transform: translateX(-3px); } }
+@keyframes log-arrival { from { opacity: .4; transform: translateY(.32em); } }
+@keyframes diff-arrival { from { opacity: .5; clip-path: inset(0 75% 0 0); } to { clip-path: inset(0); } }
+
+/* Quiet activity timeline. Steps read as one calm column of small, muted rows;
+   only the step the user opens, or the one running, earns emphasis. */
+.chat-transcript .activity-feed {
+  --activity-icon-size: 18px;
+  --step-size: clamp(13px, calc(var(--chat-font-size, 16px) * .94), 18px);
+  gap: 4px;
+}
+.chat-transcript .activity-feed .message-commentary { padding-block: 10px; }
+.chat-transcript .activity-feed .trace-icon {
+  width: var(--activity-icon-size);
+  height: var(--activity-icon-size);
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+}
+.chat-transcript .activity-feed .trace-icon svg { width: 16px; height: 16px; stroke-width: 1.65; }
+.chat-transcript .command-run-card.failed .trace-icon { color: var(--error); }
+
+/* Reasoning: a small label plus a short muted preview, no heavy rail. */
+.chat-transcript .activity-feed details.trace-thought-details > summary.trace-thought-pill {
+  min-height: 28px;
+  gap: 8px;
+}
+.chat-transcript .activity-feed details.trace-thought-details .trace-thought-label {
+  color: var(--muted);
+  font: 500 13px/1.4 var(--font-sans);
+}
+.chat-transcript .activity-feed details.trace-thought-details > summary .trace-chevron {
+  opacity: 0;
+  transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+.chat-transcript .activity-feed details.trace-thought-details > summary:is(:hover, :focus-visible) .trace-chevron,
+.chat-transcript .activity-feed details.trace-thought-details[open] > summary .trace-chevron { opacity: 1; }
+.chat-transcript .activity-feed .reasoning-excerpt {
+  -webkit-line-clamp: 2;
+  margin: 0 0 6px;
+  padding-inline-start: 26px;
+  border-inline-start: 0;
+  font: 13px/1.55 var(--chat-font);
+  color: var(--muted);
+}
+.chat-transcript .activity-feed .reasoning-activity[data-active=true] .trace-thought-label { color: var(--text); }
+.chat-transcript .reasoning-activity[data-active=true] .reasoning-excerpt { color: var(--secondary); }
+
+/* Tool rows: one line when folded, label then muted target. */
+.desktop-app .chat-transcript .activity-feed .command-run-card > summary.card-header {
+  min-height: 36px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+}
+.desktop-app .chat-transcript .activity-feed .command-run-card .header-left { align-items: center; gap: 8px; }
+.desktop-app .chat-transcript .activity-feed .command-run-card[open] > summary { background: transparent; }
+.desktop-app .chat-transcript .activity-feed .command-run-card > summary:hover { background: var(--hover); }
+.chat-transcript .command-run-card .activity-entry-label { font: 400 var(--step-size)/1.5 var(--font-sans); color: var(--muted); }
+.chat-transcript .command-run-card:not([open]) .activity-entry-label { -webkit-line-clamp: 1; }
+.chat-transcript .command-run-card[data-kind=command] .command-preview { white-space: nowrap; }
+.chat-transcript .command-run-card[data-kind=command] .activity-entry-label,
+.desktop-app .chat-transcript .activity-feed .file-result-label {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.desktop-app .chat-transcript .activity-feed .file-result > summary {
+  min-height: 36px;
+  gap: 8px;
+  font: 400 var(--step-size)/1.5 var(--font-sans);
+  color: var(--muted);
+}
+.chat-transcript .command-run-card .tool-target code.command-preview,
+.desktop-app .chat-transcript .activity-feed .file-result-label :is(strong, code) {
+  font: inherit;
+  color: inherit;
+}
+
+.chat-transcript .command-run-card.completed:not([open]) .activity-kind { color: inherit; font-weight: 400; }
+.chat-transcript .command-run-card.completed > summary:not(:hover, :focus-within) :is(.status-badge.success, .duration-pill),
+.chat-transcript .file-result > summary:not(:hover, :focus-within) .activity-check { opacity: 0; }
+.chat-transcript .command-run-card .activity-kind { font-weight: 500; color: var(--secondary); }
+.chat-transcript .command-run-card[open] .activity-kind,
+.chat-transcript .command-run-card > summary:hover .activity-kind { color: var(--text); }
+.chat-transcript .command-run-card .tool-target code {
+  color: var(--muted);
+  font-size: max(11.5px, calc(var(--code-font-size) - 1px));
+}
+.chat-transcript .command-run-card:is(.running, [open]) .tool-target code { color: var(--code-fg); }
+
+/* Meta stays out of the way until the row is hovered or opened. */
+.desktop-app .chat-transcript .activity-feed .command-run-card .header-right { gap: 6px; }
+.chat-transcript .command-run-card :is(.duration-pill, .trace-line-range) {
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+.chat-transcript .command-run-card .status-badge.success .exit-text,
+.chat-transcript .command-run-card .status-badge.success .finished-text { display: none; }
+.chat-transcript .command-run-card .command-copy,
+.chat-transcript .command-run-card .trace-chevron { opacity: 0; transition: opacity var(--dur) var(--ease); }
+.chat-transcript .command-run-card > summary:is(:hover, :focus-within) :is(.command-copy, .trace-chevron),
+.chat-transcript .command-run-card[open] > summary :is(.command-copy, .trace-chevron) { opacity: 1; }
+@media (hover: none) {
+  .chat-transcript .command-run-card :is(.command-copy, .trace-chevron),
+  .chat-transcript .activity-feed details.trace-thought-details > summary .trace-chevron { opacity: 1; }
+}
+
+/* Expanded evidence: one quiet panel, compact tabs, shorter output. */
+.chat-transcript .activity-feed .command-run-card .card-body {
+  margin: 4px 0 10px 26px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 10px);
+  background: var(--code-bg, var(--surface));
+}
+.chat-transcript .command-run-card.failed .card-body { border-color: color-mix(in srgb, var(--error) 30%, var(--border)); }
+.chat-transcript .command-run-card .tool-error {
+  margin: 0;
+  padding: 8px 12px;
+  background: transparent;
+  border: 0;
+  border-block-end: 1px solid var(--border);
+  color: var(--error);
+  font-size: 12.5px;
+}
+.chat-transcript .command-run-card .terminal-actions-bar {
+  min-height: 32px;
+  padding: 0 6px 0 4px;
+  background: transparent;
+  border-block-end: 1px solid var(--border);
+}
+.chat-transcript .command-run-card .tab-btn {
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--muted);
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.chat-transcript .command-run-card .tab-btn.active { color: var(--text); box-shadow: inset 0 -1.5px 0 var(--text); border-radius: 0; }
+.chat-transcript .command-run-card .terminal-viewport { max-height: 280px; }
+.chat-transcript .command-run-card .terminal-lines { font-size: max(11.5px, calc(var(--code-font-size) - 1px)); }
+/* Keep the prompt and the output on the same text grid. */
+.desktop-app .chat-transcript .activity-feed .command-run-card[data-kind=command] .card-body {
+  margin-inline-start: 0;
+  border-radius: var(--radius-md);
+  background: var(--code-bg);
+}
+.chat-transcript .command-run-card .shell-prompt {
+  display: flex;
+  gap: .65em;
+  padding: 8px 12px;
+  color: var(--muted);
+  font: var(--code-font-size, 13px)/1.55 var(--font-mono);
+}
+.chat-transcript .shell-prompt code {
+  color: var(--secondary);
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-transcript .command-run-card .shell-exit {
+  padding: 6px 12px;
+  color: var(--muted);
+  font: 12px/1.5 var(--font-sans);
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.chat-transcript .command-run-card[data-kind=command] .terminal-gutter { display: none; }
+.chat-transcript .command-run-card[data-kind=command] .terminal-lines { font-size: var(--code-font-size, 13px); }
+@container (max-width: 520px) {
+  .chat-transcript .activity-feed .command-run-card .card-body,
+  .chat-transcript .activity-feed .reasoning-excerpt { margin-inline-start: 0; padding-inline-start: 0; }
 }

@@ -45,7 +45,7 @@ export const DEFAULT_CONFIG: WebSearchConfig = {
     deepMaxBytes: 10 * 1024 * 1024, // 10MB
     globalConcurrency: 8,
     perDomainConcurrency: 2,
-    userAgent: 'LocalLM-Research/1.0 (+https://github.com/locallm/desktop)',
+    userAgent: 'LocalLM-Research/1.0 (+https://github.com/Lawliet2004/lm-code)',
     waybackFallback: true,
     domainLearning: true,
     jsRenderFallback: false,

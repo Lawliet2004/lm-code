@@ -5,12 +5,12 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 // Launch the debug Tauri binary with WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9223 first.
 const browser = await chromium.connectOverCDP('http://127.0.0.1:9223');
 const page = browser.contexts()[0].pages().find(page => page.url().includes('1420'));
-if (!page) throw new Error('LocalLM native webview is not running.');
+if (!page) throw new Error('LM Code native webview is not running.');
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 try {
   await expect(page.getByText('Browser preview', { exact: false })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Models & runtime', exact: true }).click();
+  await page.getByRole('button', { name: 'Local models', exact: true }).click();
   await page.getByRole('tab', { name: 'Model files', exact: true }).click();
   await page.getByRole('textbox', { name: 'llama-server executable' }).fill(resolve('.local/runtime/llama-server.exe'));
   await page.getByRole('textbox', { name: 'GGUF model file' }).fill(resolve('.local/models/MiniCPM5-2B.Q6_K.gguf'));

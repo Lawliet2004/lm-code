@@ -2,17 +2,19 @@ import { toolOperationId } from './lib/toolActivity';
 import { toolOutput } from './lib/toolOutput';
 import { publishTurnItem } from './lib/turnItems';
 import { CommandPalette } from './components/CommandPalette';
-import { useEffect, useRef, useState, type SetStateAction } from 'react';
+import { useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
+import { mergeAccounts, useProviderHub } from './hooks/useProviderHub';
+import { useAgentSelection } from './hooks/useAgentSelection';
 import { useSessionRuns } from './hooks/useSessionRuns';
 import { Check, X, ArrowLeft, ArrowRight } from 'lucide-react';
 
-import { confirm, save } from '@tauri-apps/plugin-dialog';
+import { confirm, open, save } from '@tauri-apps/plugin-dialog';
 
 import { api, errorMessage, nativeAvailable } from './lib/api';
 
-import { defaultRuntimeConfig, type Bootstrap, type Message, type PendingTurn, type ToolApproval, type ToolSelection, type AccessMode, type ModelSelection, type RememberedTools, type ConversationHarnessState, type ExternalHarnessConfig, type FavoriteModel, type HarnessDetectionStatus, type HarnessKind, type HarnessReasoningEffort, type HarnessSelectionChange, type VoiceStateSnapshot } from './lib/types';
+import { defaultRuntimeConfig, type Bootstrap, type Message, type PendingTurn, type ToolApproval, type ToolSelection, type AccessMode, type ModelSelection, type RememberedTools, type FavoriteModel, type HarnessReasoningEffort, type HarnessSelectionChange, type VoiceStateSnapshot } from './lib/types';
 import { formatHarnessName, resolveActiveModelInfo } from './components/HarnessModelPicker';
-import { snapshotToLegacyState } from './lib/providerHub';
+import { buildUpdatedDefaultConfig, snapshotToLegacyState } from './lib/providerHub';
 
 import { Sidebar, type Page } from './components/Sidebar';
 
@@ -86,9 +88,11 @@ function sourcesForNewConversation(sources: string[], hasWorkspace: boolean) {
 export default function App() {
 
   const [workspacePanelHost, setWorkspacePanelHost] = useState<HTMLDivElement | null>(null);
+  const [workspaceToggleHost, setWorkspaceToggleHost] = useState<HTMLDivElement | null>(null);
   const [workspaceIndex, setWorkspaceIndex] = useState<WorkspaceIndex>({ projects: [], tasks: {} });
 
   const [projectId, setProjectId] = useState<string | null>(null);
+  const [projectCleared, setProjectCleared] = useState(false);
   const projectIdRef = useRef(projectId);
   projectIdRef.current = projectId;
 
@@ -114,6 +118,7 @@ export default function App() {
       if (conversationId) setWorkspaceIndex(await api.saveTaskMeta(conversationId, { ...(workspaceIndex.tasks[conversationId] ?? { archived: false, pinned: false }), projectId: target }));
       if (version !== selection.current) return;
 
+      setProjectCleared(target === null);
       setProjectId(target);
 
     } catch (e) { if (version === selection.current) setError(errorMessage(e)); }
@@ -123,6 +128,7 @@ export default function App() {
   async function chooseTaskWorkspace(path: string): Promise<string> {
     const result = await api.setTaskWorkspace(path, activeId);
     setWorkspaceIndex(result.workspace);
+    setProjectCleared(false);
     setProjectId(result.project.id);
     return result.project.path;
   }
@@ -177,6 +183,7 @@ export default function App() {
 
   const [page, setPage] = useState<Page>('chat');
 
+  const [accountSettings, setAccountSettings] = useState<string>();
   const [requestedModel, setRequestedModel] = useState<string>();
 
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -375,7 +382,9 @@ export default function App() {
   }
 
   const active = data.conversations.find(item => item.id === activeId);
-  const draftProjectId = findProject(workspaceIndex, projectId)?.id ?? allProjects(workspaceIndex)[0]?.id ?? null;
+  const draftProjectId = projectCleared
+    ? null
+    : (findProject(workspaceIndex, projectId)?.id ?? allProjects(workspaceIndex)[0]?.id ?? null);
 
   const busy = generating || modelBusy || loading || checkingSessions || savingTools || exporting;
   const anyGenerating = Object.values(sessions.runs).some(run => run.generating);
@@ -384,68 +393,39 @@ export default function App() {
   const navigationBusy = modelBusy || savingTools || exporting;
   const globalBusy = anyGenerating || modelBusy || loading || checkingSessions || savingTools || exporting;
 
-  const [externalHarnessConfig, setExternalHarnessConfig] = useState<ExternalHarnessConfig | null>(null);
-  const [externalHarnesses, setExternalHarnesses] = useState<HarnessDetectionStatus[]>([]);
-  const [refreshingHarnesses, setRefreshingHarnesses] = useState(false);
-  const [conversationHarnessState, setConversationHarnessState] = useState<ConversationHarnessState | null>(null);
-  const [voiceState, setVoiceState] = useState<VoiceStateSnapshot | null>(null);
-
-  async function refreshExternalHarnesses() {
-    if (!nativeAvailable) return;
-    setRefreshingHarnesses(true);
-    try {
-      if (typeof api.getProviderHubSnapshot === 'function') {
-        const snap = await api.getProviderHubSnapshot();
-        const legacy = snapshotToLegacyState(snap);
-        setExternalHarnessConfig(legacy.config);
-        setExternalHarnesses(legacy.statuses);
-      } else if (typeof api.detectExternalHarnesses === 'function') {
-        const list = await api.detectExternalHarnesses();
-        setExternalHarnesses(list);
-      }
-    } catch {
-      // Keep previous detection snapshot on transient CLI probe errors.
-    } finally {
-      setRefreshingHarnesses(false);
-    }
-  }
-
-  // Re-check provider auth when the app regains focus (throttled).
-  const lastHarnessFocusRefresh = useRef(0);
+  const hub = useProviderHub();
+  const { snapshot, loading: refreshingHarnesses, refresh: refreshExternalHarnesses } = hub;
+  const { config: externalHarnessConfig, statuses: externalHarnesses } = useMemo(
+    () => snapshot ? snapshotToLegacyState(snapshot) : { config: null, statuses: [] }, [snapshot],
+  );
   useEffect(() => {
-    if (!nativeAvailable) return;
-    const onFocus = () => {
-      const now = Date.now();
-      if (now - lastHarnessFocusRefresh.current < 30_000) return;
-      lastHarnessFocusRefresh.current = now;
-      void refreshExternalHarnesses();
-    };
-    window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  }, []);
+    const message = hub.error;
+    if (!message) return;
+    setError(message);
+    return () => setError(current => current === message ? '' : current);
+  }, [hub.error]);
+  const agent = useAgentSelection(activeId, sessionKey, externalHarnessConfig, setError);
+  const activeHarness = agent.harness;
+  const usingExternalHarness = activeHarness !== 'locallm';
+  const activeHarnessModel = agent.model;
+  const activeHarnessEffort = agent.reasoningEffort;
+  const activeHarnessApprovalMode = usingExternalHarness ? agent.approvalMode : null;
+  const scope = activeId ? projectId : draftProjectId;
+  const overrides = scope ? externalHarnessConfig?.projectOverrides?.[scope] : undefined;
+  const scopedHarnesses = externalHarnesses.map(status => {
+    const enabled = overrides?.[status.id] ?? status.enabled;
+    return { ...status, enabled, connected: enabled && status.connected };
+  });
+  async function selectHarnessSelection(change: HarnessSelectionChange) {
+    setError('');
+    await agent.select(change);
+  }
+  const [voiceState, setVoiceState] = useState<VoiceStateSnapshot | null>(null);
 
   useEffect(() => {
     if (!nativeAvailable) return;
     let disposed = false;
     let stopVoiceListen: (() => void) | undefined;
-    if (typeof api.getProviderHubSnapshot === 'function') {
-      void api
-        .getProviderHubSnapshot()
-        .then(snap => {
-          if (disposed) return;
-          const legacy = snapshotToLegacyState(snap);
-          setExternalHarnessConfig(legacy.config);
-          setExternalHarnesses(legacy.statuses);
-        })
-        .catch(() => {});
-    } else {
-      if (typeof api.getExternalHarnessConfig === 'function') {
-        void api.getExternalHarnessConfig().then(cfg => { if (!disposed) setExternalHarnessConfig(cfg); }).catch(() => {});
-      }
-      if (typeof api.detectExternalHarnesses === 'function') {
-        void api.detectExternalHarnesses().then(list => { if (!disposed) setExternalHarnesses(list); }).catch(() => {});
-      }
-    }
     if (typeof api.getVoiceAgentState === 'function') {
       void api.getVoiceAgentState().then(snap => { if (!disposed) setVoiceState(snap); }).catch(() => {});
     }
@@ -454,15 +434,7 @@ export default function App() {
         if (disposed) return;
         setVoiceState(snap);
         if (snap.phase === 'idle' && snap.activeHarness) {
-          if (typeof api.getExternalHarnessConfig === 'function') {
-            void api.getExternalHarnessConfig().then(cfg => {
-              if (!disposed) setExternalHarnessConfig(cfg);
-            }).catch(() => {});
-          } else {
-            setExternalHarnessConfig(current =>
-              current ? { ...current, defaultHarness: snap.activeHarness } : current,
-            );
-          }
+          void refreshExternalHarnesses();
         }
         if (snap.phase === 'idle' && snap.conversationId && snap.conversationId === activeIdRef.current && typeof api.messages === 'function') {
           void api.messages(snap.conversationId).then(msgs => { if (!disposed && activeIdRef.current === snap.conversationId) setMessages(msgs); }).catch(() => {});
@@ -478,133 +450,15 @@ export default function App() {
     };
   }, []);
 
-  useEffect(() => {
-    if (!nativeAvailable || typeof api.getConversationHarness !== 'function') {
-      setConversationHarnessState(null);
-      return;
-    }
-    let disposed = false;
-    void api.getConversationHarness(activeId).then(state => {
-      if (!disposed) setConversationHarnessState(state);
-    }).catch(() => { if (!disposed) setConversationHarnessState(null); });
-    return () => { disposed = true; };
-  }, [activeId]);
-
-  const activeHarness: HarnessKind =
-    conversationHarnessState?.overrideHarness ??
-    externalHarnessConfig?.defaultHarness ??
-    'locallm';
-  const usingExternalHarness = activeHarness !== 'locallm';
-  const activeHarnessModel = usingExternalHarness
-    ? (conversationHarnessState?.overrideHarness === activeHarness
-        ? conversationHarnessState.effectiveModel
-        : externalHarnessConfig?.connectors?.[activeHarness]?.model?.trim() || null)
-    : null;
-  const activeHarnessEffort = usingExternalHarness
-    ? (conversationHarnessState?.overrideHarness === activeHarness
-        ? conversationHarnessState.effectiveReasoningEffort
-        : externalHarnessConfig?.connectors?.[activeHarness]?.reasoningEffort || null)
-    : null;
-  const activeHarnessApprovalMode = usingExternalHarness
-    ? (conversationHarnessState?.overrideHarness === activeHarness
-        ? conversationHarnessState.effectiveApprovalMode
-        : externalHarnessConfig?.connectors?.[activeHarness]?.approvalMode || 'default')
-    : null;
-
-  async function selectHarnessSelection(change: HarnessSelectionChange) {
-    if (!nativeAvailable) return;
-    setError('');
-    try {
-      if (activeId && typeof api.setConversationHarness === 'function') {
-        const sameOverride = conversationHarnessState?.overrideHarness === change.harness;
-        const nextModel =
-          change.model !== undefined
-            ? change.model
-            : sameOverride
-              ? conversationHarnessState?.effectiveModel ?? null
-              : null;
-        const nextEffort =
-          change.reasoningEffort !== undefined
-            ? change.reasoningEffort
-            : sameOverride
-              ? conversationHarnessState?.effectiveReasoningEffort ?? null
-              : null;
-        const nextApproval =
-          change.approvalMode !== undefined
-            ? change.approvalMode
-            : sameOverride
-              ? conversationHarnessState?.effectiveApprovalMode ?? null
-              : null;
-        const next = await api.setConversationHarness(activeId, change.harness, {
-          model: nextModel,
-          reasoningEffort: nextEffort,
-          approvalMode: nextApproval,
-        });
-        setConversationHarnessState(next);
-      } else if (typeof api.saveExternalHarnessConfig === 'function') {
-        const base: ExternalHarnessConfig = externalHarnessConfig ?? {
-          defaultHarness: change.harness,
-          connectors: {},
-          favorites: [],
-        };
-        const nextConnectors = { ...base.connectors };
-        if (change.harness !== 'locallm') {
-          const prev = nextConnectors[change.harness] ?? {
-            enabled: true,
-            executable: '',
-            homeDir: '',
-            model: '',
-            reasoningEffort: '',
-            approvalMode: 'default' as const,
-            extraArgs: [],
-            customModels: [],
-            hiddenModels: [],
-          };
-          nextConnectors[change.harness] = {
-            ...prev,
-            enabled: true,
-            model: change.model !== undefined ? (change.model ?? '') : prev.model,
-            reasoningEffort:
-              change.reasoningEffort !== undefined
-                ? (change.reasoningEffort ?? '')
-                : prev.reasoningEffort,
-            approvalMode:
-              change.approvalMode !== undefined && change.approvalMode
-                ? change.approvalMode
-                : prev.approvalMode,
-          };
-        }
-        const saved = await api.saveExternalHarnessConfig({
-          ...base,
-          defaultHarness: change.harness,
-          connectors: nextConnectors,
-        });
-        setExternalHarnessConfig(saved);
-        setConversationHarnessState(null);
-      }
-    } catch (e) {
-      setError(errorMessage(e));
-    }
-  }
-
   async function toggleFavoriteModel(fav: FavoriteModel) {
-    if (!nativeAvailable || typeof api.saveExternalHarnessConfig !== 'function') return;
-    const base: ExternalHarnessConfig = externalHarnessConfig ?? {
-      defaultHarness: activeHarness,
-      connectors: {},
-      favorites: [],
-    };
-    const exists = (base.favorites ?? []).some(
-      item => item.harness === fav.harness && item.modelId === fav.modelId,
-    );
-    const nextFavs = exists
-      ? (base.favorites ?? []).filter(
-          item => !(item.harness === fav.harness && item.modelId === fav.modelId),
-        )
-      : [...(base.favorites ?? []), fav];
+    if (!nativeAvailable || !snapshot) return;
+    const config = snapshot.config;
+    const other = config.favorites.filter(f => f.instanceId !== fav.harness || f.modelId !== fav.modelId);
+    const favorites = other.length === config.favorites.length
+      ? [...other, { instanceId: fav.harness, modelId: fav.modelId }] : other;
     try {
-      const saved = await api.saveExternalHarnessConfig({ ...base, favorites: nextFavs });
-      setExternalHarnessConfig(saved);
+      const saved = await api.saveProviderHubConfig({ ...config, favorites });
+      hub.setSnapshot(current => current && { ...current, config: saved });
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -634,15 +488,18 @@ export default function App() {
     ? formatHarnessName(activeHarness, externalHarnesses)
     : '';
   const resolvedExternalModelInfo = resolveActiveModelInfo(
-    externalHarnesses,
+    scopedHarnesses,
     activeHarness,
     activeHarnessModel,
   );
   const externalHarnessModelDisplay = usingExternalHarness
-    ? resolvedExternalModelInfo?.name || activeHarnessModel || ''
+    ? resolvedExternalModelInfo?.name || ''
     : '';
 
-  const chatReady = usingExternalHarness ? nativeAvailable : modelSelection.providerId ? remoteReady && !active?.providerSelectionRequired : nativeAvailable && data.runtime.phase === 'ready';
+  const activeAccount = scopedHarnesses.find(h => h.id === activeHarness);
+  const chatReady = !agent.pending && !agent.readFailed && (!nativeAvailable || Boolean(snapshot && (!refreshingHarnesses || snapshot.checkedAt || usingExternalHarness))) && (usingExternalHarness
+    ? nativeAvailable && activeAccount?.connected === true && !!resolvedExternalModelInfo
+    : modelSelection.providerId ? remoteReady && !active?.providerSelectionRequired : nativeAvailable && data.runtime.phase === 'ready');
 
   const modelLabel = usingExternalHarness
     ? externalHarnessModelDisplay
@@ -654,6 +511,7 @@ export default function App() {
 
     setError('');
 
+    if (nextPage !== 'harnesses') setAccountSettings(undefined);
     setPage(nextPage);
 
     // The sidebar is an overlay on narrow windows — fold it away on navigation.
@@ -730,6 +588,7 @@ export default function App() {
     setSelectedConnectors(sourcesForNewConversation(rememberedTools.current.sources, Boolean(resolvedFolder?.path)));
     setSelectedTools(rememberedTools.current.tools);
 
+    setProjectCleared(false);
     setProjectId(resolvedProject);
 
     try {
@@ -819,8 +678,8 @@ export default function App() {
   }
 
   async function saveModelSelection(next: ModelSelection) {
-
     if (busy) return;
+    setModelBusy(true);
 
     setError('');
 
@@ -840,8 +699,96 @@ export default function App() {
 
       }
 
+      if (usingExternalHarness && await agent.select({ harness: 'locallm' }) === false) {
+        throw new Error('Could not switch this chat to the built-in runtime.');
+      }
     } catch (e) { setError(errorMessage(e)); throw e; }
+    finally { setModelBusy(false); }
+  }
 
+  async function savePreferredModel(next: ModelSelection) {
+    if (busy) return;
+    setModelBusy(true);
+    setError('');
+    try {
+      await api.savePreferredModel(next);
+      setData(current => ({ ...current, preferredModel: next }));
+      if (snapshot && snapshot.config.defaultInstanceId !== 'locallm' && typeof api.saveProviderHubConfig === 'function') {
+        const savedCfg = await api.saveProviderHubConfig(
+          buildUpdatedDefaultConfig(snapshot.config, snapshot.statuses, 'locallm'),
+        );
+        hub.setSnapshot(current =>
+          current
+            ? {
+                ...current,
+                config: savedCfg,
+                statuses: current.statuses.map(s => ({ ...s, isDefault: false })),
+              }
+            : current,
+        );
+        if (!activeId) agent.clearDraft();
+      }
+    } catch (e) { setError(errorMessage(e)); throw e; }
+    finally { setModelBusy(false); }
+  }
+
+  async function setDefaultProvider(
+    instanceId: string,
+    options?: {
+      modelId?: string;
+      preferredModel?: ModelSelection;
+      applyToDraft?: boolean;
+    },
+  ) {
+    if (!nativeAvailable || !snapshot || typeof api.saveProviderHubConfig !== 'function') return;
+    setError('');
+    try {
+      if (options?.preferredModel !== undefined && typeof api.savePreferredModel === 'function') {
+        await api.savePreferredModel(options.preferredModel);
+        setData(current => ({ ...current, preferredModel: options.preferredModel! }));
+      }
+      const nextCfg = buildUpdatedDefaultConfig(
+        snapshot.config,
+        snapshot.statuses,
+        instanceId,
+        options?.modelId,
+      );
+      const prevStatus = snapshot.statuses.find(s => s.instanceId === instanceId);
+      const savedCfg = await api.saveProviderHubConfig(nextCfg);
+      hub.setSnapshot(current =>
+        current
+          ? {
+              ...current,
+              config: savedCfg,
+              statuses: current.statuses.map(s => ({
+                ...s,
+                isDefault: s.instanceId === instanceId,
+                enabled: s.instanceId === instanceId ? true : s.enabled,
+              })),
+            }
+          : current,
+      );
+      if (
+        instanceId !== 'locallm' &&
+        (!prevStatus?.enabled || prevStatus.models.length === 0) &&
+        typeof api.probeProviderInstance === 'function'
+      ) {
+        try {
+          const probed = await api.probeProviderInstance(instanceId);
+          hub.setSnapshot(current =>
+            current ? mergeAccounts({ ...current, checkedAt: probed.checkedAt || Date.now() }, [probed]) : current,
+          );
+        } catch {
+          // Non-fatal: the provider config is saved and user can refresh models anytime.
+        }
+      }
+      if (!activeId && options?.applyToDraft !== false) {
+        agent.clearDraft();
+      }
+    } catch (e) {
+      setError(errorMessage(e));
+      throw e;
+    }
   }
 
   useEffect(() => {
@@ -958,6 +905,7 @@ export default function App() {
       await syncNavigationWorkspace(findProject(workspaceIndex, nextProject)?.path ?? '', version);
       if (version !== selection.current) return;
 
+      if (nextProject) setProjectCleared(false);
       setProjectId(nextProject);
 
       const [next, tools, conversationPreset] = await Promise.all([
@@ -996,7 +944,9 @@ export default function App() {
 
   async function send(content: string, recoveryId?: string, resumeFailedMessageId?: string, resumeTaskId?: string) {
 
-    if (busy || toolSave.current || pendingSends.current.has(sessionKey)) throw new Error('Wait for the active operation before sending a message.');
+    if (agent.readFailed) throw new Error('Select an account for this conversation before sending.');
+    if (usingExternalHarness && !resolvedExternalModelInfo) throw new Error('Select an available model for this account before sending.');
+    if (agent.pending || busy || toolSave.current || pendingSends.current.has(sessionKey)) throw new Error('Wait for the active operation before sending a message.');
 
     let id = activeId;
     const draftOwner = sessionKey;
@@ -1047,7 +997,7 @@ export default function App() {
       if (!id) {
 
         completionRefresh.current++;
-        const conversation = await api.createConversation(folderId); id = conversation.id;
+        const conversation = await api.createConversation(folderId, agent.forNewChat(resolvedExternalModelInfo?.id)); id = conversation.id;
         completionRefresh.current++;
         sessions.move(draftOwner, id);
         pendingSends.current.delete(draftOwner); pendingSends.current.set(id, request);
@@ -1078,6 +1028,8 @@ export default function App() {
 
       }
 
+      ensurePending();
+      if (activeId) await agent.pin(id, resolvedExternalModelInfo?.id);
       ensurePending();
       await api.saveConversationTools(id, { sources: selectedConnectors, tools: selectedTools, accessMode });
       ensurePending();
@@ -1152,12 +1104,9 @@ export default function App() {
 
                       arguments: {
                         ...stream.arguments,
-                        command: stream.command,
-
-                        language: stream.language,
-
-                        cwd: stream.cwd,
-
+                        ...(stream.command != null && { command: stream.command }),
+                        ...(stream.language != null && { language: stream.language }),
+                        ...(stream.cwd != null && { cwd: stream.cwd }),
                       },
 
                       decision: 'allowed',
@@ -1481,7 +1430,7 @@ export default function App() {
   }
 
   const projects = allProjects(workspaceIndex);
-  const activeProject = projects.find(p => p.id === projectId);
+  const activeProject = projects.find(p => p.id === scope);
   const activeProjectName = activeProject?.name ?? '';
 
   const isDefaultAppearance = (Object.keys(defaultAppearance) as (keyof AppearancePreferences)[]).every(
@@ -1508,26 +1457,18 @@ export default function App() {
       savingTools={savingTools}
       nativeAvailable={nativeAvailable}
       projects={projects}
-      activeProjectId={projectId}
+      activeProjectId={scope}
       activeProjectPath={activeProject?.path}
+      initialAccountId={accountSettings}
       activeConversationId={activeId}
       activeConversationTitle={active?.title}
       modelLabel={modelLabel}
       activeHarness={activeHarness}
       externalHarnesses={externalHarnesses}
       voiceState={voiceState}
-      onProvidersChanged={(cfg, list) => {
-        setExternalHarnessConfig(cfg);
-        setExternalHarnesses(list);
-        if (activeId && typeof api.getConversationHarness === 'function') {
-          void api
-            .getConversationHarness(activeId)
-            .then(state => setConversationHarnessState(state))
-            .catch(() => {});
-        }
-      }}
+      providerHub={hub}
       onStartInChat={prompt => {
-        changeDraft(prompt);
+        changeDraft(previous => previous.trim() ? `${prompt}\n\n${previous}` : prompt);
         navigate('chat');
       }}
       appearancePreferences={appearance.preferences}
@@ -1547,6 +1488,8 @@ export default function App() {
       onLoadModel={() => void modelAction(true)}
       onUnloadModel={() => void modelAction(false)}
       onSaveModelSelection={saveModelSelection}
+      onSavePreferredModel={savePreferredModel}
+      onSetDefaultProvider={setDefaultProvider}
       onSaveConfig={async config => {
         try {
           await api.saveConfig(config);
@@ -1637,9 +1580,10 @@ export default function App() {
 
       <details className="app-menu" name="application-menu"><summary>Help</summary><div className="shortcut-help"><strong>Workspace shortcuts</strong><span>Review <kbd>Ctrl+Shift+G</kbd></span><span>Terminal <kbd>Ctrl+`</kbd></span><span>Browser <kbd>Ctrl+T</kbd></span><span>Files <kbd>Ctrl+P</kbd></span></div></details>
 
-      <div className="titlebar-drag-region" data-tauri-drag-region aria-hidden="true" />
-
-      <WindowControls onError={setError} />
+      <WindowControls
+        onError={setError}
+        leading={<div className="menubar-right-actions" ref={setWorkspaceToggleHost} />}
+      />
     </div>
 
     <TabDock page={page} onPage={navigate} theme={theme} onTheme={toggleTheme} />
@@ -1661,7 +1605,7 @@ export default function App() {
 
 
       <div className="workspace-split"><div className="workspace-conversation">
-      <WorkspacePanel host={workspacePanelHost} reviewRequest={reviewRequest} onChooseWorkspace={chooseTaskWorkspace} busy={globalBusy} revision={`${projectId}:${activeId}`} visible={page === 'chat'} onReveal={() => navigate('chat')} />
+      <WorkspacePanel host={workspacePanelHost} toggleHost={workspaceToggleHost} reviewRequest={reviewRequest} onChooseWorkspace={chooseTaskWorkspace} workspacePath={activeProject?.path ?? ''} busy={globalBusy} revision={`${projectId}:${activeId}`} visible={page === 'chat'} onReveal={() => navigate('chat')} />
       {renaming && (
         <form className="rename-form" onSubmit={event => { event.preventDefault(); void rename(); }}>
           <input autoFocus aria-label="Conversation title" maxLength={160} value={title} onChange={event => setTitle(event.target.value)} />
@@ -1678,6 +1622,8 @@ export default function App() {
       <Chat key={newChatKey}
 
         reasoningMode={reasoningOverride ?? data.preferences.reasoningMode}
+        projects={projects}
+        activeProjectId={scope}
         projectName={activeProjectName}
         projectPath={activeProject?.path}
 
@@ -1750,12 +1696,13 @@ export default function App() {
           />
         }
 
-        contextUsage={session.context}
+        contextUsage={usingExternalHarness ? undefined : session.context}
 
         modelLabel={modelLabel}
+        modelSelection={modelSelection}
         modelIdentity={JSON.stringify([modelSelection, data.runtime.modelPath, data.runtime.effectiveContextLength ?? data.config.contextLength, selectedRemoteModel])}
 
-        selectionIssue={active?.providerSelectionRequired || (Boolean(modelSelection.providerId) && !remoteReady)}
+        selectionIssue={!usingExternalHarness && (active?.providerSelectionRequired || (Boolean(modelSelection.providerId) && !remoteReady))}
 
         draft={draft}
 
@@ -1778,7 +1725,7 @@ export default function App() {
 
         loading={loading || checkingSessions}
 
-        disabled={savingTools || exporting || Boolean(savedPending && savedPending.conversationId === activeId)}
+        disabled={modelBusy || agent.pending || savingTools || exporting || Boolean(savedPending && savedPending.conversationId === activeId)}
 
         preset={preset}
 
@@ -1818,16 +1765,26 @@ export default function App() {
 
         onSelectModel={next => saveModelSelection(next).catch(e => { setError(errorMessage(e)); })}
 
-        externalHarnesses={externalHarnesses}
+        externalHarnesses={scopedHarnesses}
         externalHarnessConfig={externalHarnessConfig}
         activeHarness={activeHarness}
         activeHarnessModel={activeHarnessModel}
         activeHarnessEffort={activeHarnessEffort}
+        preferredModel={data.preferredModel}
         onSelectHarnessSelection={selectHarnessSelection}
+        onSetDefaultProvider={setDefaultProvider}
         onToggleFavoriteModel={toggleFavoriteModel}
         onRefreshHarnesses={refreshExternalHarnesses}
         refreshingHarnesses={refreshingHarnesses}
-        onConfigureHarnesses={() => navigate('harnesses')}
+        onConfigureHarnesses={account => { setAccountSettings(account); navigate('harnesses'); }}
+        onConfigureApi={() => navigate('api-providers')}
+        onSelectProject={selectProject}
+        onChooseProject={async () => {
+          const folder = await open({ directory: true, multiple: false, title: 'Open project folder' });
+          if (!folder) return false;
+          await chooseTaskWorkspace(folder);
+          return true;
+        }}
         voiceState={voiceState}
         onToggleVoice={toggleVoiceAgent}
 

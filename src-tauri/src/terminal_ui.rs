@@ -293,6 +293,18 @@ fn insert_session(
     Ok(id)
 }
 
+fn resolve_terminal_root(
+    root: Option<String>,
+    bind: impl FnOnce(&str) -> Result<String, String>,
+    fallback: impl FnOnce() -> Result<String, String>,
+) -> Result<String, String> {
+    match root {
+        Some(root) if root.trim().is_empty() => Ok(String::new()),
+        Some(root) => bind(&root),
+        None => fallback(),
+    }
+}
+
 /// Spawn a fresh shell in the workspace root. Opening is separate from
 /// attaching so a remounted UI can reattach without duplicating sessions.
 #[tauri::command]
@@ -302,10 +314,11 @@ pub fn terminal_open(
     rows: u16,
     root: Option<String>,
 ) -> Result<Value, String> {
-    let root = match root.filter(|root| !root.is_empty()) {
-        Some(root) => crate::workspace_ui::bound_root(&state, &root)?,
-        None => state.database()?.workspace_path()?,
-    };
+    let root = resolve_terminal_root(
+        root,
+        |requested| crate::workspace_ui::bound_root(&state, requested),
+        || state.database()?.workspace_path(),
+    )?;
     let config = state.database()?.execution_config()?;
     // The session is created first: allocating a PTY, spawning the shell and
     // starting the reader/exit threads must never happen while the registry
@@ -518,5 +531,78 @@ mod tests {
         });
         rx.recv_timeout(std::time::Duration::from_secs(10))
             .expect("kill() deadlocked on the child mutex");
+    }
+
+    #[test]
+    fn resolve_terminal_root_uses_project_or_home_when_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let project_a = dir.path().join("alpha");
+        let project_b = dir.path().join("beta");
+        std::fs::create_dir_all(&project_a).unwrap();
+        std::fs::create_dir_all(&project_b).unwrap();
+        let index = crate::workspace_ui::WorkspaceIndex {
+            projects: vec![crate::workspace_ui::Project {
+                id: "proj-b".into(),
+                name: "beta".into(),
+                path: project_b.to_string_lossy().into_owned(),
+            }],
+            tasks: Default::default(),
+        };
+        let saved_a = project_a.to_string_lossy().into_owned();
+        let bind = |requested: &str| {
+            crate::workspace_ui::resolve_search_root(&index, &saved_a, None, Some(requested))
+                .map(|(_, resolved, _)| resolved)
+        };
+        // Explicit empty root means no project is open -> home folder (empty string),
+        // even when a previous workspace_path is saved in the database.
+        assert_eq!(
+            resolve_terminal_root(Some(String::new()), bind, || Ok(saved_a.clone())).unwrap(),
+            ""
+        );
+        // Explicit project root resolves to that open project folder.
+        assert_eq!(
+            resolve_terminal_root(
+                Some(project_b.to_string_lossy().into_owned()),
+                bind,
+                || Ok(saved_a.clone()),
+            )
+            .unwrap(),
+            project_b.to_string_lossy()
+        );
+        // Omitted root falls back to the saved workspace path.
+        assert_eq!(
+            resolve_terminal_root(None, bind, || Ok(saved_a.clone())).unwrap(),
+            saved_a
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawn_session_starts_in_requested_directory_or_home() {
+        let temp = tempfile::tempdir().unwrap();
+        let expected = std::fs::canonicalize(temp.path()).unwrap();
+        let session = spawn_session(expected.to_str().unwrap(), 80, 24, Some("/bin/sh")).unwrap();
+        session
+            .writer
+            .lock()
+            .unwrap()
+            .write_all(b"pwd; exit\n")
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut output = String::new();
+        while std::time::Instant::now() < deadline {
+            output = session.output.lock().unwrap().buffer.clone();
+            if output.contains(expected.to_str().unwrap()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        session.kill();
+        assert!(
+            output.contains(expected.to_str().unwrap()),
+            "expected shell pwd {:?} in output {:?}",
+            expected,
+            output
+        );
     }
 }

@@ -159,3 +159,14 @@ it('consumes a chat model request once and saves the requested file', async () =
   expect(onSavePreferences.mock.calls[0][0].modelPath).toContain('MiniCPM5-2B.Q6_K.gguf');
   expect(onRequestedModelHandled).toHaveBeenCalledOnce();
 });
+
+it('opens the model files tab from the missing runtime action', async () => {
+  render(<Models config={defaultRuntimeConfig}
+    preferences={{ runtimePath: '', modelPath: 'model.gguf', temperature: 1, topP: 0.95, maxTokens: 2048, systemPrompt: '' }}
+    runtime={{ phase: 'stopped', message: 'No model loaded', modelPath: null }}
+    busy={false} onSaveConfig={vi.fn()} onSavePreferences={vi.fn()} onLoad={vi.fn()} onUnload={vi.fn()} />);
+  expect(screen.getByRole('button', {name: 'Load model'})).toBeDisabled();
+  await userEvent.click(screen.getByRole('button', { name: 'Set up the local runtime' }));
+  expect(screen.getByRole('tab', {name: 'Model files'})).toHaveAttribute('aria-selected', 'true');
+  expect(screen.getByLabelText('llama-server executable')).toBeVisible();
+});

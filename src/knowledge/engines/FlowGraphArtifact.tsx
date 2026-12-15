@@ -8,6 +8,7 @@ import {
   Background,
   Controls,
   MarkerType,
+  Position,
   MiniMap,
   ReactFlow,
   useEdgesState,
@@ -18,9 +19,22 @@ import {
 import '@xyflow/react/dist/style.css';
 import dagre from '@dagrejs/dagre';
 import { Download, Plus } from 'lucide-react';
-import type { FlowArtifact } from '../artifacts/schema';
+import { ARTIFACT_LIMITS, type FlowArtifact } from '../artifacts/schema';
 import { artifactToJson, saveExportText } from '../artifacts/export';
 import { useKnowledgeTheme } from '../theme';
+
+const handles = {
+  TB: [Position.Bottom, Position.Top],
+  BT: [Position.Top, Position.Bottom],
+  LR: [Position.Right, Position.Left],
+  RL: [Position.Left, Position.Right],
+};
+
+function unusedId(prefix: string, items: { id?: string }[]) {
+  let index = items.length + 1;
+  while (items.some(item => item.id === `${prefix}${index}`)) index++;
+  return `${prefix}${index}`;
+}
 
 const MIN_NODE_W = 168;
 const MAX_NODE_W = 264;
@@ -56,6 +70,8 @@ function layoutGraph(
     const existing = prevPositions?.get(node.id);
     return {
       id: node.id,
+      sourcePosition: handles[artifact.direction][0],
+      targetPosition: handles[artifact.direction][1],
       position: existing ?? { x: pos.x - dims.width / 2, y: pos.y - dims.height / 2 },
       style: { width: dims.width, minHeight: dims.height },
       data: {
@@ -156,13 +172,13 @@ export function FlowGraphArtifact({
   );
 
   const handleAddNode = useCallback(() => {
-    const nextId = `n${artifact.nodes.length + 1}`;
+    const nextId = unusedId('n', artifact.nodes);
     const nextArtifact: FlowArtifact = {
       ...artifact,
       nodes: [...artifact.nodes, { id: nextId, label: `Node ${artifact.nodes.length + 1}`, kind: 'process' }],
       edges:
-        selectedId && artifact.nodes.some((n) => n.id === selectedId)
-          ? [...artifact.edges, { id: `e${artifact.edges.length + 1}`, from: selectedId, to: nextId }]
+        selectedId && artifact.edges.length < ARTIFACT_LIMITS.maxEdges && artifact.nodes.some((n) => n.id === selectedId)
+          ? [...artifact.edges, { id: unusedId('e', artifact.edges), from: selectedId, to: nextId }]
           : artifact.edges,
     };
     onUpdateArtifact?.(nextArtifact);
@@ -194,7 +210,7 @@ export function FlowGraphArtifact({
             Minimap
           </button>
           {onUpdateArtifact && (
-            <button type="button" className="kw-mini-btn" onClick={handleAddNode} title="Add node">
+            <button type="button" className="kw-mini-btn" onClick={handleAddNode} disabled={artifact.nodes.length >= ARTIFACT_LIMITS.maxNodes} title="Add node">
               <Plus size={12} />
               <span>Add node</span>
             </button>
@@ -217,6 +233,15 @@ export function FlowGraphArtifact({
           edges={edges}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
+          nodesConnectable={!!onUpdateArtifact && artifact.edges.length < ARTIFACT_LIMITS.maxEdges}
+          onConnect={({ source, target }) => {
+            if (!onUpdateArtifact || artifact.edges.length >= ARTIFACT_LIMITS.maxEdges) return;
+            onUpdateArtifact({
+              ...artifact,
+              edges: [...artifact.edges, { id: unusedId('e', artifact.edges), from: source, to: target }],
+            });
+          }}
+          deleteKeyCode={null}
           onNodeClick={(_, node) => setSelectedId(node.id)}
           onPaneClick={() => setSelectedId(null)}
           fitView

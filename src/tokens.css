@@ -1,4 +1,4 @@
-/* Shared palette: warm paper, forest ink, and a single purposeful accent. */
+/* Shared palette: porcelain, slate and cobalt. */
 @font-face { font-family: 'IBM Plex Sans'; src: url('./assets/fonts/IBMPlexSans-Regular.ttf') format('truetype'); font-weight: 400; font-display: swap; }
 @font-face { font-family: 'IBM Plex Sans'; src: url('./assets/fonts/IBMPlexSans-Medium.ttf') format('truetype'); font-weight: 500; font-display: swap; }
 @font-face { font-family: 'IBM Plex Sans'; src: url('./assets/fonts/IBMPlexSans-SemiBold.ttf') format('truetype'); font-weight: 600 800; font-display: swap; }
@@ -8,51 +8,51 @@
   color-scheme: light;
   --font-sans: 'IBM Plex Sans', 'Segoe UI', sans-serif;
   --font-ui: 'IBM Plex Sans', 'Segoe UI', sans-serif;
-  --font-mono: 'Cascadia Code', 'SFMono-Regular', Consolas, monospace;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', 'SFMono-Regular', Consolas, monospace;
   --chat-font: var(--font-sans);
   --chat-font-size: 16px;
   --code-font-size: 13px;
   --chat-max-width: 824px;
-  --background: #eeeee7;
-  --sidebar: #f3f3ed;
-  --surface: #fcfcf8;
+  --background: #f5f6f8;
+  --sidebar: #f5f6f8;
+  --surface: #ffffff;
   --input: #ffffff;
   --elevated: #ffffff;
-  --overlay: #f6f6f0;
-  --text: #202d26;
-  --foreground: #202d26;
-  --secondary: #414f43;
-  --muted: #414f43;
-  --border: #d3dace;
-  --border-strong: #b8c5b9;
-  --hover: #e9ede3;
-  --active: #e0e8da;
-  --accent: #356349;
-  --accent-strong: #254e37;
-  --accent-subtle: #35634908;
-  --accent-soft: #35634914;
-  --accent-2: #356349;
-  --accent-3: #356349;
+  --overlay: #f6f7fa;
+  --text: #191c23;
+  --foreground: #191c23;
+  --secondary: #535b6b;
+  --muted: #656d7c;
+  --border: #e2e5eb;
+  --border-strong: #c9ced9;
+  --hover: #eceff4;
+  --active: #e6edff;
+  --accent: #2757ca;
+  --accent-strong: #1741ac;
+  --accent-subtle: #2757ca08;
+  --accent-soft: #2757ca14;
+  --accent-2: #2757ca;
+  --accent-3: #2757ca;
   --warn: #8a5c15;
-  --folder: #6c8069;
-  --focus-border: #356349;
+  --folder: #646d80;
+  --focus-border: #2757ca;
   --grad-accent: linear-gradient(var(--accent), var(--accent));
-  --button-bg: #356349;
+  --button-bg: #2454c4;
   --button-text: #ffffff;
   --error: #ad4036;
   --error-bg: #fff0eb;
   --error-subtle: #ad403608;
-  --rail-bg: #e8ebe2;
-  --rail-text: #5c6d5c;
+  --rail-bg: #eef0f4;
+  --rail-text: #555f72;
   --radius-xs: 5px;
   --radius-sm: 8px;
   --radius-md: 10px;
   --radius-lg: 14px;
   --radius-xl: 20px;
   --radius-pill: 999px;
-  --shadow-sm: 0 2px 4px #26382f05;
-  --shadow-md: 0 8px 24px #26382f0c;
-  --shadow-lg: 0 16px 48px #26382f18;
+  --shadow-sm: 0 2px 5px #151f3508;
+  --shadow-md: 0 8px 24px #151f3510;
+  --shadow-lg: 0 16px 48px #151f3521;
   --glass-rim: #ffffffb3;
   --glass-border: #b8c5b988;
   --ring: 0 0 0 3px var(--accent-soft);
@@ -94,12 +94,12 @@
   --permission-full-soft: var(--cat-edit-soft);
   --permission-full-border: var(--cat-edit-border);
 
-  /* Code surface: warm tint of the paper palette instead of a fixed dark. */
-  --code-bg: #f4f4ec;
-  --code-fg: #26382f;
-  --code-border: #e1e4da;
-  --code-header-bg: #ecede4;
-  --code-gutter: #8a9488;
+  /* Code surfaces */
+  --code-bg: #f7f8fa;
+  --code-fg: #242831;
+  --code-border: #e4e7ed;
+  --code-header-bg: #eef0f4;
+  --code-gutter: #778094;
 
   /* Syntax palette tuned for the code surface in each theme. */
   --syn-keyword: #6d4fa1;
@@ -113,45 +113,49 @@
   --syn-link: #2f5ea8;
 
   /* Diff surfaces and markers. */
-  --diff-add-fg: #245d36;
-  --diff-add-bg: #3563491c;
-  --diff-del-fg: #9c3028;
-  --diff-del-bg: #ad40361a;
+  --diff-add-fg: #087338;
+  --diff-add-bg: #e8f6eb;
+  --diff-add-mark: #b9e9c6;
+  --diff-add-edge: #13984a;
+  --diff-del-fg: #ba211b;
+  --diff-del-bg: #ffebe8;
+  --diff-del-mark: #ffc8c1;
+  --diff-del-edge: #d5322b;
   --diff-hdr-fg: #536153;
-  --diff-hdr-bg: #e9ede3;
+  --diff-hdr-bg: #f3f4f6;
 }
 :root[data-theme=dark] {
   color-scheme: dark;
-  --background: #191f1c;
-  --sidebar: #202722;
-  --surface: #252d27;
-  --input: #2a332c;
-  --elevated: #303b32;
-  --overlay: #29322b;
-  --text: #f1f5ed;
-  --foreground: #f1f5ed;
-  --secondary: #c4d0c0;
-  --muted: #b8c5b4;
-  --border: #424e44;
-  --border-strong: #687668;
-  --hover: #303c32;
-  --active: #3b4c3c;
-  --accent: #afc9a0;
-  --accent-strong: #c6dbb9;
-  --accent-subtle: #afc9a008;
-  --accent-soft: #afc9a018;
-  --accent-2: #afc9a0;
-  --accent-3: #afc9a0;
+  --background: #141518;
+  --sidebar: #18191d;
+  --surface: #1c1d21;
+  --input: #23252b;
+  --elevated: #292b31;
+  --overlay: #24262d;
+  --text: #f2f3f6;
+  --foreground: #f2f3f6;
+  --secondary: #c0c5d0;
+  --muted: #a2a9b6;
+  --border: #32353e;
+  --border-strong: #474c59;
+  --hover: #2b2e36;
+  --active: #303950;
+  --accent: #9cbaff;
+  --accent-strong: #b9ccff;
+  --accent-subtle: #9cbaff08;
+  --accent-soft: #9cbaff20;
+  --accent-2: #9cbaff;
+  --accent-3: #9cbaff;
   --warn: #dfb974;
-  --folder: #afc9a0;
-  --focus-border: #afc9a0;
-  --button-bg: #afc9a0;
-  --button-text: #202b21;
+  --folder: #aab5cc;
+  --focus-border: #9cbaff;
+  --button-bg: #9cbaff;
+  --button-text: #111725;
   --error: #f2a292;
   --error-bg: #402d28;
   --error-subtle: #f2a2920a;
-  --rail-bg: #1c241f;
-  --rail-text: #a3b39e;
+  --rail-bg: #141518;
+  --rail-text: #a3a9b8;
   --shadow-sm: 0 2px 4px #00000010;
   --shadow-md: 0 8px 24px #00000024;
   --shadow-lg: 0 16px 48px #00000038;
@@ -177,11 +181,11 @@
   --cat-edit-border: #dfb9744f;
   --cat-tool-border: #a4aec04f;
 
-  --code-bg: #1e2621;
-  --code-fg: #dfe6db;
-  --code-border: #39443b;
-  --code-header-bg: #27302a;
-  --code-gutter: #7e8a7c;
+  --code-bg: #17181c;
+  --code-fg: #e4e7ef;
+  --code-border: #353843;
+  --code-header-bg: #22252b;
+  --code-gutter: #919ab0;
 
   --syn-keyword: #c8aef0;
   --syn-string: #a9d69a;
@@ -194,11 +198,15 @@
   --syn-link: #9dbef2;
 
   --diff-add-fg: #b2d99e;
-  --diff-add-bg: #b2d99e1a;
+  --diff-add-bg: #163427;
+  --diff-add-mark: #21573b;
+  --diff-add-edge: #43c777;
   --diff-del-fg: #ffb7af;
-  --diff-del-bg: #f2a29219;
+  --diff-del-bg: #402427;
+  --diff-del-mark: #6b3439;
+  --diff-del-edge: #ff716b;
   --diff-hdr-fg: #a1ae9d;
-  --diff-hdr-bg: #303c32;
+  --diff-hdr-bg: #292d34;
 }
 /* ANSI output remains readable on each theme's tool surface. */
 :root {
@@ -327,6 +335,5 @@
 /* Keep the transcript typography while inheriting the active app palette. */
 .chat-transcript {
   --font-mono: 'JetBrains Mono', ui-monospace, monospace;
-  --font-sans: var(--font-mono);
   --activity-sweep-highlight: color-mix(in srgb, var(--accent-strong) 72%, var(--text));
 }

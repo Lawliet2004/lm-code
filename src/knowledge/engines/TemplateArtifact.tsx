@@ -181,7 +181,7 @@ export function TemplateArtifactView({ artifact, onUpdateArtifact }: TemplateArt
         </div>
       )}
 
-      {draft.columns && draft.columns.length > 0 && draft.rows && draft.rows.length > 0 && (
+      {draft.columns && draft.columns.length > 0 && (
         <div className="kw-data-table-wrap">
           <table className="kw-data-table">
             <thead>
@@ -189,10 +189,11 @@ export function TemplateArtifactView({ artifact, onUpdateArtifact }: TemplateArt
                 {draft.columns.map((col, idx) => (
                   <th key={idx}>{col}</th>
                 ))}
+                <th scope="col">Actions</th>
               </tr>
             </thead>
             <tbody>
-              {draft.rows.map((row, rIdx) => (
+              {draft.rows?.map((row, rIdx) => (
                 <tr key={rIdx}>
                   {row.map((cell, cIdx) => (
                     <td key={cIdx}>
@@ -205,10 +206,20 @@ export function TemplateArtifactView({ artifact, onUpdateArtifact }: TemplateArt
                       />
                     </td>
                   ))}
+                  <td>
+                    <button type="button" className="kw-mini-btn" aria-label={`Remove row ${rIdx + 1}`}
+                      onClick={() => commit({ ...draft, rows: draft.rows?.filter((_, i) => i !== rIdx) })}>
+                      <Trash2 size={13} />
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
+          <button type="button" className="kw-mini-btn" disabled={(draft.rows?.length ?? 0) >= 60}
+            onClick={() => commit({ ...draft, rows: [...(draft.rows ?? []), draft.columns!.map(() => '')] })}>
+            <Plus size={13} /> Add row
+          </button>
         </div>
       )}
 

@@ -1,19 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import { Monitor, Search, X } from 'lucide-react';
+import { ChevronRight, Search, X } from 'lucide-react';
 import type { Page } from './Sidebar';
-import { SETTINGS_GROUPS, SETTINGS_REGISTRY } from '../settings/registry';
-import { nativeAvailable } from '../lib/api';
+import { getSettingsNavItem, SETTINGS_GROUPS, SETTINGS_REGISTRY } from '../settings/registry';
 
 export const settingsItems = SETTINGS_REGISTRY;
 
-export function SettingsNavigation({
-  page,
-  onPage,
-}: {
-  page: Page;
-  onPage: (page: Page) => void;
-}) {
+export function SettingsNavigation({ page, onPage }: { page: Page; onPage: (page: Page) => void }) {
   const [query, setQuery] = useState('');
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({ 'Models & providers': true });
+  const activeGroup = getSettingsNavItem(page)?.group;
+  useEffect(() => {
+    if (activeGroup) setExpanded((prev) => ({ ...prev, [activeGroup]: true }));
+  }, [activeGroup]);
   const input = useRef<HTMLInputElement>(null);
   const navigation = useRef<HTMLElement>(null);
 
@@ -48,9 +46,11 @@ export function SettingsNavigation({
   }, []);
 
   const trimmedQuery = query.trim().toLowerCase();
-  const filtered = SETTINGS_REGISTRY.filter(item =>
-    `${item.label} ${item.keywords}`.toLowerCase().includes(trimmedQuery),
-  );
+  const terms = trimmedQuery.split(/\s+/);
+  const filtered = SETTINGS_REGISTRY.filter((item) => {
+    const text = `${item.label} ${item.keywords} ${item.group}`.toLowerCase();
+    return terms.every((term) => text.includes(term));
+  });
 
   return (
     <aside className="settings-sidebar" aria-label="Settings">
@@ -60,9 +60,9 @@ export function SettingsNavigation({
           ref={input}
           type="search"
           aria-label="Search settings"
-          placeholder="Search"
+          placeholder="Search settings"
           value={query}
-          onChange={event => setQuery(event.target.value)}
+          onChange={(event) => setQuery(event.target.value)}
         />
         {query ? (
           <button
@@ -82,26 +82,43 @@ export function SettingsNavigation({
         )}
       </div>
       <nav ref={navigation} className="settings-navigation" aria-label="Settings navigation">
-        {SETTINGS_GROUPS.map(group => {
-          const items = filtered.filter(item => item.group === group);
+        {SETTINGS_GROUPS.map((group) => {
+          const items = filtered.filter((item) => item.group === group);
           if (items.length === 0) return null;
-          const showGroupLabel = group !== 'General' || trimmedQuery.length > 0;
+          const pinned = group === 'General';
+          const open = pinned || !!trimmedQuery || (expanded[group] ?? group === activeGroup);
           return (
-            <div className="settings-navigation-group" key={group}>
-              {showGroupLabel && <p>{group}</p>}
-              {items.map(({ page: target, label, icon: Icon, sub }) => (
-                <button
-                  key={target}
-                  type="button"
-                  className={`${page === target ? 'selected' : ''} ${sub ? 'settings-child' : ''}`}
-                  aria-label={`Settings: ${target === 'tools' ? 'Tools' : label}`}
-                  aria-current={page === target ? 'page' : undefined}
-                  onClick={() => onPage(target)}
-                >
-                  <Icon size={16} />
-                  <span>{label}</span>
-                </button>
-              ))}
+            <div className="settings-navigation-group" data-group={group} key={group}>
+              {trimmedQuery ? (
+                <p>{group}</p>
+              ) : (
+                !pinned && (
+                  <button
+                    type="button"
+                    className="settings-group-toggle"
+                    aria-expanded={open}
+                    onClick={() => setExpanded((prev) => ({ ...prev, [group]: !open }))}
+                  >
+                    <ChevronRight size={14} aria-hidden="true" />
+                    {group}
+                  </button>
+                )
+              )}
+              {open &&
+                items.map(({ page: target, label, icon: Icon }) => (
+                  <button
+                    key={target}
+                    data-page={target}
+                    type="button"
+                    className={page === target ? 'selected' : ''}
+                    aria-label={`Settings: ${label}`}
+                    aria-current={page === target ? 'page' : undefined}
+                    onClick={() => onPage(target)}
+                  >
+                    <Icon size={16} />
+                    <span>{label}</span>
+                  </button>
+                ))}
             </div>
           );
         })}
@@ -114,11 +131,6 @@ export function SettingsNavigation({
           </p>
         )}
       </nav>
-      <div className="settings-sidebar-footer">
-        <Monitor size={13} aria-hidden="true" />
-        <span>{nativeAvailable ? 'Desktop application' : 'Browser preview'}</span>
-        <span className="settings-sidebar-footer-version">v0.1.0</span>
-      </div>
     </aside>
   );
 }

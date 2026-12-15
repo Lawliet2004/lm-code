@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react';
-import { Monitor } from 'lucide-react';
 import type { Project } from '../lib/types';
 
 /** Scope selector bar at the top of T3 Code-style settings views ("Applying settings for [All projects]"). */
@@ -7,16 +6,14 @@ export function SettingsScopeBar({
   projects,
   selectedProjectId,
   onSelectProjectId,
-  hostLabel = 'This device',
 }: {
   projects?: Project[];
   selectedProjectId: string | null;
   onSelectProjectId: (projectId: string | null) => void;
-  hostLabel?: string;
 }) {
   return (
     <div className="ph-scope-bar" role="region" aria-label="Settings scope">
-      <span className="ph-scope-text">Applying settings for</span>
+      <span className="ph-scope-text">Account access</span>
       <select
         className="ph-scope-select"
         aria-label="Settings project scope"
@@ -30,11 +27,6 @@ export function SettingsScopeBar({
           </option>
         ))}
       </select>
-      <span className="ph-scope-text">on</span>
-      <span className="ph-scope-host">
-        <Monitor size={13} aria-hidden="true" />
-        <span>{hostLabel}</span>
-      </span>
     </div>
   );
 }

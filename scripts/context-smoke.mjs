@@ -12,7 +12,7 @@ const folder=resolve('.local','context-smoke-'+randomUUID());mkdirSync(folder,{r
 const oversized='word '.repeat(18000);writeFileSync(join(folder,'long.txt'),oversized);
 try{
   await invoke('save_preferences',{preferences:{...original,maxTokens:2048,temperature:0}});
-  await page.getByRole('button',{name:'Models & runtime',exact:true}).click();
+  await page.getByRole('button',{name:'Local models',exact:true}).click();
   if(await page.getByRole('button',{name:'Load model',exact:true}).count()){
     await page.getByRole('button',{name:'Load model',exact:true}).click();
     await expect(page.getByRole('button',{name:'Unload',exact:true})).toBeVisible({timeout:120000});

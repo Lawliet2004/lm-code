@@ -9,7 +9,7 @@
 use crate::provider_hub::{
     drivers::claude::parse_claude_stream_event,
     process::{
-        expand_tilde, probe_cli_version, resolve_binary, strip_ansi, user_home_dir,
+        expand_tilde, probe_cli_version, probe_models_command, resolve_binary, strip_ansi, user_home_dir,
     },
     registry::{BoxFuture, DriverAuthCommand, DriverProbeOutput, ProviderDriver},
     types::{
@@ -21,10 +21,7 @@ use crate::provider_hub::{
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    process::Stdio,
-    time::Duration,
 };
-use tokio::process::Command;
 
 pub struct GrokDriver;
 
@@ -84,6 +81,7 @@ pub fn parse_grok_models_output(raw: &str) -> (Option<ProviderAuthStatus>, Vec<P
             };
             auth = Some(ProviderAuthStatus {
                 status: "authenticated".into(),
+                usage_label: None,
                 email: None,
                 plan_label: Some(plan_label.clone()),
                 method: Some("grok".into()),
@@ -97,6 +95,7 @@ pub fn parse_grok_models_output(raw: &str) -> (Option<ProviderAuthStatus>, Vec<P
         {
             auth = Some(ProviderAuthStatus {
                 status: "unauthenticated".into(),
+                usage_label: None,
                 email: None,
                 plan_label: None,
                 method: None,
@@ -299,32 +298,27 @@ impl ProviderDriver for GrokDriver {
                 Err(err) => out.error = Some(err),
             }
 
-            let mut cmd = Command::new(&bin);
-            cmd.arg("models")
-                .env("NO_COLOR", "1")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            for (k, v) in &env {
-                cmd.env(k, v);
-            }
-            if let Ok(Ok(res)) = tokio::time::timeout(Duration::from_secs(8), cmd.output()).await {
-                let combined = format!(
-                    "{}\n{}",
-                    String::from_utf8_lossy(&res.stdout),
-                    String::from_utf8_lossy(&res.stderr)
-                );
-                let (parsed_auth, parsed_models) = parse_grok_models_output(&combined);
-                if let Some(auth) = parsed_auth {
-                    out.auth = auth;
-                } else {
-                    out.auth = fallback_auth_presence(grok_home.as_deref(), &env);
+            let res = match probe_models_command(&bin, &env, "Grok").await {
+                Ok(output) => output,
+                Err(error) => {
+                    out.auth.hint = error.clone();
+                    out.error = Some(error);
+                    return out;
                 }
-                if out.auth.is_authenticated() {
-                    out.models = parsed_models;
-                }
+            };
+            let combined = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&res.stdout),
+                String::from_utf8_lossy(&res.stderr)
+            );
+            let (parsed_auth, parsed_models) = parse_grok_models_output(&combined);
+            if let Some(auth) = parsed_auth {
+                out.auth = auth;
             } else {
                 out.auth = fallback_auth_presence(grok_home.as_deref(), &env);
+            }
+            if out.auth.is_authenticated() {
+                out.models = parsed_models;
             }
             out
         })

@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 interface Record { task: string; mode: string; tools: boolean; cache: string; correct: boolean; complete: boolean; firstAnswerMs: number | null; totalMs: number; answer: string }
 export function diagnosticRecords(value: unknown): Record[] {
-  if (!value || typeof value !== 'object' || !('schemaVersion' in value) || value.schemaVersion !== 1 || !('records' in value) || !Array.isArray(value.records) || value.records.length > 1000) throw new Error('Choose a version 1 LocalLM diagnostic report with at most 1,000 records.');
+  if (!value || typeof value !== 'object' || !('schemaVersion' in value) || value.schemaVersion !== 1 || !('records' in value) || !Array.isArray(value.records) || value.records.length > 1000) throw new Error('Choose a version 1 LM Code diagnostic report with at most 1,000 records.');
   return value.records.map(record => {
     if (!record || typeof record !== 'object' || typeof record.task !== 'string' || typeof record.mode !== 'string' || typeof record.cache !== 'string' || typeof record.tools !== 'boolean' || typeof record.correct !== 'boolean' || typeof record.complete !== 'boolean' || typeof record.answer !== 'string' || typeof record.totalMs !== 'number' || !Number.isFinite(record.totalMs) || record.totalMs < 0 || record.firstAnswerMs !== null && (typeof record.firstAnswerMs !== 'number' || !Number.isFinite(record.firstAnswerMs) || record.firstAnswerMs < 0)) throw new Error('The diagnostic report contains invalid measurements.');
     return record as Record;

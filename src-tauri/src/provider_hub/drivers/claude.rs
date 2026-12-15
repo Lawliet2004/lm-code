@@ -152,6 +152,7 @@ pub fn parse_claude_control_initialize(response: &Value) -> (ProviderAuthStatus,
             .unwrap_or_else(|| "Claude CLI authenticated".into());
         ProviderAuthStatus {
             status: "authenticated".into(),
+            usage_label: None,
             email,
             plan_label,
             method: if has_api_key {
@@ -164,6 +165,7 @@ pub fn parse_claude_control_initialize(response: &Value) -> (ProviderAuthStatus,
     } else {
         ProviderAuthStatus {
             status: "unauthenticated".into(),
+            usage_label: None,
             email: None,
             plan_label: None,
             method: None,
@@ -278,10 +280,10 @@ async fn probe_claude_control_initialize(
 
     let result = tokio::time::timeout(DEFAULT_PROBE_TIMEOUT, run)
         .await
-        .map_err(|_| "Claude capability probe timed out.".to_string())?;
+        .map_err(|_| "Claude capability probe timed out.".to_string());
     let _ = child.start_kill();
     let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
-    result
+    result?
 }
 
 /// Read-only `claude auth status` fallback when control-protocol init is unavailable.
@@ -293,6 +295,7 @@ async fn probe_claude_auth_status(
 ) -> ProviderAuthStatus {
     let mut cmd = Command::new(executable);
     cmd.args(["auth", "status", "--json"])
+        .kill_on_drop(true)
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -303,7 +306,14 @@ async fn probe_claude_auth_status(
     for (k, v) in env {
         cmd.env(k, v);
     }
-    if let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(5), cmd.output()).await {
+    let Ok(output) = tokio::time::timeout(Duration::from_secs(5), cmd.output()).await else {
+        return ProviderAuthStatus {
+            status: "error".into(),
+            hint: "Claude account check timed out.".into(),
+            ..Default::default()
+        };
+    };
+    if let Ok(output) = output {
         let text = strip_ansi(&String::from_utf8_lossy(&output.stdout));
         if let Ok(val) = serde_json::from_str::<Value>(text.trim()) {
             let logged_in = val
@@ -318,6 +328,7 @@ async fn probe_claude_auth_status(
                 let plan_label = sub.as_deref().map(format_subscription_label);
                 return ProviderAuthStatus {
                     status: "authenticated".into(),
+                    usage_label: None,
                     email,
                     plan_label: plan_label.clone(),
                     method: sub,
@@ -632,8 +643,13 @@ impl ProviderDriver for ClaudeDriver {
                         out.models = models;
                     }
                 }
-                Err(_) => {
+                Err(error) => {
                     out.auth = probe_claude_auth_status(&bin, &env, &removals, config_dir.as_deref()).await;
+                    if out.auth.status == "error" {
+                        out.error = Some(out.auth.hint.clone());
+                    } else if out.auth.is_authenticated() {
+                        out.error = Some(error);
+                    }
                 }
             }
             // NEVER inject hardcoded Claude models if discovery returned none.

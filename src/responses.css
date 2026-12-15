@@ -148,8 +148,6 @@
   padding: 2px 0 2px calc(var(--activity-indent, 32px) - var(--activity-icon-size, 22px) / 2 - 1px);
   color: var(--secondary);
 }
-.activity-feed details.trace-thought-details .trace-thought-content,
-.activity-feed .reasoning-excerpt { border-inline-start-color: var(--cat-reasoning-border); }
 .reasoning-excerpt {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -262,12 +260,6 @@
   overflow: hidden;
   min-width: 0;
 }
-.activity-feed .trace-icon-command { color: var(--cat-command); }
-.activity-feed .trace-icon-web { color: var(--cat-web); }
-.activity-feed :is(.trace-icon-read, .trace-icon-search, .trace-icon-folder, .trace-icon-explore) { color: var(--cat-read); }
-.activity-feed .trace-icon-edit { color: var(--cat-edit); }
-.activity-feed .trace-icon-thought { color: var(--cat-reasoning); }
-.activity-feed :is(.trace-icon-tool, .trace-icon-task) { color: var(--cat-tool); background: var(--cat-tool-soft); }
 .activity-feed .file-result { border: 0; background: transparent; color: var(--secondary); }
 .activity-feed .file-result > summary { display: flex; align-items: center; gap: 10px; padding-block: 6px; overflow-wrap: anywhere; }
 .activity-feed .file-result-content { min-width: 0; }
@@ -317,57 +309,6 @@
   user-select: none;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  @supports (background-clip: text) or (-webkit-background-clip: text) {
-    :root:not([data-motion=reduced]) .activity-sweep {
-      background-image: linear-gradient(90deg, var(--secondary) 38%, var(--activity-sweep-highlight, var(--text)) 50%, var(--secondary) 62%);
-      background-size: 280% 100%;
-      background-position: 100% 0;
-      -webkit-background-clip: text;
-      background-clip: text;
-      color: transparent;
-      animation: activity-text-sweep calc(2.2s * var(--motion-scale)) linear infinite;
-    }
-    :root:not([data-motion=reduced]) .activity-sweep :is(.activity-kind, .cmd-title, code) { color: inherit; }
-  }
-}
-
-@media (forced-colors: active) {
-  :root:not([data-motion=reduced]) .activity-sweep {
-    animation: none;
-    color: inherit;
-    background: none;
-  }
-}
-
-@keyframes activity-text-sweep {
-  0% { background-position: 100% 0; }
-  78%, 100% { background-position: 0 0; }
-}
-
-/* A stable disclosure label and a single small motion signal during work. */
-.activity-indicator {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 20px;
-  flex: 0 0 16px;
-  color: var(--accent);
-}
-/* One arc, not a row of dots: reads as a single status spinner. */
-.activity-indicator > span {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  border: 1.5px solid color-mix(in srgb, currentColor 22%, transparent);
-  border-top-color: currentColor;
-  box-sizing: border-box;
-}
-.activity-indicator[data-active=true] > span { animation: activity-spin calc(.9s * var(--motion-scale)) linear infinite; }
-@keyframes activity-spin {
-  to { transform: rotate(360deg); }
-}
 .activity-feed details.trace-thought-details > summary.trace-thought-pill {
   width: fit-content;
   max-width: 100%;
@@ -380,7 +321,8 @@
 .activity-feed details.trace-thought-details > summary:hover .trace-thought-label { color: var(--text); }
 .activity-live {
   min-height: 36px;
-  margin: 4px 0 8px;
+  margin: 0 0 8px;
+  padding: 4px 0;
   animation: none;
   color: var(--secondary);
 }
@@ -414,10 +356,6 @@
 }
 .desktop-app .message-assistant .copy-message:hover { color: var(--text); background: var(--hover); }
 .desktop-app .message-assistant .copy-message:focus-visible { outline: 2px solid var(--focus-border); outline-offset: 2px; }
-@media (prefers-reduced-motion: reduce) {
-  .activity-indicator[data-active=true] > span { animation: none; }
-}
-:root[data-motion=reduced] .activity-indicator[data-active=true] > span { animation: none; }
 
 /* The transcript keeps a steady reading column; work is a compact trail and
    expanded evidence is a bounded inset, with no extra frame around prose. */
@@ -481,7 +419,6 @@
 }
 .command-preview { white-space: pre-wrap; }
 .activity-feed .command-run-card .command-copy { padding: 4px; }
-.desktop-app .activity-feed .command-run-card.completed:not([data-kind=command]) .status-badge.success { display: none; }
 .desktop-app .activity-feed .command-run-card .status-badge { font-size: 11px; gap: 4px; font-weight: 400; }
 .desktop-app .activity-feed .command-run-card .status-badge:is(.failure, .awaiting, .interrupted) {
   background: var(--surface);
@@ -592,3 +529,123 @@
   margin-inline: -8px;
 }
 .desktop-app .activity-feed details.trace-thought-details > summary .trace-chevron { margin-inline-start: auto; }
+
+/* Code, terminal and approval surfaces share the same tools. */
+.desktop-app .code-block-header { padding: 5px 10px 5px 14px; flex-wrap: wrap; gap: 3px 10px; }
+.desktop-app .code-block-lang {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--secondary);
+  font: 500 12px/1.45 var(--font-sans);
+}
+.code-block-lang svg { flex-shrink: 0; }
+.code-block-lang[data-language=bash] svg, .code-block-lang[data-language=powershell] svg { color: var(--cat-command); }
+.desktop-app .code-block-actions { flex-wrap: wrap; justify-content: flex-end; margin-inline-start: auto; max-width: 100%; }
+.desktop-app .code-block-copy-btn { padding: 4px 8px; font-family: var(--font-sans); border-radius: var(--radius-xs); }
+.desktop-app .code-block-copy-btn:has(.text-success) { color: var(--terminal-green); }
+.desktop-app .code-block-wrapper .code-block-pre { white-space: pre; }
+.desktop-app .code-block-wrapper.is-wrap .code-block-pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.desktop-app .code-block-numbered { overflow: auto; max-height: 460px; }
+.desktop-app .code-block-numbered .code-block-pre { overflow: visible; max-height: none; min-width: max-content; }
+.desktop-app .code-block-numbered .code-block-line-numbers {
+  position: sticky;
+  left: 0;
+  margin: 0;
+  overflow: visible;
+  border: 0;
+  border-inline-end: 1px solid var(--code-border);
+  border-radius: 0;
+  background: var(--code-bg);
+}
+.desktop-app .command-run-card .code-view { padding: 0; }
+.desktop-app .command-run-card .code-view .code-block-wrapper { border: 0; border-radius: 0; }
+.desktop-app .command-run-card .terminal-gutter,
+.desktop-app .diff-lines .diff-gutter { min-width: 5ch; width: auto; font-variant-numeric: tabular-nums; }
+.desktop-app .command-run-card .terminal-content { min-width: 0; overflow-wrap: anywhere; }
+.desktop-app .command-run-card .web-source-list { max-height: 320px; overflow: auto; scrollbar-width: thin; }
+.desktop-app .web-source:focus-within { outline: 2px solid var(--focus-border); outline-offset: -2px; }
+.desktop-app .tool-approval { border-radius: var(--radius-lg); padding: clamp(14px, 4vw, 24px); overflow-wrap: anywhere; }
+.desktop-app .tool-approval h2 { margin-block-start: 0; font-size: 18px; }
+.desktop-app .tool-approval .code-block-pre { border: 0; border-radius: 0; background: var(--code-bg); }
+.desktop-app .tool-approval .connector-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.desktop-app .tool-approval .approval-session { color: var(--muted); }
+.desktop-app .tool-approval summary { color: var(--secondary); font-size: 13px; cursor: pointer; }
+
+.approval-patch { display: grid; gap: 6px; margin-block: 12px; min-width: 0; }
+.approval-patch > code { overflow-wrap: anywhere; font-size: 12px; }
+.approval-patch .diff-lines { min-width: 0; padding-inline: 0; }
+.approval-patch .diff-line { display: flex; gap: 8px; padding-inline: 6px; }
+.approval-patch .diff-gutter { user-select: none; color: var(--muted); }
+.approval-patch .diff-line.add { background: var(--diff-add-bg); color: var(--diff-add-fg); }
+.approval-patch .diff-line.del { background: var(--diff-del-bg); color: var(--diff-del-fg); }
+.approval-patch .diff-line.hdr { background: var(--diff-hdr-bg); color: var(--diff-hdr-fg); }
+.diff-lines { margin: 0; line-height: 1.6; }
+.command-run-card .stop-tool { color: var(--error); font-weight: 500; }
+.command-run-card .terminal-pages .icon-action-btn:disabled { opacity: .6; cursor: default; }
+.diff-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.diff-pair > :last-child { border-inline-start: 1px solid var(--code-border); }
+.diff-lines .diff-pair .diff-line { min-width: 0; display: flex; padding-inline: 5px 8px; }
+.diff-pair .diff-content { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-spacer { background: var(--hover); }
+.diff-layout {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding: 2px 10px 6px;
+  color: var(--muted);
+  font: 12px/1.5 var(--font-sans);
+  user-select: none;
+}
+.diff-layout button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--code-border);
+  border-radius: var(--radius-xs);
+  font: inherit;
+  background: var(--surface);
+  color: var(--secondary);
+  cursor: pointer;
+}
+.diff-layout button:is(:hover, [aria-pressed=true]) { background: var(--active); color: var(--text); }
+
+/* Source coordinates and change colors are shared by review, chat and approvals. */
+.diff-lines {
+  color: var(--code-fg);
+  font: var(--code-font-size, 13px)/1.65 var(--font-mono);
+  tab-size: 4;
+}
+.diff-lines .diff-line {
+  display: flex;
+  padding-inline: 6px 12px;
+  border-inline-start: 4px solid transparent;
+}
+.diff-lines .diff-line.add {
+  --change-color: var(--diff-add-fg);
+  --change-mark: var(--diff-add-mark);
+  background: var(--diff-add-bg);
+  border-inline-start-color: var(--diff-add-edge);
+}
+.diff-lines .diff-line.del {
+  --change-color: var(--diff-del-fg);
+  --change-mark: var(--diff-del-mark);
+  background: var(--diff-del-bg);
+  border-inline-start-color: var(--diff-del-edge);
+}
+.diff-lines .diff-line.hdr { background: var(--diff-hdr-bg); color: var(--diff-hdr-fg); }
+.diff-lines .diff-line .diff-gutter {
+  flex: none;
+  text-align: end;
+  user-select: none;
+  padding-inline-end: 1ch;
+  color: var(--change-color, var(--muted));
+}
+.diff-lines .diff-line .diff-content { padding-inline-start: 1ch; }
+.diff-lines .diff-line:is(.add, .del) .diff-content { color: var(--code-fg); }
+.diff-lines .diff-content > span:first-child { color: var(--change-color, inherit); }
+.diff-lines .diff-content mark { background: var(--change-mark); color: inherit; border-radius: 2px; }
+.diff-lines .diff-context-control { padding: 2px 10px; }

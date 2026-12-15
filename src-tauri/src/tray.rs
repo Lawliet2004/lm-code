@@ -1,6 +1,6 @@
 //! System tray presence and hide-to-tray background management.
 //!
-//! Keeps LocalLM running silently in the background when the user closes the
+//! Keeps LM Code running silently in the background when the user closes the
 //! main window (when `voice_agent.keep_running_in_background` is enabled),
 //! exposing quick access to the Voice Agent, default external harness
 //! switching, showing the window, and cleanly quitting.
@@ -30,6 +30,9 @@ fn switch_default_harness_from_tray(app: &AppHandle, kind: HarnessKind) {
     let state = app.state::<AppState>();
     let updated = state.database().ok().and_then(|store| {
         let mut cfg = external_harnesses::load_config(&store).ok()?;
+        if kind != HarnessKind::Native && !cfg.connectors.get(kind.id())?.enabled {
+            return None;
+        }
         cfg.default_harness = kind.id().to_string();
         external_harnesses::save_config(&store, &cfg).ok()?;
         Some(cfg)
@@ -40,7 +43,7 @@ fn switch_default_harness_from_tray(app: &AppHandle, kind: HarnessKind) {
             s.last_action = Some(format!("Switched to {}", kind.display_name()));
         });
         voice_agent::send_desktop_notification(
-            "LocalLM Default Harness",
+            "LM Code Default Harness",
             &format!("Active harness: {}", kind.display_name()),
         );
     }
@@ -58,25 +61,19 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
     let talk = MenuItemBuilder::with_id("voice_toggle", "Talk now (Voice Agent)")
         .build(app)
         .map_err(|e| e.to_string())?;
-    let show = MenuItemBuilder::with_id("show_main", "Open LocalLM")
+    let show = MenuItemBuilder::with_id("show_main", "Open LM Code")
         .build(app)
         .map_err(|e| e.to_string())?;
     let agy = MenuItemBuilder::with_id("harness_antigravity", "Default: Antigravity")
         .build(app)
         .map_err(|e| e.to_string())?;
-    let codex = MenuItemBuilder::with_id("harness_codex", "Default: Codex")
+    let codex = MenuItemBuilder::with_id("harness_codex", "Default: ChatGPT")
         .build(app)
         .map_err(|e| e.to_string())?;
-    let claude = MenuItemBuilder::with_id("harness_claude", "Default: Claude")
+    let native = MenuItemBuilder::with_id("harness_native", "Default: LM Code Native")
         .build(app)
         .map_err(|e| e.to_string())?;
-    let grok = MenuItemBuilder::with_id("harness_grok", "Default: Grok")
-        .build(app)
-        .map_err(|e| e.to_string())?;
-    let native = MenuItemBuilder::with_id("harness_native", "Default: LocalLM Native")
-        .build(app)
-        .map_err(|e| e.to_string())?;
-    let quit = MenuItemBuilder::with_id("quit_app", "Quit LocalLM")
+    let quit = MenuItemBuilder::with_id("quit_app", "Quit LM Code")
         .build(app)
         .map_err(|e| e.to_string())?;
 
@@ -86,8 +83,6 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
         .separator()
         .item(&agy)
         .item(&codex)
-        .item(&claude)
-        .item(&grok)
         .item(&native)
         .separator()
         .item(&quit)
@@ -96,7 +91,7 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
 
     let mut builder = TrayIconBuilder::with_id("locallm-tray")
         .menu(&menu)
-        .tooltip("LocalLM · Providers & Voice Agent")
+        .tooltip("LM Code · Providers & Voice Agent")
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "voice_toggle" => {
@@ -107,9 +102,7 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
             }
             "show_main" => show_main_window(app),
             "harness_antigravity" => switch_default_harness_from_tray(app, HarnessKind::Antigravity),
-            "harness_claude" => switch_default_harness_from_tray(app, HarnessKind::Claude),
             "harness_codex" => switch_default_harness_from_tray(app, HarnessKind::Codex),
-            "harness_grok" => switch_default_harness_from_tray(app, HarnessKind::Grok),
             "harness_native" => switch_default_harness_from_tray(app, HarnessKind::Native),
             "quit_app" => {
                 let state = app.state::<AppState>();

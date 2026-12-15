@@ -1,9 +1,11 @@
-import { toolRecord, toolOperationId } from '../lib/toolActivity';
+import { toolRecord, toolOperationId, toolRowKey } from '../lib/toolActivity';
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, nativeAvailable } from '../lib/api';
 import type { Message, SessionEvent } from '../lib/types';
 import { isPlanStateTool } from './PlanChecklist';
 import { ReasoningDisclosure } from './ReasoningDisclosure';
+import { ActivityLabel } from './ActivityIndicator';
+import { ActivityBatch, batchAction } from './ActivityBatch';
 import { TraceIcon, toolKindOf } from './TraceIcon';
 import { reduceTurnItems, subscribeTurnItems, type TurnItem } from '../lib/turnItems';
 
@@ -169,15 +171,20 @@ export function activityTools(events: SessionEvent[], messages: Message[], items
       return !matched.has(message) && (!runId || runId === event.runId);
     });
     if (persisted) matched.add(persisted);
-    const finished = ended.has(event.runId);
+    const finished = ended.has(event.runId) || !active;
     const approvalKey = JSON.stringify([event.runId, event.stepId ?? null, event.toolCallId]);
     const hasPendingApproval = !resultEvent && pending.has(approvalKey);
     const awaiting = !finished && active && hasPendingApproval;
     const interruptedApproval = !resultEvent && (interruptedApprovals.has(approvalKey) || hasPendingApproval && (finished || !active));
     const processId = !resultEvent && !finished && active ? processes.get(approvalKey) : undefined;
     const runningProcess = processId ? { data: { processId, processState: 'running' }, metadata: { family: 'harness' } } : undefined;
-    if (persisted && (persisted.status !== 'streaming' || !resultEvent)) {
-      if ((!awaiting && !interruptedApproval && !runningProcess) || persisted.status !== 'streaming') return persisted;
+    // Connected agents stream a temporary log-only row. Their journal owns
+    // the settled decision, source metadata, and file changes.
+    const hasAgentResult = event.stepId === 'external_tool' && resultEvent;
+    if (persisted && !hasAgentResult && (persisted.status !== 'streaming' || !resultEvent)) {
+      if (persisted.status !== 'streaming') return persisted;
+      if (finished) return { ...persisted, status: 'interrupted' };
+      if (!awaiting && !interruptedApproval && !runningProcess) return persisted;
       const record = toolRecord(persisted);
       return { ...persisted, status: interruptedApproval ? 'interrupted' : persisted.status,
         content: JSON.stringify({ ...record, request: { ...(record.request ?? {}), decision: awaiting ? 'pending' : record.request?.decision },
@@ -252,14 +259,16 @@ function ToolDraftRow({ item, generating }: { item: TurnItem; generating: boolea
     ? item.payload.arguments as Record<string, unknown> : {};
   const name = typeof item.payload.name === 'string' ? item.payload.name : '';
   const kind = toolKindOf(name, args);
-  const target = typeof args.path === 'string' ? args.path : typeof args.command === 'string' ? args.command : name;
+  const target = [args.path, args.file_path, args.TargetFile, args.AbsolutePath, args.command, args.CommandLine]
+    .find((value): value is string => typeof value === 'string' && !!value) ?? (kind === 'tool' ? name : '');
   const label = item.status === 'interrupted' ? 'Tool request incomplete · not run'
     : !generating ? 'Tool request interrupted · check activity'
     : kind === 'edit' ? 'Preparing edit request' : kind === 'command' ? 'Preparing command' : kind === 'read' ? 'Preparing read' : kind === 'search' ? 'Preparing search' : 'Preparing tool request';
   return <div className="activity-draft" aria-live="off">
     <TraceIcon kind={kind} size={14} />
-    <div className={generating && item.status === 'running' ? 'activity-sweep' : undefined}>
-      <span>{label}</span>{target && <> <code title={target}>{target.length > 160 ? `${target.slice(0, 160)}…` : target}</code></>}
+    <div>
+      <ActivityLabel active={generating && item.status === 'running'}>{label}</ActivityLabel>
+      {target && <> <code title={target}>{target.length > 160 ? `${target.slice(0, 160)}…` : target}</code></>}
     </div>
   </div>;
 }
@@ -284,7 +293,8 @@ export function ActivityTimeline({ events, messages, renderMessage, renderTool, 
   const compactions = events.filter(e => e.eventType === 'compaction');
   const hasAnswer = Boolean(assistant?.content?.trim());
   const live = generating && Boolean(reasoning);
-  const thinking = live && !hasAnswer;
+  const executing = tools.some(tool => tool.status === 'streaming') || typedItems.some(item => item.kind === 'tool' && item.status === 'running');
+  const thinking = live && !hasAnswer && !executing;
   const segments = assistant && assistants.length === 1 && assistant.presentation?.format !== 'openui' ? activitySegments(events, assistant.content) : [];
   let remaining = assistant?.content ?? '';
 
@@ -311,56 +321,56 @@ export function ActivityTimeline({ events, messages, renderMessage, renderTool, 
   const recordedText = recordedThoughts.map(thought => thought.text).join('');
   const orderedThoughts = assistants.length === 1 && recordedText && (reasoning.startsWith(recordedText) || (usingTyped && recordedText.startsWith(reasoning))) ? recordedThoughts : [];
   const feed: ReactNode[] = [];
-  if (orderedThoughts.length) {
-    const commentary = new Map(segments.map(segment => [segment.seq, segment]));
-    let pendingThought = reasoning.startsWith(recordedText) ? reasoning.slice(recordedText.length) : '';
-    const thoughtBySeq = new Map(orderedThoughts.map((thought, index) => {
-      const appendLive = index === orderedThoughts.length - 1 && thought.thinking ? pendingThought : '';
-      if (appendLive) pendingThought = '';
-      return [thought.seq, { ...thought, text: thought.text + appendLive, index }];
-    }));
-    const toolBySeq = sequencedTools(events, tools);
-    const draftBySeq = new Map(drafts.map(item => [item.seq, item]));
-    const orderedSeqs = [...new Set([...commentary.keys(), ...thoughtBySeq.keys(), ...toolBySeq.keys(), ...draftBySeq.keys()])].sort((a, b) => a - b);
-    for (const seq of orderedSeqs) {
-      const tool = toolBySeq.get(seq);
-      if (tool) {
-        feed.push(<Fragment key={`tool-${tool.id}`}>{renderTool(tool)}</Fragment>);
-        continue;
-      }
-      const thought = thoughtBySeq.get(seq);
-      if (thought) feed.push(<ReasoningDisclosure key={`thought-${thought.index}`} text={thought.text} durationMs={thought.durationMs} active={thought.thinking} />);
-      const draft = draftBySeq.get(seq);
-      if (draft) feed.push(<ToolDraftRow key={draft.id} item={draft} generating={generating} />);
-      const segment = commentary.get(seq);
-      if (segment) {
-        feed.push(<Fragment key={`commentary-${seq}`}>{renderMessage({ ...assistant!, id: `${assistant!.id}-round-${seq}`, content: segment.content, reasoning: '', status: 'complete', presentation: undefined, metrics: null, error: null }, 'commentary')}</Fragment>);
-        remaining = remaining.trimStart().slice(segment.content.length);
-      }
-    }
-    if (pendingThought) feed.push(<ReasoningDisclosure key={`thought-${orderedThoughts.length}`} text={pendingThought} active={generating} />);
-  } else {
-    if (reasoning) feed.push(<ReasoningDisclosure key="thought-0" text={reasoning} durationMs={reasoningMs} active={thinking} />);
-    const commentary = new Map(segments.map(segment => [segment.seq, segment]));
-    const toolBySeq = sequencedTools(events, tools);
-    const draftBySeq = new Map(drafts.map(item => [item.seq, item]));
-    const orderedSeqs = [...new Set([...commentary.keys(), ...toolBySeq.keys(), ...draftBySeq.keys()])].sort((a, b) => a - b);
-    for (const seq of orderedSeqs) {
-      const tool = toolBySeq.get(seq);
-      if (tool) {
-        feed.push(<Fragment key={`tool-${tool.id}`}>{renderTool(tool)}</Fragment>);
-        continue;
-      }
-      const draft = draftBySeq.get(seq);
-      if (draft) feed.push(<ToolDraftRow key={draft.id} item={draft} generating={generating} />);
-      const segment = commentary.get(seq);
-      if (segment) {
-        feed.push(<Fragment key={`commentary-${seq}`}>{renderMessage({ ...assistant!, id: `${assistant!.id}-round-${seq}`, content: segment.content, reasoning: '', status: 'complete', presentation: undefined, metrics: null, error: null }, 'commentary')}</Fragment>);
-        remaining = remaining.trimStart().slice(segment.content.length);
-      }
-    }
-
+  if (!orderedThoughts.length && reasoning) {
+    feed.push(<ReasoningDisclosure key="thought-0" text={reasoning} durationMs={reasoningMs} active={thinking} />);
   }
+  const commentary = new Map(segments.map(segment => [segment.seq, segment]));
+  let pendingThought = orderedThoughts.length && reasoning.startsWith(recordedText) ? reasoning.slice(recordedText.length) : '';
+  const thoughtBySeq = new Map(orderedThoughts.map((thought, index) => {
+    const appendLive = index === orderedThoughts.length - 1 && thought.thinking ? pendingThought : '';
+    if (appendLive) pendingThought = '';
+    return [thought.seq, { ...thought, text: thought.text + appendLive, index }];
+  }));
+  const toolBySeq = sequencedTools(events, tools);
+  const draftBySeq = new Map(drafts.map(item => [item.seq, item]));
+  const orderedSeqs = [...new Set([...commentary.keys(), ...thoughtBySeq.keys(), ...toolBySeq.keys(), ...draftBySeq.keys()])].sort((a, b) => a - b);
+  for (let index = 0; index < orderedSeqs.length; index++) {
+    const seq = orderedSeqs[index];
+    const tool = toolBySeq.get(seq);
+    if (tool) {
+      const batch = [tool];
+      const first = batchAction(tool);
+      const actions = first ? [first] : [];
+      const run = toolRecord(tool).request?.runId;
+      // Stop at each thought, update, draft, approval or different run.
+      while (first && index + 1 < orderedSeqs.length) {
+        const next = toolBySeq.get(orderedSeqs[index + 1]);
+        if (!next || toolRecord(next).request?.runId !== run) break;
+        const action = batchAction(next);
+        if (!action) break;
+        batch.push(next);
+        actions.push(action);
+        index++;
+      }
+      // The next draft disappears when its call starts. Wait for a stable
+      // boundary so the previous steps don't fold and immediately reopen.
+      const nextSeq = orderedSeqs[index + 1];
+      const followedByContent = (nextSeq !== undefined && draftBySeq.get(nextSeq)?.status !== 'running') || pendingThought || remaining.trim();
+      const settled = !!first && (!generating || !!followedByContent) && batch.every(row => row.status === 'complete');
+      feed.push(<ActivityBatch key={`tool-${toolRowKey(tool)}`} tools={batch} actionsTaken={actions} settled={settled} renderTool={renderTool} />);
+      continue;
+    }
+    const thought = thoughtBySeq.get(seq);
+    if (thought) feed.push(<ReasoningDisclosure key={`thought-${thought.index}`} text={thought.text} durationMs={thought.durationMs} active={thought.thinking} />);
+    const draft = draftBySeq.get(seq);
+    if (draft) feed.push(<ToolDraftRow key={draft.id} item={draft} generating={generating} />);
+    const segment = commentary.get(seq);
+    if (segment) {
+      feed.push(<Fragment key={`commentary-${seq}`}>{renderMessage({ ...assistant!, id: `${assistant!.id}-round-${seq}`, content: segment.content, reasoning: '', status: 'complete', presentation: undefined, metrics: null, error: null }, 'commentary')}</Fragment>);
+      remaining = remaining.trimStart().slice(segment.content.length);
+    }
+  }
+  if (pendingThought) feed.push(<ReasoningDisclosure key={`thought-${orderedThoughts.length}`} text={pendingThought} active={generating} />);
   return <div className="activity-feed">
     {feed}
     {assistants.map(message => <Fragment key={message.id}>{renderMessage(message === assistant && segments.length ? { ...message, content: remaining.trimStart() } : message)}</Fragment>)}

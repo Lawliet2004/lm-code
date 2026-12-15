@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
+import { ActivityMarker } from './ActivityIndicator';
+import { TraceIcon } from './TraceIcon';
 import { MarkdownView } from './MarkdownView';
 
 export function ReasoningDisclosure({ text, active, durationMs }: { text: string; active: boolean; durationMs?: number }) {
@@ -17,18 +19,21 @@ export function ReasoningDisclosure({ text, active, durationMs }: { text: string
     const timer = setInterval(() => setElapsedMs(Date.now() - started), 1000);
     return () => clearInterval(timer);
   }, [active]);
-  const label = active ? `Thinking… (${Math.floor(elapsedMs / 1000)}s)` : measured ? `Reasoning · ${(durationMs / 1000).toFixed(1)}s` : 'Reasoning';
+  const label = active ? `Thinking` : measured ? `Reasoning · ${(durationMs / 1000).toFixed(1)}s` : 'Reasoning';
   const excerpt = !open ? text.trim() : '';
+  const preview = active && excerpt.length > 160 ? `…${excerpt.slice(-160)}`
+    : excerpt.length > 420 ? `${excerpt.slice(0, 420)}…` : excerpt;
   return <div className="reasoning-activity" data-active={active}>
     <details className="trace-thought-details" data-testid="turn-reasoning" open={open}
       onToggle={event => { setOpen(event.currentTarget.open); if (event.currentTarget.open) setInspected(true); }}>
       <summary onClick={event => { event.preventDefault(); setOpen(value => !value); setInspected(true); }} className="card-header trace-thought-pill" aria-label={active ? 'Reasoning in progress' : label}>
-        <span className="transcript-thought-mark" aria-hidden="true">✻</span>
-        <span className="trace-thought-label"><span className={active ? 'activity-sweep' : undefined}>{label}</span></span>
+        {active ? <ActivityMarker /> : <TraceIcon kind="thought" size={15} />}
+        <span className="trace-thought-label">{label}</span>
+        {active && elapsedMs >= 1000 && <span className="thought-elapsed">{Math.floor(elapsedMs / 1000)}s</span>}
         <ChevronRight size={14} className="trace-chevron thought-chevron" aria-hidden="true" />
       </summary>
       {(open || inspected) && <div className="trace-thought-content"><MarkdownView content={open ? text : inspectedText.current} assistant streaming={active && open} showStreamingIndicator={false} /></div>}
     </details>
-    {excerpt && <p className="activity-excerpt reasoning-excerpt">{excerpt.length > 420 ? `${excerpt.slice(0, 420)}…` : excerpt}</p>}
+    {excerpt && <p className="activity-excerpt reasoning-excerpt">{preview}</p>}
   </div>;
 }

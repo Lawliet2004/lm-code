@@ -64,3 +64,14 @@ it('reports clipboard failure while keeping the source keyboard accessible', asy
   expect(await screen.findByRole('alert')).toHaveTextContent('Could not copy');
   expect(screen.getByLabelText('typescript source')).toHaveAttribute('tabindex', '0');
 });
+
+it('wraps a short shell command when the reading pane becomes narrower than its source', () => {
+  const view = render(<CodeBlock code="npm test" language="sh" />);
+  const source = screen.getByLabelText('bash source');
+  Object.defineProperty(source, 'clientWidth', { value: 85 });
+  Object.defineProperty(source, 'scrollWidth', { value: 160 });
+  view.rerender(<CodeBlock code="npm test -- --run" language="sh" />);
+  fireEvent.click(screen.getByRole('button', { name: 'Wrap long lines' }));
+  expect(screen.getByRole('button', { name: 'Disable line wrap' })).toBeVisible();
+  expect(source.textContent).toBe('npm test -- --run');
+});

@@ -6,6 +6,8 @@ test('browser and computer settings have separate destinations and native action
   await page.goto('/');
   await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Keep this draft across automation settings.');
   await page.getByRole('button', { name: 'Open settings', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Settings navigation' }).getByRole('button', { name: 'Developer tools', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Settings navigation' }).getByRole('button', { name: 'Web & automation', exact: true }).click();
   await page.getByRole('button', { name: 'Settings: Execution', exact: true }).click();
   await expect(page.getByLabel('Enable browser use')).toHaveCount(0);
   await expect(page.getByLabel('Enable computer use')).toHaveCount(0);
@@ -18,7 +20,7 @@ test('browser and computer settings have separate destinations and native action
     await expect(page.getByRole('button', { name: `Save ${mode} settings` })).toBeDisabled();
     await expect(page.getByRole('button', { name: `Check ${mode} setup` })).toBeDisabled();
     await expect(page.getByLabel(`Enable ${mode} use`)).toBeDisabled();
-    await expect(page.getByText('Setup and automation require the LocalLM desktop app.')).toBeVisible();
+    await expect(page.getByText('Setup and automation require the LM Code desktop app.')).toBeVisible();
     if (mode === 'browser') {
       await expect(page.getByRole('button', { name: 'Set up browser engine' })).toBeDisabled();
       await expect(page.getByLabel('Enable computer use')).toHaveCount(0);

@@ -34,29 +34,27 @@ export interface SettingsNavItem {
   group: SettingsGroupName;
   keywords: string;
   icon: ComponentType<{ size?: number }>;
-  sub?: boolean;
   dock?: boolean;
 }
 
 export const SETTINGS_GROUPS = [
   'General',
-  'Appearance',
   'Models & providers',
   'Tools & permissions',
-  'Execution',
+  'Web & automation',
   'Connectors & skills',
-  'Advanced',
+  'Developer tools',
 ] as const;
 
 export type SettingsGroupName = (typeof SETTINGS_GROUPS)[number];
 
-/** Single source of truth for all LocalLM settings pages, navigation groups, search keywords, and dock links. */
+/** Single source of truth for all LM Code settings pages, navigation groups, search keywords, and dock links. */
 export const SETTINGS_REGISTRY: SettingsNavItem[] = [
   {
     page: 'general',
     label: 'General',
     group: 'General',
-    keywords: 'permissions access folder project work mode software engineering knowledge',
+    keywords: 'permissions access folder project documents retrieval search files work mode software engineering knowledge',
     icon: Settings,
   },
   {
@@ -70,29 +68,37 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
     page: 'knowledge',
     label: 'Knowledge Work',
     group: 'General',
-    keywords: 'knowledge work mode diagrams mermaid charts echarts flashcards quizzes templates hr research business data productivity learning',
+    keywords: 'study learning quiz flashcard data flow graph knowledge work mode diagrams mermaid charts echarts flashcards quizzes templates hr research business data productivity learning',
     icon: GraduationCap,
     dock: true,
   },
   {
     page: 'appearance',
     label: 'Appearance',
-    group: 'Appearance',
+    group: 'General',
     keywords: 'theme light dark system accent app color wallpaper background image palette hex contrast syntax font text code highlighting size density spacing width animations speed motion display readability',
     icon: Palette,
   },
   {
     page: 'harnesses',
-    label: 'Connections',
+    label: 'Connected agents',
+    dock: true,
     group: 'Models & providers',
     keywords: 'connections providers api keys external harnesses claude code codex chatgpt grok antigravity opencode connector authorize oauth profiles accounts',
     icon: Bot,
   },
   {
-    page: 'models',
-    label: 'Models & runtime',
+    page: 'api-providers',
+    label: 'API providers',
     group: 'Models & providers',
-    keywords: 'local gguf llama gpu cpu generation diagnostics download provider api key custom openai claude endpoint ollama',
+    keywords: 'api keys openai claude endpoint ollama custom providers',
+    icon: KeyRound,
+  },
+  {
+    page: 'models',
+    label: 'Local models',
+    group: 'Models & providers',
+    keywords: 'local gguf llama gpu cpu generation diagnostics download runtime files',
     icon: Cpu,
     dock: true,
   },
@@ -105,7 +111,7 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
   },
   {
     page: 'tools',
-    label: 'Tools & permissions',
+    label: 'Tools',
     group: 'Tools & permissions',
     keywords: 'approval access workspace files security',
     icon: ShieldCheck,
@@ -116,7 +122,6 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
     group: 'Tools & permissions',
     keywords: 'allow deny ask rule command path host approval access',
     icon: KeyRound,
-    sub: true,
   },
   {
     page: 'security',
@@ -128,7 +133,7 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
   {
     page: 'execution',
     label: 'Execution',
-    group: 'Execution',
+    group: 'Developer tools',
     keywords: 'terminal python node powershell interpreters web search',
     icon: Terminal,
     dock: true,
@@ -136,74 +141,65 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
   {
     page: 'bash',
     label: 'Bash',
-    group: 'Execution',
+    group: 'Developer tools',
     keywords: 'shell commands terminal environment timeout approval executable',
     icon: SquareTerminal,
-    sub: true,
   },
   {
     page: 'python',
     label: 'Python',
-    group: 'Execution',
+    group: 'Developer tools',
     keywords: 'scripts virtual environment venv interpreter timeout approval',
     icon: FileCode2,
-    sub: true,
   },
   {
     page: 'language-servers',
     label: 'Language servers',
-    group: 'Execution',
+    group: 'Developer tools',
     keywords: 'lsp diagnostics symbols references rename executable',
     icon: Braces,
-    sub: true,
   },
   {
     page: 'hooks',
     label: 'Hooks',
-    group: 'Execution',
+    group: 'Developer tools',
     keywords: 'hooks pre post tool use shell commands',
     icon: Webhook,
-    sub: true,
   },
   {
     page: 'development-tools',
     label: 'Development tools',
-    group: 'Execution',
+    group: 'Developer tools',
     keywords: 'debugger profiling database postgres mysql http credentials openapi',
     icon: Wrench,
-    sub: true,
   },
   {
     page: 'web-search',
     label: 'Web Search',
-    group: 'Execution',
+    group: 'Web & automation',
     keywords: 'searxng search retrieval cache fast balanced deep connection provider',
     icon: Search,
-    sub: true,
   },
   {
     page: 'weather',
     label: 'Weather',
-    group: 'Execution',
+    group: 'Web & automation',
     keywords: 'forecast temperature celsius fahrenheit location units',
     icon: CloudSun,
-    sub: true,
   },
   {
     page: 'browser-use',
     label: 'Browser Use',
-    group: 'Execution',
+    group: 'Web & automation',
     keywords: 'automation playwright chrome edge headless websites tabs engine',
     icon: Compass,
-    sub: true,
   },
   {
     page: 'computer-use',
     label: 'Computer Use',
-    group: 'Execution',
+    group: 'Web & automation',
     keywords: 'automation desktop monitor screenshots mouse keyboard vision x11 wayland',
     icon: Monitor,
-    sub: true,
   },
   {
     page: 'connectors',
@@ -227,19 +223,18 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
     group: 'Connectors & skills',
     keywords: 'plugin command tool extension custom deploy',
     icon: Blocks,
-    sub: true,
   },
   {
     page: 'git',
     label: 'Git',
-    group: 'Connectors & skills',
+    group: 'Developer tools',
     keywords: 'repository branch stage unstage commit history diff',
     icon: GitBranch,
   },
   {
     page: 'diagnostics',
     label: 'Diagnostics',
-    group: 'Advanced',
+    group: 'Developer tools',
     keywords: 'logs runtime gpu cpu hardware errors troubleshooting latency',
     icon: Activity,
   },

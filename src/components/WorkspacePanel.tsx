@@ -31,7 +31,7 @@ function makeTab(kind: TabKind, patch: Partial<WorkspaceTab> = {}): WorkspaceTab
   return { id: `${kind}-${++tabSeq}`, kind, title: titles[kind], ...patch };
 }
 
-export function WorkspacePanel({ busy, revision, visible = true, onReveal, onChooseWorkspace, reviewRequest = 0, host }: { host?: HTMLElement | null; onChooseWorkspace?: (path: string) => Promise<string>; busy: boolean; revision: string; visible?: boolean; onReveal?: () => void; reviewRequest?: number }) {
+export function WorkspacePanel({ busy, revision, visible = true, onReveal, onChooseWorkspace, reviewRequest = 0, host, toggleHost, workspacePath }: { host?: HTMLElement | null; toggleHost?: HTMLElement | null; onChooseWorkspace?: (path: string) => Promise<string>; workspacePath?: string; busy: boolean; revision: string; visible?: boolean; onReveal?: () => void; reviewRequest?: number }) {
   const [open, setOpen] = useState(false);
   const [size, setSize] = useState(45);
   const [resizing, setResizing] = useState(false);
@@ -40,7 +40,8 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
   const [expanded, setExpanded] = useState(false);
   const [tabs, setTabs] = useState<WorkspaceTab[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [root, setRoot] = useState('');
+  const [fetchedRoot, setFetchedRoot] = useState('');
+  const root = workspacePath !== undefined ? workspacePath : fetchedRoot;
   const [error, setError] = useState('');
   const [mutating, setMutating] = useState(false);
   const [fileRevision, setFileRevision] = useState(0);
@@ -68,7 +69,9 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
   function openKind(kind: TabKind, fresh: boolean) {
     if (dialogPending.current) return;
     setError(''); setOpen(true);
-    const existing = !fresh || SINGLETONS.has(kind) ? tabs.find(t => t.kind === kind) : undefined;
+    const existing = !fresh || SINGLETONS.has(kind)
+      ? tabs.find(t => t.kind === kind && (kind !== 'terminal' || (t.root ?? '') === root))
+      : undefined;
     if (existing) { setActiveId(existing.id); return; }
     const tab = makeTab(kind, kind === 'terminal' ? { root } : {});
     setTabs(current => [...current, tab]); setActiveId(tab.id);
@@ -132,7 +135,7 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
       const files = tabs.filter(tab => tab.kind === 'file');
       if (!await resolveEdits(files)) return;
       const nextRoot = onChooseWorkspace ? await onChooseWorkspace(selected) : (await api.setWorkspace(selected), selected);
-      removeTabs(files); setRoot(nextRoot); setError(''); setFileRevision(n => n + 1);
+      removeTabs(files); if (workspacePath === undefined) setFetchedRoot(nextRoot); setError(''); setFileRevision(n => n + 1);
     } catch (e) { setError(errorMessage(e)); }
   }
 
@@ -185,13 +188,13 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
   });
 
   useEffect(() => {
-    if (!nativeAvailable) return;
+    if (!nativeAvailable || workspacePath !== undefined) return;
     let disposed = false;
-    const sync = () => api.getWorkspace().then(w => { if (!disposed) setRoot(w.path); }).catch(e => { if (!disposed) setError(errorMessage(e)); });
+    const sync = () => api.getWorkspace().then(w => { if (!disposed) setFetchedRoot(w.path); }).catch(e => { if (!disposed) setError(errorMessage(e)); });
     void sync();
     window.addEventListener('focus', sync);
     return () => { disposed = true; window.removeEventListener('focus', sync); };
-  }, [revision]);
+  }, [revision, workspacePath]);
 
   useEffect(() => {
     if (!dirty) return;
@@ -271,7 +274,7 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
         <div className="workspace-tabs-spacer" />
         <div className="workspace-tab-actions">
           <button className="icon-button" title={expanded ? 'Restore panel size' : 'Expand panel'} aria-label={expanded ? 'Restore panel size' : 'Expand panel'} aria-pressed={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>
-          <button className="icon-button selected" aria-label="Close inspector" onClick={() => { setOpen(false); setExpanded(false); }}><PanelRight size={16} /></button>
+          {toggleHost === undefined && <button className="icon-button selected" aria-label="Close inspector" onClick={() => { setOpen(false); setExpanded(false); }}><PanelRight size={16} /></button>}
         </div>
       </div>
       {error && <div className="workspace-error" role="alert"><span>{error}</span><button className="icon-button" aria-label="Dismiss workspace error" onClick={() => setError('')}><X size={14} /></button></div>}
@@ -295,10 +298,34 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
       </div>
     </aside>;
 
+  const toggleButton = (
+    <button
+      className={toggleHost !== undefined ? 'icon-button menubar-panel-toggle' : 'icon-button'}
+      title="Toggle right sidebar"
+      aria-label="Toggle workspace panel"
+      aria-expanded={visible && open}
+      onClick={() => {
+        if (!visible) {
+          onReveal?.();
+          setOpen(true);
+          setExpanded(false);
+        } else {
+          setOpen(!open);
+          setExpanded(false);
+        }
+      }}
+    >
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+        <rect x="2" y="2" width="12" height="12" rx="2" />
+        <line x1="10" y1="2" x2="10" y2="14" />
+      </svg>
+    </button>
+  );
+
   return <div className="workspace-panel-container">
-    <div className="panel-toggles" hidden={!visible || open}>
-      <button className="icon-button" title="Workspace panel" aria-label="Toggle workspace panel" aria-expanded={open} onClick={() => { setOpen(!open); setExpanded(false); }}><PanelRight size={17} /></button>
-    </div>
+    {toggleHost !== undefined
+      ? (toggleHost ? createPortal(toggleButton, toggleHost) : null)
+      : <div className="panel-toggles" hidden={!visible || open}>{toggleButton}</div>}
     {host ? createPortal(panel, host) : panel}
 
     {dialog && <WorkspaceDialog key={dialog.id} options={dialog.options} onResult={result => { dialogPending.current = false; setDialog(null); dialog.resolve(result); }} />}

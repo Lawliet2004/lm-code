@@ -61,7 +61,7 @@ try {
   originalPreferences = (await invoke('bootstrap')).preferences;
   originalActiveSkills = (await invoke('list_skills')).filter(item => item.active).map(item => item.id);
   for (const skill of originalActiveSkills) await invoke('set_skill_active', { id: skill, active: false });
-  await page.getByRole('button', { name: 'Models & runtime', exact: true }).click();
+  await page.getByRole('button', { name: 'Local models', exact: true }).click();
   if (await page.getByRole('button', { name: 'Unload', exact: true }).count()) {
     // Model already loaded from an earlier smoke run; reuse it.
   } else {

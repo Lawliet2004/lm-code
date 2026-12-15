@@ -73,7 +73,7 @@ export function AutomationSettings({ mode, onConfigureExecution }: { mode: 'brow
       <h1 id="automation-heading">{title}</h1>
       <p>{browser ? 'Let your assistant navigate websites in a separate browser.' : 'Let your assistant work with desktop apps on your primary monitor.'} Enable it here, then select it in your chat’s Tools panel.</p>
     </div>
-    {!nativeAvailable && <p className="automation-notice" role="status">Setup and automation require the LocalLM desktop app.</p>}
+    {!nativeAvailable && <p className="automation-notice" role="status">Setup and automation require the LM Code desktop app.</p>}
     {loading && <p role="status">Loading {browser ? 'browser' : 'computer'} settings…</p>}
     <form aria-busy={loading || busy !== null} onSubmit={event => { event.preventDefault(); if (!unavailable) void action('save'); }}>
       <section className="preference-section" aria-labelledby="automation-control-heading">

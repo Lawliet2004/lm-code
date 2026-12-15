@@ -12,7 +12,7 @@ function sourceFiles(path){return readdirSync(path,{withFileTypes:true}).flatMap
 const files = process.env.LOCALLM_SOURCE_SNAPSHOT==='1' ? [...sourcePaths.flatMap(sourceFiles),...extraPaths] : execFileSync('git', ['ls-files', '-co', '--exclude-standard', ...sourcePaths,...extraPaths], {encoding:'utf8'}).trim().split('\n').filter(Boolean);
 const source = createHash('sha256');
 for (const path of [...new Set(files)].sort()) { source.update(path); source.update(readFileSync(path)); }
-const binary = resolve(process.env.LOCALLM_NATIVE_BINARY || 'src-tauri/target/debug/locallm');
+const binary = resolve(process.env.LOCALLM_NATIVE_BINARY || 'src-tauri/target/debug/lm-code');
 if (files.filter(path=>(path.startsWith("src/")||path.startsWith("src-tauri/"))&&!/(?:\.test\.tsx?$|_tests\.rs$|test_support\.rs$)/.test(path)).some(path => statSync(path).mtimeMs > statSync(binary).mtimeMs)) throw new Error('Native binary predates source; rebuild before acceptance');
 const sourceSha256=source.digest('hex');
 const binarySha256=createHash('sha256').update(readFileSync(binary)).digest('hex');

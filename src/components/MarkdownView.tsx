@@ -1,5 +1,5 @@
 import { createContext, useContext, Fragment, Children, isValidElement, lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { PanelRight, PencilLine, X } from 'lucide-react';
+import { PanelRight, X } from 'lucide-react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import type { PluggableList } from 'unified';
 import remarkGfm from 'remark-gfm';
@@ -9,6 +9,7 @@ import 'katex/dist/katex.min.css';
 import { citationPlugin } from '../lib/sources';
 import { MarkdownBlockBuffer } from '../lib/markdownBlocks';
 import { mathMarkdown } from '../lib/mathMarkdown';
+import { ActivityMarker } from './ActivityIndicator';
 import { CodeBlock } from './CodeBlock';
 import { isKnowledgeFence } from '../knowledge/artifacts/parser';
 
@@ -183,8 +184,8 @@ export const MarkdownView = memo(function MarkdownView({ content, assistant = fa
     {blocks.map((block, index) => <Fragment key={block.offset}>{index > 0 ? '\n' : null}<MarkdownBlockView content={block.content} context={block.stable ? stableContext : liveContext} plugins={plugins} /></Fragment>)}
     {streaming && showStreamingIndicator && Boolean(content.trim()) && (
       <span className="response-streaming-indicator" role="status">
-        <PencilLine size={14} aria-hidden="true" />
-        <span className="activity-sweep">Generating…</span>
+        <ActivityMarker />
+        Writing
       </span>
     )}
   </div>;

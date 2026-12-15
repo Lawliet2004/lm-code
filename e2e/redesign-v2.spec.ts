@@ -62,8 +62,7 @@ for (const theme of ['light', 'dark']) {
 
       await page.getByRole('button', { name: 'Open settings' }).click();
       await shot(`settings-modal-${theme}-${width}`);
-      await page.getByRole('button', { name: 'Settings: Models & runtime' }).click();
-      await page.getByRole('tab', { name: 'API providers' }).click();
+      await page.getByRole('button', { name: 'Settings: API providers' }).click();
       await page.getByRole('button', { name: 'Add provider' }).first().click();
       await page.getByLabel('Quick setup').selectOption('ollama');
       await shot(`provider-form-${theme}-${width}`);

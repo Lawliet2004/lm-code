@@ -713,7 +713,7 @@ pub(crate) fn language_diff(path: &str, before: &str, after: &str) -> String {
     }
     diff
 }
-fn unified_diff(path: &str, before: &str, after: &str) -> String {
+pub(crate) fn unified_diff(path: &str, before: &str, after: &str) -> String {
     // A small reviewable hunk around the single unique replacement site.
     // The edit backend already guarantees exactly one match.
     let before_lines: Vec<&str> = before.lines().collect();

@@ -16,7 +16,7 @@ import { api, errorMessage, nativeAvailable } from '../lib/api';
 import { allProjects, conversationProjectId, groupByProject } from '../lib/projects';
 import type { Conversation, Hit, Project, WorkspaceIndex } from '../lib/types';
 
-export type Page = 'chat' | 'general' | 'knowledge' | 'voice-agent' | 'appearance' | 'models' | 'harnesses' | 'connectors' | 'skills' | 'execution' | 'bash' | 'python' | 'development-tools' | 'language-servers' | 'weather' | 'web-search' | 'inference' | 'diagnostics' | 'security' | 'git' | 'browser-use' | 'computer-use' | 'tools' | 'hooks' | 'permission-rules' | 'plugins';
+export type Page = 'chat' | 'general' | 'knowledge' | 'voice-agent' | 'appearance' | 'models' | 'api-providers' | 'harnesses' | 'connectors' | 'skills' | 'execution' | 'bash' | 'python' | 'development-tools' | 'language-servers' | 'weather' | 'web-search' | 'inference' | 'diagnostics' | 'security' | 'git' | 'browser-use' | 'computer-use' | 'tools' | 'hooks' | 'permission-rules' | 'plugins';
 
 interface Props {
   page: Page;
@@ -242,6 +242,8 @@ export function Sidebar(props: Props) {
     : effectiveProjects[0]?.id ?? null;
   const newChatTargetName = effectiveProjects.find(p => p.id === newChatTarget)?.name;
 
+  const navBusy = props.navigationBusy ?? props.busy;
+
   function handleNewChat() {
     if (newChatTarget) {
       props.onNew(newChatTarget);
@@ -263,6 +265,7 @@ export function Sidebar(props: Props) {
     const meta = workspace.tasks[c.id] ?? { projectId: null, archived: false, pinned: false };
     const active = isChatActive(c.id);
     const time = formatRelativeTime(c.updatedAt, '2d');
+    const itemBusy = navBusy || Boolean(props.sessionRuns?.[c.id]?.generating);
 
     return (
       <div
@@ -272,7 +275,7 @@ export function Sidebar(props: Props) {
         <button
           className="codex-chat-btn"
           aria-label={c.title}
-          disabled={props.navigationBusy ?? props.busy}
+          disabled={navBusy}
           onClick={() => props.onSelect(c.id)}
           title={c.title}
         >
@@ -287,7 +290,7 @@ export function Sidebar(props: Props) {
             className="icon-button codex-chat-more-btn"
             aria-label={`Options for ${c.title}`}
             title="Options"
-            disabled={props.busy}
+            disabled={itemBusy}
             onClick={e => {
               e.stopPropagation();
               setMenuOpenId(menuOpenId === c.id ? null : c.id);
@@ -300,7 +303,7 @@ export function Sidebar(props: Props) {
           <div className="task-dropdown-menu" role="menu" ref={menuRef}>
             <button
               aria-label={`${meta.pinned ? 'Unpin' : 'Pin'} ${c.title}`}
-              disabled={saving || props.busy || !nativeAvailable}
+              disabled={saving || itemBusy || !nativeAvailable}
               onClick={() => {
                 void change(() => api.saveTaskMeta(c.id, { ...meta, pinned: !meta.pinned }));
                 setMenuOpenId(null);
@@ -311,7 +314,7 @@ export function Sidebar(props: Props) {
             </button>
             <button
               aria-label={`${meta.archived ? 'Restore' : 'Archive'} ${c.title}`}
-              disabled={saving || props.busy || !nativeAvailable}
+              disabled={saving || itemBusy || !nativeAvailable}
               onClick={() => {
                 void change(() => api.saveTaskMeta(c.id, { ...meta, archived: !meta.archived }));
                 setMenuOpenId(null);
@@ -355,19 +358,19 @@ export function Sidebar(props: Props) {
         <div className="sidebar-brand-wrapper">
           <button
             className="sidebar-brand-btn"
-            aria-label="localLM home"
+            aria-label="LM Code home"
             title="Home"
-            disabled={props.navigationBusy ?? props.busy}
+            disabled={navBusy}
             onClick={() => props.onPage('chat')}
           >
             <div className="sidebar-brand-mark" aria-hidden="true">
               <svg viewBox="0 0 512 512" width="14" height="14">
-                <rect width="512" height="512" rx="112" fill="#191b22" />
-                <path d="M154 126h64v230h146v58H154z" fill="#eceef2" />
-                <circle cx="339" cy="155" r="42" fill="#3ec98d" />
+                <rect width="512" height="512" rx="112" fill="var(--text)" />
+                <path d="M154 126h64v230h146v58H154z" fill="var(--surface)" />
+                <circle cx="339" cy="155" r="42" fill="var(--accent)" />
               </svg>
             </div>
-            <span className="sidebar-brand-title">localLM</span>
+            <span className="sidebar-brand-title">LM Code</span>
           </button>
         </div>
         <div className="sidebar-top-actions">
@@ -402,12 +405,12 @@ export function Sidebar(props: Props) {
         className="sidebar-action-item new-chat"
         aria-label="New conversation"
         title={newChatTargetName ? `New chat in ${newChatTargetName}` : 'New chat — add a project folder first'}
-        disabled={props.navigationBusy ?? props.busy}
+        disabled={navBusy}
         onClick={handleNewChat}
       >
         <PenSquare size={15} className="new-chat-icon" />
         <span>New chat</span>
-        <Plus size={14} className="new-chat-plus" />
+        <span className="new-chat-plus" aria-hidden>Ctrl N</span>
       </button>
 
 
@@ -419,7 +422,7 @@ export function Sidebar(props: Props) {
           className="add-project-btn"
           aria-label="Add project"
           title="Add project folder"
-          disabled={props.busy || saving || !nativeAvailable}
+          disabled={navBusy || saving || !nativeAvailable}
           onClick={() => void addProject()}
         >
           <Plus size={13} />
@@ -447,7 +450,7 @@ export function Sidebar(props: Props) {
                   <button
                     key={`${hit.conversationId}-${hit.messageId}`}
                     className={`search-hit-item ${props.activeId === hit.conversationId && props.page === 'chat' ? 'active-conversation' : ''}`}
-                    disabled={props.busy}
+                    disabled={navBusy}
                     onClick={() => props.onHit ? props.onHit(hit.conversationId, hit.messageId) : props.onSelect(hit.conversationId)}
                     title={`${hit.conversationTitle}: ${hit.excerpt}`}
                   >
@@ -510,7 +513,7 @@ export function Sidebar(props: Props) {
                         className="codex-folder-action-btn"
                         aria-label={`New chat in ${project.name}`}
                         title={`New chat in ${project.name}`}
-                        disabled={props.busy}
+                        disabled={navBusy}
                         onClick={e => {
                           e.stopPropagation();
                           setCollapsedFolders(prev => ({ ...prev, [project.id]: false }));
@@ -537,7 +540,7 @@ export function Sidebar(props: Props) {
                         className="codex-folder-action-btn codex-folder-more-btn"
                         aria-label={`Options for ${project.name}`}
                         title="Options"
-                        disabled={props.busy || saving}
+                        disabled={navBusy || saving}
                         onClick={e => {
                           e.stopPropagation();
                           setProjectMenuOpenId(projectMenuOpenId === project.id ? null : project.id);
@@ -556,7 +559,7 @@ export function Sidebar(props: Props) {
                           <button
                             role="menuitem"
                             aria-label={`New chat in ${project.name}`}
-                            disabled={props.busy}
+                            disabled={navBusy}
                             onClick={() => {
                               setProjectMenuOpenId(null);
                               setCollapsedFolders(prev => ({ ...prev, [project.id]: false }));
@@ -624,7 +627,7 @@ export function Sidebar(props: Props) {
               <button
                 className="codex-empty-add-btn"
                 onClick={() => void addProject()}
-                disabled={props.busy || saving || !nativeAvailable}
+                disabled={navBusy || saving || !nativeAvailable}
               >
                 <Plus size={12} />
                 <span>Add project folder</span>

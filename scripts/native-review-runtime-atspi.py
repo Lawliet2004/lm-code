@@ -35,7 +35,7 @@ def capture(name):
     subprocess.run(['ffmpeg','-loglevel','error','-f','x11grab','-video_size','1440x1000','-i',os.environ['DISPLAY'],'-frames:v','1','-y',str(output/(name+'.png'))],check=True)
 try:
     import sqlite3
-    click('Models & runtime')
+    click('Local models')
     click('Load model')
     find('Unload', timeout=100)
     click('Conversations')

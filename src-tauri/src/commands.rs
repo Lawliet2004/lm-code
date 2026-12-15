@@ -285,6 +285,7 @@ pub async fn save_conversation_model(
 pub fn create_conversation(
     state: State<'_, AppState>,
     project_id: Option<String>,
+    agent: Option<crate::provider_hub::types::ConversationProviderOverride>,
 ) -> Result<Conversation, String> {
     let store = state.database()?;
     crate::workspace_ui::ensure_project_available(&store, project_id.as_deref())?;
@@ -293,6 +294,9 @@ pub fn create_conversation(
     // is never unfiled, even when project_id is absent (falls back to the first
     // project) or stale.
     crate::workspace_ui::file_task(&store, &conversation.id, project_id.as_deref())?;
+    if let Some(agent) = agent {
+        crate::provider_hub::config::set_conversation_override(&store, &conversation.id, Some(agent))?;
+    }
     Ok(conversation)
 }
 #[tauri::command]

@@ -76,7 +76,7 @@ export function templateToMarkdown(tpl: TemplateArtifact): string {
         item.score !== undefined && item.maxScore !== undefined
           ? ` (${item.score}/${item.maxScore})`
           : '';
-      const meta = [item.column, item.owner, item.due, item.tag].filter(Boolean).join(' · ');
+      const meta = [item.status === 'doing' ? 'In progress' : item.status === 'blocked' ? 'Blocked' : '', item.column, item.owner, item.due, item.tag, item.weight == null ? '' : `Weight ${item.weight}`].filter(Boolean).join(' · ');
       lines.push(`- ${box} ${item.text}${score}${meta ? ` — ${meta}` : ''}${item.notes ? `\n  - ${item.notes}` : ''}`);
     }
     lines.push('');

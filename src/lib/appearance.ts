@@ -4,6 +4,7 @@ export type ThemePreference = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
 
 export const accentColors = {
+  cobalt: { label: 'Cobalt', light: '#2757ca', dark: '#9cbaff', strongLight: '#1741ac', strongDark: '#b9ccff' },
   forest: { label: 'Forest', light: '#356349', dark: '#afc9a0', strongLight: '#254e37', strongDark: '#c6dbb9' },
   blue: { label: 'Ocean', light: '#315f9c', dark: '#a0bff0', strongLight: '#234977', strongDark: '#c1d7f7' },
   violet: { label: 'Violet', light: '#70509b', dark: '#c9b0ed', strongLight: '#55387b', strongDark: '#dfccf7' },
@@ -11,7 +12,7 @@ export const accentColors = {
   amber: { label: 'Amber', light: '#856012', dark: '#e1c080', strongLight: '#65480b', strongDark: '#f1d8a7' },
 } as const;
 
-export const palettePresets = { classic: 'LocalLM Classic', graphite: 'Graphite', indigo: 'Indigo' } as const;
+export const palettePresets = { classic: 'LM Code', graphite: 'Graphite', indigo: 'Indigo' } as const;
 
 export const colorGroups = [
   { label: 'Interface colors', colors: {
@@ -66,7 +67,7 @@ export interface AppearancePreferences {
 
 export const APPEARANCE_STORAGE_KEY = 'locallm-appearance';
 export const defaultAppearance: Readonly<AppearancePreferences> = {
-  theme: 'light', accent: 'forest', chatFont: 'plex', chatFontSize: 16,
+  theme: 'light', accent: 'cobalt', chatFont: 'plex', chatFontSize: 16,
   codeFontSize: 13, density: 'comfortable', chatWidth: 'standard', motion: 'system',
   motionSpeed: 'standard', palette: 'classic', lightColors: {}, darkColors: {}, homeWallpaper: 'none', customWallpaper: '',
 };
@@ -157,7 +158,7 @@ export function applyAppearance(preferences: AppearancePreferences, theme = reso
       : theme === 'dark' ? '#141417' : '#ffffff',
     '--active': `${accent}${theme === 'dark' ? '28' : '14'}`,
   };
-  const useAppColor = preferences.accent !== 'forest' || !!customAccent;
+  const useAppColor = preferences.accent !== 'cobalt' || !!customAccent;
   const colors: Record<string, string> = {
     ...(useAppColor ? tintApplication(accent, theme, preferences.palette) : {}),
     ...overrides,

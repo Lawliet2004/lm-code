@@ -6,32 +6,29 @@
 //! secret env vars, and in-app CLI auth live in `crate::provider_hub`.
 
 use crate::{
-    chat::ChatEvent,
     provider_hub::{
         self,
         auth::launch_in_terminal,
         config::{
             conversation_override as hub_conv_override,
             effective_instance_id as hub_effective_instance_id, load_config as hub_load_config,
-            load_external_session as hub_load_session, resolve_instance_env,
-            save_config as hub_save_config, save_external_session as hub_save_session,
+            load_external_session as hub_load_session, save_config as hub_save_config,
+            save_external_session as hub_save_session,
             set_conversation_override as hub_set_conv_override,
         },
-        drivers::registry as driver_registry,
-        runner::run_provider_turn,
         types::{
             ConversationProviderOverride, CustomModelEntry, FavoriteProviderModel,
             ProviderHubConfig, ProviderInstanceConfig, ProviderModelInfo,
         },
     },
-    store::{PendingTurn, Store},
+    store::Store,
     AppState,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use tauri::{ipc::Channel, AppHandle, State};
+use tauri::{AppHandle, State};
 
-pub use crate::provider_hub::runner::ExternalTurnOutcome;
+pub use crate::provider_hub::runner::run_provider_turn as run_external_harness_turn;
 pub use crate::provider_hub::types::{
     CliInvocation, ExternalEvent, ProviderDriverKind as HarnessKind,
     ProviderModelInfo as HarnessModelInfo,
@@ -143,6 +140,8 @@ pub struct HarnessDetectionStatus {
     pub resolved_path: Option<String>,
     pub version: Option<String>,
     pub auth_detected: bool,
+    #[serde(default)]
+    pub verification_required: bool,
     pub auth_label: Option<String>,
     pub auth_hint: String,
     pub protocol: String,
@@ -233,14 +232,15 @@ fn hub_to_legacy_config(hub: &ProviderHubConfig) -> ExternalHarnessConfig {
     }
 }
 
-fn apply_legacy_into_hub(mut hub: ProviderHubConfig, legacy: &ExternalHarnessConfig) -> ProviderHubConfig {
+fn apply_legacy_into_hub(
+    mut hub: ProviderHubConfig,
+    legacy: &ExternalHarnessConfig,
+) -> ProviderHubConfig {
     let desired = legacy.default_harness.trim();
     hub.default_instance_id = if desired.is_empty() {
         HarnessKind::Native.id().to_string()
     } else if desired == HarnessKind::Native.id() || hub.instance(desired).is_some() {
         desired.to_string()
-    } else if let Some(resolved) = hub.resolve_instance(desired) {
-        resolved.id.clone()
     } else if let Some(kind) = HarnessKind::from_id(desired) {
         kind.id().to_string()
     } else {
@@ -317,7 +317,7 @@ fn resolve_driver_kind(hub: &ProviderHubConfig, instance_id: &str) -> HarnessKin
     if instance_id == HarnessKind::Native.id() {
         return HarnessKind::Native;
     }
-    hub.resolve_instance(instance_id)
+    hub.instance(instance_id)
         .map(|i| i.driver)
         .or_else(|| HarnessKind::from_id(instance_id))
         .unwrap_or(HarnessKind::Native)
@@ -333,32 +333,9 @@ pub fn effective_harness(store: &Store, conversation_id: &str) -> Result<Harness
         return Ok(HarnessKind::Native);
     }
     let hub = hub_load_config(store, None)?;
-    Ok(hub
-        .resolve_instance(&iid)
+    hub.instance(&iid)
         .map(|i| i.driver)
-        .or_else(|| HarnessKind::from_id(&iid))
-        .unwrap_or(HarnessKind::Native))
-}
-
-pub async fn run_external_harness_turn(
-    state: &AppState,
-    instance_id: &str,
-    conversation_id: &str,
-    content: &str,
-    pending: Option<&PendingTurn>,
-    channel: &Channel<ChatEvent>,
-    cancellation: &mut tokio::sync::watch::Receiver<bool>,
-) -> Result<ExternalTurnOutcome, String> {
-    run_provider_turn(
-        state,
-        instance_id,
-        conversation_id,
-        content,
-        pending,
-        channel,
-        cancellation,
-    )
-    .await
+        .ok_or_else(|| "This agent account is unavailable. Select another account.".into())
 }
 
 #[tauri::command]
@@ -405,6 +382,7 @@ pub async fn detect_external_harnesses(
             resolved_path: st.resolved_path,
             version: st.version,
             auth_detected: st.auth.is_authenticated(),
+            verification_required: st.verification.is_some(),
             auth_label: st.auth.summary_label(),
             auth_hint: st.auth.hint,
             protocol: st.protocol,
@@ -438,7 +416,7 @@ pub async fn test_external_harness(
             ok: true,
             resolved_path: None,
             version: None,
-            message: "LocalLM Native harness is built in.".into(),
+            message: "LM Code uses its built-in agent for API providers and local models.".into(),
         });
     }
     let res = provider_hub::test_provider_instance(state, harness).await?;
@@ -452,7 +430,7 @@ pub async fn test_external_harness(
 }
 
 #[tauri::command]
-pub fn launch_harness_login(
+pub async fn launch_harness_login(
     state: State<'_, AppState>,
     harness: String,
 ) -> Result<HarnessLoginLaunchResult, String> {
@@ -460,21 +438,10 @@ pub fn launch_harness_login(
         return Ok(HarnessLoginLaunchResult {
             ok: true,
             command: String::new(),
-            message: "LocalLM Native does not require CLI sign-in.".into(),
+            message: "LM Code does not require CLI sign-in.".into(),
         });
     }
-    let instance = {
-        let store = state.database()?;
-        let cfg = hub_load_config(&store, Some(&state.vault))?;
-        cfg.resolve_instance(&harness)
-            .cloned()
-            .ok_or_else(|| format!("Provider instance '{harness}' not found."))?
-    };
-    let driver = driver_registry()
-        .get(instance.driver)
-        .ok_or_else(|| format!("Driver '{}' is not registered.", instance.driver.id()))?;
-    let resolved_env = resolve_instance_env(&instance, Some(&state.vault));
-    let cmd = driver.build_login_command(&instance, &resolved_env)?;
+    let cmd = provider_hub::login_command(&state, &harness, true).await?;
     let message = launch_in_terminal(&cmd)?;
     Ok(HarnessLoginLaunchResult {
         ok: true,
@@ -501,16 +468,18 @@ pub fn get_conversation_harness(
         .clone()
         .unwrap_or_else(|| config.default_instance_id.clone());
 
-    let inst = config.resolve_instance(&effective);
+    let inst = config.instance(&effective);
     let effective_model = ov
         .as_ref()
         .and_then(|o| o.model.clone())
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| inst.map(|i| i.model.clone()).filter(|s| !s.trim().is_empty()));
+        .or_else(|| {
+            inst.map(|i| i.model.clone())
+                .filter(|s| !s.trim().is_empty())
+        });
     let effective_reasoning_effort = ov
         .as_ref()
         .and_then(|o| o.reasoning_effort.clone())
-        .filter(|s| !s.trim().is_empty())
         .or_else(|| {
             inst.map(|i| i.reasoning_effort.clone())
                 .filter(|s| !s.trim().is_empty())
@@ -521,7 +490,8 @@ pub fn get_conversation_harness(
         .filter(|s| !s.trim().is_empty())
         .or_else(|| inst.map(|i| i.approval_mode.clone()))
         .unwrap_or_else(|| "default".into());
-    let external_session_id = if conv_id.trim().is_empty() || effective == HarnessKind::Native.id() {
+    let external_session_id = if conv_id.trim().is_empty() || effective == HarnessKind::Native.id()
+    {
         None
     } else {
         hub_load_session(&store, &conv_id, &effective)?
@@ -586,6 +556,7 @@ mod tests {
     use crate::provider_hub::config::{load_config as load_hub, save_config as save_hub};
     use crate::provider_hub::types::ProviderDriverKind;
     use std::sync::{Arc, Mutex};
+    use tauri::ipc::Channel;
 
     #[cfg(unix)]
     fn write_mock_script(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
@@ -596,6 +567,208 @@ mod tests {
         perms.set_mode(0o755);
         std::fs::set_permissions(&path, perms).unwrap();
         path
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn native_agents_round_trip_approval_and_resume_per_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(crate::test_support::app_state(dir.path()));
+        // Both agents deliberately use a request ID colliding with the pending
+        // client RPC. No provider credentials or network access are involved.
+        let script = write_mock_script(
+            dir.path(),
+            "agent",
+            r#"#!/bin/sh
+set -eu
+recv() { IFS= read -r line; printf '%s\n' "$line" >> calls; }
+recv
+if [ "$1" = app-server ]; then
+    echo '{"id":1,"result":{}}'
+    recv
+    recv
+    echo '{"id":2,"result":{"thread":{"id":"thread-1"}}}'
+    recv
+    echo '{"id":3,"result":{"turn":{"id":"turn"}}}'
+    echo '{"method":"item/agentMessage/delta","params":{"itemId":"a","delta":"Checking."}}'
+    echo '{"method":"item/started","params":{"item":{"id":"cmd","type":"commandExecution","command":"ls"}}}'
+    echo '{"id":3,"method":"item/commandExecution/requestApproval","params":{"itemId":"cmd","command":"ls"}}'
+    recv
+    case "$line" in *decline*) ;; *) exit 3 ;; esac
+    echo '{"method":"item/completed","params":{"item":{"id":"cmd","type":"commandExecution","status":"declined"}}}'
+    echo '{"method":"item/completed","params":{"item":{"id":"web","type":"webSearch","query":"docs","results":[{"url":"https://example.org"}]}}}'
+    echo '{"method":"item/completed","params":{"item":{"id":"b","type":"agentMessage","text":"Done."}}}'
+    echo '{"method":"turn/completed","params":{"turn":{"status":"completed"}}}'
+elif [ "$1" = acp ]; then
+    echo '{"id":1,"result":{"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}'
+    recv
+    echo '{"id":2,"result":{"sessionId":"session-2","modes":{"currentModeId":"default"}}}'
+    recv
+    echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","kind":"execute","toolCallId":"cmd","title":"Run ls","rawInput":{"CommandLine":"ls"}}}}'
+    echo '{"id":3,"method":"session/request_permission","params":{"toolCall":{"title":"Run ls","toolCallId":"cmd"},"options":[{"kind":"allow_always","optionId":"forever"},{"kind":"allow_once","optionId":"once"}]}}'
+    recv
+    case "$line" in *once*) ;; *) exit 4 ;; esac
+    echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"cmd","content":[{"type":"content","content":{"type":"text","text":"out"}}]}}}'
+    echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"cmd","status":"completed","rawOutput":{"stdout":"out","exitCode":0}}}}'
+    echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"Ready."}}}}'
+    echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+else
+    exit 5
+fi
+"#,
+        );
+        let chat = {
+            let store = state.database().unwrap();
+            store
+                .save_workspace_path(dir.path().to_str().unwrap())
+                .unwrap();
+            let mut hub = ProviderHubConfig::default();
+            for driver in [ProviderDriverKind::Codex, ProviderDriverKind::Antigravity] {
+                let mut inst = ProviderInstanceConfig::default_for(driver, true);
+                inst.binary_path = script.to_string_lossy().into_owned();
+                inst.home_path = dir.path().join(driver.id()).to_string_lossy().into_owned();
+                hub.instances.push(inst);
+            }
+            hub.default_instance_id = "codex".into();
+            save_hub(&store, Some(&state.vault), &hub).unwrap();
+            store.create_conversation().unwrap().id
+        };
+
+        let (_tx, mut rx) = tokio::sync::watch::channel(false);
+        let responder = state.clone();
+        let channel = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+                let ev: serde_json::Value = serde_json::from_str(&raw).unwrap();
+                let prompt = &ev["approval"];
+                if let Some(key) = prompt["id"].as_str().filter(|_| prompt["closed"] != true) {
+                    responder
+                        .approvals
+                        .resolve(key, prompt["connector"] == "Antigravity")
+                        .unwrap();
+                }
+            }
+            Ok(())
+        });
+        for (i, id) in ["codex", "antigravity", "codex", "antigravity"]
+            .into_iter()
+            .enumerate()
+        {
+            if i != 0 {
+                hub_set_conv_override(
+                    &*state.database().unwrap(),
+                    &chat,
+                    Some(ConversationProviderOverride {
+                        instance_id: id.into(),
+                        ..Default::default()
+                    }),
+                )
+                .unwrap();
+            }
+            let turn = run_external_harness_turn(
+                &state, id, &chat, "hello", None, false, &channel, &mut rx,
+            );
+            let out = tokio::time::timeout(std::time::Duration::from_secs(10), turn)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                out.answer,
+                if id == "codex" {
+                    "Checking.\n\nDone."
+                } else {
+                    "Ready."
+                }
+            );
+            assert_eq!(
+                hub_conv_override(&*state.database().unwrap(), &chat)
+                    .unwrap()
+                    .unwrap()
+                    .instance_id,
+                id
+            );
+        }
+        let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+        assert_eq!(calls.matches("thread/resume").count(), 1);
+        assert_eq!(calls.matches("session/resume").count(), 1);
+        assert!(calls
+            .lines()
+            .any(|line| line.contains("thread/resume") && line.contains("thread-1")));
+        assert!(calls
+            .lines()
+            .any(|line| line.contains("session/resume") && line.contains("session-2")));
+        let store = state.database().unwrap();
+        let events = store.session_events(&chat, None, None).unwrap();
+        let results: Vec<_> = events
+            .iter()
+            .filter(|e| e.event_type == "tool_result")
+            .collect();
+        assert_eq!(results.len(), 6);
+        assert_eq!(results[0].payload["decision"], "denied");
+        assert_eq!(
+            results[1].payload["result"]["sources"][0]["url"],
+            "https://example.org"
+        );
+        assert_eq!(results[2].payload["result"]["stdout"], "out");
+        assert!(events
+            .iter()
+            .any(|e| e.event_type == "model_response" && e.payload["content"] == "Checking."));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn lost_native_stream_preserves_partial_output_without_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::app_state(dir.path());
+        let script = write_mock_script(
+            dir.path(),
+            "agent",
+            r#"#!/bin/sh
+echo "$1" >> calls
+read line
+echo '{"id":1,"result":{}}'
+read line
+read line
+echo '{"id":2,"result":{"thread":{"id":"thread"}}}'
+read line
+echo '{"id":3,"result":{"turn":{"id":"turn"}}}'
+echo '{"method":"item/agentMessage/delta","params":{"itemId":"1","delta":"Partial"}}'
+"#,
+        );
+        let chat = {
+            let store = state.database().unwrap();
+            store
+                .save_workspace_path(dir.path().to_str().unwrap())
+                .unwrap();
+            let mut inst = ProviderInstanceConfig::default_for(ProviderDriverKind::Codex, true);
+            inst.binary_path = script.to_string_lossy().into_owned();
+            let cfg = ProviderHubConfig {
+                default_instance_id: inst.id.clone(),
+                instances: vec![inst],
+                ..Default::default()
+            };
+            save_hub(&store, Some(&state.vault), &cfg).unwrap();
+            store.create_conversation().unwrap().id
+        };
+        let (_tx, mut rx) = tokio::sync::watch::channel(false);
+        let result = run_external_harness_turn(
+            &state,
+            "codex",
+            &chat,
+            "task",
+            None,
+            false,
+            &Channel::new(|_| Ok(())),
+            &mut rx,
+        )
+        .await;
+        assert!(result.unwrap_err().contains("disconnected"));
+        let messages = state.database().unwrap().messages(&chat).unwrap();
+        assert_eq!(messages.last().unwrap().content, "Partial");
+        assert_eq!(messages.last().unwrap().status, "error");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("calls")).unwrap(),
+            "app-server\n"
+        );
     }
 
     #[cfg(unix)]
@@ -730,6 +903,7 @@ echo '{{"type":"result","session_id":"grok-sess-42","is_error":false,"result":"H
             &conv_id,
             "run slow",
             None,
+            false,
             &channel,
             &mut cancel_rx,
         )
@@ -789,6 +963,7 @@ esac
             &conv_id,
             "hello",
             None,
+            false,
             &channel,
             &mut rx,
         )
@@ -809,8 +984,7 @@ esac
             ProviderDriverKind::Antigravity,
             true,
         ));
-        let mut second =
-            ProviderInstanceConfig::default_for(ProviderDriverKind::Antigravity, true);
+        let mut second = ProviderInstanceConfig::default_for(ProviderDriverKind::Antigravity, true);
         second.id = "antigravity-2".into();
         second.display_name = "Antigravity 2".into();
         second.home_path = dir.path().join("agy-2").to_string_lossy().into_owned();

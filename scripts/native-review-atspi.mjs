@@ -13,7 +13,7 @@ const run = (command, args, env = process.env) => new Promise((resolveRun, rejec
   child.once('error', reject);
   child.once('exit', code => code === 0 ? resolveRun() : reject(new Error(`${command} exited ${code}`)));
 });
-await run('cargo', ['build', '--manifest-path', 'src-tauri/Cargo.toml', '--bin', 'locallm', '--example', 'review_type_smoke']);
+await run('cargo', ['build', '--manifest-path', 'src-tauri/Cargo.toml', '--bin', 'lm-code', '--example', 'review_type_smoke']);
 // A debug Tauri binary uses the configured Vite URL.
 const response = await fetch('http://127.0.0.1:1420', { signal: AbortSignal.timeout(5000) });
 if (!response.ok) throw new Error('Start npm run dev before the native debug smoke test.');
@@ -28,7 +28,7 @@ try {
     lines.once('line', line => { clearTimeout(timer); lines.close(); /^\d+$/.test(line) ? resolveDisplay(line) : reject(new Error('Invalid Xvfb display')); });
   });
   const env = { ...process.env, DISPLAY: `:${number}`, WAYLAND_DISPLAY: '', GDK_BACKEND: 'x11', XDG_SESSION_TYPE: 'x11', XDG_DATA_HOME: resolve(output, 'data'), XDG_CONFIG_HOME: resolve(output, 'config'), XDG_CACHE_HOME: resolve(output, 'cache'), LOCALLM_DESKTOP_TEST_ISOLATED: '1', NO_AT_BRIDGE: '0', GTK_MODULES: 'gail:atk-bridge', LIBGL_ALWAYS_SOFTWARE: '1', WEBKIT_DISABLE_COMPOSITING_MODE: '1' };
-  app = spawn('dbus-run-session', ['--', '/usr/bin/python3', resolve(process.env.LOCALLM_NATIVE_REVIEW_SCRIPT || 'scripts/native-review-atspi.py'), resolve('src-tauri/target/debug/locallm'), output], { env, detached: true, stdio: ['ignore', log.fd, log.fd] });
+  app = spawn('dbus-run-session', ['--', '/usr/bin/python3', resolve(process.env.LOCALLM_NATIVE_REVIEW_SCRIPT || 'scripts/native-review-atspi.py'), resolve('src-tauri/target/debug/lm-code'), output], { env, detached: true, stdio: ['ignore', log.fd, log.fd] });
   const code = await new Promise((resolveExit, reject) => {
     const timer = setTimeout(() => reject(new Error('Native accessibility review timed out.')), 180000);
     app.once('exit', code => { clearTimeout(timer); resolveExit(code); });

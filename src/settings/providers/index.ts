@@ -1,4 +1,5 @@
 export { ProviderSettingsPanel } from './ProviderSettingsPanel';
+export { DefaultProviderControl } from './DefaultProviderControl';
 export { ProviderInstanceList } from './ProviderInstanceList';
 export { ProviderDetailPane } from './ProviderDetailPane';
 export { ProviderAuthSection } from './ProviderAuthSection';

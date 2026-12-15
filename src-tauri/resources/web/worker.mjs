@@ -71,7 +71,7 @@ var DEFAULT_CONFIG = {
 		deepMaxBytes: 10485760,
 		globalConcurrency: 8,
 		perDomainConcurrency: 2,
-		userAgent: "LocalLM-Research/1.0 (+https://github.com/locallm/desktop)",
+		userAgent: "LocalLM-Research/1.0 (+https://github.com/Lawliet2004/lm-code)",
 		waybackFallback: true,
 		domainLearning: true,
 		jsRenderFallback: false,

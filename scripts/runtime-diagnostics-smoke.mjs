@@ -4,7 +4,7 @@ const browser = await chromium.connectOverCDP('http://127.0.0.1:9223');
 try {
   let page;
   await expect.poll(() => { page = browser.contexts()[0].pages().find(value => value.url().includes('1420')); return Boolean(page); }).toBe(true);
-  await page.getByRole('button', { name: 'Models & runtime', exact: true }).click();
+  await page.getByRole('button', { name: 'Local models', exact: true }).click();
   await page.getByRole('tab', { name: 'Diagnostics' }).click();
   await expect(page.getByLabel('Runtime log output')).toBeVisible();
   const text = await page.getByLabel('Runtime log output').textContent();

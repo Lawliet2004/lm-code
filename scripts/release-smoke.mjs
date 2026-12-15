@@ -10,7 +10,7 @@ let chat;
 const original=(await invoke('bootstrap')).preferences;
 try {
   await expect(page.getByText('Browser preview',{exact:false})).toHaveCount(0);
-  await page.getByRole('button',{name:'Models & runtime',exact:true}).click();
+  await page.getByRole('button',{name:'Local models',exact:true}).click();
   await page.getByRole('button',{name:'Load model',exact:true}).click();
   await expect(page.getByRole('button',{name:'Unload',exact:true})).toBeVisible({timeout:120000});
   await invoke('save_preferences',{preferences:{...original,temperature:0,maxTokens:2048}});

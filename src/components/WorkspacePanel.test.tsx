@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   closeHandlers: [] as ((event: { preventDefault: () => void }) => Promise<void>)[],
   destroy: vi.fn(),
   terminalMounts: [] as string[],
+  terminalRoots: [] as (string | undefined)[],
 }));
 
 vi.mock('../lib/api', () => ({
@@ -39,9 +40,9 @@ vi.mock('./TerminalPanel', async () => {
   const { useEffect } = await import('react');
   return {
     // Recording real mounts proves the keyed remount per terminal tab.
-    TerminalPanel: ({ tabKey }: { tabKey: string }) => {
-      useEffect(() => { mocks.terminalMounts.push(tabKey); }, []);
-      return <div data-testid="terminal-panel">{tabKey}</div>;
+    TerminalPanel: ({ tabKey, root }: { tabKey: string; root?: string }) => {
+      useEffect(() => { mocks.terminalMounts.push(tabKey); mocks.terminalRoots.push(root); }, []);
+      return <div data-testid="terminal-panel" data-root={root ?? ''}>{tabKey}</div>;
     },
     closeTerminalForTab: mocks.closeTerminalForTab,
   };
@@ -55,6 +56,7 @@ describe('WorkspacePanel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.terminalMounts.length = 0;
+    mocks.terminalRoots.length = 0;
     mocks.closeHandlers.length = 0;
     mocks.getWorkspace.mockResolvedValue({ path: 'C:/workspace' });
     mocks.workspaceGit.mockResolvedValue({ branch: 'main', branches: ['main', 'dev'], status: '', diff: '' });
@@ -68,6 +70,21 @@ describe('WorkspacePanel', () => {
     const { container } = renderPanel();
     expect(container.querySelector('.workspace-panel-container > .panel-toggles')).not.toBeNull();
     expect(screen.getByRole('button', { name: 'Toggle workspace panel' })).toBeInTheDocument();
+  });
+
+  it('omits the duplicate panel toggle button when toggleHost is provided', async () => {
+    const user = userEvent.setup();
+    const toggleHost = document.createElement('div');
+    document.body.appendChild(toggleHost);
+    const { unmount } = render(<WorkspacePanel toggleHost={toggleHost} busy={false} revision="proj:conv-1" />);
+    try {
+      const toggle = within(toggleHost).getByRole('button', { name: 'Toggle workspace panel' });
+      await user.click(toggle);
+      expect(screen.getByRole('complementary', { name: 'Workspace inspector' })).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Close inspector' })).not.toBeInTheDocument();
+      await user.click(toggle);
+      expect(screen.queryByRole('complementary', { name: 'Workspace inspector' })).not.toBeInTheDocument();
+    } finally { unmount(); toggleHost.remove(); }
   });
 
   it('opens the launcher and creates tabs for every feature', async () => {
@@ -182,6 +199,25 @@ describe('WorkspacePanel', () => {
     await waitFor(() => expect(mocks.closeTerminalForTab).toHaveBeenCalledWith(secondKey));
   });
 
+  it('filters change counts and opens the selected patch without staging it', async () => {
+    mocks.workspaceGit.mockResolvedValue({
+      branch: 'main', branches: ['main'], status: ' M a.ts\n D b.py',
+      files: [{ path: 'a.ts', status: ' M' }, { path: 'b.py', status: ' D' }],
+      diff: 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-const a = 1;\n+const a = 2;\ndiff --git a/b.py b/b.py\n--- a/b.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-def hello(): pass\n',
+    });
+    render(<WorkspacePanel busy={false} revision="p:c" />);
+    fireEvent.keyDown(window, { key: 'G', ctrlKey: true, shiftKey: true });
+    const all = await screen.findByRole('button', { name: /Changed files/ });
+    expect(all).toHaveTextContent('+1 −2');
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Filter files' }), { target: { value: 'b.py' } });
+    expect(screen.queryByTitle('Review a.ts')).toBeNull();
+    fireEvent.click(screen.getByTitle('Review b.py'));
+    expect(screen.getByLabelText('File changes')).not.toHaveTextContent('const a');
+    expect(screen.getByLabelText('File changes')).toHaveTextContent('def hello');
+    fireEvent.click(all);
+    expect(screen.getByLabelText('File changes')).toHaveTextContent('const a');
+  });
+
   it('refetches git status when the conversation revision changes', async () => {
     const { rerender } = render(<WorkspacePanel busy={false} revision="proj:conv-1" />);
     fireEvent.keyDown(window, { key: 'G', ctrlKey: true, shiftKey: true });
@@ -218,5 +254,27 @@ describe('WorkspacePanel', () => {
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(screen.queryByRole('tab', { name: /main.ts/ })).not.toBeInTheDocument());
     expect(mocks.editorSave).toHaveBeenCalledWith('C:/workspace', 'main.ts', 'changed', 'initial');
+  });
+
+  it('opens terminals in the active project folder and falls back to home when no project is open', async () => {
+    const user = userEvent.setup();
+    mocks.getWorkspace.mockResolvedValue({ path: '' });
+    const { rerender } = render(<WorkspacePanel busy={false} revision="p1:c1" workspacePath="/projects/alpha" />);
+    await user.click(screen.getByRole('button', { name: 'Toggle workspace panel' }));
+    await user.click(within(document.querySelector<HTMLElement>('nav.workspace-empty')!).getByRole('button', { name: /^Terminal/ }));
+    await waitFor(() => expect(screen.getByTestId('terminal-panel')).toHaveAttribute('data-root', '/projects/alpha'));
+    expect(mocks.terminalRoots[0]).toBe('/projects/alpha');
+
+    // Switching projects opens a terminal rooted in the new project instead of reusing alpha's shell.
+    rerender(<WorkspacePanel busy={false} revision="p2:c2" workspacePath="/projects/beta" />);
+    fireEvent.keyDown(window, { key: '`', ctrlKey: true });
+    await waitFor(() => expect(screen.getByTestId('terminal-panel')).toHaveAttribute('data-root', '/projects/beta'));
+    expect(mocks.terminalRoots[1]).toBe('/projects/beta');
+
+    // With no project open, opening a terminal passes an empty root so the backend starts in home.
+    rerender(<WorkspacePanel busy={false} revision="null:null" workspacePath="" />);
+    fireEvent.keyDown(window, { key: '`', ctrlKey: true });
+    await waitFor(() => expect(screen.getByTestId('terminal-panel')).toHaveAttribute('data-root', ''));
+    expect(mocks.terminalRoots[2]).toBe('');
   });
 });

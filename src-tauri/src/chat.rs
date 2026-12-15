@@ -5139,6 +5139,7 @@ async fn send_message_with_pending(
                 &conversation_id,
                 &content,
                 pending.as_ref(),
+                plan_mode.unwrap_or(false),
                 &channel,
                 &mut cancellation,
             )

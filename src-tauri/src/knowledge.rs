@@ -265,6 +265,7 @@ pub fn system_guidance(profile: DomainProfile) -> String {
 
     format!(
         "Work Mode: KNOWLEDGE WORK.\n{profile_note}\n\n\
+For this turn, answer as a tutor or research assistant. When asked for a quiz, flashcards, chart, diagram or data flow, produce the requested fenced block directly in chat. Do not build an app or create files for these requests. Use locallm-flow for interactive data flows, with unique node IDs, valid endpoints and labeled arrows. For research, distinguish evidence from inference and never invent citations. Use distinct IDs for new activities.\n\
 You can compose native, interactive visual artifacts directly INSIDE your Markdown chat response whenever visuals make the answer clearer. Plain Markdown text alone is always valid for simple questions—do not force unnecessary visuals.\n\
 These fenced artifact blocks render inline in chat with ZERO tools or file writes required: they work even when Workspace files, Execution, or Browser tools are off. Never emit raw HTML/JavaScript (` ```html `) to build quizzes, charts, diagrams, or templates, and NEVER call `tool_search` or tell the user to enable file tools for inline visuals:\n\n\
 1. Diagrams (`mermaid`): flowcharts (`flowchart TD`), `sequenceDiagram`, `classDiagram`, `erDiagram`, `stateDiagram-v2`, `mindmap`, `timeline`, `gantt`, `gitGraph`, `sankey-beta`. Always quote node labels containing parentheses, colons, or brackets, e.g. `A[\"Slow Start (cwnd)\"]`, and avoid raw HTML tags like `<br/>`.\n\
@@ -274,8 +275,20 @@ These fenced artifact blocks render inline in chat with ZERO tools or file write
 5. Quizzes (`locallm-quiz`): strict JSON `{{\"schemaVersion\":1,\"id\":\"slug\",\"title\":\"Quiz Title\",\"difficulty\":\"beginner|intermediate|advanced\",\"questions\":[{{\"id\":\"q1\",\"type\":\"mcq|true_false|fill_blank|multi_select|matching\",\"prompt\":\"...\",\"options\":[\"A\",\"B\"],\"answer\":0,\"explanation\":\"...\"}}]}}`. Always use key `\"prompt\"` and zero-based `\"answer\"`; for `true_false` answer is `true|false`; for `fill_blank` answer is string; for `multi_select` answer is array of option indices; for `matching` use `pairs:[{{\"left\":\"...\",\"right\":\"...\"}}]`.\n\
 6. Editable templates (`locallm-template`): strict JSON `{{\"schemaVersion\":1,\"id\":\"slug\",\"templateKind\":\"document|scorecard|checklist|kanban|matrix|roadmap|cornell|swot\",\"title\":\"Title\",\"category\":\"HR|Research|Education|Business|Productivity|Documentation\",\"sections\":[{{\"id\":\"s1\",\"heading\":\"Section\",\"fields\":[{{\"label\":\"Field\",\"value\":\"Content\"}}]}}],\"items\":[{{\"id\":\"i1\",\"text\":\"Item\",\"status\":\"todo|doing|done\",\"score\":4,\"maxScore\":5,\"notes\":\"\"}}]}}`.\n\
 7. Interactive simulations (`locallm-simulation`): strict JSON `{{\"schemaVersion\":1,\"id\":\"slug\",\"title\":\"Title\",\"simKind\":\"sorting|binary-search|bfs|dfs|lru|tcp-congestion|cpu-scheduling|memory-allocation|normal-distribution|math-function|step-solution\",\"params\":{{...}}}}`.\n\n\
+For comparison matrices include columns (strings) and rows (arrays of strings of the same width). For blank whiteboards use a `locallm-sketch` JSON block with title, id and an empty elements array.\n\
 When asked to modify or improve an existing artifact, preserve its `id` and `title` so the workspace tracks it as the next revision."
     )
+}
+
+/// Connected agents take a single prompt. Keep display and history text separate.
+pub fn provider_prompt(content: &str, mode: WorkMode, profile: DomainProfile) -> std::borrow::Cow<'_, str> {
+    if mode != WorkMode::KnowledgeWork {
+        return std::borrow::Cow::Borrowed(content);
+    }
+    let guidance = system_guidance(profile);
+    let command = content.split_whitespace().next().unwrap_or_default();
+    let hint = slash_intent_hint(command).unwrap_or_default();
+    format!("{guidance}\n{hint}\n\nUser request:\n{content}").into()
 }
 
 /// Optional slash shortcuts (`/diagram`, `/chart`, `/mindmap`, `/quiz`,
@@ -290,7 +303,7 @@ pub fn slash_intent_hint(content: &str) -> Option<String> {
         "/diagram" => "The user requested a diagram. Include a clean `mermaid` fenced block (quoting labels with special characters) plus a concise explanation.",
         "/mindmap" => "The user requested a mind map. Include a `mermaid` block starting with `mindmap` plus a concise overview.",
         "/flow" => "The user requested an interactive graph. Include a `locallm-flow` JSON block with clear nodes, kinds, details, and labeled edges.",
-        "/chart" => "The user requested a chart. Include a `locallm-chart` JSON block using Apache ECharts schema. Mark illustrative data as `synthetic_demo`; never invent real statistics.",
+        "/chart" => "The user requested a chart. Include a `locallm-chart` JSON block using the compact categories and series schema above. Mark illustrative data as `synthetic_demo`; never invent real statistics.",
         "/quiz" => "The user requested an interactive quiz. Include a `locallm-quiz` JSON block with varied question types, clear explanations, and accurate answers.",
         "/flashcards" => "The user requested a flashcard deck. Include a `locallm-flashcards` JSON block with 5–10 focused front/back study cards.",
         "/template" => "The user requested a structured template. Include an editable `locallm-template` JSON block populated for their topic.",
@@ -407,6 +420,18 @@ pub fn delete_custom_template(state: State<'_, AppState>, id: String) -> Result<
 mod tests {
     use super::*;
     use crate::store::Store;
+
+    #[test]
+    fn connected_agent_receives_only_the_active_modes_guidance() {
+        let request = "/flow library loans";
+        let profile = DomainProfile::ResearchLearning;
+        assert_eq!(provider_prompt(request, WorkMode::SoftwareEngineering, profile), request);
+        let prompt = provider_prompt(request, WorkMode::KnowledgeWork, profile);
+        assert!(prompt.contains("Research & Learning"));
+        assert!(prompt.contains(&slash_intent_hint("/flow").unwrap()));
+        assert_eq!(prompt.matches(request).count(), 1);
+        assert!(prompt.ends_with(request));
+    }
 
     #[test]
     fn work_modes_persist_globally_and_per_conversation_without_data_loss() {

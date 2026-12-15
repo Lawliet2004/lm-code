@@ -623,12 +623,53 @@ describe('Sidebar project folders and actions', () => {
       />
     );
 
-    const brandBtn = screen.getByRole('button', { name: 'localLM home' });
-    expect(brandBtn).toHaveTextContent('localLM');
+    const brandBtn = screen.getByRole('button', { name: 'LM Code home' });
+    expect(brandBtn).toHaveTextContent('LM Code');
 
     await userEvent.click(brandBtn);
     expect(onPage).toHaveBeenCalledWith('chat');
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  });
+
+  it('allows creating new conversations in a folder and adding projects while another conversation is running', async () => {
+    const onNew = vi.fn();
+    render(
+      <Sidebar
+        page="chat"
+        onPage={vi.fn()}
+        conversations={sampleConversations}
+        activeId="chat-1"
+        projectId="alpha-proj"
+        onSelect={vi.fn()}
+        onNew={onNew}
+        busy={true}
+        navigationBusy={false}
+        search=""
+        onSearch={vi.fn()}
+        theme="dark"
+        onTheme={vi.fn()}
+        workspace={sampleWorkspace}
+      />
+    );
+
+    const newChatAlphaBtn = screen.getByRole('button', { name: 'New chat in Alpha Project' });
+    expect(newChatAlphaBtn).toBeEnabled();
+    await userEvent.click(newChatAlphaBtn);
+    expect(onNew).toHaveBeenCalledWith('alpha-proj');
+
+    const optionsBtn = screen.getByRole('button', { name: 'Options for Alpha Project' });
+    expect(optionsBtn).toBeEnabled();
+    await userEvent.click(optionsBtn);
+
+    const menuNewChatBtn = await screen.findByRole('menuitem', { name: 'New chat in Alpha Project' });
+    expect(menuNewChatBtn).toBeEnabled();
+    expect(screen.getByRole('menuitem', { name: 'Delete folder Alpha Project' })).toBeDisabled();
+    await userEvent.click(menuNewChatBtn);
+    expect(onNew).toHaveBeenCalledTimes(2);
+    expect(onNew).toHaveBeenLastCalledWith('alpha-proj');
+
+    expect(screen.getByRole('button', { name: 'Add project' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Delete folder Alpha Project' })).toBeDisabled();
   });
 });
 

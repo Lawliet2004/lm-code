@@ -1,7 +1,6 @@
-import { Plus } from 'lucide-react';
 import {
   formatInstanceSubtitle,
-  formatProviderVersion,
+  formatDriverLabel,
   isInstanceEnabledForScope,
 } from '../../lib/providerHub';
 import type {
@@ -19,7 +18,6 @@ export function ProviderInstanceList({
   busy,
   onSelect,
   onToggleEnabled,
-  onAddProvider,
 }: {
   config: ProviderHubConfig;
   statuses: ProviderInstanceStatus[];
@@ -28,7 +26,6 @@ export function ProviderInstanceList({
   busy: boolean;
   onSelect: (instanceId: string) => void;
   onToggleEnabled: (instance: ProviderInstanceConfig, nextEnabled: boolean) => void;
-  onAddProvider: () => void;
 }) {
   return (
     <div className="ph-instance-rail" role="listbox" aria-label="Provider instances">
@@ -36,7 +33,7 @@ export function ProviderInstanceList({
         const status = statuses.find(s => s.instanceId === instance.id);
         const effectiveEnabled = isInstanceEnabledForScope(config, instance.id, scopeProjectId);
         const selected = selectedInstanceId === instance.id;
-        const version = formatProviderVersion(status?.version);
+        const provider = formatDriverLabel(instance.driver);
         const subtitle = formatInstanceSubtitle(instance, status, effectiveEnabled);
         const isDefault = config.defaultInstanceId === instance.id;
         const label = instance.displayName.trim() || instance.driver;
@@ -51,15 +48,19 @@ export function ProviderInstanceList({
             <button
               type="button"
               className="ph-instance-item-btn"
+              aria-label={label + ' · ' + subtitle}
+              title={label + ' · ' + subtitle}
               onClick={() => onSelect(instance.id)}
             >
               <ProviderIcon driver={instance.driver} size={18} />
               <span className="ph-instance-item-copy">
                 <span className="ph-instance-item-top">
                   <span className="ph-instance-item-name">{label}</span>
-                  {version && <span className="ph-instance-version">{version}</span>}
+                  {isDefault && (
+                    <span className="t3-pill active ph-instance-default-pill">Default</span>
+                  )}
                 </span>
-                <span className="ph-instance-sub">{subtitle}</span>
+                <span className="ph-instance-sub">{label !== provider && !subtitle.includes(provider) ? provider + ' · ' : ''}{subtitle}</span>
               </span>
             </button>
 
@@ -82,16 +83,6 @@ export function ProviderInstanceList({
           </div>
         );
       })}
-
-      <button
-        type="button"
-        className="ph-add-provider-row"
-        disabled={busy}
-        onClick={onAddProvider}
-      >
-        <Plus size={15} aria-hidden="true" />
-        <span>Add account</span>
-      </button>
     </div>
   );
 }

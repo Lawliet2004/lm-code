@@ -30,3 +30,30 @@ it('collapses unchanged context while keeping changed lines and real coordinates
   expect(toggle).toHaveAttribute('aria-expanded', 'false');
   expect(screen.queryByText('context 10')).toBeNull();
 });
+
+it('pairs old and new coordinates without dropping unmatched deletions or additions', async () => {
+  const { fireEvent } = await import('@testing-library/react');
+  const { container } = render(<DiffLines diff={'@@ -7,3 +10,3 @@\n-one\n-two\n+three\n stay\n+four'} />);
+  const toggle = screen.getByRole('button', { name: 'Side by side' });
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  const pairs = container.querySelectorAll('.diff-pair');
+  expect(pairs).toHaveLength(4);
+  expect(pairs[0].querySelector('.del')).toHaveTextContent('7-one');
+  expect(pairs[0].querySelector('.add')).toHaveTextContent('10+three');
+  expect(pairs[1].lastElementChild).toHaveClass('diff-spacer');
+  expect(pairs[2].querySelectorAll('.diff-gutter')[1]).toHaveTextContent('11');
+  expect(pairs[3].firstElementChild).toHaveClass('diff-spacer');
+  fireEvent.click(toggle);
+  expect(container.querySelectorAll('.diff-pair')).toHaveLength(0);
+  expect(container.querySelectorAll('.diff-line.add')).toHaveLength(2);
+});
+
+it('emphasizes changed characters inside syntax spans without interpreting source markup', () => {
+  const { container } = render(<DiffLines path="file.ts" diff={'@@ -1,2 +1,2 @@\n const intact = true;\n-const label = "<img> & old";\n+const label = "<img> & new";'} />);
+  expect(container.querySelector('.diff-line:not(.hdr) .hljs-keyword')).toHaveTextContent('const');
+  expect(container.querySelector('.del .hljs-string mark')).toHaveTextContent('old');
+  expect(container.querySelector('.add .hljs-string mark')).toHaveTextContent('new');
+  expect(container.querySelector('img')).toBeNull();
+  expect(container.querySelector('.add .diff-content')).toHaveTextContent('<img> & new');
+});

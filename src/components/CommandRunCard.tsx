@@ -1,9 +1,11 @@
-import { safeSourceUrl, sourceIdentity } from '../lib/sources';
+import { collectSources, SourceList } from './AnswerSources';
+import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { memo, useState, useEffect, useMemo, useRef } from 'react';
-import { ArrowDown, Check, Copy, ChevronRight, AlertCircle, XCircle, ExternalLink } from 'lucide-react';
+import { ArrowDown, Check, Copy, ChevronRight, AlertCircle, XCircle } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
 import { AccumulatedAnsiParser, parseAnsi, type AnsiLine } from '../lib/ansi';
-import { toolKindOf } from './TraceIcon';
+import { TraceIcon, toolKindOf } from './TraceIcon';
+import { ActivityLabel, TerminalCursor } from './ActivityIndicator';
 import { CodeBlock } from './CodeBlock';
 import { DiffLines, diffCounts } from './DiffView';
 
@@ -35,17 +37,12 @@ export interface CommandRunCardProps {
   artifactId?: string | null;
   originalBytes?: number | null;
   authorization?: string;
+  onInspect?: (open: boolean) => void;
   onStop?: () => void;
   stopLabel?: string;
 }
 
-interface WebSource {
-  id: string;
-  title?: string;
-  url?: string;
-}
-
-type ResultView = 'terminal' | 'diff' | 'code' | 'raw' | 'result';
+type ResultView = 'terminal' | 'diff' | 'code' | 'raw' | 'result' | 'command';
 
 const localToolLabels = new Map([
   ['artifact_read', 'Artifact excerpt'],
@@ -65,57 +62,71 @@ function objectRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
-function CommandOutputExcerpt({ output, stderr = false }: { output: string; stderr?: boolean }) {
+const CommandOutputExcerpt = memo(function CommandOutputExcerpt({ output, stderr = false, cursor }: {
+  output: string; stderr?: boolean; cursor: boolean;
+}) {
   // The full inspector uses the incremental parser. A closed row only needs a
   // few lines and should never parse all of a large saved log.
   const limit = 8192;
   let start = Math.max(0, output.length - limit);
-  let end = output.length;
   if (start > 0) {
     const boundary = output.indexOf('\n', start);
-    if (boundary >= 0 && boundary < end - 1) start = boundary + 1;
-    else {
-      start = output.lastIndexOf('\n', start - 1) + 1;
-      end = start + limit;
-    }
+    if (boundary >= 0 && boundary < output.length - 1) start = boundary + 1;
   }
-  const lines = parseAnsi(output.slice(start, end)).flatMap(line => {
+  // Absolute offsets keep existing lines in place when the tail advances.
+  // A carriage-return rewrite or a partial chunk updates the same line.
+  let offset = start;
+  const lines = parseAnsi(output.slice(start)).flatMap(line => {
+    const key = offset;
+    offset = output.indexOf('\n', offset) + 1;
     const text = line.spans.map(span => span.text).join('').trimEnd();
-    return text ? [text] : [];
+    return text ? [{ text, key }] : [];
   }).slice(stderr ? -2 : -6);
-  if (!lines.length) return null;
+  if (!lines.length && !cursor) return null;
   return <div className="command-output-excerpt">
     {stderr && <span className="excerpt-channel">stderr</span>}
     <pre aria-label={stderr ? 'Recent stderr' : 'Recent command output'}>
-      {lines.map((line, index) => <code className={/^\s*[✓✔]/.test(line) ? 'output-check' : undefined} key={index}>{line.length > 200 ? `${line.slice(0, 200)}…` : line}</code>)}
+      {lines.map(({ text, key }) => <code className={/^\s*[✓✔]/.test(text) ? 'output-check' : undefined} key={key}>
+        {text.length > 200 ? `${text.slice(0, 200)}…` : text}
+      </code>)}
+      {cursor && <TerminalCursor />}
     </pre>
   </div>;
-}
+});
 
-function domainOf(url?: string): string | undefined {
-  if (!url) return undefined;
-  try {
-    return new URL(url).hostname.replace(/^www\./, '');
-  } catch {
-    return undefined;
+/** Normalize CLI argument aliases without stringifying unknown values. */
+function textArg(...values: unknown[]) {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value;
+    if (Array.isArray(value) && value.length && value.every(entry => typeof entry === 'string')) return value.join(' · ');
   }
 }
 
+/** A closed inspector retains its last snapshot without parsing incoming chunks. */
+function useTerminalLines(output: string, visible: boolean) {
+  const [parser] = useState(() => new AccumulatedAnsiParser());
+  const snapshot = useRef<AnsiLine[]>([]);
+  if (visible) snapshot.current = parser.update(output);
+  return snapshot.current;
+}
+
 /** One terminal channel (stdout or stderr) with its own gutter and fold. */
-const OutputChannel = memo(function OutputChannel({ name, lines, live, following }: { name?: 'stdout' | 'stderr'; lines: AnsiLine[]; live: boolean; following: boolean }) {
-  // Folded: the last 30 lines, following the stream. Expanded: one scrollable
-  // view of the most recent lines, capped so very long output stays responsive.
+const OutputChannel = memo(function OutputChannel({ name, lines, live, following, pageEnd, setPageEnd }: {
+  name?: 'stdout' | 'stderr'; lines: AnsiLine[]; live: boolean; following: boolean;
+  pageEnd?: number; setPageEnd: (end?: number) => void;
+}) {
   const [folded, setFolded] = useState(true);
   const foldable = lines.length > 30;
   const expandedCap = 2000;
   const tail = useRef(0);
   const hasStreamed = useRef(live);
   if (live) hasStreamed.current = true;
-  if (hasStreamed.current && following) tail.current = Math.max(0, lines.length - 30);
-  const foldedOffset = Math.min(tail.current, Math.max(0, lines.length - 30));
-  const expandedOffset = Math.max(0, lines.length - expandedCap);
-  const offset = foldable && folded ? foldedOffset : expandedOffset;
-  const visible = foldable && folded ? lines.slice(offset, offset + 30) : lines.slice(offset);
+  if (following || !tail.current) tail.current = lines.length;
+  // Retain a fixed source window while browsing older logs. A new chunk
+  // cannot shift the text under the cursor, even beyond the expansion cap.
+  const end = Math.min(lines.length, pageEnd ?? tail.current);
+  const offset = folded ? hasStreamed.current ? Math.max(0, end - 30) : 0 : Math.max(0, end - expandedCap);
+  const visible = lines.slice(offset, folded ? offset + 30 : end);
   return (
     <div className={name ? `output-channel channel-${name}` : 'output-channel'}>
       {name && <p className="channel-label">{name}</p>}
@@ -138,42 +149,30 @@ const OutputChannel = memo(function OutputChannel({ name, lines, live, following
                   {span.text}
                 </span>
               ))}
+              {live && following && name !== 'stdout' && idx === visible.length - 1 && <TerminalCursor />}
             </span>
           </div>
         ))}
       </div>
       {foldable && (
         <div className="terminal-folding-bar">
-          <button type="button" className="fold-toggle-btn" onClick={() => setFolded(previous => !previous)}>
+          <button type="button" className="fold-toggle-btn" onClick={() => { setFolded(previous => !previous); setPageEnd(undefined); }}>
             {folded ? `Show all ${lines.length} lines` : 'Show fewer lines'}
           </button>
-          {!folded && lines.length > expandedCap && <span className="muted">Showing the last {expandedCap} of {lines.length} lines</span>}
+          {!folded && lines.length > expandedCap && <div className="terminal-pages">
+            <button type="button" className="icon-action-btn" disabled={!offset} onClick={() => setPageEnd(offset)}>Earlier lines</button>
+            <span>{end === lines.length ? `Showing the last ${expandedCap} of ${lines.length} lines` : `Lines ${offset + 1}–${end} of ${lines.length}`}</span>
+            <button type="button" className="icon-action-btn" disabled={end === lines.length} onClick={() => setPageEnd(end + expandedCap >= lines.length ? undefined : end + expandedCap)}>Later lines</button>
+          </div>}
         </div>
       )}
     </div>
   );
 });
 
-export function webSourcesFrom(result: Record<string, unknown> | null): WebSource[] {
-  const raw = result?.sources;
-  if (!raw || typeof raw !== 'object') return [];
-  const entries = Array.isArray(raw) ? raw.map((source, index) => [String(index + 1), source] as const) : Object.entries(raw);
-  const sources = new Map<string, WebSource>();
-  for (const [id, value] of entries) {
-    const source = typeof value === 'string' ? { url: value } : value as Record<string, unknown> | null;
-    if (!source || typeof source.url !== 'string') continue;
-    const url = safeSourceUrl(source.url);
-    if (!url) continue;
-    const key = sourceIdentity(url);
-    const prior = sources.get(key);
-    sources.set(key, { id: prior?.id ?? String(source.id ?? source.sid ?? id), url: source.url, title: typeof source.title === 'string' ? source.title : typeof source.name === 'string' ? source.name : prior?.title });
-  }
-  return [...sources.values()];
-}
-
 export function CommandRunCard({
   toolName,
-  command,
+  command: recordedCommand,
   language,
   code,
   cwd,
@@ -199,14 +198,12 @@ export function CommandRunCard({
   artifactId,
   originalBytes,
   authorization,
+  onInspect,
   onStop,
   stopLabel = 'Stop response',
 }: CommandRunCardProps) {
   const [selectedView, setSelectedView] = useState<ResultView>();
-  const [copied, setCopied] = useState<'command' | 'output'>();
-  const [copyError, setCopyError] = useState(false);
-  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(copyTimer.current), []);
+  const { copied, copyError, copyText } = useCopyFeedback();
   const [expanded, setExpanded] = useState(status === 'failed' || status === 'awaiting_approval');
   const [inspected, setInspected] = useState(status === 'failed' || status === 'awaiting_approval');
   const [inspectedMetadata, setInspectedMetadata] = useState(false);
@@ -214,43 +211,24 @@ export function CommandRunCard({
   const [loadingArtifact, setLoadingArtifact] = useState(false);
   const viewportRef = useRef<HTMLDivElement>(null);
   const [scrolledUp, setScrolledUp] = useState(false);
+  const streamed = useRef(false);
+  const [stdoutEnd, setStdoutEnd] = useState<number>();
+  const [stderrEnd, setStderrEnd] = useState<number>();
+  const following = !scrolledUp && stdoutEnd === undefined && stderrEnd === undefined;
   // A card opened while running stays open after it completes, so the output
   // the user watched is still there. Failed and waiting cards open on their own.
   useEffect(() => {
     if (status === 'failed' || status === 'awaiting_approval') { setExpanded(true); setInspected(true); }
   }, [status]);
 
-  const path = typeof args?.path === 'string'
-    ? args.path
-    : typeof args?.AbsolutePath === 'string'
-    ? args.AbsolutePath
-    : typeof args?.TargetFile === 'string'
-    ? args.TargetFile
-    : resultPath;
-
-  const filename = path ? path.split(/[\\/]/).pop() : undefined;
-
+  const command = recordedCommand || (typeof args?.CommandLine === 'string' ? args.CommandLine : undefined);
+  const paths = Array.isArray(args?.changes) ? args.changes.flatMap(change => typeof change?.path === 'string' ? [change.path] : []) : [];
+  const path = textArg(args?.path, args?.file_path, args?.AbsolutePath, args?.TargetFile, args?.DirectoryPath, resultPath, paths[0]);
   const startLine = args?.StartLine ?? args?.startLine ?? args?.start;
   const endLine = args?.EndLine ?? args?.endLine ?? args?.end;
-  const lineRange = startLine !== undefined && endLine !== undefined ? `${startLine}-${endLine}` : undefined;
-
+  const lineRange = typeof startLine === 'number' && typeof endLine === 'number' ? `${startLine}–${endLine}` : undefined;
   const { added: addedCount, removed: removedCount } = useMemo(() => diff ? diffCounts(diff) : { added: 0, removed: 0 }, [diff]);
-
-  const summaryTitle = typeof args?.toolSummary === 'string'
-    ? args.toolSummary
-    : typeof args?.taskName === 'string'
-    ? args.taskName
-    : typeof args?.prompt === 'string'
-    ? args.prompt
-    : typeof args?.Prompt === 'string'
-    ? args.Prompt
-    : typeof args?.Description === 'string'
-    ? args.Description
-    : typeof args?.description === 'string'
-    ? args.description
-    : typeof args?.toolAction === 'string'
-    ? args.toolAction
-    : undefined;
+  const summaryTitle = textArg(args?.toolSummary, args?.taskName, args?.prompt, args?.Prompt, args?.Description, args?.description, args?.toolAction);
 
   const category = toolKindOf(toolName, { ...args, ...(command ? { command } : {}), ...(code ? { code } : {}) }, diff ? { diff } : {});
   const isWeb = category === 'web';
@@ -261,13 +239,15 @@ export function CommandRunCard({
   const isCommand = category === 'command';
   const isDirectory = category === 'folder' && toolName !== 'project_inspect';
 
-  const kind = isWeb ? 'Web' : isEdit ? 'Edit' : isSearch ? 'Explore' : isRead ? 'Read' : isCommand ? 'Terminal' : 'Tool';
+  const action = objectRecord(args?.action);
+  const webOpen = ['WebFetch', 'web_open', 'visit', 'web_fetch_url', 'web_fetch', 'read_url_content', 'view_content_chunk'].includes(toolName)
+    || action?.type === 'openPage' || args?.acpKind === 'fetch';
 
   const running = status === 'running';
-  let displayVerb = running ? 'Running tool' : kind;
+  let displayVerb = running ? 'Running tool' : 'Tool';
   const unsettled = status === 'awaiting_approval' || status === 'failed' || status === 'interrupted';
   if (isWeb) {
-    displayVerb = unsettled ? 'Browse' : status === 'running' ? 'Browsing' : ['web_open', 'visit'].includes(toolName) ? 'Opened' : toolName === 'web_fetch_url' || toolName === 'web_fetch' ? 'Fetched' : toolName === 'web_find' ? 'Found' : 'Searched the web';
+    displayVerb = unsettled ? 'Browse' : status === 'running' ? 'Browsing' : webOpen ? 'Opened' : toolName === 'web_find' ? 'Found' : 'Searched the web';
   } else if (isEdit) displayVerb = unsettled ? 'Edit' : status === 'running' ? 'Editing' : 'Edited';
   else if (isRead) displayVerb = status === 'running' ? 'Reading file' : 'Read file';
   else if (isDirectory) displayVerb = unsettled ? 'List directory' : status === 'running' ? 'Listing directory' : 'Listed directory';
@@ -279,33 +259,13 @@ export function CommandRunCard({
     displayVerb = status === 'running' ? 'Running' : unsettled ? 'Run' : 'Ran';
   }
 
-  const displayFilename = summaryTitle === 'Task Log'
-    ? 'Task Log'
-    : (filename ?? (path ? path.split(/[\\/]/).pop() : undefined));
-
-  const searchQuery = typeof args?.Query === 'string'
-    ? args.Query
-    : typeof args?.query === 'string'
-    ? args.query
-    : Array.isArray(args?.query) && args.query.every(value => typeof value === 'string')
-    ? args.query.join(' · ')
-    : typeof args?.question === 'string'
-    ? args.question
-    : typeof args?.Pattern === 'string'
-    ? args.Pattern
-    : typeof args?.pattern === 'string'
-    ? args.pattern
-    : typeof args?.url === 'string'
-    ? args.url
-    : Array.isArray(args?.url) && args.url.every(value => typeof value === 'string')
-    ? args.url.join(' · ')
-    : typeof args?.term === 'string'
-    ? args.term
-    : undefined;
-
-  const taskTitle = summaryTitle
-    ?? (typeof args?.command === 'string' ? args.command : typeof args?.CommandLine === 'string' ? args.CommandLine : typeof args?.TaskId === 'string' ? args.TaskId : undefined);
-
+  const searchResult = useMemo(() => isSearch ? parseJson(structuredResult) ?? (isWeb ? parseJson(stdout) : null) : null,
+    [isSearch, isWeb, stdout, structuredResult]);
+  const resultObject = objectRecord(searchResult);
+  const searchQuery = textArg(args?.Query, args?.query, args?.question, args?.Pattern, args?.pattern, args?.url, args?.Url, args?.term, action?.query, action?.queries, action?.url, resultObject?.query);
+  const taskTitle = summaryTitle ?? textArg(args?.command, args?.CommandLine, args?.TaskId);
+  const mcpTitle = toolName === 'mcpToolCall' && typeof args?.tool === 'string'
+    ? [textArg(args.server), args.tool].filter(Boolean).join(' · ') : undefined;
   const localLabel = environment === 'Local' && !localServerId ? localToolLabels.get(toolName) : undefined;
   const toolTitle = localLabel ?? `${environment} · ${toolName}`;
   const commandTitle = summaryTitle || toolTitle;
@@ -316,21 +276,19 @@ export function CommandRunCard({
     ? (isDirectory ? path || searchQuery || '.' : searchQuery || path || toolTitle)
     : isCommand
     ? commandTitle
-    : (path || displayFilename || toolTitle);
+    : isEdit && paths.length > 1 ? `${paths.length} files`
+    : (path || mcpTitle || toolTitle);
 
-  const searchResult = useMemo(() => isSearch ? parseJson(structuredResult) ?? (isWeb ? parseJson(stdout) : null) : null,
-    [isSearch, isWeb, stdout, structuredResult]);
-  const resultObject = objectRecord(searchResult);
-  const webSources = isWeb ? webSourcesFrom(resultObject) : [];
+  const webSources = useMemo(() => isWeb && resultObject ? collectSources([resultObject]) : [], [isWeb, resultObject]);
   const webAnswer = isWeb && resultObject && typeof resultObject.answer === 'string' ? resultObject.answer.trim() : '';
   const searchEntries: unknown[] | undefined = [resultObject?.matches, resultObject?.results, resultObject?.entries, searchResult].find(Array.isArray);
   const partialSearch = Boolean(resultObject?.hasMore || resultObject?.incomplete || resultObject?.truncated);
-  const searchResultCount = isWeb && resultObject?.sources ? webSources.length
+  const searchResultCount = isWeb && (resultObject?.sources || webSources.length) ? webSources.length
     : (partialSearch ? searchEntries?.length : undefined) ??
       [args?.resultCount, args?.totalResults, resultObject?.totalResults, searchEntries?.length].find(
         (value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0,
       );
-  const searchTargets = isWeb ? webSources.slice(0, 2).map(source => source.title || domainOf(source.url) || source.id)
+  const searchTargets = isWeb ? webSources.slice(0, 2).map(source => source.title || new URL(source.url).hostname)
     : searchEntries?.slice(0, 3).flatMap(entry => {
       if (typeof entry === 'string') return [entry];
       const match = objectRecord(entry);
@@ -338,40 +296,44 @@ export function CommandRunCard({
       return typeof match?.name === 'string' ? [match.name] : [];
     }) ?? [];
 
-  const operation = command ? 'Bash'
-    : localLabel ?? (isWeb ? ['web_open', 'visit', 'web_fetch_url', 'web_fetch'].includes(toolName) ? 'WebOpen' : 'WebSearch'
+  const operation = isCommand && command ? (language === 'powershell' || toolName === 'PowerShell' ? 'PowerShell' : 'Bash')
+    : mcpTitle ? 'MCP'
+    : localLabel ?? (isWeb ? webOpen ? 'WebOpen' : 'WebSearch'
       : isRead ? 'Read' : isEdit ? 'Update' : isDirectory ? 'List' : isSearch ? 'Search' : isCommand ? 'Terminal' : toolName);
-  const target = command ?? (displayTitle === operation ? '' : displayTitle === toolTitle && operation === toolName ? environment : displayTitle);
-  const accessibleTarget = operation === toolName ? `${operation}${target ? ` ${target}` : ''}` : target || operation;
+  const target = isCommand && command ? command
+    : displayTitle === operation ? ''
+    : displayTitle === toolTitle && operation === toolName ? environment : displayTitle;
+  const actionLabel = isCommand && command ? displayVerb
+    : isEdit || isRead || isSearch ? displayVerb
+    : running && !localLabel ? `Running ${operation}` : operation;
+  const accessibleTarget = category === 'tool' && operation === toolName ? `${operation}${target ? ` ${target}` : ''}` : target || operation;
 
-  const combinedOutput = stdout + (stderr ? (stdout ? '\n' : '') + stderr : '');
-  const hasOutput = combinedOutput.length > 0;
+  const hasOutput = Boolean(stdout || stderr);
   const views: { id: ResultView; label: string }[] = [];
-  if (hasOutput) views.push({ id: 'terminal', label: 'Output' });
+  if (hasOutput) views.push({ id: 'terminal', label: isCommand && command ? 'Shell' : 'Output' });
   if (structuredResult) views.push({ id: 'result', label: 'Result' });
   if (diff) views.push({ id: 'diff', label: 'Diff' });
   if (code) views.push({ id: 'code', label: 'Code' });
+  if (command) views.push({ id: 'command', label: 'Command' });
   if (args && Object.keys(args).length > 0) views.push({ id: 'raw', label: 'Parameters' });
-  const preferredView = structuredResult ? 'result' : diff ? 'diff' : views.find(view => view.id !== 'raw')?.id;
+  const preferredView = diff ? 'diff' : structuredResult ? 'result' : views[0]?.id;
   const activeTab = views.some(view => view.id === selectedView) ? selectedView : preferredView;
   const duration = formatDuration(durationMs);
-  const hasMetadata = Boolean(localServerId || authorization || cwd || resultStatus || envelopeStatus || errorCode || localLabel || diagnosticResult);
+  const hasMetadata = Boolean(environment !== 'Local' || localServerId || authorization || cwd || resultStatus || envelopeStatus || errorCode || localLabel || diagnosticResult);
   const hasResultDetails = views.length > 0 || Boolean(artifactId);
   const hasDetails = hasResultDetails || hasMetadata || Boolean(error || (path && path !== displayTitle) || webAnswer || webSources.length);
   const detailsOpen = expanded && hasDetails;
   // Channels parse independently so ANSI state never bleeds across streams.
-  const stdoutParser = useRef(new AccumulatedAnsiParser());
-  const stderrParser = useRef(new AccumulatedAnsiParser());
-  const stdoutSnapshot = useRef<AnsiLine[]>([]);
-  const stderrSnapshot = useRef<AnsiLine[]>([]);
-  const stdoutLines = useMemo(() => { if (detailsOpen && activeTab === 'terminal') stdoutSnapshot.current = stdoutParser.current.update(stdout); return stdoutSnapshot.current; }, [stdout, detailsOpen, activeTab]);
-  const stderrLines = useMemo(() => { if (detailsOpen && activeTab === 'terminal') stderrSnapshot.current = stderrParser.current.update(stderr); return stderrSnapshot.current; }, [stderr, detailsOpen, activeTab]);
+  const terminalVisible = detailsOpen && activeTab === 'terminal';
+  const stdoutLines = useTerminalLines(stdout, terminalVisible);
+  const stderrLines = useTerminalLines(stderr, terminalVisible);
 
   useEffect(() => {
-    if (viewportRef.current && !scrolledUp) {
+    if (running && terminalVisible) streamed.current = true;
+    if (viewportRef.current && following && terminalVisible && streamed.current) {
       viewportRef.current.scrollTop = viewportRef.current.scrollHeight;
     }
-  }, [combinedOutput, status, scrolledUp, detailsOpen, activeTab]);
+  }, [stdout, stderr, running, following, terminalVisible]);
 
   const handleScroll = () => {
     if (!viewportRef.current) return;
@@ -381,19 +343,11 @@ export function CommandRunCard({
 
   const jumpToLatest = () => {
     if (!viewportRef.current) return;
+    streamed.current = true;
     viewportRef.current.scrollTop = viewportRef.current.scrollHeight;
     setScrolledUp(false);
-  };
-
-  const copyText = async (target: 'command' | 'output', text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopyError(false); setCopied(target);
-      clearTimeout(copyTimer.current);
-      copyTimer.current = setTimeout(() => setCopied(undefined), 2000);
-    } catch {
-      setCopyError(true);
-    }
+    setStdoutEnd(undefined);
+    setStderrEnd(undefined);
   };
 
   const inspectArtifact = async () => {
@@ -416,70 +370,29 @@ export function CommandRunCard({
   }
 
   const renderStatusBadge = () => {
-    if (running) {
-      return localLabel && !command ? <span className="status-badge running">Running…</span> : null;
+    if (running) return null;
+    if (status === 'awaiting_approval') return <span className="status-badge awaiting" data-testid="status-awaiting">Awaiting approval</span>;
+    if (decision === 'denied') return <span className="status-badge failure" data-testid="status-denied"><XCircle size={12} />Denied</span>;
+    if (status === 'interrupted' || lifecycleState === 'stopped' || lifecycleState === 'unknown') {
+      const label = lifecycleState === 'stopped' ? 'Stopped' : lifecycleState === 'unknown' ? 'Process outcome unknown' : 'Stopped · outcome unknown';
+      return <span className="status-badge interrupted" data-testid="status-interrupted"><AlertCircle size={12} />{label}</span>;
     }
-    if (status === 'awaiting_approval') {
-      return (
-        <span className="status-badge awaiting" data-testid="status-awaiting">
-          Awaiting Approval
-        </span>
-      );
+    if (status === 'failed' || isError || (exitCode != null && exitCode !== 0)) {
+      return <span className="status-badge failure" data-testid="status-failed">
+        <AlertCircle size={12} />
+        {lifecycleState === 'timed_out' || errorCode === 'timeout' ? 'Timed out' : 'Failed'}
+        {exitCode != null && <span data-testid={`status-exit-${exitCode}`}><span aria-hidden="true"> · </span>Exit {exitCode}</span>}
+      </span>;
     }
-    if (decision === 'denied') {
-      return (
-        <span className="status-badge failure" data-testid="status-denied">
-          <XCircle size={12} />
-          Denied
-        </span>
-      );
-    }
-    if (lifecycleState === 'stopped' || lifecycleState === 'unknown') {
-      return <span className="status-badge interrupted" data-testid="status-interrupted"><AlertCircle size={12} />{lifecycleState === 'stopped' ? 'Stopped' : 'Process outcome unknown'}</span>;
-    }
-    if (status === 'interrupted') {
-      return (
-        <span className="status-badge interrupted" data-testid="status-interrupted">
-          <AlertCircle size={12} />
-          Stopped · outcome unknown
-        </span>
-      );
-    }
-    if (status === 'failed' || isError) {
-      return (
-        <span className="status-badge failure" data-testid="status-failed">
-          <AlertCircle size={12} />
-          {lifecycleState === 'timed_out' || errorCode === 'timeout' ? 'Timed out' : 'Failed'}
-          {exitCode != null && <span data-testid={`status-exit-${exitCode}`}><span aria-hidden="true"> · </span>Exit {exitCode}</span>}
-        </span>
-      );
-    }
-    if (exitCode !== null && exitCode !== undefined) {
-      if (exitCode === 0) {
-        return (
-          <span className="status-badge success" data-testid="status-exit-0">
-            <Check size={14} />
-            <span className="exit-text">Exit 0</span>
-          </span>
-        );
-      }
-      return (
-        <span className="status-badge failure" data-testid={`status-exit-${exitCode}`}>
-          <XCircle size={12} />
-          Exit {exitCode}
-        </span>
-      );
-    }
-    return (
-      <span className="status-badge success" data-testid="status-finished">
-        <Check size={14} />
-        <span className="finished-text">Finished</span>
-      </span>
-    );
+    return <span className="status-badge success" data-testid={exitCode === 0 ? 'status-exit-0' : 'status-finished'}>
+      <Check size={14} className="activity-check" aria-hidden="true" />
+      {exitCode === 0 ? <span className="exit-text">Exit 0</span> : <span className="finished-text">Finished</span>}
+    </span>;
   };
 
-  const ResultDetails = isWeb ? 'details' : 'div';
-  const showDiffExcerpt = status === 'completed' && diff && (addedCount > 0 || removedCount > 0);
+  const hasWebSummary = isWeb && Boolean(webAnswer || webSources.length);
+  const ResultDetails = hasWebSummary ? 'details' : 'div';
+  const showDiffExcerpt = (running || status === 'completed') && diff && (addedCount > 0 || removedCount > 0);
   const searchSummary = isSearch && status === 'completed' && searchResultCount !== undefined
     ? `${searchResultCount} ${searchResultCount === 1 ? 'result' : 'results'}${partialSearch ? ' shown' : ''}` : null;
   return <>
@@ -494,13 +407,14 @@ export function CommandRunCard({
       <summary className="card-header" aria-label={`${displayVerb} ${accessibleTarget}`} onClick={event => {
         if ((event.target as Element).closest('button')) return;
         event.preventDefault();
-        if (hasDetails) { setInspected(true); setExpanded(!detailsOpen); }
+        if (hasDetails) { setInspected(true); setExpanded(!detailsOpen); onInspect?.(!detailsOpen); }
       }}>
         <div className="header-left">
-          <span className="tool-dot" aria-hidden="true" />
-          <span className={`activity-entry-label${running ? ' activity-sweep' : ''}`} data-testid={running ? 'status-running' : undefined}>
-            <strong className="activity-kind">{operation}</strong>
-            {target && <span className="tool-target">(<code className={command ? 'command-preview' : 'cmd-title'} title={target}>{target}</code>)</span>}
+          <TraceIcon kind={category} size={15} />
+          <span className="activity-entry-label" data-testid={running ? 'status-running' : undefined}>
+            <strong className="activity-kind" role={running ? 'status' : undefined}><ActivityLabel active={running}>{actionLabel}</ActivityLabel></strong>
+            {target && <> <span className="tool-target"><code className={command ? 'command-preview' : 'cmd-title'} title={target}>{target}</code></span></>}
+            {running && isCommand && !hasOutput && <TerminalCursor />}
           </span>
         </div>
 
@@ -513,7 +427,7 @@ export function CommandRunCard({
             </span>
           )}
           {renderStatusBadge()}
-          {status === 'running' && onStop && <button type="button" aria-label={stopLabel} onClick={e => { e.preventDefault(); e.stopPropagation(); onStop(); }}>Stop</button>}
+          {running && onStop && <button type="button" className="icon-action-btn stop-tool" aria-label={stopLabel} onClick={e => { e.preventDefault(); e.stopPropagation(); onStop(); }}>Stop</button>}
 
           {duration && (
             <span className="duration-pill" title="Execution duration">
@@ -522,7 +436,7 @@ export function CommandRunCard({
           )}
           {command && <button type="button" className="icon-action-btn command-copy"
             aria-label={copied === 'command' ? 'Command copied' : 'Copy command'}
-            onClick={event => { event.stopPropagation(); void copyText('command', command); }}>
+            title="Copy command" onClick={event => { event.preventDefault(); event.stopPropagation(); void copyText('command', command); }}>
             {copied === 'command' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
           </button>}
         </div>
@@ -533,42 +447,21 @@ export function CommandRunCard({
       {hasDetails && (detailsOpen || inspected) && <div className="card-body">
         {error && <p className="tool-error" role="alert"><AlertCircle size={15} aria-hidden="true" /><span>{error}</span></p>}
         {path && path !== displayTitle && <p className="muted">{path}</p>}
-        {isWeb && (webAnswer || webSources.length > 0) && (
+        {hasWebSummary && (
           <div className="web-result-summary">
             {webAnswer && <p className="web-answer-excerpt">{webAnswer.length > 280 ? `${webAnswer.slice(0, 280).trim()}…` : webAnswer}</p>}
-            {webSources.length > 0 && (
-              <ul className="web-source-list">
-                {webSources.map((source, index) => {
-                  const domain = domainOf(source.url);
-                  const label = source.title || domain || (source.url ? source.url.replace(/^https?:\/\//, '') : source.id);
-                  return (
-                    <li key={source.id} className="web-source">
-                      <span className="web-source-index" aria-hidden="true">{index + 1}</span>
-                      <span className="web-source-main">
-                        {source.url ? (
-                          <a className="web-source-link" href={source.url} target="_blank" rel="noreferrer">{label}</a>
-                        ) : (
-                          <span className="web-source-link web-source-static">{label}</span>
-                        )}
-                        {source.url && domain && <span className="web-source-domain">{domain}</span>}
-                      </span>
-                      {source.url && <ExternalLink size={12} className="web-source-open" aria-hidden="true" />}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
+            {webSources.length > 0 && <SourceList sources={webSources} />}
           </div>
         )}
 
-        {hasResultDetails && <ResultDetails className={isWeb ? 'web-technical-details' : 'tool-output-details'}>
-          {isWeb && <summary>Technical result</summary>}
+        {hasResultDetails && <ResultDetails className={hasWebSummary ? 'web-technical-details' : 'tool-output-details'}>
+          {hasWebSummary && <summary>Technical result</summary>}
           {views.length > 0 && <div className="terminal-actions-bar">
             <div className="tab-group" role="group" aria-label="Result view">
               {views.map(({ id, label }) => (
                 <button key={id} type="button" aria-pressed={activeTab === id}
                   className={`tab-btn ${activeTab === id ? 'active' : ''}`}
-                  onClick={() => setSelectedView(current => id === 'raw' && current === id ? undefined : id)}>
+                  onClick={() => setSelectedView(id)}>
                   {label}
                 </button>
               ))}
@@ -579,7 +472,7 @@ export function CommandRunCard({
                 <button
                   type="button"
                   className="icon-action-btn"
-                  onClick={() => void copyText('output', combinedOutput)}
+                  onClick={() => void copyText('output', [stdout, stderr].filter(Boolean).join('\n'))}
                   title="Copy terminal output"
                 >
                   {copied === 'output' ? <Check size={13} className="text-success" /> : <Copy size={13} />}
@@ -596,15 +489,19 @@ export function CommandRunCard({
               onScroll={handleScroll}
               data-testid="terminal-viewport"
             >
-              {stdoutLines.length > 0 && <OutputChannel name={stderrLines.length ? 'stdout' : undefined} lines={stdoutLines} live={running} following={!scrolledUp} />}
-              {stderrLines.length > 0 && <OutputChannel name="stderr" lines={stderrLines} live={running} following={!scrolledUp} />}
-              {scrolledUp && hasOutput && (
+              {isCommand && command && <div className="shell-prompt"><span aria-hidden="true">$</span><code>{command}</code></div>}
+              {stdoutLines.length > 0 && <OutputChannel name={stderrLines.length ? 'stdout' : undefined} lines={stdoutLines} live={running} following={following} pageEnd={stdoutEnd} setPageEnd={setStdoutEnd} />}
+              {stderrLines.length > 0 && <OutputChannel name="stderr" lines={stderrLines} live={running} following={following} pageEnd={stderrEnd} setPageEnd={setStderrEnd} />}
+              {!following && hasOutput && (
                 <button type="button" className="terminal-latest" onClick={jumpToLatest} aria-label="Jump to latest output">
                   <ArrowDown size={12} /> Latest
                 </button>
               )}
             </div>
           )}
+
+          {activeTab === 'terminal' && isCommand && exitCode != null && !running &&
+            <div className="shell-exit">Exit code {exitCode}</div>}
 
           {activeTab === 'result' && structuredResult && (
             <div className="code-view" data-testid="result-viewport">
@@ -615,6 +512,12 @@ export function CommandRunCard({
           {activeTab === 'diff' && diff && (
             <div className="diff-viewport" data-testid="diff-viewport">
               <DiffLines diff={diff} path={path} />
+            </div>
+          )}
+
+          {activeTab === 'command' && command && (
+            <div className="code-view">
+              <CodeBlock code={command} language={language || 'bash'} defaultWrap ariaLabel="Shell command" />
             </div>
           )}
 
@@ -666,6 +569,7 @@ export function CommandRunCard({
         }}>
           <summary><ChevronRight size={13} aria-hidden="true" />Execution details</summary>
           <div className="tool-meta">
+            {!localServerId && environment !== 'Local' && <span>Source <code className="tool-meta-value">{environment}</code></span>}
             {localLabel && <span>Tool <code className="tool-meta-value">{toolName}</code></span>}
             {localServerId && <span>Local server <code className="tool-meta-value">{localServerId}</code></span>}
             {cwd && <span>Working directory <code className="tool-meta-value">{cwd}</code></span>}
@@ -680,11 +584,10 @@ export function CommandRunCard({
           </div>}
         </details>}
       </div>}
-      {copyError && <p role="alert" className="code-block-copy-error">Clipboard access failed.</p>}
     </details>
-    {!detailsOpen && showDiffExcerpt && <div className="activity-excerpt diff-excerpt">
-      <p className="transcript-branch">Updated with {addedCount} {addedCount === 1 ? 'addition' : 'additions'}{removedCount > 0 ? ` and ${removedCount} ${removedCount === 1 ? 'removal' : 'removals'}` : ''}</p>
-      <DiffLines diff={diff} path={path} excerpt />
+    {copyError && <p role="alert" className="code-block-copy-error">Could not copy. Select the text and copy it manually.</p>}
+    {!detailsOpen && showDiffExcerpt && <div className="diff-tail">
+      <div><div className="activity-excerpt diff-excerpt"><DiffLines diff={diff} path={path} excerpt /></div></div>
     </div>}
     {!detailsOpen && searchSummary && <div className="activity-excerpt">
       <p className="transcript-branch">{searchSummary}</p>
@@ -695,9 +598,11 @@ export function CommandRunCard({
         })}
       </ul>}
     </div>}
-    {!detailsOpen && isCommand && hasOutput && <div className="activity-excerpt transcript-branch">
-      {stdout && <CommandOutputExcerpt output={stdout} />}
-      {stderr && <CommandOutputExcerpt output={stderr} stderr />}
+    {!detailsOpen && isCommand && hasOutput && <div className="command-tail" data-live={running}>
+      <div><div className="activity-excerpt transcript-branch">
+        {stdout && <CommandOutputExcerpt output={stdout} cursor={running && !stderr} />}
+        {stderr && <CommandOutputExcerpt output={stderr} cursor={running} stderr />}
+      </div></div>
     </div>}
   </>;
 }

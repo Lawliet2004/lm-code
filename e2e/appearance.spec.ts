@@ -23,7 +23,7 @@ test('appearance applies to the workspace, persists across reload, and resets in
   await page.getByLabel('Code size', { exact: true }).selectOption('18');
   await page.getByLabel('Interface density', { exact: true }).selectOption('compact');
   await page.getByLabel('Conversation width', { exact: true }).selectOption('wide');
-  await page.getByLabel('Animations', { exact: true }).selectOption('reduced');
+  await page.getByRole('switch', { name: 'Reduce motion' }).check();
   await expect(page.locator('.appearance-reading-preview p')).toHaveCSS('font-size', '20px');
   await expect(page.locator('.appearance-reading-preview code')).toHaveCSS('font-size', '18px');
   await expect(page.locator('.preference-row').first()).toHaveCSS('min-height', '65px');
@@ -41,7 +41,7 @@ test('appearance applies to the workspace, persists across reload, and resets in
   await openAppearance(page);
   await expect(page.getByLabel('Code size', { exact: true })).toHaveValue('18');
   await expect(page.getByLabel('Interface density', { exact: true })).toHaveValue('compact');
-  await expect(page.getByLabel('Animations', { exact: true })).toHaveValue('reduced');
+  await expect(page.getByRole('switch', { name: 'Reduce motion' })).toBeChecked();
   await page.getByRole('button', { name: 'Reset appearance', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Reset appearance', exact: true })).toBeDisabled();
   await expect(page.getByLabel('Theme', { exact: true })).toHaveValue('light');
@@ -62,7 +62,7 @@ test('system theme follows the OS while a manual choice stays fixed', async ({ p
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(page.getByLabel('Theme', { exact: true })).toHaveValue('system');
-  await expect(page.getByText('Follows your system. Currently using dark appearance.')).toBeVisible();
+  await expect(page.getByText('System (dark)')).toBeVisible();
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await openAppearance(page);
@@ -116,7 +116,7 @@ test('reduced motion honors both the system and the explicit preference', async 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect(page.getByRole('button', { name: 'Use dark appearance', exact: true })).toHaveCSS('transition-duration', '0s');
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  await page.getByLabel('Animations', { exact: true }).selectOption('reduced');
+  await page.getByRole('switch', { name: 'Reduce motion' }).check();
   await expect(page.getByRole('button', { name: 'Use dark appearance', exact: true })).toHaveCSS('transition-duration', '0s');
   await expect(page.locator('.settings-page')).toHaveCSS('scroll-behavior', 'auto');
 });

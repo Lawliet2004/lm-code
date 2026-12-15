@@ -30,6 +30,7 @@ export interface KnowledgeArtifactBlockProps {
   messageId?: string;
   onFollowUp?: (text: string) => void;
   onOpenCanvas?: () => void;
+  onArtifactChange?: (artifact: KnowledgeArtifactSpec | null) => void;
 }
 
 const STREAM_LABELS: Record<string, string> = {
@@ -72,6 +73,7 @@ export function KnowledgeArtifactBlock({
   messageId,
   onFollowUp,
   onOpenCanvas,
+  onArtifactChange,
 }: KnowledgeArtifactBlockProps) {
   const [overrideSource, setOverrideSource] = useState<string | null>(null);
   const [overrideArtifact, setOverrideArtifact] = useState<KnowledgeArtifactSpec | null>(null);
@@ -94,16 +96,21 @@ export function KnowledgeArtifactBlock({
     overrideArtifact ?? (parsed?.ok ? parsed.artifact : null);
 
   const handleEditSource = useCallback((nextSource: string) => {
+    const result = parseKnowledgeFence(language, nextSource, title);
+    onArtifactChange?.(result.ok ? result.artifact : null);
+    setSaved(false);
     setOverrideSource(nextSource);
     setOverrideArtifact(null);
-  }, []);
+  }, [language, title, onArtifactChange]);
 
   const handleUpdateArtifact = useCallback((next: KnowledgeArtifactSpec) => {
+    setSaved(false);
+    onArtifactChange?.(next);
     setOverrideArtifact(next);
     if (next.kind !== 'mermaid') {
       setOverrideSource(JSON.stringify(next, null, 2));
     }
-  }, []);
+  }, [onArtifactChange]);
 
   const handleSaveWorkspace = useCallback(async () => {
     if (!activeArtifact) return;
@@ -125,6 +132,7 @@ export function KnowledgeArtifactBlock({
         const existing = JSON.parse(localStorage.getItem(key) ?? '[]') as unknown[];
         const nextEntry = {
           id: `${activeArtifact.kind}:${activeArtifact.id}:${Date.now()}`,
+          groupKey: `${activeArtifact.kind}:${activeArtifact.id}`,
           kind: activeArtifact.kind,
           title: activeArtifact.title,
           specJson: JSON.stringify(activeArtifact),
@@ -134,7 +142,7 @@ export function KnowledgeArtifactBlock({
         };
         localStorage.setItem(key, JSON.stringify([nextEntry, ...existing].slice(0, 50)));
       } catch {
-        /* ignore storage quota */
+        throw new Error('Could not save this item. Check available storage.');
       }
     }
     setSaved(true);

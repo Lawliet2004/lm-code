@@ -5,6 +5,8 @@ import type { HarnessReasoningEffort } from '../lib/types';
 
 const EFFORT_LEVEL_BARS: Record<string, number> = {
   '': 2,
+  none: 0,
+  minimal: 1,
   low: 1,
   medium: 2,
   high: 3,
@@ -14,7 +16,9 @@ const EFFORT_LEVEL_BARS: Record<string, number> = {
 
 const EFFORT_DESCRIPTIONS: Record<string, string> = {
   '': 'Model default thinking depth',
-  low: 'Fastest replies with light thinking',
+  none: 'No extra reasoning',
+  minimal: 'Minimal reasoning',
+  low: 'Light reasoning',
   medium: 'Balanced speed and reasoning depth',
   high: 'Deeper analysis for complex tasks',
   xhigh: 'Extended multi-step reasoning budget',

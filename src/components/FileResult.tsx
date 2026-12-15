@@ -1,19 +1,21 @@
 import { useState } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { Check, ChevronRight } from 'lucide-react';
+import { TraceIcon } from './TraceIcon';
 import { CodeBlock } from './CodeBlock';
 import { languageFromPath } from '../lib/highlight';
 
-export function FileResult({ path, content, totalLines, lineRange, sha256, raw }: { path: string; content: string; totalLines?: number; lineRange?: string; sha256?: string; raw: unknown }) {
-  const [open, setOpen] = useState(false);
-  const [inspected, setInspected] = useState(false);
+export function FileResult({ initiallyOpen = false, path, content, totalLines, lineRange, sha256, raw }: { initiallyOpen?: boolean; path: string; content: string; totalLines?: number; lineRange?: string; sha256?: string; raw: unknown }) {
+  const [open, setOpen] = useState(initiallyOpen);
+  const [inspected, setInspected] = useState(initiallyOpen);
   const [rawOpen, setRawOpen] = useState(false);
   const lineCount = !lineRange && typeof totalLines === 'number' && totalLines >= 0 ? totalLines : undefined;
   const returnedLines = content ? content.replace(/\r?\n$/, '').split('\n').length : 0;
-  return <>
-  <details className="file-result" open={open} onToggle={event => { setOpen(event.currentTarget.open); if (event.currentTarget.open) setInspected(true); }}>
+  return <details className="file-result" open={open} onToggle={event => { setOpen(event.currentTarget.open); if (event.currentTarget.open) setInspected(true); }}>
     <summary aria-label={`Read file ${path}${lineRange ? ` (${lineRange})` : ''}`} onClick={event => { event.preventDefault(); setInspected(true); setOpen(value => !value); }}>
-      <span className="tool-dot" aria-hidden="true" />
-      <span className="file-result-label"><strong>Read</strong><span className="tool-target">(<code className="file-result-path">{path}</code>)</span></span>
+      <TraceIcon kind="read" size={15} />
+      <span className="file-result-label"><strong>Read</strong> <code className="file-result-path">{path}</code></span>
+      <span className="file-result-range">{lineRange ?? <>{returnedLines} {returnedLines === 1 ? 'line' : 'lines'}{lineCount !== undefined && lineCount > returnedLines ? ` of ${lineCount}` : ''}</>}</span>
+      <Check className="activity-check" size={14} aria-hidden="true" />
       <ChevronRight size={14} className="trace-chevron" aria-hidden="true" />
     </summary>
     {(open || inspected) && <div className="file-result-content">
@@ -27,7 +29,5 @@ export function FileResult({ path, content, totalLines, lineRange, sha256, raw }
         </>}
       </details>
     </div>}
-  </details>
-  {!open && <p className="activity-excerpt transcript-branch">Read {returnedLines} {returnedLines === 1 ? 'line' : 'lines'}{lineCount !== undefined && lineCount > returnedLines ? ` of ${lineCount}` : ''}</p>}
-  </>;
+  </details>;
 }

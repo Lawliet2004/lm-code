@@ -126,6 +126,7 @@ fn clean_voice_transcript(raw: &str) -> String {
         .trim();
     let lower = trimmed.to_ascii_lowercase();
     for prefix in [
+        "hey lm code ",
         "hey locallm ",
         "ok locallm ",
         "please ",
@@ -241,7 +242,7 @@ pub fn parse_desktop_intent(transcript: &str, custom_apps: &[AppAlias]) -> Optio
     // Window visibility
     if matches!(
         lower.as_str(),
-        "show locallm"
+        "show lm code" | "open lm code" | "show locallm"
             | "open locallm"
             | "show local lm"
             | "open local lm"
@@ -252,7 +253,7 @@ pub fn parse_desktop_intent(transcript: &str, custom_apps: &[AppAlias]) -> Optio
     }
     if matches!(
         lower.as_str(),
-        "hide locallm" | "hide local lm" | "minimize locallm" | "hide window"
+        "hide lm code" | "hide locallm" | "hide local lm" | "minimize locallm" | "hide window"
     ) {
         return Some(DesktopIntent::HideWindow);
     }
@@ -275,7 +276,7 @@ pub fn parse_desktop_intent(transcript: &str, custom_apps: &[AppAlias]) -> Optio
                 "codex" | "openai codex" | "chatgpt" | "chat gpt" => Some(HarnessKind::Codex),
                 "grok" | "grok build" | "grok-build" => Some(HarnessKind::Grok),
                 "opencode" | "open code" | "open-code" => Some(HarnessKind::OpenCode),
-                "locallm" | "local lm" | "locallm native" | "native" => Some(HarnessKind::Native),
+                "lm code" | "locallm" | "local lm" | "locallm native" | "native" => Some(HarnessKind::Native),
                 _ => None,
             } {
                 // Avoid hijacking "use claude to fix my bug" — only switch on exact harness name.

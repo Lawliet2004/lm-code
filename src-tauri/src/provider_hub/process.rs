@@ -10,12 +10,43 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
 };
 
 pub const MAX_RPC_LINE_BYTES: usize = 8 * 1024 * 1024;
-pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// A slow CLI is not a sign-out. Keep execution failures distinct from a
+/// successful model listing so callers can retry discovery without logging in.
+pub async fn probe_models_command(
+    executable: &Path,
+    env: &[(String, String)],
+    label: &str,
+) -> Result<std::process::Output, String> {
+    let mut cmd = Command::new(executable);
+    cmd.arg("models")
+        .kill_on_drop(true)
+        .env("NO_COLOR", "1")
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .stdin(Stdio::null());
+    let output = tokio::time::timeout(DEFAULT_PROBE_TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| format!("{label} model discovery timed out."))?
+        .map_err(|e| format!("Could not start {label} model discovery: {e}"))?;
+    // Some CLIs give up on their own network requests before our deadline.
+    // Do not expose their raw diagnostics (which can include account data).
+    if !output.status.success() {
+        let timed_out = [&output.stderr, &output.stdout].iter().any(|bytes| {
+            let text = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+            text.contains("timed out") || text.contains("timeout") || text.contains("etimedout")
+        });
+        if timed_out {
+            return Err(format!("{label} model discovery timed out."));
+        }
+    }
+    Ok(output)
+}
 
 pub fn user_home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
@@ -40,6 +71,23 @@ pub fn expand_tilde(raw: &str) -> PathBuf {
         }
     }
     PathBuf::from(trimmed)
+}
+
+/// Create private directories without changing permissions on existing user paths.
+pub fn prepare_account_dir(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err("Choose an absolute path for this account.".into());
+    }
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(path)
+        .map_err(|e| format!("Cannot open account folder {}: {e}", path.display()))
 }
 
 pub fn candidate_search_dirs() -> Vec<PathBuf> {
@@ -190,7 +238,8 @@ pub async fn read_json_line(
 ) -> Result<Option<Value>, String> {
     loop {
         buf.clear();
-        let n = reader
+        let n = (&mut *reader)
+            .take((MAX_RPC_LINE_BYTES + 1) as u64)
             .read_until(b'\n', buf)
             .await
             .map_err(|e| format!("Failed reading JSON-RPC frame: {e}"))?;
@@ -198,16 +247,16 @@ pub async fn read_json_line(
             return Ok(None);
         }
         if buf.len() > MAX_RPC_LINE_BYTES {
-            buf.truncate(MAX_RPC_LINE_BYTES);
+            return Err("Agent JSON-RPC frame exceeds 8 MiB.".into());
         }
         let text = String::from_utf8_lossy(buf);
         let trimmed = text.trim();
         if trimmed.is_empty() || !trimmed.starts_with('{') {
             continue;
         }
-        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-            return Ok(Some(val));
-        }
+        return serde_json::from_str::<Value>(trimmed)
+            .map(Some)
+            .map_err(|err| format!("Invalid agent JSON-RPC frame: {err}"));
     }
 }
 
@@ -219,6 +268,7 @@ pub async fn probe_cli_version(
 ) -> Result<String, String> {
     let mut cmd = Command::new(executable);
     cmd.arg("--version")
+        .kill_on_drop(true)
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -348,6 +398,24 @@ pub fn extract_content_text(value: Option<&Value>) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cli_network_timeout_is_not_an_empty_catalog() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("cli");
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\necho 'private-account: ETIMEDOUT' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let error = probe_models_command(&cli, &[], "OpenCode")
+            .await
+            .unwrap_err();
+        assert_eq!(error, "OpenCode model discovery timed out.");
+    }
+
     #[test]
     fn extracts_clean_semver_from_cli_version_lines() {
         assert_eq!(
@@ -358,10 +426,7 @@ mod tests {
             extract_semver("grok 1.0.100 (a43f92cc35ed) [stable]"),
             Some("1.0.100".to_string())
         );
-        assert_eq!(
-            extract_semver("opencode v2.2.6"),
-            Some("2.2.6".to_string())
-        );
+        assert_eq!(extract_semver("opencode v2.2.6"), Some("2.2.6".to_string()));
         assert_eq!(extract_semver("1.5.24"), Some("1.5.24".to_string()));
         assert_eq!(extract_semver("not a version"), None);
     }

@@ -17,7 +17,7 @@ try {
   await expect(page.getByRole('textbox',{name:'Python executable',exact:true})).not.toHaveValue('');
   await page.getByRole('button',{name:'Save interpreters',exact:true}).click();
   await expect(page.getByText('Interpreter settings saved.',{exact:true})).toBeVisible();
-  await page.getByRole('button',{name:'Models & runtime',exact:true}).click();
+  await page.getByRole('button',{name:'Local models',exact:true}).click();
   if(await page.getByRole('button',{name:'Load model',exact:true}).count()) { await page.getByRole('button',{name:'Load model',exact:true}).click(); await expect(page.getByRole('button',{name:'Unload',exact:true})).toBeVisible({timeout:120000}); }
   const scenarios=[];
   for(const mode of ['allow','deny','cancel']) {

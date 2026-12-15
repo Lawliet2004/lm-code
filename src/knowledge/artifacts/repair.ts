@@ -372,7 +372,9 @@ export function normalizeArtifactPayload(
   const base = { ...obj, schemaVersion: 1 as const, kind, id, title };
 
   if (kind === 'chart') {
-    let chartType = String(obj.chartType ?? obj.chart_type ?? obj.type ?? 'bar')
+    const chartData = asObj(obj.data);
+    const firstSeries = asObj(Array.isArray(obj.series) ? obj.series[0] : obj.series);
+    let chartType = String(obj.chartType ?? obj.chart_type ?? obj.type ?? firstSeries?.type ?? 'bar')
       .toLowerCase()
       .replace(/[\s-]+/g, '_');
     let stacked = typeof obj.stacked === 'boolean' ? obj.stacked : undefined;
@@ -389,10 +391,12 @@ export function normalizeArtifactPayload(
     if (chartType === 'box_plot') chartType = 'boxplot';
 
     const xAxisObj = asObj(obj.xAxis);
+    const labels = obj.labels ?? chartData?.labels;
+    const datasets = obj.datasets ?? chartData?.datasets;
     let categories = Array.isArray(obj.categories)
       ? obj.categories.map(String)
-      : Array.isArray(obj.labels)
-        ? obj.labels.map(String)
+      : Array.isArray(labels)
+        ? labels.map(String)
         : Array.isArray(xAxisObj?.data)
           ? (xAxisObj.data as unknown[]).map(String)
           : undefined;
@@ -401,8 +405,8 @@ export function normalizeArtifactPayload(
       ? obj.series
       : asObj(obj.series)
         ? [obj.series]
-        : Array.isArray(obj.datasets)
-          ? obj.datasets.map((ds) => {
+        : Array.isArray(datasets)
+          ? datasets.map((ds) => {
               const d = asObj(ds);
               return d ? { ...d, name: d.name ?? d.label ?? 'Series' } : ds;
             })
@@ -531,7 +535,9 @@ export function normalizeArtifactPayload(
       })
       .filter(Boolean);
 
-    const rawEdges = Array.isArray(obj.edges) ? obj.edges.slice(0, ARTIFACT_LIMITS.maxEdges) : [];
+    const links = obj.edges ?? obj.links;
+    const rawEdges = Array.isArray(links) ? links.slice(0, ARTIFACT_LIMITS.maxEdges) : [];
+    const edgeIds = new Set<string>();
     const edges = rawEdges
       .map((item, idx) => {
         const e = asObj(item);
@@ -540,7 +546,7 @@ export function normalizeArtifactPayload(
         const to = String(e.to ?? e.target ?? '').trim();
         if (!from || !to || !seen.has(from) || !seen.has(to)) return null;
         return {
-          id: typeof e.id === 'string' && e.id.trim() ? e.id.trim() : `e${idx + 1}`,
+          id: uniqueId(e.id, `e${idx + 1}`, edgeIds),
           from,
           to,
           ...(typeof e.label === 'string' ? { label: e.label.slice(0, ARTIFACT_LIMITS.maxShortChars) } : {}),
@@ -600,6 +606,11 @@ export function normalizeArtifactPayload(
         const q = asObj(item);
         if (!q) return null;
         const qid = uniqueId(q.id, `q${idx + 1}`, usedQIds);
+        const level = String(q.difficulty ?? '').toLowerCase();
+        const identity = {
+          id: qid,
+          ...(['beginner', 'intermediate', 'advanced'].includes(level) ? { difficulty: level } : {}),
+        };
         const prompt = String(q.prompt ?? q.question ?? '').trim();
         if (!prompt) return null;
         const explanation = typeof q.explanation === 'string' ? q.explanation : '';
@@ -614,17 +625,16 @@ export function normalizeArtifactPayload(
           q.rightAnswer;
 
         if (rawType === 'true_false' || rawType === 'boolean' || rawType === 'tf') {
-          const ans =
-            typeof rawAnswer === 'boolean'
-              ? rawAnswer
-              : ['true', '1', 'yes', 't'].includes(String(rawAnswer ?? '').trim().toLowerCase());
-          return { id: qid, type: 'true_false', prompt, answer: ans, explanation };
+          const value = String(rawAnswer ?? '').trim().toLowerCase();
+          if (!['true', '1', 'yes', 't', 'false', '0', 'no', 'f'].includes(value)) return null;
+          const ans = ['true', '1', 'yes', 't'].includes(value);
+          return { ...identity, type: 'true_false', prompt, answer: ans, explanation };
         }
         if (rawType === 'fill_blank' || rawType === 'fill_in_the_blank' || rawType === 'fill' || rawType === 'short_answer') {
           const ans = String(rawAnswer ?? '').trim();
           if (!ans) return null;
           return {
-            id: qid,
+            ...identity,
             type: 'fill_blank',
             prompt,
             answer: ans,
@@ -650,7 +660,7 @@ export function normalizeArtifactPayload(
                 }))
             : [];
           if (pairs.length < 2) return null;
-          return { id: qid, type: 'matching', prompt, pairs, explanation };
+          return { ...identity, type: 'matching', prompt, pairs, explanation };
         }
         const rawOpts = Array.isArray(q.options)
           ? q.options
@@ -685,13 +695,13 @@ export function normalizeArtifactPayload(
           const indices = rawAns
             .map(resolveOptionIndex)
             .filter((n) => Number.isInteger(n) && n >= 0 && n < options.length);
-          if (!indices.length) return null;
-          return { id: qid, type: 'multi_select', prompt, options, answer: [...new Set(indices)], explanation };
+          if (!indices.length || indices.length !== rawAns.length) return null;
+          return { ...identity, type: 'multi_select', prompt, options, answer: [...new Set(indices)], explanation };
         }
 
-        let answerIdx = resolveOptionIndex(rawAnswer);
-        if (answerIdx < 0 || answerIdx >= options.length) answerIdx = 0;
-        return { id: qid, type: 'mcq', prompt, options, answer: answerIdx, explanation };
+        const answerIdx = resolveOptionIndex(rawAnswer);
+        if (answerIdx < 0 || answerIdx >= options.length) return null;
+        return { ...identity, type: 'mcq', prompt, options, answer: answerIdx, explanation };
       })
       .filter(Boolean);
 

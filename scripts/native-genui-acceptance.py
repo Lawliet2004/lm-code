@@ -139,7 +139,7 @@ try:
  click('Use dark theme');capture('native-generative-ui-dark')
  import ctypes,re
  tree=subprocess.check_output(['xwininfo','-root','-tree'],text=True)
- window=int(re.search(r'(0x[0-9a-f]+) "LocalLM"',tree).group(1),16)
+ window=int(re.search(r'(0x[0-9a-f]+) "LM Code"',tree).group(1),16)
  x11=ctypes.CDLL('libX11.so.6');x11.XOpenDisplay.restype=ctypes.c_void_p;x11.XOpenDisplay.argtypes=[ctypes.c_char_p];display=x11.XOpenDisplay(None)
  x11.XResizeWindow.argtypes=[ctypes.c_void_p,ctypes.c_ulong,ctypes.c_uint,ctypes.c_uint];x11.XSync.argtypes=[ctypes.c_void_p,ctypes.c_int];x11.XCloseDisplay.argtypes=[ctypes.c_void_p]
  x11.XResizeWindow(display,window,760,840);x11.XSync(display,0);time.sleep(.6);capture('native-generative-ui-narrow-dark',760,840)
@@ -193,7 +193,7 @@ try:
    connection.execute("UPDATE settings SET value=? WHERE key='workspace_index_v1'",(json.dumps(index),))
    connection.execute('INSERT OR REPLACE INTO conversation_presentation_modes VALUES(?,?)',(cid,json.dumps('visual')))
    connection.execute('INSERT OR REPLACE INTO conversation_tools VALUES(?,?)',(cid,json.dumps({'sources':[],'tools':[],'accessMode':'ask'})))
-  launch();click('Models & runtime');click('Load model');find('Unload',timeout=150);click('Close settings');click(model_title)
+  launch();click('Local models');click('Load model');find('Unload',timeout=150);click('Close settings');click(model_title)
   entry=find('Message');Atspi.Component.grab_focus(entry)
   prompt='Make a bar chart of this numeric sales dataset: January sold 10 units; February sold 15 units; March sold 25 units. Each number is a unit count, not a date.'
   # Paste through native X11 input on this owned display. Per-character synthesis
@@ -258,7 +258,7 @@ try:
     index=json.loads(connection.execute("SELECT value FROM settings WHERE key='workspace_index_v1'").fetchone()[0]);index['tasks'][cid]={'projectId':'native-genui-project','archived':False,'pinned':False};connection.execute("UPDATE settings SET value=? WHERE key='workspace_index_v1'",(json.dumps(index),))
     connection.execute('INSERT OR REPLACE INTO conversation_presentation_modes VALUES(?,?)',(cid,json.dumps('visual')))
     connection.execute('INSERT OR REPLACE INTO conversation_tools VALUES(?,?)',(cid,json.dumps({'sources':['__workspace'],'tools':[],'accessMode':'autoApprove'})))
-   launch();click('Models & runtime');click('Load model');find('Unload',timeout=150);click('Close settings');click('Native real file-read presentation')
+   launch();click('Local models');click('Load model');find('Unload',timeout=150);click('Close settings');click('Native real file-read presentation')
    prompt='Use workspace_read_file to read lru.py now. Then show its exact full code verbatim, including the final newline, with the filename lru.py. Do not edit or execute it. Keep any explanation to one sentence.'
    Atspi.Component.grab_focus(find('Message'));subprocess.run(['xclip','-selection','clipboard'],input=prompt.encode(),check=True)
    keyboard_display=x11.XOpenDisplay(None)

@@ -1,6 +1,6 @@
 //! Modular Provider Hub — T3 Code-inspired multi-instance CLI/protocol provider
 //! orchestration, live model discovery, Vault-backed environment secrets, and
-//! in-app CLI authorization for LocalLM.
+//! in-app CLI authorization for LM Code.
 
 pub mod auth;
 pub mod config;
@@ -21,9 +21,9 @@ use crate::{
         drivers::registry as driver_registry,
         process::user_home_dir,
         types::{
-            is_provider_connected, visible_models_for, CreateProviderInstanceInput, DriverDescriptor,
-            ProviderAuthFlowState, ProviderAuthStatus, ProviderDriverKind, ProviderHubConfig,
-            ProviderHubSnapshot, ProviderInstanceConfig, ProviderInstanceStatus,
+            is_provider_connected, visible_models_for, CreateProviderInstanceInput,
+            DriverDescriptor, ProviderAuthFlowState, ProviderAuthStatus, ProviderDriverKind,
+            ProviderHubConfig, ProviderHubSnapshot, ProviderInstanceConfig, ProviderInstanceStatus,
             ProviderInstanceTestResult, ProviderModelInfo,
         },
     },
@@ -53,17 +53,18 @@ pub fn resolve_probe_cwd(state: &AppState) -> PathBuf {
 pub async fn probe_instance(
     state: &AppState,
     instance: &ProviderInstanceConfig,
-    default_instance_id: &str,
+    config: &ProviderHubConfig,
     probe_cwd: &Path,
 ) -> ProviderInstanceStatus {
     let checked_at = crate::store::now();
     let Some(driver) = driver_registry().get(instance.driver) else {
         return ProviderInstanceStatus {
+            verification: None,
             instance_id: instance.id.clone(),
             driver: instance.driver,
             display_name: instance.effective_display_name().to_string(),
             enabled: instance.enabled,
-            is_default: default_instance_id == instance.id,
+            is_default: config.default_instance_id == instance.id,
             installed: false,
             resolved_path: None,
             version: None,
@@ -84,23 +85,34 @@ pub async fn probe_instance(
 
     let descriptor = driver.descriptor();
     let resolved_env = resolve_instance_env(instance, Some(&state.vault));
-    let mut probed = driver.probe(instance, &resolved_env, probe_cwd).await;
-    if instance.enabled && !probed.installed {
+    let mut probe = instance.clone();
+    probe.enabled = config.should_probe(instance);
+    if probe.enabled {
+        drivers::codex::select_cli(&mut probe).await;
+    }
+    let mut probed = driver.probe(&probe, &resolved_env, probe_cwd).await;
+    if probe.enabled && !probed.installed {
         probed.auth = ProviderAuthStatus {
             status: "not_installed".into(),
             hint: if probed.auth.hint.trim().is_empty() {
-                format!("Install the official `{}` CLI to connect.", instance.driver.id())
+                format!(
+                    "Install the official `{}` CLI to connect.",
+                    instance.driver.id()
+                )
             } else {
                 probed.auth.hint.clone()
             },
             ..Default::default()
         };
-    } else if instance.enabled && probed.error.is_some() && !probed.auth.is_authenticated()
+    } else if probe.enabled
+        && probed.error.is_some()
+        && !probed.auth.is_authenticated()
         && probed.auth.status != "unauthenticated"
     {
         probed.auth.status = "error".into();
     }
-    let connected = is_provider_connected(instance.enabled, probed.installed, &probed.auth);
+    let connected = probed.verification.is_none()
+        && is_provider_connected(probe.enabled, probed.installed, &probed.auth);
     let models = visible_models_for(
         connected,
         probed.models,
@@ -109,11 +121,12 @@ pub async fn probe_instance(
     );
 
     ProviderInstanceStatus {
+        verification: probed.verification,
         instance_id: instance.id.clone(),
         driver: instance.driver,
         display_name: instance.effective_display_name().to_string(),
         enabled: instance.enabled,
-        is_default: default_instance_id == instance.id,
+        is_default: config.default_instance_id == instance.id,
         installed: probed.installed,
         resolved_path: probed
             .resolved_path
@@ -130,25 +143,41 @@ pub async fn probe_instance(
     }
 }
 
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub enum ProviderUpdate {
+    Directory(ProviderHubSnapshot),
+    Account(ProviderInstanceStatus),
+}
+
 /// Probe all configured provider instances concurrently.
 pub async fn probe_all_instances(
     state: &AppState,
     config: &ProviderHubConfig,
 ) -> Vec<ProviderInstanceStatus> {
-    let probe_cwd = resolve_probe_cwd(state);
-    let futures = config
-        .instances
-        .iter()
-        .map(|inst| probe_instance(state, inst, &config.default_instance_id, &probe_cwd));
-    join_all(futures).await
+    probe_with_updates(state, config, None).await
 }
 
-fn sync_voice_harness_from_default(app: &AppHandle, state: &AppState, default_instance_id: &str) {
-    let kind = state
-        .database()
-        .ok()
-        .and_then(|store| load_config(&store, Some(&state.vault)).ok())
-        .and_then(|cfg| cfg.instance(default_instance_id).map(|i| i.driver))
+async fn probe_with_updates(
+    state: &AppState,
+    config: &ProviderHubConfig,
+    updates: Option<&tauri::ipc::Channel<ProviderUpdate>>,
+) -> Vec<ProviderInstanceStatus> {
+    let cwd = resolve_probe_cwd(state);
+    join_all(config.instances.iter().map(|inst| async {
+        let status = probe_instance(state, inst, config, &cwd).await;
+        if let Some(channel) = updates {
+            let _ = channel.send(ProviderUpdate::Account(status.clone()));
+        }
+        status
+    }))
+    .await
+}
+
+fn sync_voice_harness_from_default(app: &AppHandle, state: &AppState, config: &ProviderHubConfig) {
+    let kind = config
+        .instance(&config.default_instance_id)
+        .map(|i| i.driver)
         .unwrap_or(ProviderDriverKind::Native);
     state.voice_agent.update_state(Some(app), |s| {
         s.active_harness = kind;
@@ -163,12 +192,41 @@ pub fn list_provider_drivers() -> Vec<DriverDescriptor> {
 #[tauri::command]
 pub async fn get_provider_hub_snapshot(
     state: State<'_, AppState>,
+    updates: tauri::ipc::Channel<ProviderUpdate>,
 ) -> Result<ProviderHubSnapshot, String> {
-    let config = {
-        let store = state.database()?;
-        load_config(&store, Some(&state.vault))?
+    let mut config = load_config(&*state.database()?, Some(&state.vault))?;
+    let drivers = driver_registry().descriptors();
+    // Render the directory before launching any subprocess. Each account then
+    // becomes usable as it finishes, independent of the slowest CLI.
+    let _ = updates.send(ProviderUpdate::Directory(ProviderHubSnapshot {
+        config: config.clone(),
+        drivers: drivers.clone(),
+        statuses: vec![],
+        checked_at: 0,
+    }));
+    let mut statuses = probe_with_updates(&state, &config, Some(&updates)).await;
+    config::select_initial_agent(&*state.database()?, &mut config, &mut statuses)?;
+    Ok(ProviderHubSnapshot {
+        config,
+        drivers,
+        statuses,
+        checked_at: crate::store::now(),
+    })
+}
+
+// Mutations return the new directory plus only the affected account. An
+// unrelated installation must never delay adding, editing or removing a profile.
+async fn changed_account(
+    state: &AppState,
+    app: &AppHandle,
+    config: ProviderHubConfig,
+    id: &str,
+) -> Result<ProviderHubSnapshot, String> {
+    sync_voice_harness_from_default(app, state, &config);
+    let statuses = match config.instance(id) {
+        Some(inst) => vec![probe_instance(state, inst, &config, &resolve_probe_cwd(state)).await],
+        None => vec![],
     };
-    let statuses = probe_all_instances(&state, &config).await;
     Ok(ProviderHubSnapshot {
         config,
         drivers: driver_registry().descriptors(),
@@ -187,7 +245,7 @@ pub fn save_provider_hub_config(
         let store = state.database()?;
         save_config(&store, Some(&state.vault), &config)?
     };
-    sync_voice_harness_from_default(&app, &state, &saved.default_instance_id);
+    sync_voice_harness_from_default(&app, &state, &saved);
     Ok(saved)
 }
 
@@ -197,19 +255,8 @@ pub async fn create_provider_instance(
     state: State<'_, AppState>,
     input: CreateProviderInstanceInput,
 ) -> Result<ProviderHubSnapshot, String> {
-    let config = {
-        let store = state.database()?;
-        let (cfg, _) = create_instance(&store, Some(&state.vault), input)?;
-        cfg
-    };
-    sync_voice_harness_from_default(&app, &state, &config.default_instance_id);
-    let statuses = probe_all_instances(&state, &config).await;
-    Ok(ProviderHubSnapshot {
-        config,
-        drivers: driver_registry().descriptors(),
-        statuses,
-        checked_at: crate::store::now(),
-    })
+    let (config, created) = create_instance(&*state.database()?, Some(&state.vault), input)?;
+    changed_account(&state, &app, config, &created.id).await
 }
 
 #[tauri::command]
@@ -218,18 +265,12 @@ pub async fn upsert_provider_instance(
     state: State<'_, AppState>,
     instance: ProviderInstanceConfig,
 ) -> Result<ProviderHubSnapshot, String> {
+    let id = instance.id.clone();
     let config = {
         let store = state.database()?;
         upsert_instance(&store, Some(&state.vault), instance)?
     };
-    sync_voice_harness_from_default(&app, &state, &config.default_instance_id);
-    let statuses = probe_all_instances(&state, &config).await;
-    Ok(ProviderHubSnapshot {
-        config,
-        drivers: driver_registry().descriptors(),
-        statuses,
-        checked_at: crate::store::now(),
-    })
+    changed_account(&state, &app, config, &id).await
 }
 
 #[tauri::command]
@@ -243,14 +284,7 @@ pub async fn remove_provider_instance(
         let store = state.database()?;
         remove_instance(&store, Some(&state.vault), &instance_id)?
     };
-    sync_voice_harness_from_default(&app, &state, &config.default_instance_id);
-    let statuses = probe_all_instances(&state, &config).await;
-    Ok(ProviderHubSnapshot {
-        config,
-        drivers: driver_registry().descriptors(),
-        statuses,
-        checked_at: crate::store::now(),
-    })
+    changed_account(&state, &app, config, &instance_id).await
 }
 
 #[tauri::command]
@@ -294,13 +328,13 @@ pub async fn probe_provider_instance(
         let store = state.database()?;
         let cfg = load_config(&store, Some(&state.vault))?;
         let inst = cfg
-            .resolve_instance(&instance_id)
+            .instance(&instance_id)
             .cloned()
             .ok_or_else(|| format!("Provider instance '{instance_id}' not found."))?;
         (cfg, inst)
     };
     let cwd = resolve_probe_cwd(&state);
-    Ok(probe_instance(&state, &inst, &cfg.default_instance_id, &cwd).await)
+    Ok(probe_instance(&state, &inst, &cfg, &cwd).await)
 }
 
 #[tauri::command]
@@ -318,8 +352,10 @@ pub async fn test_provider_instance(
     instance_id: String,
 ) -> Result<ProviderInstanceTestResult, String> {
     let status = probe_provider_instance(state, instance_id).await?;
+    let checked = Some(status.clone());
     if !status.installed {
         return Ok(ProviderInstanceTestResult {
+            status: checked,
             instance_id: status.instance_id,
             driver: status.driver,
             ok: false,
@@ -333,6 +369,7 @@ pub async fn test_provider_instance(
     }
     if let Some(err) = status.error {
         return Ok(ProviderInstanceTestResult {
+            status: checked,
             instance_id: status.instance_id,
             driver: status.driver,
             ok: false,
@@ -348,6 +385,7 @@ pub async fn test_provider_instance(
         .summary_label()
         .unwrap_or_else(|| status.auth.hint.clone());
     Ok(ProviderInstanceTestResult {
+        status: checked,
         instance_id: status.instance_id,
         driver: status.driver,
         ok: true,
@@ -368,49 +406,51 @@ pub async fn test_provider_instance(
     })
 }
 
+pub(crate) async fn login_command(
+    state: &AppState,
+    instance_id: &str,
+    terminal: bool,
+) -> Result<registry::DriverAuthCommand, String> {
+    let cfg = load_config(&*state.database()?, Some(&state.vault))?;
+    let mut account = cfg
+        .instance(instance_id)
+        .cloned()
+        .ok_or_else(|| format!("Agent account '{instance_id}' not found."))?;
+    drivers::codex::select_cli(&mut account).await;
+    let instance = &account;
+    let driver = driver_registry()
+        .get(instance.driver)
+        .ok_or_else(|| format!("Driver '{}' is not registered.", instance.driver.id()))?;
+    // Desktop terminal launchers pass env assignments in argv. Never put
+    // values decrypted from the vault into those arguments.
+    let env = resolve_instance_env(instance, (!terminal).then_some(state.vault.as_ref()));
+    let cmd = driver.build_login_command(instance, &env)?;
+    if (terminal || cmd.requires_tty) && instance.env.iter().any(|v| v.sensitive && v.has_value) {
+        return Err("Use in-app sign-in to keep saved secrets private.".into());
+    }
+    Ok(cmd)
+}
+
+// Run on Tauri's async executor. ProviderAuthManager starts Tokio subprocesses.
 #[tauri::command]
-pub fn start_provider_auth(
+pub async fn start_provider_auth(
     app: AppHandle,
     state: State<'_, AppState>,
     instance_id: String,
 ) -> Result<ProviderAuthFlowState, String> {
-    let instance = {
-        let store = state.database()?;
-        let cfg = load_config(&store, Some(&state.vault))?;
-        cfg.resolve_instance(&instance_id)
-            .cloned()
-            .ok_or_else(|| format!("Provider instance '{instance_id}' not found."))?
-    };
-    let driver = driver_registry()
-        .get(instance.driver)
-        .ok_or_else(|| format!("Driver '{}' is not registered.", instance.driver.id()))?;
-    let resolved_env = resolve_instance_env(&instance, Some(&state.vault));
-    let cmd = driver.build_login_command(&instance, &resolved_env)?;
-    state
-        .provider_auth
-        .start_login(Some(app), instance.id, cmd)
+    let cmd = login_command(&state, &instance_id, false).await?;
+    state.provider_auth.start_login(Some(app), instance_id, cmd)
 }
 
 #[tauri::command]
-pub fn open_provider_auth_terminal(
+pub async fn open_provider_auth_terminal(
     state: State<'_, AppState>,
     instance_id: String,
 ) -> Result<ProviderAuthFlowState, String> {
-    let instance = {
-        let store = state.database()?;
-        let cfg = load_config(&store, Some(&state.vault))?;
-        cfg.resolve_instance(&instance_id)
-            .cloned()
-            .ok_or_else(|| format!("Provider instance '{instance_id}' not found."))?
-    };
-    let driver = driver_registry()
-        .get(instance.driver)
-        .ok_or_else(|| format!("Driver '{}' is not registered.", instance.driver.id()))?;
-    let resolved_env = resolve_instance_env(&instance, Some(&state.vault));
-    let cmd = driver.build_login_command(&instance, &resolved_env)?;
+    let cmd = login_command(&state, &instance_id, true).await?;
     let message = launch_in_terminal(&cmd)?;
     Ok(ProviderAuthFlowState {
-        instance_id: instance.id,
+        instance_id,
         flow_id: Some(uuid::Uuid::new_v4().to_string()),
         phase: "waiting".into(),
         auth_url: None,
@@ -460,15 +500,16 @@ pub async fn logout_provider_instance(
     instance_id: String,
 ) -> Result<ProviderInstanceStatus, String> {
     state.provider_auth.cancel(Some(&app), &instance_id);
-    let (cfg, instance) = {
+    let (cfg, mut instance) = {
         let store = state.database()?;
         let cfg = load_config(&store, Some(&state.vault))?;
         let inst = cfg
-            .resolve_instance(&instance_id)
+            .instance(&instance_id)
             .cloned()
             .ok_or_else(|| format!("Provider instance '{instance_id}' not found."))?;
         (cfg, inst)
     };
+    drivers::codex::select_cli(&mut instance).await;
     let driver = driver_registry()
         .get(instance.driver)
         .ok_or_else(|| format!("Driver '{}' is not registered.", instance.driver.id()))?;
@@ -480,5 +521,5 @@ pub async fn logout_provider_instance(
         let _ = run_logout_command(&cmd).await?;
     }
     let cwd = resolve_probe_cwd(&state);
-    Ok(probe_instance(&state, &instance, &cfg.default_instance_id, &cwd).await)
+    Ok(probe_instance(&state, &instance, &cfg, &cwd).await)
 }

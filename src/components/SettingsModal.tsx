@@ -2,7 +2,7 @@
 // <dialog> supplies the backdrop, Escape handling and focus containment;
 // below 760px it becomes a full-screen sheet with a horizontal nav strip.
 import { useEffect, useRef, type ReactNode } from 'react';
-import { RotateCcw, X } from 'lucide-react';
+import { ChevronRight, RotateCcw, X } from 'lucide-react';
 import type { Page } from './Sidebar';
 import { SettingsNavigation } from './SettingsNavigation';
 import { getSettingsNavItem } from '../settings/registry';
@@ -37,7 +37,9 @@ export function SettingsModal({
       if (typeof element.showModal === 'function') element.showModal();
       else element.setAttribute('open', '');
     }
-    element.querySelector<HTMLElement>('.settings-search input, input, button')?.focus();
+    const target = element.querySelector<HTMLElement>('[data-initial-focus]')
+      ?? element.querySelector<HTMLElement>('.settings-search input, input, button');
+    target?.focus();
     return () => {
       if (element.open && typeof element.close === 'function') element.close();
       if (opener.current?.isConnected) opener.current.focus();
@@ -51,6 +53,8 @@ export function SettingsModal({
     <dialog
       ref={dialog}
       className="settings-modal"
+      data-group={currentItem?.group}
+      data-page={page}
       aria-label="Settings"
       onCancel={event => {
         event.preventDefault();
@@ -78,9 +82,7 @@ export function SettingsModal({
               >
                 Settings
               </button>
-              <span className="settings-breadcrumb-sep" aria-hidden="true">
-                /
-              </span>
+              <ChevronRight className="settings-breadcrumb-sep" size={14} aria-hidden="true" />
               <span className="settings-breadcrumb-current">{currentLabel}</span>
             </nav>
             <div className="settings-topbar-actions">
@@ -106,7 +108,7 @@ export function SettingsModal({
               </button>
             </div>
           </header>
-          <div className="settings-scroll">{children}</div>
+          <div className="settings-scroll" key={page}>{children}</div>
         </div>
       </div>
     </dialog>

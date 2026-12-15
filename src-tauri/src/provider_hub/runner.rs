@@ -2,9 +2,8 @@
 //!
 //! Executes a single chat turn against any configured provider instance via
 //! `DriverRegistry`, preferring the driver's native persistent protocol (Codex
-//! App Server / Antigravity ACP) and seamlessly falling back to streaming CLI
-//! JSONL execution with automatic stale-session recovery, cancellation cleanup,
-//! and LocalLM SQLite message/run/session-event persistence.
+//! App Server / Antigravity ACP). A failed native request must never be
+//! resubmitted through a noninteractive CLI with different permissions.
 
 use crate::{
     agent_run::{RunRecord, RunState},
@@ -12,12 +11,13 @@ use crate::{
     provider_hub::{
         config::{
             conversation_override, load_config, load_external_session, resolve_instance_env,
-            save_external_session,
+            save_external_session, set_conversation_override,
         },
         drivers::registry,
-        process::user_home_dir,
         registry::{NativeTurnContext, ProviderDriver},
-        types::{CliInvocation, ExternalEvent, ProviderDriverKind, ProviderInstanceConfig},
+        types::{
+            CliInvocation, ConversationProviderOverride, ExternalEvent, ProviderInstanceConfig,
+        },
     },
     store::PendingTurn,
     AppState,
@@ -214,21 +214,6 @@ async fn execute_cli_attempt(
                                 continue;
                             }
                             saw_text_deltas = true;
-                            if !answer.is_empty() && instance.driver == ProviderDriverKind::Codex {
-                                answer.push_str("\n\n");
-                                *seq += 1;
-                                let _ = channel.send(ChatEvent::new(
-                                    run,
-                                    Some("external_harness"),
-                                    *seq,
-                                    &activity_label,
-                                    assistant_id,
-                                    "\n\n",
-                                    "",
-                                    None,
-                                    None,
-                                ));
-                            }
                             answer.push_str(&delta);
                             *seq += 1;
                             let _ = channel.send(ChatEvent::new(
@@ -521,12 +506,14 @@ async fn execute_cli_attempt(
 }
 
 /// Execute a chat turn against the resolved provider instance (`instance_id`).
+#[allow(clippy::too_many_arguments)]
 pub async fn run_provider_turn(
     state: &AppState,
     instance_id: &str,
     conversation_id: &str,
     content: &str,
     pending: Option<&PendingTurn>,
+    plan_mode: bool,
     channel: &Channel<ChatEvent>,
     cancellation: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<ExternalTurnOutcome, String> {
@@ -535,41 +522,48 @@ pub async fn run_provider_turn(
     }
 
     let started = Instant::now();
-    let (config, conv_override, resume_session_id, workspace_path) = {
+    let (config, conv_override, resume_session_id, workspace_path, work_mode) = {
         let store = state.database()?;
         let config = load_config(&store, Some(&state.vault))?;
         let conv_override = conversation_override(&store, conversation_id)?;
         let session = load_external_session(&store, conversation_id, instance_id)?;
         let ws = crate::workspace_ui::task_workspace(&store, conversation_id)?
             .unwrap_or(store.workspace_path()?);
-        (config, conv_override, session, ws)
+        let project = crate::workspace_ui::project_at_path(&store, &ws)?;
+        if !config
+            .is_instance_enabled_for_project(instance_id, project.as_ref().map(|p| p.id.as_str()))
+        {
+            return Err(
+                "This agent account is unavailable for this project. Select another account."
+                    .into(),
+            );
+        }
+        (config, conv_override, session, ws, store.work_mode(Some(conversation_id))?)
     };
+    let prompt = crate::knowledge::provider_prompt(
+        content,
+        work_mode.effective_mode,
+        work_mode.effective_profile,
+    );
 
-    let mut instance = config
-        .resolve_instance(instance_id)
-        .cloned()
-        .ok_or_else(|| {
-            format!(
-                "Provider instance '{instance_id}' is not configured. Open Settings → Providers."
-            )
-        })?;
+    let mut instance = config.instance(instance_id).cloned().ok_or_else(|| {
+        format!("Provider instance '{instance_id}' is not configured. Open Settings → Connected agents.")
+    })?;
     let driver = registry()
         .get(instance.driver)
         .ok_or_else(|| format!("Driver '{}' is not registered.", instance.driver.id()))?;
 
-    if let Some(ov) = conv_override
-        .as_ref()
-        .filter(|ov| ov.instance_id == instance.id || ov.instance_id == instance.driver.id())
-    {
+    // An explicit project override can enable an otherwise disabled account.
+    instance.enabled = true;
+    if let Some(ov) = conv_override.as_ref() {
+        if ov.instance_id != instance.id {
+            return Err("The selected agent changed while sending. Please retry.".into());
+        }
         if let Some(m) = ov.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             instance.model = m.to_string();
         }
-        if let Some(eff) = ov
-            .reasoning_effort
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        // An explicit empty effort clears the previous model's preference.
+        if let Some(eff) = ov.reasoning_effort.as_deref().map(str::trim) {
             instance.reasoning_effort = eff.to_string();
         }
         if let Some(mode) = ov
@@ -582,22 +576,32 @@ pub async fn run_provider_turn(
         }
     }
 
+    if plan_mode {
+        instance.approval_mode = "plan".into();
+    }
     let cwd = if !workspace_path.trim().is_empty() {
         PathBuf::from(&workspace_path)
-    } else if let Some(home) = user_home_dir().filter(|p| p.is_dir()) {
-        home
     } else {
-        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        // Never turn the user's entire home into a writable project.
+        let id = uuid::Uuid::parse_str(conversation_id).map_err(|_| "Select a project folder.")?;
+        let path = state.data_dir.join("agent-workspaces").join(id.to_string());
+        std::fs::create_dir_all(&path)
+            .map_err(|e| format!("Could not create chat workspace: {e}"))?;
+        path
     };
     if !cwd.is_dir() {
-        return Err(format!("Workspace folder `{}` does not exist.", cwd.display()));
+        return Err(format!(
+            "Workspace folder `{}` does not exist.",
+            cwd.display()
+        ));
     }
 
     let resolved_env = resolve_instance_env(&instance, Some(&state.vault));
+    super::drivers::codex::select_cli(&mut instance).await;
     let invocation = driver.build_cli_invocation(
         &instance,
         &resolved_env,
-        content,
+        &prompt,
         &cwd,
         resume_session_id.as_deref(),
     )?;
@@ -630,7 +634,22 @@ pub async fn run_provider_turn(
             rusqlite::TransactionBehavior::Immediate,
         )
         .map_err(|error| error.to_string())?;
-        let model_content = serde_json::Value::String(content.trim().to_string());
+        if conversation_override(&store, conversation_id)?.as_ref() != conv_override.as_ref() {
+            return Err("The selected agent changed while sending. Please retry.".into());
+        }
+        if conv_override.is_none() {
+            set_conversation_override(
+                &store,
+                conversation_id,
+                Some(ConversationProviderOverride {
+                    instance_id: instance.id.clone(),
+                    model: None,
+                    reasoning_effort: None,
+                    approval_mode: None,
+                }),
+            )?;
+        }
+        let model_content = crate::attachments::model_content(content.trim())?;
         let assistant = if let Some(request) = pending {
             store.begin_pending_turn(conversation_id, content, &model_content, &request.id)?
         } else {
@@ -695,18 +714,17 @@ pub async fn run_provider_turn(
     ));
 
     let eff_model = (!instance.model.trim().is_empty()).then_some(instance.model.trim());
-    let eff_effort = (!instance.reasoning_effort.trim().is_empty())
-        .then_some(instance.reasoning_effort.trim());
+    let eff_effort =
+        (!instance.reasoning_effort.trim().is_empty()).then_some(instance.reasoning_effort.trim());
 
     let native_result = {
         let native_future = driver.run_native_turn(NativeTurnContext {
             state,
             instance: &instance,
-            resolved_env: &resolved_env,
-            executable: &invocation.executable,
+            invocation: &invocation,
             cwd: &cwd,
             conversation_id,
-            prompt: content,
+            prompt: &prompt,
             model: eff_model,
             effort: eff_effort,
             approval_mode: &instance.approval_mode,
@@ -716,7 +734,6 @@ pub async fn run_provider_turn(
             channel,
             cancellation,
             seq: &mut seq,
-            started,
         });
         match native_future {
             Some(fut) => Some(fut.await),
@@ -724,6 +741,7 @@ pub async fn run_provider_turn(
         }
     };
 
+    let legacy_cli = native_result.is_none();
     let mut attempt = match native_result {
         Some(Ok(res)) => SubprocessRunResult {
             answer: res.answer,
@@ -733,7 +751,15 @@ pub async fn run_provider_turn(
             exited_ok: res.error.is_none(),
             error: res.error,
         },
-        Some(Err(err)) if err != "UNSUPPORTED_PROTOCOL" => {
+        Some(Err(_)) if *cancellation.borrow() => SubprocessRunResult {
+            answer: String::new(),
+            reasoning: String::new(),
+            session_id: resume_session_id.clone(),
+            cancelled: true,
+            exited_ok: false,
+            error: None,
+        },
+        Some(Err(err)) => {
             finalize_external_failure(state, &mut run, &assistant.id, "", "", &err);
             return Err(err);
         }
@@ -762,7 +788,8 @@ pub async fn run_provider_turn(
     };
 
     // Automatic stale-session recovery: clear expired external session ID and retry once fresh.
-    if !attempt.cancelled
+    if legacy_cli
+        && !attempt.cancelled
         && attempt.answer.trim().is_empty()
         && resume_session_id.is_some()
         && attempt
@@ -774,7 +801,7 @@ pub async fn run_provider_turn(
             let _ = save_external_session(&store, conversation_id, &instance.id, None);
         }
         if let Ok(fresh_invocation) =
-            driver.build_cli_invocation(&instance, &resolved_env, content, &cwd, None)
+            driver.build_cli_invocation(&instance, &resolved_env, &prompt, &cwd, None)
         {
             let mut notice = ChatEvent::progress(
                 &run.id,
@@ -840,29 +867,16 @@ pub async fn run_provider_turn(
     }
 
     if !attempt.exited_ok || attempt.error.is_some() {
-        let err_message = attempt
-            .error
-            .unwrap_or_else(|| format!("{label} failed."));
-        if attempt.answer.trim().is_empty() {
-            finalize_external_failure(
-                state,
-                &mut run,
-                &assistant.id,
-                &attempt.answer,
-                &attempt.reasoning,
-                &err_message,
-            );
-            return Err(err_message);
-        }
-        let mut notice_event = ChatEvent::progress(
-            &run.id,
-            "external_harness",
+        let err_message = attempt.error.unwrap_or_else(|| format!("{label} failed."));
+        finalize_external_failure(
+            state,
+            &mut run,
             &assistant.id,
-            &activity_label,
-            None,
+            &attempt.answer,
+            &attempt.reasoning,
+            &err_message,
         );
-        notice_event.notice = Some(err_message);
-        let _ = channel.send(notice_event);
+        return Err(err_message);
     }
 
     let mut answer = attempt.answer;
@@ -925,7 +939,7 @@ fn finalize_external_failure(
     run.updated_at = crate::store::now();
     run.error = Some(message.to_string());
     if let Ok(store) = state.database() {
-        let _ = store.update_message(assistant_id, answer, reasoning, "error");
+        let _ = store.finish_message(assistant_id, answer, reasoning, "error", Some(message));
         let _ = store.save_run(run);
         crate::chat::emit_session_event(
             &store,

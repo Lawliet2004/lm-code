@@ -122,7 +122,7 @@ function describeDriverMode(driver: string, id: string): AgentModeOption {
           label: 'Auto',
           shortLabel: 'Auto',
           badge: 'Autonomous',
-          desc: 'Antigravity autonomous tool execution (`--mode auto`).',
+          desc: 'Allow Antigravity to run tools without asking first.',
           tone: 'auto',
         };
       case 'full-auto':
@@ -157,7 +157,7 @@ function describeDriverMode(driver: string, id: string): AgentModeOption {
           label: 'Workspace ask',
           shortLabel: 'Workspace ask',
           badge: 'On request',
-          desc: 'Workspace-write sandbox; Codex asks before out-of-policy commands.',
+          desc: 'ChatGPT asks before running commands outside the workspace policy.',
           tone: 'safe',
         };
       case 'plan':
@@ -197,8 +197,8 @@ function describeDriverMode(driver: string, id: string): AgentModeOption {
           id: norm,
           label: formatUnknownModeLabel(norm),
           shortLabel: formatUnknownModeLabel(norm),
-          badge: 'Codex',
-          desc: `Codex execution policy (${norm}).`,
+          badge: 'ChatGPT',
+          desc: `ChatGPT execution policy (${norm}).`,
           tone: 'auto',
         };
     }
@@ -454,24 +454,12 @@ export function resolveAgentModeContext({
   const activeId = resolveEffectiveModeId(approvalMode, options);
   const activeOpt = options.find(o => o.id === activeId);
 
-  let subtitle = `${options.length} execution modes`;
-  let footer = 'Applied on session start';
-  if (driver === 'antigravity') {
-    subtitle = `Adapts to ${options.length} Antigravity mode${options.length === 1 ? '' : 's'}`;
-    footer = 'Synced via agy acp · session/set_mode';
-  } else if (driver === 'codex') {
-    subtitle = 'Codex sandbox & approval policy';
-    footer = 'Applied via Codex App Server · turn/start';
-  } else if (driver === 'claude-code' || String(driver) === 'claude') {
-    subtitle = 'Claude CLI permission mode';
-    footer = 'Passed via claude --permission-mode';
-  } else if (driver === 'grok') {
-    subtitle = 'Grok CLI permission mode';
-    footer = 'Passed via grok --permission-mode';
-  } else if (driver === 'opencode') {
-    subtitle = 'OpenCode CLI approval policy';
-    footer = 'Passed via opencode run';
-  }
+  const subtitle = 'Choose when to ask for permission';
+  const footer = driver === 'antigravity'
+    ? 'Antigravity syncs this choice with the current session.'
+    : driver === 'codex'
+      ? 'Applies to the next message'
+      : 'Applies when the next session starts.';
 
   return {
     agentKind: driver,

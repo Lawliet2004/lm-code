@@ -16,7 +16,7 @@ try {
     expect(status.gpuOffload.layers).toBe(gpuLayers===-1?status.gpuOffload.totalLayers:gpuLayers);
     report.push({requested:gpuLayers,reported:status.gpuOffload});
     await page.reload();
-    await page.getByRole('button',{name:'Models & runtime',exact:true}).click();
+    await page.getByRole('button',{name:'Local models',exact:true}).click();
     await expect(page.getByText(`Runtime reports ${status.gpuOffload.layers} / ${status.gpuOffload.totalLayers} model layers offloaded to GPU.`,{exact:false})).toBeVisible();
     if(gpuLayers===-1) await page.screenshot({path:'test-results/offload.png'});
   }

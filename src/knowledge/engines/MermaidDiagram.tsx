@@ -1,4 +1,4 @@
-// Lazy-loaded Mermaid diagram renderer with strict security, LocalLM light/dark
+// Lazy-loaded Mermaid diagram renderer with strict security, LM Code light/dark
 // theme synchronization, zoom & pan viewport, SVG caching, and WebKit-safe
 // SVG + PNG export.
 

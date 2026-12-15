@@ -5,6 +5,7 @@ import type {
   DriverDescriptor,
   ProviderDriverKind,
 } from '../../lib/types';
+import { formatDriverLabel } from '../../lib/providerHub';
 import { ProviderIcon } from './ProviderIcon';
 
 export function AddProviderModal({
@@ -46,6 +47,9 @@ export function AddProviderModal({
       className="ph-modal-backdrop"
       role="dialog"
       aria-modal="true"
+      onKeyDown={event => {
+        if (event.key === 'Escape') { event.stopPropagation(); event.preventDefault(); if (!busy) onClose(); }
+      }}
       aria-labelledby="add-provider-title"
       onClick={e => {
         if (e.target === e.currentTarget && !busy) onClose();
@@ -94,6 +98,7 @@ export function AddProviderModal({
               Display name
               <input
                 type="text"
+                autoFocus
                 aria-label="New provider display name"
                 placeholder={`${descriptor.displayName} (e.g. Work or Personal)`}
                 value={displayName}
@@ -103,6 +108,15 @@ export function AddProviderModal({
               />
             </label>
 
+            <p className="ph-field-desc">
+              LM Code creates a separate profile. Sign in with{' '}
+              {selectedDriver === 'antigravity'
+                ? 'Google'
+                : formatDriverLabel(selectedDriver)}{' '}
+              after adding it.
+            </p>
+            <details className="ph-advanced">
+            <summary>Custom CLI paths</summary>
             <label>
               Binary path (optional)
               <input
@@ -138,7 +152,7 @@ export function AddProviderModal({
                 <input
                   type="text"
                   aria-label="New provider shadow home path"
-                  placeholder="~/.codex-t3/work"
+                  placeholder="~/.lm-code/codex/work"
                   value={shadowHomePath}
                   disabled={busy}
                   spellCheck={false}
@@ -146,6 +160,7 @@ export function AddProviderModal({
                 />
               </label>
             )}
+            </details>
           </div>
         )}
 

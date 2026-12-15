@@ -62,3 +62,19 @@ it('reads envelope diff data and excludes denied or failed envelope edits', () =
   view.rerender(<WorkSummary messages={[{ ...edit, content: content('failure') }]}><p>Failed.</p></WorkSummary>);
   expect(screen.queryByLabelText('File changes')).not.toBeInTheDocument();
 });
+
+it('labels native change kinds and avoids reporting zero line changes without a recorded patch', () => {
+  const content = JSON.stringify({ request: { name: 'fileChange' }, result: { changes: [null, { path: 'obsolete.txt', kind: { type: 'delete' } }] } });
+  render(<WorkSummary messages={[{ ...edit, content }]}><p>Done.</p></WorkSummary>);
+  expect(screen.getByText('obsolete.txt')).toBeVisible();
+  expect(screen.getByText('delete')).toBeVisible();
+  expect(screen.queryByText('+0')).toBeNull();
+});
+
+it('waits for the response to finish before adding the separate file review', () => {
+  const view = render(<WorkSummary messages={[edit]} showActivity={false}><p>Editing styles.css</p></WorkSummary>);
+  expect(screen.getByText('Editing styles.css')).toBeVisible();
+  expect(screen.queryByLabelText('File changes')).toBeNull();
+  view.rerender(<WorkSummary messages={[edit]}><p>Updated the styles.</p></WorkSummary>);
+  expect(screen.getByLabelText('File changes')).toHaveTextContent('Changed 1 file');
+});

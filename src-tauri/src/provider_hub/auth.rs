@@ -69,22 +69,44 @@ impl ProviderAuthManager {
         instance_id: &str,
         f: impl FnOnce(&mut ProviderAuthFlowState),
     ) -> ProviderAuthFlowState {
-        let mut next = self.state(instance_id);
-        f(&mut next);
-        next.updated_at = crate::store::now();
-        self.set_state(app, next.clone());
-        next
+        let mut map = self.states.lock().unwrap_or_else(|e| e.into_inner());
+        let current = map
+            .entry(instance_id.to_string())
+            .or_insert_with(|| ProviderAuthFlowState::idle(instance_id));
+        f(current);
+        current.updated_at = crate::store::now();
+        if let Some(handle) = app {
+            let _ = handle.emit(PROVIDER_AUTH_EVENT, &*current);
+        }
+        current.clone()
+    }
+
+    // A replaced or cancelled subprocess must never update its successor.
+    fn update_flow(
+        &self,
+        app: Option<&AppHandle>,
+        instance_id: &str,
+        flow_id: &str,
+        f: impl FnOnce(&mut ProviderAuthFlowState),
+    ) {
+        self.update_state(app, instance_id, |state| {
+            if state.flow_id.as_deref() == Some(flow_id) && state.phase != "cancelled" {
+                f(state);
+            }
+        });
     }
 
     /// Cancel any active sign-in flow for `instance_id`.
     pub fn cancel(&self, app: Option<&AppHandle>, instance_id: &str) -> ProviderAuthFlowState {
-        if let Ok(mut active) = self.active.lock() {
-            if let Some(flow) = active.remove(instance_id) {
-                let _ = flow.cancel_tx.send(true);
-            }
+        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(flow) = active.remove(instance_id) {
+            let _ = flow.cancel_tx.send(true);
         }
         self.update_state(app, instance_id, |s| {
             s.phase = "cancelled".into();
+            s.auth_url = None;
+            s.device_code = None;
+            s.output_lines.clear();
             s.awaiting_input = false;
             s.message = "Sign-in cancelled.".into();
         })
@@ -110,28 +132,31 @@ impl ProviderAuthManager {
             return Err("Authorization code contains invalid control characters.".into());
         }
 
-        let tx = {
-            let active = self
-                .active
-                .lock()
-                .map_err(|_| "Could not access active sign-in flows.".to_string())?;
-            active
-                .get(instance_id)
-                .and_then(|flow| flow.stdin_tx.clone())
-                .ok_or_else(|| {
-                    "No active sign-in flow is waiting for an authorization code.".to_string()
-                })?
-        };
-
-        tx.try_send(trimmed.to_string()).map_err(|_| {
-            "The sign-in process is no longer accepting input. Start Authorize again.".to_string()
-        })?;
-
-        Ok(self.update_state(app, instance_id, |s| {
+        let active = self
+            .active
+            .lock()
+            .map_err(|_| "Could not access active sign-in flows.")?;
+        let flow = active
+            .get(instance_id)
+            .ok_or("No active sign-in flow is waiting for an authorization code.")?;
+        let tx = flow
+            .stdin_tx
+            .as_ref()
+            .ok_or("This sign-in does not require a code.")?;
+        let current = self.state(instance_id);
+        if !current.awaiting_input || current.flow_id.as_ref() != Some(&flow.flow_id) {
+            return Err("This sign-in is not waiting for a code.".into());
+        }
+        let permit = tx
+            .try_reserve()
+            .map_err(|_| "The sign-in process is no longer accepting input.")?;
+        let state = self.update_state(app, instance_id, |s| {
             s.phase = "verifying".into();
             s.awaiting_input = false;
             s.message = "Verifying authorization code…".into();
-        }))
+        });
+        permit.send(trimmed.to_string());
+        Ok(state)
     }
 
     /// Cancel all running sign-in flows cleanly (called on application exit).
@@ -153,10 +178,12 @@ impl ProviderAuthManager {
         cmd_spec: DriverAuthCommand,
     ) -> Result<ProviderAuthFlowState, String> {
         // Cancel any previous in-flight flow for the same instance.
-        if let Ok(mut active) = self.active.lock() {
-            if let Some(prev) = active.remove(&instance_id) {
-                let _ = prev.cancel_tx.send(true);
-            }
+        let mut active = self
+            .active
+            .lock()
+            .map_err(|_| "Could not access active sign-in flows.")?;
+        if let Some(prev) = active.remove(&instance_id) {
+            let _ = prev.cancel_tx.send(true);
         }
 
         if cmd_spec.requires_tty {
@@ -205,16 +232,15 @@ impl ProviderAuthManager {
         };
         self.set_state(app.as_ref(), initial.clone());
 
-        if let Ok(mut active) = self.active.lock() {
-            active.insert(
-                instance_id.clone(),
-                ActiveAuthFlow {
-                    flow_id: flow_id.clone(),
-                    cancel_tx,
-                    stdin_tx,
-                },
-            );
-        }
+        active.insert(
+            instance_id.clone(),
+            ActiveAuthFlow {
+                flow_id: flow_id.clone(),
+                cancel_tx,
+                stdin_tx,
+            },
+        );
+        drop(active);
 
         let manager = Arc::clone(self);
         let iid = instance_id.clone();
@@ -248,7 +274,7 @@ impl ProviderAuthManager {
                 Ok(child) => child,
                 Err(e) => {
                     manager.finish_flow(&iid, &fid);
-                    manager.update_state(app.as_ref(), &iid, |s| {
+                    manager.update_flow(app.as_ref(), &iid, &fid, |s| {
                         s.phase = "failed".into();
                         s.awaiting_input = false;
                         s.message = format!("Could not launch sign-in command: {e}");
@@ -304,7 +330,7 @@ impl ProviderAuthManager {
             }
             drop(line_tx);
 
-            manager.update_state(app.as_ref(), &iid, |s| {
+            manager.update_flow(app.as_ref(), &iid, &fid, |s| {
                 s.phase = "waiting".into();
                 s.message = if accepts_stdin {
                     "Preparing Google sign-in link…".into()
@@ -344,12 +370,15 @@ impl ProviderAuthManager {
                                 let found_code = extract_device_code(&clean);
                                 let prompt_ready = accepts_stdin
                                     && (found_url.is_some() || looks_like_auth_code_prompt(&clean));
-                                manager.update_state(app.as_ref(), &iid, |s| {
-                                    if s.flow_id.as_deref() != Some(fid.as_str()) {
+                                manager.update_flow(app.as_ref(), &iid, &fid, |s| {
+                                    // Never forward echoes of a pasted one-time code or callback.
+                                    if s.phase == "verifying" {
                                         return;
                                     }
                                     if let Some(url) = found_url {
-                                        s.auth_url = Some(url);
+                                        if s.auth_url.as_ref().is_none_or(|old| old.starts_with("http://")) {
+                                            s.auth_url = Some(url);
+                                        }
                                         if !accepts_stdin {
                                             s.message = "Finish signing in using your browser.".into();
                                         }
@@ -366,7 +395,9 @@ impl ProviderAuthManager {
                                         }
                                         s.message = "Copy or open the link, sign in with your Google account, then paste the authorization code below.".into();
                                     }
-                                    s.output_lines.push(clean);
+                                    if !clean.contains("https://") && !clean.contains("http://") {
+                                        s.output_lines.push(clean.chars().take(512).collect());
+                                    }
                                     if s.output_lines.len() > MAX_OUTPUT_LINES {
                                         let excess = s.output_lines.len() - MAX_OUTPUT_LINES;
                                         s.output_lines.drain(0..excess);
@@ -389,23 +420,30 @@ impl ProviderAuthManager {
                 return;
             }
             if timed_out {
-                manager.update_state(app.as_ref(), &iid, |s| {
+                manager.update_flow(app.as_ref(), &iid, &fid, |s| {
                     s.phase = "failed".into();
                     s.awaiting_input = false;
-                    s.message = "Sign-in timed out after 5 minutes. Try again or use Terminal sign-in.".into();
+                    s.message =
+                        "Sign-in timed out after 5 minutes. Try again or use Terminal sign-in."
+                            .into();
                 });
                 return;
             }
             if status.is_some_and(|st| st.success()) {
-                manager.update_state(app.as_ref(), &iid, |s| {
+                manager.update_flow(app.as_ref(), &iid, &fid, |s| {
                     s.phase = "succeeded".into();
                     s.awaiting_input = false;
                     s.message = "Signed in successfully.".into();
                 });
             } else {
-                manager.update_state(app.as_ref(), &iid, |s| {
+                manager.update_flow(app.as_ref(), &iid, &fid, |s| {
+                    let verifying = s.phase == "verifying";
                     s.phase = "failed".into();
                     s.awaiting_input = false;
+                    if verifying {
+                        s.message = "The CLI could not verify this code. Start a new sign-in.".into();
+                        return;
+                    }
                     let detail = s.output_lines.last().cloned().unwrap_or_else(|| {
                         "Sign-in did not complete. Try Terminal sign-in if the CLI needs an interactive prompt.".into()
                     });
@@ -433,6 +471,7 @@ impl ProviderAuthManager {
 pub async fn run_logout_command(cmd_spec: &DriverAuthCommand) -> Result<String, String> {
     let mut cmd = Command::new(&cmd_spec.executable);
     cmd.args(&cmd_spec.args)
+        .kill_on_drop(true)
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -447,8 +486,12 @@ pub async fn run_logout_command(cmd_spec: &DriverAuthCommand) -> Result<String, 
         .await
         .map_err(|_| "Sign-out command timed out.".to_string())?
         .map_err(|e| format!("Could not run sign-out command: {e}"))?;
-    let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout)).trim().to_string();
-    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr)).trim().to_string();
+    let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout))
+        .trim()
+        .to_string();
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr))
+        .trim()
+        .to_string();
     if output.status.success() {
         Ok(if !stdout.is_empty() {
             stdout
@@ -479,8 +522,8 @@ pub fn launch_in_terminal(cmd_spec: &DriverAuthCommand) -> Result<String, String
             ("xterm", &["-e"]),
         ];
         for (term, prefix) in terminals {
-            if find_in_dirs(term, &candidate_search_dirs()).is_some() {
-                let mut cmd = std::process::Command::new(term);
+            if let Some(path) = find_in_dirs(term, &candidate_search_dirs()) {
+                let mut cmd = std::process::Command::new(path);
                 cmd.args(*prefix);
                 // Pass isolated env overrides to the inner CLI via `env` instead of mutating
                 // the terminal emulator's own desktop D-Bus/session environment.
@@ -512,6 +555,11 @@ pub fn launch_in_terminal(cmd_spec: &DriverAuthCommand) -> Result<String, String
 
     #[cfg(target_os = "macos")]
     {
+        if !cmd_spec.env_vars.is_empty() || !cmd_spec.env_removals.is_empty() {
+            return Err(
+                "Use in-app sign-in to preserve this account’s isolated environment.".into(),
+            );
+        }
         let escaped = cmd_spec.display_command.replace('"', "\\\"");
         let script = format!("tell application \"Terminal\" to do script \"{escaped}\"");
         if std::process::Command::new("osascript")
@@ -532,6 +580,9 @@ pub fn launch_in_terminal(cmd_spec: &DriverAuthCommand) -> Result<String, String
         cmd.args(["/C", "start", "cmd", "/K"]);
         cmd.arg(&cmd_spec.executable);
         cmd.args(&cmd_spec.args);
+        for key in &cmd_spec.env_removals {
+            cmd.env_remove(key);
+        }
         for (k, v) in &cmd_spec.env_vars {
             cmd.env(k, v);
         }
@@ -543,21 +594,32 @@ pub fn launch_in_terminal(cmd_spec: &DriverAuthCommand) -> Result<String, String
         }
     }
 
-    Ok(format!(
-        "Run `{}` in a terminal to complete sign-in, then click Refresh.",
-        cmd_spec.display_command
-    ))
+    Err("No supported terminal could be opened. Use in-app sign-in for this account.".into())
 }
 
 /// Extract the first safe `https://` (or `http://127.0.0.1` / `http://localhost`) URL from a CLI line.
 pub fn extract_https_url(line: &str) -> Option<String> {
     for token in line.split_whitespace() {
-        let clean = token
-            .trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | ',' | '.'));
-        let allowed = clean.starts_with("https://")
-            || clean.starts_with("http://localhost")
-            || clean.starts_with("http://127.0.0.1");
-        if allowed && clean.len() <= 2048 && !clean.chars().any(char::is_control) {
+        let clean = token.trim_matches(|c: char| {
+            matches!(
+                c,
+                '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | ',' | '.'
+            )
+        });
+        if clean.len() > 8192 || clean.chars().any(char::is_control) {
+            continue;
+        }
+        let Ok(url) = reqwest::Url::parse(clean) else {
+            continue;
+        };
+        let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        if (url.scheme() == "https" || (url.scheme() == "http" && local))
+            && url.username().is_empty()
+            && url.password().is_none()
+            && !url
+                .query_pairs()
+                .any(|(key, _)| matches!(key.as_ref(), "code" | "access_token" | "id_token"))
+        {
             return Some(clean.to_string());
         }
     }
@@ -575,7 +637,7 @@ pub fn looks_like_auth_code_prompt(line: &str) -> bool {
 /// Extract a device verification code such as `ABCD-1234` from CLI OAuth output.
 pub fn extract_device_code(line: &str) -> Option<String> {
     let lower = line.to_ascii_lowercase();
-    if !(lower.contains("code") || lower.contains("enter")) {
+    if line.split_whitespace().count() > 1 && !(lower.contains("code") || lower.contains("enter")) {
         return None;
     }
     for token in line.split_whitespace() {
@@ -583,9 +645,11 @@ pub fn extract_device_code(line: &str) -> Option<String> {
         if clean.len() >= 7 && clean.len() <= 12 && clean.contains('-') {
             let parts: Vec<&str> = clean.split('-').collect();
             if parts.len() == 2
-                && parts
-                    .iter()
-                    .all(|p| p.len() >= 3 && p.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
+                && parts.iter().all(|p| {
+                    p.len() >= 3
+                        && p.chars()
+                            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+                })
             {
                 return Some(clean.to_string());
             }
@@ -601,7 +665,9 @@ mod tests {
     #[test]
     fn extracts_oauth_url_and_device_code_safely() {
         assert_eq!(
-            extract_https_url("Open https://auth.openai.com/oauth/authorize?client_id=abc in your browser."),
+            extract_https_url(
+                "Open https://auth.openai.com/oauth/authorize?client_id=abc in your browser."
+            ),
             Some("https://auth.openai.com/oauth/authorize?client_id=abc".into())
         );
         assert_eq!(
@@ -613,6 +679,15 @@ mod tests {
             Some("WXYZ-9876".into())
         );
         assert_eq!(extract_device_code("Regular log line without code"), None);
+        assert_eq!(
+            extract_device_code("WXYZ-9876").as_deref(),
+            Some("WXYZ-9876")
+        );
+        assert_eq!(extract_https_url("http://localhost.example.org/"), None);
+        assert_eq!(
+            extract_https_url("http://localhost:3200/callback?code=private"),
+            None
+        );
     }
 
     #[tokio::test]
@@ -679,6 +754,7 @@ echo "Open this link in a browser to log in with Google:"
 echo "  https://accounts.google.com/o/oauth2/auth?client_id=test&state=xyz"
 echo "Then paste the authorization code, or the full URL of the page you land on, and press Enter:"
 read -r code
+echo "$code"
 if [ "$code" = "4/0A-secret-oauth-code" ]; then
   echo "Logged in cleanly."
   exit 0
@@ -724,7 +800,11 @@ exit 1
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            assert!(ready, "auth flow did not reach awaiting_input: {:?}", mgr.state("antigravity-2"));
+            assert!(
+                ready,
+                "auth flow did not reach awaiting_input: {:?}",
+                mgr.state("antigravity-2")
+            );
 
             // Reject invalid inputs
             assert!(mgr.submit_input(None, "antigravity-2", "   ").is_err());
@@ -741,7 +821,9 @@ exit 1
                 let st = mgr.state("antigravity-2");
                 if st.phase == "succeeded" {
                     assert!(
-                        !st.output_lines.iter().any(|l| l.contains("4/0A-secret-oauth-code")),
+                        !st.output_lines
+                            .iter()
+                            .any(|l| l.contains("4/0A-secret-oauth-code")),
                         "submitted OAuth code must NEVER be echoed into output_lines"
                     );
                     assert!(!st.message.contains("4/0A-secret-oauth-code"));
@@ -750,7 +832,10 @@ exit 1
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            panic!("auth flow did not succeed: {:?}", mgr.state("antigravity-2"));
+            panic!(
+                "auth flow did not succeed: {:?}",
+                mgr.state("antigravity-2")
+            );
         }
     }
 }

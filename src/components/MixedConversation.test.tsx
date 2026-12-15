@@ -107,8 +107,9 @@ describe('mixed conversation fixture', () => {
     fireEvent.click(reasoning[0].querySelector('summary')!);
     expect(reasoning[0]).toHaveTextContent('constant');
 
-    // Search card with validated citation links.
-    expect(screen.getByText('WebSearch')).toBeInTheDocument();
+    // Open the recorded steps without expanding every inspector.
+    fireEvent.click(screen.getByRole('button', { name: 'Used 1 web tool, read 1 file, ran 1 command' }));
+    expect(screen.getByText('Searched the web')).toBeInTheDocument();
     const links = screen.getAllByRole('link', { name: 'Vitest docs' });
     expect(links[0]).toHaveAttribute('href', 'https://vitest.dev/guide/');
 
@@ -128,9 +129,10 @@ describe('mixed conversation fixture', () => {
   it('surfaces file reads, diffs, artifacts and unknown tools deterministically', () => {
     render(<Chat {...props} messages={fixture} />);
 
+    fireEvent.click(screen.getByRole('button', { name: 'Used 1 web tool, read 1 file, ran 1 command' }));
     // File read renders through the dedicated path card.
     expect(document.querySelector('.file-result > summary')).toHaveAccessibleName('Read file src/timer.ts (lines 1–3)');
-    expect(screen.getByText('Read 3 lines')).toBeInTheDocument();
+    expect(screen.getByText('lines 1–3')).toBeInTheDocument();
     expect(screen.getAllByText('src/timer.ts').length).toBeGreaterThanOrEqual(1);
 
     // Diff counts appear on the work summary and the edit card header.

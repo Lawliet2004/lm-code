@@ -100,6 +100,7 @@ for (const viewport of [{ width: 1440, height: 1000, name: 'desktop' }, { width:
       await page.getByRole('heading', { name: 'Project documents', exact: true }).scrollIntoViewIfNeeded();
       await capture('project-documents');
       await page.getByRole('button', { name: 'Settings: Inference', exact: true }).click();
+      await page.getByRole('navigation', { name: 'Settings navigation' }).getByRole('button', { name: 'Developer tools', exact: true }).click();
       await expect(page.getByRole('heading', { name: 'Inference', exact: true })).toBeVisible();
       await capture('generation');
       await page.getByRole('button', { name: 'Settings: Diagnostics', exact: true }).click();

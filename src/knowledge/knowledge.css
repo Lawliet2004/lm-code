@@ -1608,9 +1608,41 @@ dialog.kw-fullscreen-dialog::backdrop {
   font-family: var(--font-ui, 'IBM Plex Sans', 'Segoe UI', sans-serif);
 }
 
-.kw-workspace-tabs {
-  margin-top: 4px;
-  margin-bottom: 4px;
+.kw-workspace-page > .preference-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  margin-bottom: 0;
+}
+
+.kw-options {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.kw-options summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--secondary);
+}
+
+.kw-options[open] summary {
+  margin-bottom: 12px;
+}
+
+.kw-workspace-page .kw-category-pills button {
+  padding: 7px 10px;
+  font-size: 13px;
+}
+
+.kw-gallery-toolbar .settings-search {
+  flex: 1 1 100%;
+}
+
+.kw-workspace-page .kw-template-textarea {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .kw-template-preview-pane {
@@ -1661,7 +1693,7 @@ dialog.kw-fullscreen-dialog::backdrop {
 
 .kw-profile-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
   gap: 10px;
 }
 
@@ -1708,25 +1740,27 @@ dialog.kw-fullscreen-dialog::backdrop {
 
 .kw-template-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(245px, 1fr));
-  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .kw-template-card {
   display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--surface);
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 15px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.kw-template-card > :first-child {
+  flex: 1 1 265px;
+  min-width: 0;
 }
 
 .kw-template-card-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
 }
 

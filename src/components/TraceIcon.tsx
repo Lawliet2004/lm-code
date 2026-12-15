@@ -8,7 +8,7 @@ import {
   Globe,
   ListChecks,
   Search,
-  Sparkles,
+  TextAlignStart,
   SquareTerminal,
   Wrench,
 } from 'lucide-react';
@@ -29,7 +29,7 @@ export const TRACE_ICONS: Record<TraceKind, IconComponent> = {
   explore: Compass,
   read: FileSearch,
   tool: Wrench,
-  thought: Sparkles,
+  thought: TextAlignStart,
   system: Archive,
 };
 

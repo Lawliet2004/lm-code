@@ -1,4 +1,4 @@
-# LocalLM
+# LM Code
 
 <!-- impeccable:product-schema 1 -->
 
@@ -10,11 +10,11 @@ React and TypeScript UI inside a Tauri 2 desktop application. Browser preview ex
 
 ## Product Purpose
 
-A workspace for conversations, local model inference, explicitly selected API models, project files, and permission-controlled tools. Source: README.md and the current implementation.
+A desktop coding workspace that connects to ChatGPT and Antigravity accounts. A built-in agent supports API providers and local inference.
 
 ## Operating Context
 
-Conversations belong to projects. Users configure local GGUF models and llama.cpp, or connect a provider. Review, terminal, browser, and editor panels support work inside the app. General settings, models, tools, execution, connectors, and skills are contextual settings destinations.
+Conversations belong to projects. Users choose a signed-in account and a model available to that account. Each conversation keeps its selection. Users can also configure API keys or a local GGUF runtime. Review, terminal, browser, and editor panels support work inside the app. General settings, models, tools, execution, connectors, and skills are contextual settings destinations.
 
 ## Capabilities and Constraints
 
@@ -26,7 +26,7 @@ Conversations belong to projects. Users configure local GGUF models and llama.cp
 
 ## Brand Commitments
 
-LocalLM / localLM is the existing product name. Keep the L mark and model dot recognizable. The user requested a complete clean redesign of home and settings using Impeccable; no additional brand constraints were specified.
+Use LM Code in product copy. Name the connected accounts ChatGPT and Antigravity. Use CLI names in installation and command instructions.
 
 ## Explicit exclusions
 

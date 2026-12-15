@@ -45,7 +45,7 @@ const chats = [];
 let originalPreferences;
 try {
   originalPreferences = (await invoke('bootstrap')).preferences;
-  await page.getByRole('button', { name: 'Models & runtime', exact: true }).click();
+  await page.getByRole('button', { name: 'Local models', exact: true }).click();
   if (await page.getByRole('button', { name: 'Load model', exact: true }).count()) {
     await expect(page.getByRole('button', { name: 'Load model', exact: true })).toBeEnabled({ timeout: 30000 });
     await page.getByRole('button', { name: 'Load model', exact: true }).click();

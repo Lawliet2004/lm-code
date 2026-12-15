@@ -11,6 +11,7 @@ import { ProviderSettingsPanel } from './ProviderSettingsPanel';
 
 const mocks = vi.hoisted(() => ({
   getProviderHubSnapshot: vi.fn(),
+  getProviderAuthState: vi.fn(),
   saveProviderHubConfig: vi.fn(),
   createProviderInstance: vi.fn(),
   upsertProviderInstance: vi.fn(),
@@ -36,6 +37,7 @@ vi.mock('../../lib/api', () => ({
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   api: {
     getProviderHubSnapshot: mocks.getProviderHubSnapshot,
+    getProviderAuthState: mocks.getProviderAuthState,
     saveProviderHubConfig: mocks.saveProviderHubConfig,
     createProviderInstance: mocks.createProviderInstance,
     upsertProviderInstance: mocks.upsertProviderInstance,
@@ -455,6 +457,7 @@ beforeEach(() => {
   mocks.authListener = null;
   const initial = makeInitialSnapshot();
   mocks.getProviderHubSnapshot.mockResolvedValue(initial);
+  mocks.getProviderAuthState.mockResolvedValue({ phase: 'idle' });
   mocks.onProviderAuth.mockImplementation(async (cb: (flow: ProviderAuthFlowState) => void) => {
     mocks.authListener = cb;
     return () => {
@@ -483,12 +486,30 @@ beforeEach(() => {
 });
 
 describe('ProviderSettingsPanel', () => {
+  it('keeps sign-out available for a blocked Google session and restores it after verification', async () => {
+    const snap = makeInitialSnapshot();
+    const account = snap.statuses.find(s => s.instanceId === 'antigravity-work')!;
+    const url = 'https://accounts.google.com/v3/signin/continue?x=1';
+    mocks.probeProviderInstance.mockResolvedValue({ ...account, connected: true });
+    Object.assign(account, { verification: { url }, connected: false, models: [], error: 'Verify your account to continue.' });
+    mocks.getProviderHubSnapshot.mockResolvedValue(snap);
+    render(<ProviderSettingsPanel projects={sampleProjects} initialAccountId="antigravity-work" />);
+    expect(await screen.findByText('Signed in · Google verification required')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Disconnect' })).toBeEnabled();
+    expect(screen.getByText('Antigravity Work (verification required)')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Verify with Google' }));
+    expect((await import('@tauri-apps/plugin-opener')).openUrl).toHaveBeenCalledWith(url);
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Authenticated')).toBeVisible();
+    expect(screen.queryByText('Verify with Google')).toBeNull();
+  });
+
   it('renders T3 Code master-detail layout with Codex, Claude (zero hardcoded models), Grok, and multiple Antigravity instances', async () => {
     render(<ProviderSettingsPanel projects={sampleProjects} />);
 
-    expect(await screen.findByRole('heading', { name: 'Connections' })).toBeInTheDocument();
-    expect(screen.getAllByText('v0.174.0').length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText('v1.0.100')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Connected agents' })).toBeInTheDocument();
+    expect(screen.getByText(/App Server v0.174.0/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Codex / })).toHaveTextContent(/•••@example.com/);
     expect(screen.getByText('Antigravity Work')).toBeInTheDocument();
 
     // Schema-driven runtime fields for Codex match T3 Code layout
@@ -499,9 +520,10 @@ describe('ProviderSettingsPanel', () => {
 
     // Email is redacted by default and reveals on click
     const emailBtn = screen.getByRole('button', { name: 'Reveal account email' });
-    expect(emailBtn).toHaveClass('blurred');
+    expect(emailBtn).toHaveTextContent('de•••@example.com');
+    expect(screen.queryByText('dev@example.com')).not.toBeInTheDocument();
     await userEvent.click(emailBtn);
-    expect(screen.getByRole('button', { name: 'Hide account email' })).not.toHaveClass('blurred');
+    expect(screen.getByRole('button', { name: 'Hide account email' })).toHaveTextContent('dev@example.com');
 
     // Switch to unauthenticated Claude instance: must show 0 models & Authorize button, never hardcoded Claude models
     await userEvent.click(screen.getByRole('button', { name: /Claude/ }));
@@ -511,6 +533,63 @@ describe('ProviderSettingsPanel', () => {
     expect(screen.queryByText(/claude-opus/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/claude-sonnet/i)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Authorize' })).toBeInTheDocument();
+  });
+
+  it('opens the requested account and restores a pending sign-in after returning to Settings', async () => {
+    const snap = makeInitialSnapshot();
+    snap.statuses[4].auth.status = 'unauthenticated';
+    mocks.getProviderHubSnapshot.mockResolvedValue(snap);
+    mocks.getProviderAuthState.mockResolvedValue({
+      instanceId: 'antigravity-work', flowId: 'pending', phase: 'waiting',
+      authUrl: 'https://accounts.google.com/login', awaitingInput: true,
+      outputLines: [], message: 'Finish signing in.', updatedAt: Date.now(),
+    });
+    render(<ProviderSettingsPanel initialAccountId="antigravity-work" />);
+    expect(await screen.findByRole('heading', { name: 'Antigravity Work' })).toBeInTheDocument();
+    expect(await screen.findByLabelText('Authorization code or callback URL')).toHaveAttribute('type', 'password');
+    expect(mocks.getProviderAuthState).toHaveBeenCalledWith('antigravity-work');
+    expect(screen.queryByLabelText('Settings project scope')).not.toBeInTheDocument();
+    expect(mocks.startProviderAuth).not.toHaveBeenCalled();
+  });
+
+  it('clears the terminal waiting UI when the CLI confirms sign-in', async () => {
+    const snap = makeInitialSnapshot();
+    const status = snap.statuses[0];
+    mocks.getProviderHubSnapshot.mockResolvedValue({
+      ...snap, statuses: [{ ...status, auth: { ...status.auth, status: 'unauthenticated' } }],
+    });
+    mocks.probeProviderInstance.mockResolvedValue(status);
+    mocks.openProviderAuthTerminal.mockResolvedValue({
+      instanceId: 'codex', flowId: 'tty', phase: 'waiting', message: 'Opened a terminal.',
+      authUrl: null, deviceCode: null, outputLines: [], updatedAt: Date.now(),
+    });
+    render(<ProviderSettingsPanel />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Terminal sign-in' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Check sign-in' }));
+    expect(await screen.findByRole('button', { name: 'Disconnect' })).toBeInTheDocument();
+    expect(screen.queryByText('Opened a terminal.')).not.toBeInTheDocument();
+    expect(mocks.probeProviderInstance).toHaveBeenCalledWith('codex');
+  });
+
+  it('checks a project-only account without enabling it globally when editing its name', async () => {
+    const snap = makeInitialSnapshot();
+    snap.config.instances[1].enabled = false;
+    snap.statuses[1].enabled = false;
+    mocks.getProviderHubSnapshot.mockResolvedValue(snap);
+    mocks.setProjectProviderOverride.mockResolvedValue({
+      ...snap.config, projectOverrides: { 'proj-1': { 'claude-code': true } },
+    });
+    mocks.probeProviderInstance.mockResolvedValue(snap.statuses[1]);
+    render(<ProviderSettingsPanel projects={sampleProjects} initialAccountId="claude-code" />);
+    await userEvent.selectOptions(await screen.findByLabelText('Settings project scope'), 'proj-1');
+    await userEvent.click(await screen.findByLabelText('Enable Claude'));
+    expect(await screen.findByRole('button', { name: 'Authorize' })).toBeInTheDocument();
+    expect(mocks.probeProviderInstance).toHaveBeenCalledWith('claude-code');
+    await userEvent.type(screen.getByLabelText('Display name'), ' Work');
+    await userEvent.click(screen.getAllByRole('button', { name: 'Save changes' })[0]);
+    expect(mocks.saveProviderHubConfig).toHaveBeenCalledWith(expect.objectContaining({
+      instances: expect.arrayContaining([expect.objectContaining({ id: 'claude-code', enabled: false })]),
+    }));
   });
 
   it('runs in-app Authorize flow, displays OAuth link and device code, and auto-discovers live models on completion', async () => {
@@ -549,7 +628,7 @@ describe('ProviderSettingsPanel', () => {
     });
 
     render(<ProviderSettingsPanel />);
-    await screen.findByRole('heading', { name: 'Connections' });
+    await screen.findByRole('heading', { name: 'Connected agents' });
 
     await userEvent.click(screen.getByRole('button', { name: /Claude/ }));
     await userEvent.click(screen.getByRole('button', { name: 'Authorize' }));
@@ -601,7 +680,7 @@ describe('ProviderSettingsPanel', () => {
     mocks.createProviderInstance.mockResolvedValue(createdSnap);
 
     render(<ProviderSettingsPanel projects={sampleProjects} />);
-    await screen.findByRole('heading', { name: 'Connections' });
+    await screen.findByRole('heading', { name: 'Connected agents' });
 
     // Add a new multi-instance Codex profile
     await userEvent.click(screen.getAllByRole('button', { name: 'Add account' })[0]);
@@ -647,12 +726,11 @@ describe('ProviderSettingsPanel', () => {
     await user.click(screen.getAllByRole('button', { name: 'Save changes' })[0]);
 
     await waitFor(() => {
-      expect(mocks.upsertProviderInstance).toHaveBeenCalledWith(
-        expect.objectContaining({
-          id: 'codex',
-          displayName: 'Codex Personal',
-        }),
-      );
+      expect(mocks.saveProviderHubConfig).toHaveBeenCalledWith(expect.objectContaining({
+        instances: expect.arrayContaining([expect.objectContaining({ id: 'codex', displayName: 'Codex Personal' })]),
+      }));
+      expect(mocks.upsertProviderInstance).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: /^Codex Personal/ })).toBeVisible();
     });
 
     await userEvent.click(screen.getByRole('button', { name: 'Test CLI' }));
@@ -728,7 +806,7 @@ describe('ProviderSettingsPanel', () => {
 
     const user = userEvent.setup();
     render(<ProviderSettingsPanel />);
-    await screen.findByRole('heading', { name: 'Connections' });
+    await screen.findByRole('heading', { name: 'Connected agents' });
 
     await user.click(screen.getByRole('button', { name: /Antigravity Work/ }));
     await user.click(screen.getByRole('button', { name: 'Authorize' }));
@@ -738,6 +816,7 @@ describe('ProviderSettingsPanel', () => {
     expect(screen.getByRole('button', { name: 'Open browser' })).toBeInTheDocument();
 
     const codeInput = screen.getByLabelText('Authorization code or callback URL');
+    expect(codeInput).toHaveAttribute('type', 'password');
     await user.type(codeInput, '4/0A-sample-auth-code');
     await user.click(screen.getByRole('button', { name: 'Complete sign-in' }));
 
@@ -787,7 +866,7 @@ describe('ProviderSettingsPanel', () => {
     mocks.getProviderHubSnapshot.mockResolvedValue(snap);
 
     render(<ProviderSettingsPanel />);
-    await screen.findByRole('heading', { name: 'Connections' });
+    await screen.findByRole('heading', { name: 'Connected agents' });
 
     await userEvent.click(screen.getAllByRole('button', { name: /^Antigravity/ })[0]);
     const agySelect = await screen.findByLabelText('Antigravity approval mode');
@@ -801,4 +880,122 @@ describe('ProviderSettingsPanel', () => {
     expect(grokSelect.querySelector('option[value="dontAsk"]')).not.toBeNull();
     expect(grokSelect.querySelector('option[value="bypassPermissions"]')).not.toBeNull();
   });
+});
+
+it('shows saved accounts before the slowest CLI finishes and preserves their selection', async () => {
+  const directory = makeInitialSnapshot();
+  mocks.getProviderHubSnapshot.mockImplementationOnce(onUpdate => {
+    onUpdate({ ...directory, checkedAt: 0, statuses: [] });
+    onUpdate(directory.statuses[0]);
+    return new Promise(() => {});
+  });
+  render(<ProviderSettingsPanel />);
+  expect(await screen.findByText('Antigravity Work')).toBeVisible();
+  expect(await screen.findByRole('button', { name: 'Disconnect' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Refresh provider status' })).toBeDisabled();
+});
+
+it('rejects ambiguous account names without saving or losing the edit', async () => {
+  render(<ProviderSettingsPanel />);
+  const input = await screen.findByLabelText('Display name');
+  await userEvent.clear(input);
+  await userEvent.type(input, 'gRoK{Enter}');
+  expect(await screen.findByRole('alert')).toHaveTextContent('already uses this name');
+  expect(input).toHaveValue('gRoK');
+  expect(mocks.saveProviderHubConfig).not.toHaveBeenCalled();
+});
+
+it('switches default provider and default model from the top banner and offers all drivers in Add account', async () => {
+  const snap = makeInitialSnapshot();
+  snap.config.defaultInstanceId = 'opencode';
+  snap.statuses[0].models.push({
+    id: 'gpt-5.6-luna',
+    name: 'GPT-5.6-Luna',
+    description: 'Balanced coding model.',
+    isDefault: false,
+    isCustom: false,
+    hidden: false,
+    supportedEfforts: ['low', 'medium', 'high'],
+    defaultEffort: 'medium',
+  });
+  snap.config.instances.push({
+    id: 'opencode',
+    driver: 'opencode',
+    displayName: 'OpenCode',
+    enabled: true,
+    binaryPath: 'opencode',
+    homePath: '',
+    shadowHomePath: '',
+    launchArgs: [],
+    env: [],
+    model: 'opencode/beam-free',
+    reasoningEffort: '',
+    approvalMode: 'default',
+    customModels: [],
+    hiddenModels: [],
+  });
+  snap.statuses.forEach(s => { s.isDefault = false; });
+  snap.statuses.push({
+    instanceId: 'opencode',
+    driver: 'opencode',
+    displayName: 'OpenCode',
+    enabled: true,
+    isDefault: true,
+    installed: true,
+    resolvedPath: '/usr/bin/opencode',
+    version: '2.2.6',
+    protocol: 'CLI JSON',
+    safetyNote: 'Official opencode CLI.',
+    auth: {
+      status: 'authenticated',
+      email: null,
+      planLabel: 'OpenCode configured',
+      method: 'opencode',
+      hint: '',
+    },
+    models: [
+      {
+        id: 'opencode/beam-free',
+        name: 'beam-free (opencode)',
+        description: '',
+        isDefault: true,
+        isCustom: false,
+        hidden: false,
+        supportedEfforts: [],
+        defaultEffort: null,
+      },
+    ],
+    supportedModes: ['default', 'auto'],
+    checkedAt: Date.now(),
+    error: null,
+    connected: true,
+  });
+  mocks.getProviderHubSnapshot.mockResolvedValue(snap);
+
+  render(<ProviderSettingsPanel />);
+  expect(await screen.findByLabelText('Default provider')).toHaveValue('opencode');
+
+  await userEvent.selectOptions(screen.getByLabelText('Default provider'), 'codex');
+  await waitFor(() => {
+    expect(mocks.saveProviderHubConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ defaultInstanceId: 'codex' }),
+    );
+  });
+
+  await userEvent.selectOptions(screen.getByLabelText('Default model'), 'gpt-5.6-luna');
+  await waitFor(() => {
+    expect(mocks.saveProviderHubConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        defaultInstanceId: 'codex',
+        instances: expect.arrayContaining([
+          expect.objectContaining({ id: 'codex', model: 'gpt-5.6-luna' }),
+        ]),
+      }),
+    );
+  });
+
+  // Add account modal exposes all drivers (Codex, Claude, Grok, Antigravity)
+  await userEvent.click(screen.getAllByRole('button', { name: 'Add account' })[0]);
+  expect(screen.getByRole('radio', { name: /Claude/ })).toBeInTheDocument();
+  expect(screen.getByRole('radio', { name: /Grok/ })).toBeInTheDocument();
 });

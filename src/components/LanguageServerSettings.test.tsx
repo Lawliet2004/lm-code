@@ -12,9 +12,9 @@ beforeEach(() => {
 async function loaded(root: string | undefined = '/project') { render(<LanguageServerSettings root={root} />); await act(async () => {}); }
 const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save language server settings' }));
 describe('language server settings', () => {
-  it('appears immediately after Python in Execution settings', () => {
+  it('appears immediately after Python in Developer tools', () => {
     const index = settingsItems.findIndex(item => item.page === 'python');
-    expect(settingsItems[index + 1]).toMatchObject({ page: 'language-servers', label: 'Language servers', group: 'Execution', sub: true });
+    expect(settingsItems[index + 1]).toMatchObject({ page: 'language-servers', label: 'Language servers', group: 'Developer tools' });
   });
   it('saves policy and all server fields without dropping advanced configuration', async () => {
     await loaded();

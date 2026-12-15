@@ -286,7 +286,7 @@ describe('tool controls', () => {
     );
     await userEvent.click(screen.getByRole('button', { name: /Permission mode: Default/ }));
     expect(screen.getByText('4 modes')).toBeInTheDocument();
-    expect(screen.getByText('Synced via agy acp · session/set_mode')).toBeInTheDocument();
+    expect(screen.getByText('Antigravity syncs this choice with the current session.')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Accept edits' }));
     expect(onApprovalModeChange).toHaveBeenCalledWith('accept-edits');
 
@@ -300,7 +300,7 @@ describe('tool controls', () => {
       />,
     );
     await userEvent.click(screen.getByRole('button', { name: /Permission mode: Workspace auto/ }));
-    expect(screen.getByText('Codex sandbox & approval policy')).toBeInTheDocument();
+    expect(screen.getByText('Choose when to ask for permission')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Read-only' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Full access' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Close permission menu' }));
@@ -316,7 +316,7 @@ describe('tool controls', () => {
     );
     await userEvent.click(screen.getByRole('button', { name: /Permission mode: Don't ask/ }));
     expect(screen.getByText('5 modes')).toBeInTheDocument();
-    expect(screen.getByText('Passed via claude --permission-mode')).toBeInTheDocument();
+    expect(screen.getByText('Applies when the next session starts.')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Bypass permissions' }));
     expect(onApprovalModeChange).toHaveBeenCalledWith('bypassPermissions');
 
@@ -331,7 +331,7 @@ describe('tool controls', () => {
     );
     await userEvent.click(screen.getByRole('button', { name: /Permission mode: Auto/ }));
     expect(screen.getByText('6 modes')).toBeInTheDocument();
-    expect(screen.getByText('Passed via grok --permission-mode')).toBeInTheDocument();
+    expect(screen.getByText('Applies when the next session starts.')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Close permission menu' }));
 
     // 5. OpenCode: 2 modes
@@ -494,4 +494,30 @@ describe('tool controls', () => {
       } finally { restore(); }
     });
   });
+});
+
+it('shows the requested command, working directory and additional details before allowing an agent action', async () => {
+  const onResolve = vi.fn().mockResolvedValue(undefined);
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.assign(navigator, { clipboard: { writeText } });
+  const command = 'echo "$HOME"\ngit status';
+  render(<ApprovalDialog request={{ id: 'native', connector: 'Codex', name: 'commandExecution', arguments: {
+    command, cwd: '/workspace', reason: 'Check the working tree',
+  } }} onResolve={onResolve} />);
+  expect(screen.getByLabelText('bash source').textContent).toBe(command);
+  expect(screen.getByText('/workspace')).toBeVisible();
+  expect(screen.getByText(/Check the working tree/)).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: 'Copy code block' }));
+  expect(writeText).toHaveBeenCalledWith(command);
+  expect(onResolve).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole('button', { name: 'Deny' }));
+  expect(onResolve).toHaveBeenCalledExactlyOnceWith(false);
+});
+
+it('previews a proposed patch and keeps the original request inspectable', () => {
+  render(<ApprovalDialog request={{ id: 'edit', connector: 'Codex', name: 'fileChange', arguments: {
+    changes: [{ path: 'src/review.ts', diff: '@@ -1 +1 @@\n-old()\n+new()' }],
+  } }} onResolve={vi.fn()} />);
+  expect(screen.getByLabelText('File changes')).toHaveTextContent('+new()');
+  expect(screen.getByText('Full request').closest('details')).toHaveAttribute('open');
 });

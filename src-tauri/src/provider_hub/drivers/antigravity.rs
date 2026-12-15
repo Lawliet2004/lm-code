@@ -3,42 +3,37 @@
 //! Matches T3 Code's `AntigravityDriver` architecture:
 //! - Native Agent Client Protocol (ACP) JSON-RPC 2.0 over stdio (`agy acp --stdio`)
 //! - Live discovery of `configOptions` (`model`, `thought_level`, `mode`) and
-//!   `models.availableModels` with `agy models` stdout parser fallback
+//!   `models.availableModels`
 //! - Full multi-instance support: each Antigravity instance can point to its own
 //!   `--gemini-dir` profile directory to keep separate Google accounts isolated
 //! - Zero hardcoded model catalogs.
 
-use crate::{
-    chat::{ChatEvent, ToolStreamEvent},
-    provider_hub::{
-        config::save_external_session,
-        drivers::claude::parse_claude_stream_event,
-        process::{
-            expand_tilde, extract_content_text, non_empty_str, probe_cli_version, read_json_line,
-            resolve_binary, user_home_dir, wrap_stdio_command, write_json_line,
-            DEFAULT_PROBE_TIMEOUT,
-        },
-        registry::{
-            BoxFuture, DriverAuthCommand, DriverProbeOutput, NativeTurnContext, ProtocolTurnResult,
-            ProviderDriver,
-        },
-        types::{
-            CliInvocation, DriverDescriptor, DriverEnvFieldDescriptor, DriverFieldDescriptor,
-            ExternalEvent, ProviderAuthStatus, ProviderDriverKind, ProviderInstanceConfig,
-            ProviderModelInfo,
-        },
+use super::native::{input, require_model, Rpc, Turn};
+use crate::provider_hub::{
+    process::{
+        expand_tilde, non_empty_str, probe_cli_version, resolve_binary, user_home_dir,
+        DEFAULT_PROBE_TIMEOUT,
+    },
+    registry::{
+        BoxFuture, DriverAuthCommand, DriverProbeOutput, NativeTurnContext, ProtocolTurnResult,
+        ProviderDriver,
+    },
+    types::{
+        AccountVerification, CliInvocation, DriverDescriptor, DriverEnvFieldDescriptor, DriverFieldDescriptor,
+        ProviderAuthStatus, ProviderDriverKind, ProviderInstanceConfig, ProviderModelInfo,
     },
 };
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    process::Stdio,
     time::Duration,
 };
-use tokio::{io::BufReader, process::Command};
+use tokio::process::Command;
 
 pub struct AntigravityDriver;
+
+const AUTH_ENV: &[&str] = &["GEMINI_API_KEY", "AGY_ADC_AUTH"];
 
 fn resolved_profile_dir(instance: &ProviderInstanceConfig) -> Option<PathBuf> {
     let trimmed = instance.home_path.trim();
@@ -72,62 +67,33 @@ fn is_isolated_profile(profile_dir: Option<&Path>) -> bool {
     true
 }
 
-fn has_env_key(env: &[(String, String)], key: &str) -> bool {
-    env.iter().any(|(k, _)| k == key)
-}
-
-/// Build effective environment variables for spawning `agy acp` for a given instance.
-///
-/// For isolated multi-account profiles (`--gemini-dir <account-dir>`), forces `agy acp`
-/// to use file-based token storage inside `<account-dir>` instead of loading or
-/// overwriting the primary account's token in the shared OS D-Bus keyring.
+/// The ACP data path alone does not isolate the Linux Secret Service. Each
+/// profile also needs its own credential scope and no shared session bus.
 fn antigravity_profile_env(
     instance: &ProviderInstanceConfig,
     resolved_env: &[(String, String)],
 ) -> (Option<PathBuf>, Vec<(String, String)>, bool) {
-    let profile_dir = resolved_profile_dir(instance);
-    let isolated = is_isolated_profile(profile_dir.as_deref());
+    let profile = resolved_profile_dir(instance);
+    let isolated = is_isolated_profile(profile.as_deref());
     let mut env = resolved_env.to_vec();
-
-    if isolated {
-        if let Some(dir) = profile_dir.as_deref() {
-            let xdg_config = dir.join("xdg-config");
-            let xdg_data = dir.join("xdg-data");
-            let _ = std::fs::create_dir_all(&xdg_config);
-            let _ = std::fs::create_dir_all(&xdg_data);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-                let _ =
-                    std::fs::set_permissions(&xdg_config, std::fs::Permissions::from_mode(0o700));
-                let _ = std::fs::set_permissions(&xdg_data, std::fs::Permissions::from_mode(0o700));
-            }
-            if !has_env_key(&env, "XDG_CONFIG_HOME") {
-                env.push((
-                    "XDG_CONFIG_HOME".into(),
-                    xdg_config.to_string_lossy().into_owned(),
-                ));
-            }
-            if !has_env_key(&env, "XDG_DATA_HOME") {
-                env.push((
-                    "XDG_DATA_HOME".into(),
-                    xdg_data.to_string_lossy().into_owned(),
-                ));
-            }
-            if !has_env_key(&env, "AGY_ACP_FORCE_FILE_STORAGE") {
-                env.push(("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into()));
-            }
-            #[cfg(unix)]
-            if !has_env_key(&env, "DBUS_SESSION_BUS_ADDRESS") {
-                // Prevent `agy acp` from reading/overwriting the shared Linux Secret Service
-                // keyring so each profile stores its OAuth token strictly inside `--gemini-dir`.
-                env.push(("DBUS_SESSION_BUS_ADDRESS".into(), "disabled:".into()));
-            }
+    if let Some(dir) = profile.as_ref().filter(|_| isolated) {
+        for (key, value) in [
+            (
+                "XDG_CONFIG_HOME",
+                dir.join("xdg-config").to_string_lossy().into_owned(),
+            ),
+            (
+                "XDG_DATA_HOME",
+                dir.join("xdg-data").to_string_lossy().into_owned(),
+            ),
+            ("AGY_ACP_FORCE_FILE_STORAGE", "1".into()),
+            ("DBUS_SESSION_BUS_ADDRESS", "disabled:".into()),
+        ] {
+            env.retain(|(name, _)| name != key);
+            env.push((key.into(), value));
         }
     }
-
-    (profile_dir, env, isolated)
+    (profile, env, isolated)
 }
 
 /// Parse ACP `session/new` response into live models (with thinking levels) and modes.
@@ -174,1000 +140,408 @@ pub fn parse_acp_session_setup(result: &Value) -> (Vec<ProviderModelInfo>, Vec<S
         }
     }
 
+    // An explicit config list is authoritative, including an empty list.
+    // Older agents only provide models.availableModels. Both forms are scoped
+    // to this exact session, unlike a separate `agy models` invocation.
+    let option = result["configOptions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|opt| opt["id"] == "model" || opt["category"] == "model");
+    let (entries, current) = if let Some(opt) = option {
+        (&opt["options"], non_empty_str(opt.get("currentValue")))
+    } else {
+        (
+            &result["models"]["availableModels"],
+            non_empty_str(result.pointer("/models/currentModelId")),
+        )
+    };
     let mut models = Vec::new();
     let mut seen = HashSet::new();
-    let current_model = non_empty_str(result.pointer("/models/currentModelId"));
-
-    // Prefer clean base models from `configOptions[id=model]` so thinking levels stay orthogonal.
-    if let Some(options) = result.get("configOptions").and_then(Value::as_array) {
-        for opt in options {
-            if opt.get("id").and_then(Value::as_str) == Some("model")
-                || opt.get("category").and_then(Value::as_str) == Some("model")
-            {
-                let cur = non_empty_str(opt.get("currentValue"));
-                if let Some(entries) = opt.get("options").and_then(Value::as_array) {
-                    for entry in entries {
-                        let Some(id) = non_empty_str(entry.get("value")) else {
-                            continue;
-                        };
-                        if !seen.insert(id.clone()) {
-                            continue;
-                        }
-                        let name = non_empty_str(entry.get("name")).unwrap_or_else(|| id.clone());
-                        let description =
-                            non_empty_str(entry.get("description")).unwrap_or_default();
-                        models.push(ProviderModelInfo {
-                            id: id.clone(),
-                            name,
-                            description,
-                            is_default: cur.as_deref() == Some(id.as_str()),
-                            is_custom: false,
-                            hidden: false,
-                            supported_efforts: supported_efforts.clone(),
-                            default_effort: default_effort.clone(),
-                        });
-                    }
-                }
-            }
+    let visible = |entry: &Value| {
+        entry["hidden"] != true && entry["disabled"] != true && entry["_meta"]["hidden"] != true
+    };
+    for group in entries
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| visible(entry))
+    {
+        // ACP select options may be grouped by provider.
+        let choices = group["options"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_else(|| std::slice::from_ref(group));
+        for entry in choices.iter().filter(|entry| visible(entry)) {
+            let id = if option.is_some() {
+                non_empty_str(entry.get("value"))
+            } else {
+                non_empty_str(entry.get("modelId")).or_else(|| non_empty_str(entry.get("id")))
+            };
+            let Some(id) = id.filter(|id| seen.insert(id.clone())) else {
+                continue;
+            };
+            models.push(ProviderModelInfo {
+                name: non_empty_str(entry.get("name")).unwrap_or_else(|| id.clone()),
+                description: non_empty_str(entry.get("description")).unwrap_or_default(),
+                is_default: current.as_deref() == Some(&id),
+                id,
+                is_custom: false,
+                hidden: false,
+                supported_efforts: supported_efforts.clone(),
+                default_effort: default_effort.clone(),
+            });
         }
     }
-
-    if models.is_empty() {
-        if let Some(avail) = result
-            .pointer("/models/availableModels")
-            .and_then(Value::as_array)
-        {
-            for item in avail {
-                let Some(id) = non_empty_str(item.get("modelId"))
-                    .or_else(|| non_empty_str(item.get("id")))
-                else {
-                    continue;
-                };
-                if !seen.insert(id.clone()) {
-                    continue;
-                }
-                let name = non_empty_str(item.get("name")).unwrap_or_else(|| id.clone());
-                let description = non_empty_str(item.get("description")).unwrap_or_default();
-                let is_default = current_model.as_deref() == Some(id.as_str());
-                models.push(ProviderModelInfo {
-                    id,
-                    name,
-                    description,
-                    is_default,
-                    is_custom: false,
-                    hidden: false,
-                    supported_efforts: supported_efforts.clone(),
-                    default_effort: default_effort.clone(),
-                });
-            }
-        }
-    }
-
-    if !models.is_empty() && !models.iter().any(|m| m.is_default) {
-        models[0].is_default = true;
-    }
-
     (models, modes)
 }
 
-/// Parse `agy models` stdout lines (`<slug>\t<Display Name>`).
-pub fn parse_agy_models_output(stdout: &str) -> Vec<ProviderModelInfo> {
-    let mut models = Vec::new();
-    let mut seen = HashSet::new();
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty()
-            || trimmed.starts_with("Fetching ")
-            || trimmed.starts_with("Available ")
-            || trimmed.starts_with("Error")
-        {
-            continue;
-        }
-        let (slug, label) = if let Some((id, name)) = trimmed.split_once('\t') {
-            (id.trim(), name.trim())
-        } else if let Some((id, name)) = trimmed.split_once("  ") {
-            (id.trim(), name.trim())
-        } else {
-            (trimmed, trimmed)
-        };
-        if !slug.is_empty() && !slug.contains(' ') && seen.insert(slug.to_string()) {
-            models.push(ProviderModelInfo {
-                id: slug.to_string(),
-                name: if label.is_empty() {
-                    slug.to_string()
-                } else {
-                    label.to_string()
-                },
-                description: String::new(),
-                is_default: models.is_empty(),
-                is_custom: false,
-                hidden: false,
-                supported_efforts: vec![
-                    "low".into(),
-                    "medium".into(),
-                    "high".into(),
-                    "xhigh".into(),
-                ],
-                default_effort: Some("high".into()),
-            });
-        }
-    }
-    models
-}
-
-fn pick_acp_permission_option(options: Option<&Value>, plan_only: bool) -> Option<String> {
-    let items = options?.as_array()?;
-    if plan_only {
-        for opt in items {
-            let kind = opt.get("kind").and_then(Value::as_str).unwrap_or("");
-            if kind.starts_with("reject") {
-                if let Some(id) = non_empty_str(opt.get("optionId")) {
-                    return Some(id);
-                }
-            }
-        }
-        return None;
-    }
-    for preferred in ["allow_once", "allow_always"] {
-        for opt in items {
-            if opt.get("kind").and_then(Value::as_str) == Some(preferred) {
-                if let Some(id) = non_empty_str(opt.get("optionId")) {
-                    return Some(id);
-                }
-            }
-        }
-    }
-    items
-        .first()
-        .and_then(|opt| non_empty_str(opt.get("optionId")))
-}
-
-/// Fallback parser for `agy --print --output-format stream-json` (supports both
-/// Claude-compatible blocks and Gemini/Antigravity JSONL message frames).
-pub fn parse_antigravity_stream_event(line: &str) -> Vec<ExternalEvent> {
-    let claude = parse_claude_stream_event(line);
-    if !claude.is_empty() {
-        return claude;
-    }
-    parse_gemini_json_event(line)
-}
-
-pub fn parse_gemini_json_event(line: &str) -> Vec<ExternalEvent> {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-        return Vec::new();
-    };
-    let mut events = Vec::new();
-
-    if let Some(session_id) = non_empty_str(val.get("session_id"))
-        .or_else(|| non_empty_str(val.get("sessionId")))
-        .or_else(|| non_empty_str(val.get("conversation_id")))
-    {
-        events.push(ExternalEvent::SessionId(session_id));
-    }
-
-    match val.get("type").and_then(Value::as_str).unwrap_or("") {
-        "init" => {}
-        "message" => {
-            let role = val.get("role").and_then(Value::as_str).unwrap_or("");
-            if role == "assistant" || role == "model" {
-                let text = val
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| extract_content_text(val.get("content")));
-                if !text.is_empty() {
-                    let is_delta = val.get("delta").and_then(Value::as_bool).unwrap_or(true);
-                    if is_delta {
-                        events.push(ExternalEvent::TextDelta(text));
-                    } else {
-                        events.push(ExternalEvent::TextFinal(text));
-                    }
-                }
-            }
-        }
-        "thought" | "reasoning" => {
-            if let Some(text) = val
-                .get("content")
-                .or_else(|| val.get("text"))
-                .and_then(Value::as_str)
-            {
-                if !text.is_empty() {
-                    events.push(ExternalEvent::ReasoningDelta(text.to_string()));
-                }
-            }
-        }
-        "tool_use" => {
-            let call_id = non_empty_str(val.get("tool_id"))
-                .or_else(|| non_empty_str(val.get("id")))
-                .unwrap_or_else(|| format!("agy-tool-{}", uuid::Uuid::new_v4()));
-            let name = non_empty_str(val.get("tool_name"))
-                .or_else(|| non_empty_str(val.get("name")))
-                .unwrap_or_else(|| "tool".into());
-            let args = val
-                .get("parameters")
-                .or_else(|| val.get("args"))
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            let command = non_empty_str(args.get("command"));
-            events.push(ExternalEvent::ToolStarted {
-                call_id,
-                name,
-                command,
-                arguments: args,
-            });
-        }
-        "tool_result" => {
-            let call_id = non_empty_str(val.get("tool_id"))
-                .or_else(|| non_empty_str(val.get("id")))
-                .unwrap_or_else(|| "agy-tool".into());
-            let status = val.get("status").and_then(Value::as_str).unwrap_or("success");
-            let is_error = status != "success" && status != "ok";
-            let output = val.get("output").map(|o| {
-                o.as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| o.to_string())
-            });
-            let error = non_empty_str(val.pointer("/error/message"))
-                .or_else(|| non_empty_str(val.get("error")))
-                .or_else(|| if is_error { output.clone() } else { None });
-            events.push(ExternalEvent::ToolFinished {
-                call_id,
-                exit_code: Some(if is_error { 1 } else { 0 }),
-                output: (!is_error).then_some(output).flatten(),
-                error,
-            });
-        }
-        "result" => {
-            if let Some(stats) = val.get("stats") {
-                let input_tokens = stats
-                    .get("input_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let output_tokens = stats
-                    .get("output_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                if input_tokens > 0 || output_tokens > 0 {
-                    events.push(ExternalEvent::Usage {
-                        input_tokens,
-                        output_tokens,
-                    });
-                }
-            }
-            if val.get("status").and_then(Value::as_str) == Some("error") {
-                let msg = non_empty_str(val.pointer("/error/message"))
-                    .or_else(|| non_empty_str(val.get("error")))
-                    .unwrap_or_else(|| "Antigravity returned an error.".into());
-                events.push(ExternalEvent::Error(msg));
-            } else if let Some(response) = val.get("response").and_then(Value::as_str) {
-                if !response.is_empty() {
-                    events.push(ExternalEvent::TextFinal(response.to_string()));
-                }
-            }
-            events.push(ExternalEvent::Done);
-        }
-        "error" => {
-            let msg = non_empty_str(val.pointer("/error/message"))
-                .or_else(|| non_empty_str(val.get("message")))
-                .unwrap_or_else(|| "Antigravity error.".into());
-            events.push(ExternalEvent::Error(msg));
-        }
-        _ => {}
-    }
-
-    events
-}
-
-fn fallback_auth_presence(
-    profile_dir: Option<&Path>,
-    _resolved_env: &[(String, String)],
-) -> ProviderAuthStatus {
-    // A stray env var or local profile directory is NOT proof of a live login.
-    // Only the official `agy acp --stdio` protocol answer counts.
-    let hint = if let Some(dir) = profile_dir {
-        format!(
-            "Could not confirm Antigravity login for profile `{}`. Click Authorize to sign in.",
-            dir.display()
-        )
-    } else {
-        "Could not confirm Antigravity login. Click Authorize or run `agy` to sign in.".into()
-    };
-    ProviderAuthStatus {
-        status: "unauthenticated".into(),
-        hint,
-        ..Default::default()
-    }
-}
-
-async fn probe_antigravity_acp(
-    executable: &Path,
-    cwd: &Path,
-    profile_dir: Option<&Path>,
-    env: &[(String, String)],
-) -> Result<(Option<String>, ProviderAuthStatus, Vec<ProviderModelInfo>, Vec<String>), String> {
-    let mut cmd = Command::new(executable);
-    cmd.args(["acp", "--stdio"]);
-    if let Some(dir) = profile_dir {
-        cmd.arg("--gemini-dir").arg(dir);
-    }
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-    cmd.current_dir(cwd);
-
-    let mut child = wrap_stdio_command(cmd, false)
-        .spawn()
-        .map_err(|e| format!("Could not start agy acp: {e}"))?;
-    let mut stdin = child.stdin().take().ok_or("agy stdin unavailable")?;
-    let stdout = child.stdout().take().ok_or("agy stdout unavailable")?;
-    let mut reader = BufReader::new(stdout);
-    let mut buf = Vec::new();
-
-    let run = async {
-        write_json_line(
-            &mut stdin,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": 1,
-                    "clientInfo": { "name": "locallm", "title": "LocalLM", "version": "0.1.0" },
-                    "clientCapabilities": {
-                        "fs": { "readTextFile": false, "writeTextFile": false },
-                        "terminal": false
-                    }
-                }
-            }),
-        )
-        .await?;
-
-        let mut version = None;
-        while let Some(msg) = read_json_line(&mut reader, &mut buf).await? {
-            if msg.get("id").and_then(Value::as_i64) == Some(1) {
-                version = non_empty_str(msg.pointer("/result/agentInfo/version"));
-                break;
-            }
-        }
-
-        write_json_line(
-            &mut stdin,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "session/new",
-                "params": {
-                    "cwd": cwd.to_string_lossy(),
-                    "mcpServers": []
-                }
-            }),
-        )
-        .await?;
-
-        let mut auth = ProviderAuthStatus::default();
-        let mut models = Vec::new();
-        let mut modes = Vec::new();
-        while let Some(msg) = read_json_line(&mut reader, &mut buf).await? {
-            if msg.get("id").and_then(Value::as_i64) == Some(2) {
-                if let Some(res) = msg.get("result") {
-                    let tier_name = non_empty_str(res.pointer("/_meta/antigravity/tier/name"));
-                    let plan_label = tier_name.unwrap_or_else(|| "Google account".into());
-                    let email = non_empty_str(res.pointer("/account/email"))
-                        .or_else(|| non_empty_str(res.pointer("/_meta/antigravity/email")));
-                    auth = ProviderAuthStatus {
-                        status: "authenticated".into(),
-                        email,
-                        plan_label: Some(plan_label.clone()),
-                        method: Some("google".into()),
-                        hint: plan_label,
-                    };
-                    let (m, md) = parse_acp_session_setup(res);
-                    models = m;
-                    modes = md;
-                } else if let Some(err) = msg.get("error") {
-                    let message = non_empty_str(err.get("message")).unwrap_or_default();
-                    let lower = message.to_ascii_lowercase();
-                    if lower.contains("auth") || lower.contains("login") || lower.contains("sign") {
-                        auth = ProviderAuthStatus {
-                            status: "unauthenticated".into(),
-                            hint: "Sign in with Google required.".into(),
-                            ..Default::default()
-                        };
-                    }
-                }
-                break;
-            }
-        }
-        Ok::<_, String>((version, auth, models, modes))
-    };
-
-    let result = tokio::time::timeout(DEFAULT_PROBE_TIMEOUT, run)
-        .await
-        .map_err(|_| "Antigravity ACP probe timed out.".to_string())?;
-    let _ = child.start_kill();
-    let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
-    result
-}
-
-async fn logout_antigravity_acp(
-    executable: &Path,
-    profile_dir: Option<&Path>,
-    env: &[(String, String)],
-) -> Result<String, String> {
-    let mut cmd = Command::new(executable);
-    cmd.args(["acp", "--stdio"]);
-    if let Some(dir) = profile_dir {
-        cmd.arg("--gemini-dir").arg(dir);
-    }
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-
-    let mut child = wrap_stdio_command(cmd, false)
-        .spawn()
-        .map_err(|e| format!("Could not start agy acp for sign-out: {e}"))?;
-    let mut stdin = child.stdin().take().ok_or("agy stdin unavailable")?;
-    let stdout = child.stdout().take().ok_or("agy stdout unavailable")?;
-    let mut reader = BufReader::new(stdout);
-    let mut buf = Vec::new();
-
-    let run = async {
-        write_json_line(
-            &mut stdin,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": 1,
-                    "clientInfo": { "name": "locallm", "title": "LocalLM", "version": "0.1.0" },
-                    "clientCapabilities": {
-                        "fs": { "readTextFile": false, "writeTextFile": false },
-                        "terminal": false
-                    }
-                }
-            }),
-        )
-        .await?;
-
-        while let Some(msg) = read_json_line(&mut reader, &mut buf).await? {
-            if msg.get("id").and_then(Value::as_i64) == Some(1) {
-                break;
-            }
-        }
-
-        write_json_line(
-            &mut stdin,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "logout",
-                "params": {}
-            }),
-        )
-        .await?;
-
-        while let Some(msg) = read_json_line(&mut reader, &mut buf).await? {
-            if msg.get("id").and_then(Value::as_i64) == Some(2) {
-                if let Some(err) = msg.get("error") {
-                    let detail = non_empty_str(err.get("message"))
-                        .unwrap_or_else(|| "Antigravity sign-out failed.".into());
-                    return Err(detail);
-                }
-                return Ok("Signed out of Antigravity.".to_string());
-            }
-        }
-        Err("Antigravity ACP closed before confirming sign-out.".to_string())
-    };
-
-    let result = tokio::time::timeout(DEFAULT_PROBE_TIMEOUT, run)
-        .await
-        .map_err(|_| "Antigravity sign-out timed out.".to_string())?;
-    let _ = child.start_kill();
-    let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
-    result
-}
-
-async fn run_antigravity_acp_turn(
-    ctx: NativeTurnContext<'_>,
-) -> Result<ProtocolTurnResult, String> {
-    let (profile_dir, effective_env, isolated) =
-        antigravity_profile_env(ctx.instance, ctx.resolved_env);
-    let mut cmd = Command::new(ctx.executable);
-    cmd.args(["acp", "--stdio"]);
-    if let Some(dir) = profile_dir.as_deref() {
-        cmd.arg("--gemini-dir").arg(dir);
-    }
-    if matches!(
-        ctx.approval_mode,
-        "full-auto" | "bypassPermissions" | "bypass-permissions"
-    ) {
-        cmd.arg("--dangerously-skip-permissions");
-    }
-    cmd.args(&ctx.instance.launch_args);
-    for (k, v) in &effective_env {
-        cmd.env(k, v);
-    }
-    cmd.current_dir(ctx.cwd);
-
-    let mut child = wrap_stdio_command(cmd, false)
-        .spawn()
-        .map_err(|e| format!("Could not start agy acp: {e}"))?;
-    let mut stdin = child.stdin().take().ok_or("agy stdin unavailable")?;
-    let stdout = child.stdout().take().ok_or("agy stdout unavailable")?;
-    let mut reader = BufReader::new(stdout);
-    let mut buf = Vec::new();
-    let mut next_id: i64 = 1;
-
-    let init_id = next_id;
-    next_id += 1;
-    write_json_line(
-        &mut stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": init_id,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": 1,
-                "clientInfo": { "name": "locallm", "title": "LocalLM", "version": "0.1.0" },
-                "clientCapabilities": {
-                    "fs": { "readTextFile": false, "writeTextFile": false },
-                    "terminal": false
-                }
-            }
-        }),
-    )
-    .await?;
-
-    let init_ok = tokio::time::timeout(Duration::from_secs(6), async {
-        while let Some(msg) = read_json_line(&mut reader, &mut buf).await? {
-            if msg.get("id").and_then(Value::as_i64) == Some(init_id) {
-                return Ok::<bool, String>(msg.get("result").is_some());
-            }
-        }
-        Ok(false)
-    })
-    .await
-    .unwrap_or(Ok(false))?;
-
-    if !init_ok {
-        let _ = child.start_kill();
-        if isolated {
-            return Err(
-                "Antigravity ACP failed to initialize for this isolated account profile.".into(),
-            );
-        }
-        return Err("UNSUPPORTED_PROTOCOL".into());
-    }
-
-    let mut session_id: Option<String> = None;
-    if let Some(saved_id) = ctx.resume_session_id.filter(|s| !s.trim().is_empty()) {
-        let rid = next_id;
-        next_id += 1;
-        write_json_line(
-            &mut stdin,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": rid,
-                "method": "session/resume",
-                "params": {
-                    "sessionId": saved_id.trim(),
-                    "cwd": ctx.cwd.to_string_lossy(),
-                    "mcpServers": []
-                }
-            }),
-        )
-        .await?;
-        while let Some(msg) = read_json_line(&mut reader, &mut buf).await? {
-            if msg.get("id").and_then(Value::as_i64) == Some(rid) {
-                if msg.get("result").is_some() {
-                    session_id = non_empty_str(msg.pointer("/result/sessionId"))
-                        .or_else(|| Some(saved_id.trim().to_string()));
-                }
-                break;
-            }
-        }
-    }
-
-    if session_id.is_none() {
-        let sid = next_id;
-        next_id += 1;
-        write_json_line(
-            &mut stdin,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": sid,
-                "method": "session/new",
-                "params": {
-                    "cwd": ctx.cwd.to_string_lossy(),
-                    "mcpServers": []
-                }
-            }),
-        )
-        .await?;
-        while let Some(msg) = read_json_line(&mut reader, &mut buf).await? {
-            if msg.get("id").and_then(Value::as_i64) == Some(sid) {
-                if let Some(err) = msg.get("error") {
-                    let detail = non_empty_str(err.get("message"))
-                        .unwrap_or_else(|| "Antigravity could not start session.".into());
-                    let _ = child.start_kill();
-                    return Err(detail);
-                }
-                session_id = non_empty_str(msg.pointer("/result/sessionId"));
-                break;
-            }
-        }
-    }
-
-    let Some(active_session_id) = session_id else {
-        let _ = child.start_kill();
-        return Err("Antigravity ACP did not return a session ID.".into());
-    };
-    if let Ok(store) = ctx.state.database() {
-        let _ = save_external_session(
-            &store,
-            ctx.conversation_id,
-            &ctx.instance.id,
-            Some(&active_session_id),
+fn account_error(message: String) -> String {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("validation_required") || lower.contains("verify your account to continue") {
+        return format!(
+            "Google requires an extra verification step for this Antigravity account. Complete the Google verification prompt for this account, then retry.\n{message}"
         );
     }
+    message
+}
 
-    if let Some(m) = ctx.model.filter(|s| !s.trim().is_empty()) {
-        let cfg_id = next_id;
-        next_id += 1;
-        write_json_line(
-            &mut stdin,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": cfg_id,
-                "method": "session/set_config_option",
-                "params": {
-                    "sessionId": active_session_id,
-                    "configId": "model",
-                    "value": m.trim()
-                }
-            }),
-        )
-        .await?;
-        let cfg_ok = tokio::time::timeout(Duration::from_secs(4), async {
-            while let Some(msg) = read_json_line(&mut reader, &mut buf).await? {
-                if msg.get("id").and_then(Value::as_i64) == Some(cfg_id) {
-                    return Ok::<bool, String>(msg.get("error").is_none());
-                }
-            }
-            Ok(false)
-        })
-        .await
-        .unwrap_or(Ok(false))
-        .unwrap_or(false);
-
-        if !cfg_ok {
-            let mid = next_id;
-            next_id += 1;
-            write_json_line(
-                &mut stdin,
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": mid,
-                    "method": "session/set_model",
-                    "params": { "sessionId": active_session_id, "modelId": m.trim() }
-                }),
-            )
-            .await?;
-            let _ = tokio::time::timeout(Duration::from_secs(4), async {
-                while let Some(msg) = read_json_line(&mut reader, &mut buf).await? {
-                    if msg.get("id").and_then(Value::as_i64) == Some(mid) {
-                        break;
-                    }
-                }
-                Ok::<(), String>(())
-            })
-            .await;
-        }
+// The CLI can return a normal session and catalog while the Google service
+// rejects access. Inspect only the current probe's private, short-lived log.
+fn verification_challenge(log: &str) -> Option<AccountVerification> {
+    if !log.contains("VALIDATION_REQUIRED") && !log.contains("Verify your account to continue") {
+        return None;
     }
+    let url = log.lines().find_map(|line| {
+        let value = line.trim().strip_prefix("\"validation_url\"")?
+            .trim_start().strip_prefix(':')?.trim().trim_end_matches(',');
+        let raw: String = serde_json::from_str(value).ok()?;
+        let url = reqwest::Url::parse(&raw).ok()?;
+        (url.origin().ascii_serialization() == "https://accounts.google.com"
+            && url.username().is_empty() && url.password().is_none()
+            && url.path() == "/v3/signin/continue").then(|| url.to_string())
+    });
+    Some(AccountVerification { url })
+}
 
-    if let Some(eff) = ctx.effort.filter(|s| !s.trim().is_empty()) {
-        let eid = next_id;
-        next_id += 1;
-        write_json_line(
-            &mut stdin,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": eid,
-                "method": "session/set_config_option",
-                "params": {
-                    "sessionId": active_session_id,
-                    "configId": "thought_level",
-                    "value": eff.trim()
-                }
-            }),
-        )
-        .await?;
-        let _ = tokio::time::timeout(Duration::from_secs(4), async {
-            while let Some(msg) = read_json_line(&mut reader, &mut buf).await? {
-                if msg.get("id").and_then(Value::as_i64) == Some(eid) {
-                    break;
-                }
-            }
-            Ok::<(), String>(())
-        })
-        .await;
+/// Probe and sign-out share exactly the same profile and ACP initialization.
+async fn account_request(
+    executable: &Path,
+    profile_dir: Option<&Path>,
+    env: &[(String, String)],
+    cwd: Option<&Path>,
+) -> Result<(Option<String>, Value, Option<AccountVerification>), String> {
+    let mut cmd = Command::new(executable);
+    cmd.args(["acp", "--stdio"]);
+    if let Some(dir) = profile_dir {
+        cmd.arg("--gemini-dir").arg(dir);
     }
+    for key in AUTH_ENV {
+        cmd.env_remove(key);
+    }
+    cmd.envs(env.iter().map(|(k, v)| (k, v)));
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    let log_dir = cwd.map(|_| tempfile::tempdir()).transpose()
+        .map_err(|_| "Could not create a private Antigravity check directory.".to_string())?;
+    let log = log_dir.as_ref().map(|dir| dir.path().join("probe.log"));
+    if let Some(path) = &log {
+        cmd.arg("--log-file").arg(path);
+    }
+    let mut rpc = Rpc::spawn(cmd, "Antigravity")?;
+    let run = async {
+        let init = rpc.call("initialize", json!({
+            "protocolVersion": 1,
+            "clientInfo": {"name":"lm-code", "title":"LM Code", "version":env!("CARGO_PKG_VERSION")},
+            "clientCapabilities": {}
+        })).await?;
+        let version = non_empty_str(init.pointer("/agentInfo/version"));
+        let result = if let Some(dir) = cwd {
+            let session = rpc
+                .call("session/new", json!({"cwd":dir, "mcpServers":[]}))
+                .await?;
+            let id = session["sessionId"]
+                .as_str()
+                .ok_or("No Antigravity session returned.")?;
+            if init
+                .pointer("/agentCapabilities/sessionCapabilities/close")
+                .is_some()
+            {
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(500),
+                    rpc.call("session/close", json!({"sessionId":id})),
+                )
+                .await;
+            }
+            session
+        } else {
+            rpc.call("logout", json!({})).await?
+        };
+        Ok((version, result))
+    };
+    let result = tokio::time::timeout(DEFAULT_PROBE_TIMEOUT, run).await;
+    rpc.stop().await;
+    let (version, session) = result
+        .map_err(|_| "Antigravity account request timed out.".to_string())?
+        .map_err(account_error)?;
+    let verification = log.and_then(|path| {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path).ok()?.take(512 * 1024).read_to_end(&mut bytes).ok()?;
+        verification_challenge(&String::from_utf8_lossy(&bytes))
+    });
+    Ok((version, session, verification))
+}
 
-    let acp_mode = match ctx.approval_mode {
+fn acp_mode(mode: &str) -> &str {
+    match mode {
         "plan" | "read-only" => "plan",
         "auto-edit" | "accept-edits" | "acceptEdits" => "accept-edits",
         "default" | "ask" | "" => "default",
         "auto" | "full-auto" | "bypassPermissions" | "bypass-permissions" | "dontAsk" => "auto",
         other => other,
-    };
-    let mode_req = next_id;
-    next_id += 1;
-    write_json_line(
-        &mut stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": mode_req,
-            "method": "session/set_mode",
-            "params": { "sessionId": active_session_id, "modeId": acp_mode }
-        }),
-    )
-    .await?;
-    let _ = tokio::time::timeout(Duration::from_secs(4), async {
-        while let Some(msg) = read_json_line(&mut reader, &mut buf).await? {
-            if msg.get("id").and_then(Value::as_i64) == Some(mode_req) {
-                break;
-            }
-        }
-        Ok::<(), String>(())
-    })
-    .await;
+    }
+}
 
-    let prompt_id = next_id;
-    write_json_line(
-        &mut stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": prompt_id,
-            "method": "session/prompt",
-            "params": {
-                "sessionId": active_session_id,
-                "prompt": [{ "type": "text", "text": ctx.prompt }]
-            }
-        }),
-    )
-    .await?;
-
-    let mut answer = String::new();
-    let mut reasoning = String::new();
-    let mut cancelled = false;
-    let mut turn_error: Option<String> = None;
-    let activity = format!("Running {}…", ctx.instance.effective_display_name());
-
-    loop {
-        if *ctx.cancellation.borrow() {
-            cancelled = true;
-            let _ = write_json_line(
-                &mut stdin,
-                &json!({
-                    "jsonrpc": "2.0",
-                    "method": "session/cancel",
-                    "params": { "sessionId": active_session_id }
-                }),
-            )
-            .await;
-            let _ = child.start_kill();
-            break;
-        }
-
-        let next_msg = tokio::select! {
-            biased;
-            _ = ctx.cancellation.changed() => {
-                cancelled = true;
-                let _ = write_json_line(
-                    &mut stdin,
-                    &json!({
-                        "jsonrpc": "2.0",
-                        "method": "session/cancel",
-                        "params": { "sessionId": active_session_id }
-                    }),
-                ).await;
-                let _ = child.start_kill();
-                break;
-            }
-            res = read_json_line(&mut reader, &mut buf) => res,
-        };
-
-        let Some(msg) = next_msg? else {
-            break;
-        };
-
-        if msg.get("id").and_then(Value::as_i64) == Some(prompt_id) {
-            if let Some(err) = msg.get("error") {
-                turn_error = Some(
-                    non_empty_str(err.get("message"))
-                        .unwrap_or_else(|| "Antigravity prompt failed.".into()),
-                );
-            }
-            break;
-        }
-
-        if msg.get("id").is_some()
-            && msg.get("method").and_then(Value::as_str) == Some("session/request_permission")
+async fn run_antigravity_acp_turn(
+    ctx: NativeTurnContext<'_>,
+) -> Result<ProtocolTurnResult, String> {
+    let prompt = input(&ctx)?;
+    let mut rpc = Rpc::launch(&ctx)?;
+    let info=rpc.call("initialize",json!({
+        "protocolVersion":1,
+        "clientInfo":{"name":"lm-code","title":"LM Code","version":env!("CARGO_PKG_VERSION")},
+        "clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}
+    })).await?;
+    let mut params = json!({"cwd":ctx.cwd,"mcpServers":[]});
+    let setup = if let Some(saved) = ctx.resume_session_id {
+        params["sessionId"] = json!(saved);
+        let resume = if info
+            .pointer("/agentCapabilities/sessionCapabilities/resume")
+            .is_some()
         {
-            let req_id = msg.get("id").cloned().unwrap_or(json!(0));
-            let chosen = pick_acp_permission_option(
-                msg.pointer("/params/options"),
-                matches!(ctx.approval_mode, "plan" | "read-only"),
-            );
-            let outcome = match chosen {
-                Some(option_id) => json!({ "outcome": "selected", "optionId": option_id }),
-                None => json!({ "outcome": "cancelled" }),
-            };
-            let _ = write_json_line(
-                &mut stdin,
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": { "outcome": outcome }
-                }),
+            "session/resume"
+        } else {
+            "session/load"
+        };
+        rpc.call(resume, params).await.map_err(|err| {
+            format!("{err} Start a new chat or clear this account’s saved session to start fresh.")
+        })?
+    } else {
+        rpc.call("session/new", params).await?
+    };
+    let id = non_empty_str(setup.get("sessionId"))
+        .or_else(|| ctx.resume_session_id.map(str::to_owned))
+        .ok_or("Antigravity did not return a session ID.")?;
+    let config = |name: &str| {
+        setup["configOptions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|entry| entry["category"] == name || entry["id"] == name)
+    };
+    if let Some(model) = ctx.model {
+        let (models, _) = parse_acp_session_setup(&setup);
+        require_model(model, &models, &ctx.instance.hidden_models)?;
+    }
+    let mode = acp_mode(ctx.approval_mode);
+    for (name, value) in [
+        ("mode", Some(mode)),
+        ("model", ctx.model),
+        ("thought_level", ctx.effort),
+    ] {
+        let Some(value) = value else {
+            continue;
+        };
+        if let Some(option) = config(name) {
+            if option["currentValue"] != value {
+                rpc.call(
+                    "session/set_config_option",
+                    json!({"sessionId":id,"configId":option["id"],"value":value}),
+                )
+                .await?;
+            }
+        } else if name == "model" {
+            rpc.call("session/set_model", json!({"sessionId":id,"modelId":value}))
+                .await?;
+        } else if name == "mode" {
+            if setup
+                .pointer("/modes/currentModeId")
+                .and_then(Value::as_str)
+                != Some(value)
+            {
+                rpc.call("session/set_mode", json!({"sessionId":id,"modeId":value}))
+                    .await?;
+            }
+        } else {
+            rpc.call(
+                "session/set_config_option",
+                json!({"sessionId":id,"configId":name,"value":value}),
             )
-            .await;
+            .await?;
+        }
+    }
+    let mut turn = Turn::new(ctx, id.clone())?;
+    let prompt_id = rpc
+        .request("session/prompt", json!({"sessionId":id,"prompt":prompt}))
+        .await?;
+    loop {
+        if turn.result.cancelled || *turn.ctx.cancellation.borrow() {
+            turn.result.cancelled = true;
+            let _ = rpc
+                .send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":id}}))
+                .await;
+            break;
+        }
+        let msg = tokio::select! {
+            biased;
+            _=turn.ctx.cancellation.changed()=>{turn.result.cancelled=true;continue;},
+            result=rpc.next()=>match result{
+                Ok(msg)=>msg,
+                Err(e)=>{turn.result.error=Some(e);break;}
+            }
+        };
+        if msg.get("method").is_none() && msg["id"] == prompt_id {
+            if msg.get("error").is_some() {
+                turn.result.error = Some(account_error(
+                    non_empty_str(msg.pointer("/error/message"))
+                        .unwrap_or_else(|| "Antigravity prompt failed.".into()),
+                ));
+            } else {
+                match msg.pointer("/result/stopReason").and_then(Value::as_str) {
+                    Some("end_turn") => {}
+                    Some("cancelled") => turn.result.cancelled = true,
+                    reason => {
+                        turn.result.error = Some(format!(
+                            "Antigravity stopped: {}",
+                            reason.unwrap_or("missing stop reason")
+                        ))
+                    }
+                }
+            }
+            break;
+        }
+        let params = &msg["params"];
+        if params["sessionId"]
+            .as_str()
+            .is_some_and(|session| session != id)
+        {
+            if let Some(key) = msg.get("id") {
+                rpc.unsupported(key).await?;
+            }
             continue;
         }
-
-        if msg.get("method").and_then(Value::as_str) == Some("session/update") {
-            let update = msg.pointer("/params/update").unwrap_or(&Value::Null);
-            let kind = update
-                .get("sessionUpdate")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            match kind {
-                "agent_message_chunk" => {
-                    if let Some(text) = update.pointer("/content/text").and_then(Value::as_str) {
-                        if !text.is_empty() {
-                            answer.push_str(text);
-                            *ctx.seq += 1;
-                            let _ = ctx.channel.send(ChatEvent::new(
-                                ctx.run,
-                                Some("external_harness"),
-                                *ctx.seq,
-                                &activity,
-                                ctx.assistant_id,
-                                text,
-                                "",
-                                None,
-                                None,
-                            ));
-                            if let Ok(store) = ctx.state.database() {
-                                let _ = store.update_message(
-                                    ctx.assistant_id,
-                                    &answer,
-                                    &reasoning,
-                                    "streaming",
-                                );
-                            }
-                        }
-                    }
-                }
-                "agent_thought_chunk" => {
-                    if let Some(text) = update.pointer("/content/text").and_then(Value::as_str) {
-                        if !text.is_empty() {
-                            reasoning.push_str(text);
-                            *ctx.seq += 1;
-                            let _ = ctx.channel.send(ChatEvent::new(
-                                ctx.run,
-                                Some("external_harness"),
-                                *ctx.seq,
-                                &format!("{} is thinking…", ctx.instance.effective_display_name()),
-                                ctx.assistant_id,
-                                "",
-                                text,
-                                None,
-                                None,
-                            ));
-                        }
-                    }
-                }
-                "tool_call" => {
-                    let call_id = non_empty_str(update.get("toolCallId"))
-                        .unwrap_or_else(|| format!("agy-tool-{}", uuid::Uuid::new_v4()));
-                    let title = non_empty_str(update.get("title"))
-                        .or_else(|| non_empty_str(update.get("kind")))
-                        .unwrap_or_else(|| "tool".into());
-                    let raw_input = update.get("rawInput").cloned().unwrap_or_else(|| json!({}));
-                    let cmd_str = non_empty_str(raw_input.get("command"))
-                        .or_else(|| non_empty_str(raw_input.get("CommandLine")));
-                    *ctx.seq += 1;
-                    let mut ev = ChatEvent::new(
-                        ctx.run,
-                        Some("external_tool"),
-                        *ctx.seq,
-                        &format!("{}: {title}", ctx.instance.effective_display_name()),
-                        ctx.assistant_id,
-                        "",
-                        "",
-                        None,
-                        None,
-                    );
-                    ev.state = Some("ExecutingTools".into());
-                    ev.tool_stream = Some(ToolStreamEvent::Started {
-                        tool_call_id: call_id,
-                        tool_name: title,
-                        command: cmd_str,
-                        language: None,
-                        cwd: Some(ctx.cwd.to_string_lossy().into_owned()),
-                        arguments: raw_input,
-                    });
-                    let _ = ctx.channel.send(ev);
-                }
-                "tool_call_update" => {
-                    let call_id = non_empty_str(update.get("toolCallId"))
-                        .unwrap_or_else(|| "agy-tool".into());
-                    let status = update.get("status").and_then(Value::as_str).unwrap_or("");
-                    if let Some(output) = non_empty_str(update.pointer("/rawOutput/combinedOutput"))
-                        .or_else(|| non_empty_str(update.pointer("/rawOutput/stdout")))
-                    {
-                        *ctx.seq += 1;
-                        let mut out_ev = ChatEvent::new(
-                            ctx.run,
-                            Some("external_tool"),
-                            *ctx.seq,
-                            &activity,
-                            ctx.assistant_id,
-                            "",
-                            "",
-                            None,
-                            None,
-                        );
-                        out_ev.tool_stream = Some(ToolStreamEvent::OutputChunk {
-                            tool_call_id: call_id.clone(),
-                            stream: "stdout".into(),
-                            chunk: output,
-                        });
-                        let _ = ctx.channel.send(out_ev);
-                    }
-                    if matches!(status, "completed" | "failed") {
-                        *ctx.seq += 1;
-                        let mut fin_ev = ChatEvent::new(
-                            ctx.run,
-                            Some("external_tool"),
-                            *ctx.seq,
-                            &activity,
-                            ctx.assistant_id,
-                            "",
-                            "",
-                            None,
-                            None,
-                        );
-                        fin_ev.tool_stream = Some(ToolStreamEvent::Finished {
-                            tool_call_id: call_id,
-                            exit_code: Some(if status == "failed" { 1 } else { 0 }),
-                            duration_ms: ctx.started.elapsed().as_millis(),
-                            error: (status == "failed").then(|| "Tool call failed".into()),
-                        });
-                        let _ = ctx.channel.send(fin_ev);
-                    }
-                }
+        if let Some(key) = msg.get("id") {
+            if msg["method"] != "session/request_permission" {
+                rpc.unsupported(key).await?;
+                continue;
+            }
+            let tool = &params["toolCall"];
+            let name = tool["title"].as_str().unwrap_or("Antigravity tool");
+            let call = tool["toolCallId"].as_str().unwrap_or("approval");
+            let option = |kind: &str| {
+                params["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|o| o["kind"] == kind)
+                    .and_then(|o| o["optionId"].as_str())
+            };
+            let allow_once = option("allow_once");
+            let choice = if allow_once.is_some() && turn.approve(call, name, tool).await? {
+                allow_once
+            } else {
+                option("reject_once")
+            };
+            if allow_once.is_none() {
+                turn.deny(call, name, tool);
+            }
+            let outcome = match choice {
+                Some(option_id) => json!({"outcome":"selected","optionId":option_id}),
+                None => json!({"outcome":"cancelled"}),
+            };
+            rpc.send(json!({"jsonrpc":"2.0","id":key,"result":{"outcome":outcome}}))
+                .await?;
+        } else if msg["method"] == "session/update" {
+            let update = &params["update"];
+            match update["sessionUpdate"].as_str() {
+                Some("agent_message_chunk" | "agent_thought_chunk") => turn.delta(
+                    update["content"]["text"].as_str().unwrap_or_default(),
+                    update["sessionUpdate"] == "agent_thought_chunk",
+                ),
+                Some("tool_call" | "tool_call_update") => acp_tool(&mut turn, update),
                 _ => {}
             }
         }
     }
+    rpc.stop().await;
+    Ok(turn.complete())
+}
 
-    let _ = child.start_kill();
-    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-
-    Ok(ProtocolTurnResult {
-        answer,
-        reasoning,
-        session_id: Some(active_session_id),
-        cancelled,
-        error: turn_error,
-    })
+fn acp_tool(turn: &mut Turn<'_>, update: &Value) {
+    let Some(id) = update["toolCallId"].as_str() else {
+        return;
+    };
+    let name = update["title"]
+        .as_str()
+        .or_else(|| update["kind"].as_str())
+        .unwrap_or("tool");
+    let mut args = update["rawInput"]
+        .as_object()
+        .cloned()
+        .map(Value::Object)
+        .unwrap_or_else(|| json!({}));
+    args["acpKind"] = update["kind"].clone();
+    let command =
+        non_empty_str(args.get("command")).or_else(|| non_empty_str(args.get("CommandLine")));
+    if let Some(cmd) = &command {
+        args["command"] = json!(cmd);
+    }
+    if args["query"].is_null() {
+        args["query"] = args["Query"].clone();
+    }
+    if args["path"].is_null() {
+        args["path"] = update["locations"][0]["path"].clone();
+    }
+    turn.start(id, name, command, args);
+    let raw = &update["rawOutput"];
+    let mut changes = Vec::new();
+    let mut output = Vec::new();
+    for part in update["content"].as_array().into_iter().flatten() {
+        if let Some(text) = part["content"]["text"].as_str() {
+            output.push(text);
+        }
+        if let (Some(path), Some(new)) = (part["path"].as_str(), part["newText"].as_str()) {
+            let old = part["oldText"].as_str();
+            changes.push(json!({"path":path,"kind":if old.is_some(){"update"}else{"add"},"diff":crate::workspace::unified_diff(path,old.unwrap_or_default(),new)}));
+        }
+    }
+    if !changes.is_empty() {
+        turn.changes(id, Value::Array(changes));
+    }
+    let result = output.join("\n");
+    let text = raw["combinedOutput"]
+        .as_str()
+        .or_else(|| raw["stdout"].as_str())
+        .or_else(|| raw.as_str())
+        .unwrap_or(&result);
+    turn.output(id, text, true);
+    if let Some(status @ ("completed" | "failed" | "cancelled")) = update["status"].as_str() {
+        let error = (status != "completed")
+            .then(|| non_empty_str(raw.get("error")).unwrap_or_else(|| format!("Tool {status}.")));
+        let exit = raw["exitCode"]
+            .as_i64()
+            .map(|n| n as i32)
+            .or_else(|| (status == "failed").then_some(1));
+        let mut result = json!({});
+        for key in ["stderr", "sources"] {
+            if !raw[key].is_null() {
+                result[key] = raw[key].clone();
+            }
+        }
+        turn.finish(id, exit, error, result);
+    }
 }
 
 impl ProviderDriver for AntigravityDriver {
@@ -1224,6 +598,41 @@ impl ProviderDriver for AntigravityDriver {
         }
     }
 
+    fn prepare_runtime(
+        &self,
+        instance: &ProviderInstanceConfig,
+        _resolved_env: &[(String, String)],
+    ) -> Result<(), String> {
+        let profile = resolved_profile_dir(instance);
+        if let Some(dir) = profile
+            .as_ref()
+            .filter(|_| is_isolated_profile(profile.as_deref()))
+        {
+            if !cfg!(target_os = "linux") {
+                return Err("Separate Antigravity sign-ins require Linux keyring isolation on this version.".into());
+            }
+            for path in [dir.clone(), dir.join("xdg-config"), dir.join("xdg-data")] {
+                crate::provider_hub::process::prepare_account_dir(&path)?;
+            }
+        } else if instance.id != self.kind().id() {
+            return Err("Choose a private Antigravity directory for this account.".into());
+        }
+        if instance.launch_args.iter().any(|arg| {
+            matches!(
+                arg.split('=')
+                    .next()
+                    .unwrap_or_default()
+                    .trim_start_matches('-'),
+                "gemini-dir" | "gemini_dir" | "app-data-dir" | "app_data_dir" | "cli_dir_name"
+            )
+        }) {
+            return Err(
+                "Set the profile directory in account settings, not launch arguments.".into(),
+            );
+        }
+        Ok(())
+    }
+
     fn probe<'a>(
         &'a self,
         instance: &'a ProviderInstanceConfig,
@@ -1248,8 +657,7 @@ impl ProviderDriver for AntigravityDriver {
                 };
                 return out;
             }
-            let (profile_dir, effective_env, isolated) =
-                antigravity_profile_env(instance, resolved_env);
+            let (profile_dir, effective_env, _) = antigravity_profile_env(instance, resolved_env);
             let resolved = resolve_binary(Some("agy"), &instance.binary_path);
             out.installed = resolved.is_some();
             out.resolved_path = resolved.clone();
@@ -1263,19 +671,52 @@ impl ProviderDriver for AntigravityDriver {
                 return out;
             };
 
-            match probe_antigravity_acp(&bin, probe_cwd, profile_dir.as_deref(), &effective_env)
-                .await
+            if let Err(error) = self.prepare_runtime(instance, resolved_env) {
+                out.auth.hint = error.clone();
+                out.error = Some(error);
+                return out;
+            }
+            match account_request(
+                &bin,
+                profile_dir.as_deref(),
+                &effective_env,
+                Some(probe_cwd),
+            )
+            .await
             {
-                Ok((ver, auth, models, modes)) => {
-                    out.version = ver;
-                    out.auth = auth;
+                Ok((version, session, verification)) => {
+                    out.version = version;
+                    let plan = non_empty_str(session.pointer("/_meta/antigravity/tier/name"))
+                        .unwrap_or_else(|| "Google account".into());
+                    out.auth = ProviderAuthStatus {
+                        status: "authenticated".into(),
+                        email: non_empty_str(session.pointer("/account/email"))
+                            .or_else(|| non_empty_str(session.pointer("/_meta/antigravity/email"))),
+                        plan_label: Some(plan.clone()),
+                        method: Some("google".into()),
+                        hint: plan,
+                        ..Default::default()
+                    };
+                    if verification.is_some() {
+                        out.verification = verification;
+                        out.auth.hint = "Google verification required".into();
+                        out.error = Some("This account is signed in. Complete Google verification before using models, then retry.".into());
+                        return out;
+                    }
+                    let (models, modes) = parse_acp_session_setup(&session);
                     out.models = models;
                     if !modes.is_empty() {
                         out.supported_modes = modes;
                     }
                 }
-                Err(_) => {
-                    out.auth = fallback_auth_presence(profile_dir.as_deref(), &effective_env);
+                Err(error) if error.to_lowercase().contains("authentication required") => {
+                    out.auth.status = "unauthenticated".into();
+                    out.auth.hint = "Sign in with Google to connect Antigravity.".into();
+                }
+                Err(error) => {
+                    out.auth.hint = error.clone();
+                    out.error = Some(error);
+                    return out;
                 }
             }
 
@@ -1283,23 +724,6 @@ impl ProviderDriver for AntigravityDriver {
                 match probe_cli_version(&bin, &effective_env, &[]).await {
                     Ok(v) => out.version = Some(v),
                     Err(err) => out.error = Some(err),
-                }
-            }
-
-            // `agy models` does not support `--gemini-dir`, so only use it as a fallback for the
-            // default `~/.gemini` profile to avoid ever leaking models from another account.
-            if !isolated && out.models.is_empty() && out.auth.is_authenticated() {
-                let mut cmd = Command::new(&bin);
-                cmd.arg("models");
-                for (k, v) in &effective_env {
-                    cmd.env(k, v);
-                }
-                cmd.stdin(Stdio::null())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped());
-                if let Ok(Ok(res)) = tokio::time::timeout(Duration::from_secs(6), cmd.output()).await
-                {
-                    out.models = parse_agy_models_output(&String::from_utf8_lossy(&res.stdout));
                 }
             }
 
@@ -1311,9 +735,9 @@ impl ProviderDriver for AntigravityDriver {
         &self,
         instance: &ProviderInstanceConfig,
         resolved_env: &[(String, String)],
-        prompt: &str,
+        _prompt: &str,
         cwd: &Path,
-        resume_session_id: Option<&str>,
+        _resume_session_id: Option<&str>,
     ) -> Result<CliInvocation, String> {
         if !instance.enabled {
             return Err(format!(
@@ -1321,55 +745,30 @@ impl ProviderDriver for AntigravityDriver {
                 instance.effective_display_name()
             ));
         }
+        self.prepare_runtime(instance, resolved_env)?;
         let executable = resolve_binary(Some("agy"), &instance.binary_path).ok_or_else(|| {
             "Antigravity CLI (`agy`) was not found. Install it or set Binary path in Settings → Providers."
                 .to_string()
         })?;
-        let (_, effective_env, _) = antigravity_profile_env(instance, resolved_env);
+        let (profile, effective_env, _) = antigravity_profile_env(instance, resolved_env);
 
-        let mut args = vec![
-            "--output-format".into(),
-            "stream-json".into(),
-            "--print".into(),
-            prompt.to_string(),
-        ];
-        if let Some(session_id) = resume_session_id.filter(|s| !s.trim().is_empty()) {
-            args.push("--resume".into());
-            args.push(session_id.trim().to_string());
+        let mut args = vec!["acp".into(), "--stdio".into()];
+        if let Some(dir) = profile {
+            args.push("--gemini-dir".into());
+            args.push(dir.to_string_lossy().into_owned());
         }
-        if !instance.model.trim().is_empty() {
-            args.push("--model".into());
-            args.push(instance.model.trim().to_string());
-        }
-        if !instance.reasoning_effort.trim().is_empty() {
-            args.push("--effort".into());
-            args.push(instance.reasoning_effort.trim().to_string());
-        }
-        match instance.approval_mode.as_str() {
-            "plan" | "read-only" => {
-                args.push("--mode".into());
-                args.push("plan".into());
-            }
-            "auto-edit" | "accept-edits" | "acceptEdits" => {
-                args.push("--mode".into());
-                args.push("accept-edits".into());
-            }
-            "full-auto" | "bypassPermissions" | "bypass-permissions" | "dontAsk" => {
-                args.push("--dangerously-skip-permissions".into());
-            }
-            "auto" => {
-                args.push("--mode".into());
-                args.push("auto".into());
-            }
-            _ => {}
+        if matches!(
+            instance.approval_mode.as_str(),
+            "full-auto" | "bypassPermissions" | "bypass-permissions"
+        ) {
+            args.push("--dangerously-skip-permissions".into());
         }
         args.extend(instance.launch_args.iter().cloned());
-
         Ok(CliInvocation {
             executable,
             args,
             env_vars: effective_env,
-            env_removals: Vec::new(),
+            env_removals: AUTH_ENV.iter().map(|key| key.to_string()).collect(),
             stdin_prompt: None,
             cwd: cwd.to_path_buf(),
         })
@@ -1382,15 +781,12 @@ impl ProviderDriver for AntigravityDriver {
         Some(Box::pin(run_antigravity_acp_turn(ctx)))
     }
 
-    fn parse_stream_line(&self, line: &str) -> Vec<ExternalEvent> {
-        parse_antigravity_stream_event(line)
-    }
-
     fn build_login_command(
         &self,
         instance: &ProviderInstanceConfig,
         resolved_env: &[(String, String)],
     ) -> Result<DriverAuthCommand, String> {
+        self.prepare_runtime(instance, resolved_env)?;
         let executable = resolve_binary(Some("agy"), &instance.binary_path)
             .ok_or_else(|| "Antigravity CLI (`agy`) was not found on PATH.".to_string())?;
         let (profile_dir, effective_env, _) = antigravity_profile_env(instance, resolved_env);
@@ -1405,11 +801,13 @@ impl ProviderDriver for AntigravityDriver {
             executable,
             args,
             env_vars: effective_env,
-            env_removals: Vec::new(),
+            env_removals: AUTH_ENV.iter().map(|k| k.to_string()).collect(),
             display_command,
             requires_tty: false,
             accepts_stdin: true,
-            input_prompt: Some("Paste the authorization code or callback URL from your browser".into()),
+            input_prompt: Some(
+                "Paste the authorization code or callback URL from your browser".into(),
+            ),
             suppress_auto_browser: true,
         })
     }
@@ -1420,10 +818,12 @@ impl ProviderDriver for AntigravityDriver {
         resolved_env: &'a [(String, String)],
     ) -> Option<BoxFuture<'a, Result<String, String>>> {
         Some(Box::pin(async move {
+            self.prepare_runtime(instance, resolved_env)?;
             let executable = resolve_binary(Some("agy"), &instance.binary_path)
                 .ok_or_else(|| "Antigravity CLI (`agy`) was not found on PATH.".to_string())?;
             let (profile_dir, effective_env, _) = antigravity_profile_env(instance, resolved_env);
-            logout_antigravity_acp(&executable, profile_dir.as_deref(), &effective_env).await
+            account_request(&executable, profile_dir.as_deref(), &effective_env, None).await?;
+            Ok("Signed out of Antigravity.".into())
         }))
     }
 }
@@ -1433,13 +833,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_agy_models_output_dynamically() {
-        let out = "Fetching available models...\ngemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\ngemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\n";
-        let models = parse_agy_models_output(out);
-        assert_eq!(models.len(), 2);
-        assert_eq!(models[0].id, "gemini-4-hydrogen-high");
-        assert!(models[0].is_default);
-        assert_eq!(models[1].name, "Gemini 4 Hydrogen (XHigh)");
+    fn verification_challenge_only_offers_google_continuation() {
+        assert!(verification_challenge("ordinary session").is_none());
+        let challenge = |host| verification_challenge(&format!(
+            "VALIDATION_REQUIRED\n  \"validation_url\": \"https://{host}/v3/signin/continue?x=1\","
+        )).unwrap().url;
+        assert!(challenge("accounts.google.com").is_some());
+        assert!(challenge("accounts.google.com.example.org").is_none());
+        assert!(challenge("accounts.google.com@other.example").is_none());
+    }
+
+    #[test]
+    fn verification_is_distinct_from_sign_in_failure() {
+        for message in ["VALIDATION_REQUIRED", "403: Verify your account to continue."] {
+            let error = account_error(message.into());
+            assert!(error.contains("Google verification"));
+            assert!(error.ends_with(message));
+        }
+        assert_eq!(account_error("Authentication required".into()), "Authentication required");
+    }
+
+    #[test]
+    fn session_catalog_excludes_hidden_and_unlisted_models() {
+        let mut session = json!({
+            "configOptions":[{"id":"model","currentValue":"private","options":[
+                {"value":"private","hidden":true},
+                {"group":"active","options":[{"value":"available"},{"value":"disabled","disabled":true}]}
+            ]}],
+            "models":{"availableModels":[{"modelId":"unlisted"},{"modelId":"hidden","hidden":true}]}
+        });
+        let (models, _) = parse_acp_session_setup(&session);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "available");
+        assert!(!models[0].is_default);
+        assert!(require_model("unlisted", &models, &[]).is_err());
+        session["configOptions"][0]["options"] = json!([]);
+        assert!(parse_acp_session_setup(&session).0.is_empty());
+        session["configOptions"] = json!([]);
+        let (legacy, _) = parse_acp_session_setup(&session);
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(legacy[0].id, "unlisted");
     }
 
     #[tokio::test]
@@ -1452,7 +885,7 @@ mod tests {
         assert!(out.models.is_empty());
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn isolated_antigravity_login_uses_acp_login_and_isolates_keyring_env() {
         use std::os::unix::fs::PermissionsExt;
@@ -1494,14 +927,13 @@ mod tests {
             "isolated Antigravity profile must disable shared D-Bus keyring access"
         );
         assert!(
-            cmd.env_vars
-                .iter()
-                .any(|(k, v)| k == "XDG_CONFIG_HOME" && v.starts_with(&profile_dir.to_string_lossy().into_owned())),
+            cmd.env_vars.iter().any(|(k, v)| k == "XDG_CONFIG_HOME"
+                && v.starts_with(&profile_dir.to_string_lossy().into_owned())),
             "isolated Antigravity profile must isolate XDG_CONFIG_HOME"
         );
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn antigravity_probe_extracts_tier_and_logout_invokes_acp_logout_rpc() {
         use std::os::unix::fs::PermissionsExt;
@@ -1516,6 +948,9 @@ if [ "$1" = "acp" ] && [ "$2" = "--stdio" ]; then
   if [ "$DBUS_SESSION_BUS_ADDRESS" != "disabled:" ]; then
     echo '{{"jsonrpc":"2.0","id":1,"error":{{"code":-1,"message":"leaked dbus"}}}}'
     exit 1
+  fi
+  if [ "$5" = "--log-file" ] && [ "$CHECK_BLOCKED" = "1" ]; then
+    echo 'VALIDATION_REQUIRED' > "$6"
   fi
   while IFS= read -r line; do
     case "$line" in
@@ -1559,9 +994,21 @@ fi
         assert_eq!(probed.models.len(), 1);
         assert_eq!(probed.models[0].id, "gemini-4-neon");
 
+        let blocked = driver.probe(&inst, &[("CHECK_BLOCKED".into(), "1".into())], temp.path()).await;
+        assert!(blocked.auth.is_authenticated());
+        assert!(blocked.verification.is_some());
+        assert!(blocked.models.is_empty());
+        assert!(blocked.error.is_some());
+        let restored = driver.probe(&inst, &[], temp.path()).await;
+        assert!(restored.verification.is_none());
+        assert_eq!(restored.models.len(), 1);
+
         let logout_msg = driver.run_logout(&inst, &[]).unwrap().await.unwrap();
         assert!(logout_msg.contains("Signed out"));
-        assert!(logout_marker.exists(), "ACP logout RPC must have been called");
+        assert!(
+            logout_marker.exists(),
+            "ACP logout RPC must have been called"
+        );
     }
 
     #[cfg(unix)]
@@ -1617,27 +1064,30 @@ fi
         std::fs::set_permissions(&fake_bin, perms).unwrap();
 
         let driver = AntigravityDriver;
-        for (mode, expected_args) in [
-            ("plan", vec!["--mode", "plan"]),
-            ("accept-edits", vec!["--mode", "accept-edits"]),
-            ("auto-edit", vec!["--mode", "accept-edits"]),
-            ("auto", vec!["--mode", "auto"]),
-            ("full-auto", vec!["--dangerously-skip-permissions"]),
-        ] {
+        for mode in ["plan", "accept-edits", "auto-edit", "auto", "full-auto"] {
             let mut inst =
                 ProviderInstanceConfig::default_for(ProviderDriverKind::Antigravity, true);
             inst.binary_path = fake_bin.to_string_lossy().into_owned();
             inst.approval_mode = mode.into();
             let inv = driver
-                .build_cli_invocation(&inst, &[], "hi", temp.path(), None)
+                .build_cli_invocation(&inst, &[], "secret prompt", temp.path(), None)
                 .unwrap();
-            for flag in expected_args {
-                assert!(
-                    inv.args.iter().any(|a| a == flag),
-                    "expected {flag} in {:?} for mode {mode}",
-                    inv.args
-                );
-            }
+            assert_eq!(&inv.args[..2], ["acp", "--stdio"]);
+            assert!(!inv.args.iter().any(|arg| arg.contains("secret prompt")));
+            assert_eq!(
+                inv.args
+                    .iter()
+                    .any(|arg| arg == "--dangerously-skip-permissions"),
+                mode == "full-auto"
+            );
+            assert_eq!(
+                acp_mode(mode),
+                match mode {
+                    "auto-edit" => "accept-edits",
+                    "full-auto" => "auto",
+                    _ => mode,
+                }
+            );
         }
     }
 }

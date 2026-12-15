@@ -1,11 +1,13 @@
-import { useMemo, useState } from 'react';
-import { ArrowUpRight, Check, Cpu, RefreshCw, Search, Star, X } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import { ArrowUpRight, Check, Cloud, Cpu, Pencil, Pin, RefreshCw, Search, Star, X } from 'lucide-react';
+import { errorMessage } from '../lib/api';
 import { modelLabel as localModelLabel } from '../lib/localModels';
 import { isSubscriptionFormat, remoteModelReady } from '../lib/providers';
 import {
   EFFORT_LABELS as PROVIDER_EFFORT_LABELS,
   formatInstanceDisplayName,
-  formatProviderVersion,
+  accountSubtitle,
+  transientAgentError,
   resolveModelInfo,
 } from '../lib/providerHub';
 import { ProviderIcon } from '../settings/providers/ProviderIcon';
@@ -43,9 +45,12 @@ export function HarnessModelPicker({
   externalHarnesses,
   externalHarnessConfig,
   activeHarness,
+  initialAccount,
   activeHarnessModel,
   activeHarnessEffort,
+  preferredModel,
   onSelectHarnessSelection,
+  onSetDefaultProvider,
   onToggleFavorite,
   onRefreshHarnesses,
   refreshingHarnesses,
@@ -55,15 +60,23 @@ export function HarnessModelPicker({
   onSelectModel,
   onConfigureLocalModel,
   onConfigureHarnesses,
+  onConfigureApi,
+  modelSelection,
   onConfigure,
   onClose,
 }: {
   externalHarnesses?: HarnessDetectionStatus[];
   externalHarnessConfig?: ExternalHarnessConfig | null;
   activeHarness: HarnessKind;
+  initialAccount?: string;
   activeHarnessModel?: string | null;
   activeHarnessEffort?: string | null;
+  preferredModel?: ModelSelection;
   onSelectHarnessSelection?: (selection: HarnessSelectionChange) => Promise<void>;
+  onSetDefaultProvider?: (
+    instanceId: string,
+    options?: { modelId?: string; preferredModel?: ModelSelection },
+  ) => Promise<void>;
   onToggleFavorite?: (fav: FavoriteModel) => Promise<void>;
   onRefreshHarnesses?: () => Promise<void>;
   refreshingHarnesses?: boolean;
@@ -72,74 +85,73 @@ export function HarnessModelPicker({
   libraryError?: string;
   onSelectModel?: (selection: ModelSelection) => Promise<void>;
   onConfigureLocalModel?: (filename: string) => void;
-  onConfigureHarnesses?: () => void;
+  modelSelection?: ModelSelection;
+  onConfigureApi?: () => void;
+  onConfigureHarnesses?: (account?: string) => void;
   onConfigure: () => void;
   onClose: () => void;
 }) {
+  const list = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
   const needle = query.trim().toLowerCase();
 
+  const [account, setAccount] = useState(initialAccount ?? activeHarness);
+  const [apiId, setApiId] = useState(modelSelection?.providerId ?? null);
+  const [defaultBusy, setDefaultBusy] = useState(false);
+  const [defaultNotice, setDefaultNotice] = useState('');
+  const [defaultError, setDefaultError] = useState('');
+  function chooseAccount(id: string, providerId: string | null = null) {
+    setApiId(providerId);
+    setAccount(id);
+    setQuery('');
+    setDefaultNotice('');
+    setDefaultError('');
+  }
+  const connected = (externalHarnesses ?? []).filter(status => status.connected && status.enabled);
+  const selectedAccount = connected.find(item => item.id === account);
+  const builtIn = account === 'locallm';
+  const defaultHarness = externalHarnessConfig?.defaultHarness || 'locallm';
+  const savedPreferred = preferredModel ?? modelSelection;
   const favorites = externalHarnessConfig?.favorites ?? [];
   const isFavorited = (harness: HarnessKind, modelId: string) =>
     favorites.some(f => f.harness === harness && f.modelId === modelId);
+  const configuredDefaultModel = (id: string) =>
+    externalHarnessConfig?.connectors[id]?.model ||
+    resolveActiveModelInfo(externalHarnesses, id, null)?.id ||
+    '';
 
-  // Dynamically derive provider sections from live detected instances — zero hardcoded catalog.
-  const harnessSections = useMemo(() => {
-    return (externalHarnesses ?? [])
-      .map(status => {
-        const connectorCfg = externalHarnessConfig?.connectors?.[status.id];
-        const enabled = connectorCfg ? connectorCfg.enabled : status.enabled;
-        const allModels = (status.models ?? []).filter(m => !m.hidden);
-        const filteredModels = needle
-          ? allModels.filter(
-              m =>
-                m.name.toLowerCase().includes(needle) ||
-                m.id.toLowerCase().includes(needle) ||
-                m.description.toLowerCase().includes(needle) ||
-                status.name.toLowerCase().includes(needle) ||
-                status.id.toLowerCase().includes(needle) ||
-                (status.authLabel?.toLowerCase().includes(needle) ?? false),
-            )
-          : allModels;
-        return {
-          status,
-          enabled,
-          models: filteredModels,
-          allModels,
-          // Backend decides connection; unconnected providers never appear.
-          visible: enabled && status.connected === true && filteredModels.length > 0,
-        };
-      })
-      .filter(section => section.visible);
-  }, [externalHarnesses, externalHarnessConfig, needle]);
+  async function handleSetDefault(
+    instanceId: string,
+    options: { modelId?: string; preferredModel?: ModelSelection } | undefined,
+    label: string,
+  ) {
+    if (!onSetDefaultProvider || defaultBusy) return;
+    setDefaultBusy(true);
+    setDefaultError('');
+    setDefaultNotice('');
+    try {
+      await onSetDefaultProvider(instanceId, options);
+      setDefaultNotice(`Default for new chats: ${label}`);
+    } catch (e) {
+      setDefaultError(errorMessage(e));
+    } finally {
+      setDefaultBusy(false);
+    }
+  }
 
-  const favoriteItems = useMemo(() => {
-    return favorites
-      .map(fav => {
-        const status = externalHarnesses?.find(h => h.id === fav.harness);
-        const model = status?.models?.find(m => m.id === fav.modelId);
-        const displayName = model?.name ?? fav.modelId;
-        const harnessName = formatHarnessName(fav.harness, externalHarnesses);
-        return {
-          fav,
-          driver: status?.driver ?? fav.harness,
-          model,
-          displayName,
-          harnessName,
-          installed: status?.installed ?? true,
-          connected: status?.connected === true && Boolean(model),
-        };
-      })
-      .filter(item => item.connected)
-      .filter(item => {
-        if (!needle) return true;
-        return (
-          item.displayName.toLowerCase().includes(needle) ||
-          item.fav.modelId.toLowerCase().includes(needle) ||
-          item.harnessName.toLowerCase().includes(needle)
-        );
-      });
-  }, [favorites, externalHarnesses, needle]);
+  const words = needle.split(/[\s-]+/).filter(Boolean);
+  const catalogs = connected.flatMap(status => {
+    if (!needle && status.id !== account) return [];
+    const models = status.models.filter(model => {
+      const text = [model.name, model.id, model.description, status.name, status.driver].join(' ').toLowerCase();
+      return !model.hidden && !model.isCustom && words.every(word => text.includes(word));
+    });
+    if (needle && !models.length) return [];
+    return [{ status, models, starred: models.filter(model => isFavorited(status.id, model.id)) }];
+  });
+  const apiProviders = (providers ?? []).filter(p => p.verified && !isSubscriptionFormat(p.apiFormat) && p.models.length);
+  const selectedApi = builtIn && apiProviders.find(p => p.id === apiId);
+  const showLocal = !!needle || (builtIn && !selectedApi);
 
   const completedLocalModels = useMemo(() => {
     const completed = downloadedModels.filter(m => m.complete);
@@ -152,33 +164,61 @@ export function HarnessModelPicker({
     );
   }, [downloadedModels, needle]);
 
-  const filteredProviders = useMemo(() => {
-    return (providers ?? [])
-      .filter(p => p.verified)
-      .map(p => ({
-        provider: p,
-        models: needle
-          ? p.models.filter(
-              m =>
-                m.id.toLowerCase().includes(needle) ||
-                p.name.toLowerCase().includes(needle),
-            )
-          : p.models,
-      }))
-      .filter(group => group.models.length > 0);
-  }, [providers, needle]);
+  const filteredProviders = apiProviders
+    .filter(p => needle || (selectedApi && selectedApi.id === p.id))
+    .map(provider => ({
+      provider,
+      models: provider.models.filter(m => words.every(word => (provider.name + ' ' + m.id).toLowerCase().includes(word))),
+    }))
+    .filter(group => group.models.length > 0);
 
-  const showLocalRuntime =
-    !needle || 'local model llama.cpp native'.includes(needle);
+  const showLocalRuntime = !needle || 'local model llama.cpp native'.includes(needle);
+  const hasAnyMatches = catalogs.length || showLocalRuntime || completedLocalModels.length || filteredProviders.length;
+  const localActive = activeHarness === 'locallm' && !modelSelection?.providerId;
 
-  const hasAnyMatches =
-    favoriteItems.length > 0 ||
-    harnessSections.length > 0 ||
-    showLocalRuntime ||
-    completedLocalModels.length > 0 ||
-    filteredProviders.length > 0;
+  function modelRow(status: HarnessDetectionStatus, model: HarnessModelInfo, favorite = false) {
+    const selected = activeHarness === status.id &&
+      (activeHarnessModel || resolveActiveModelInfo(externalHarnesses, status.id, null)?.id) === model.id;
+    const isDefaultModel = status.id === defaultHarness && configuredDefaultModel(status.id) === model.id;
+    const pinned = isFavorited(status.id, model.id);
+    const subtitle = model.description || (model.name === model.id ? '' : model.id);
+    return (
+      <div key={JSON.stringify([status.id, model.id])} className="t3-picker-row">
+        <button type="button" className={`composer-model-option t3-picker-option ${selected ? 'selected' : ''}`}
+          aria-pressed={selected} title={`${status.name} · ${model.name}`} onClick={() => chooseHarnessModel(status.id, model)}>
+          <span className="t3-picker-option-main">
+            <strong>
+              <span className="t3-picker-option-name">{model.name}</span>
+              {isDefaultModel && <span className="t3-picker-default-badge">Default</span>}
+            </strong>
+            {subtitle && <small>{subtitle}</small>}
+          </span>
+          {selected && <Check size={14} aria-hidden />}
+        </button>
+        {onSetDefaultProvider && !isDefaultModel && (
+          <button
+            type="button"
+            className="icon-button t3-default-btn"
+            aria-label={`Set ${model.name} as default`}
+            title={`Use ${status.name} · ${model.name} as default for new chats`}
+            disabled={defaultBusy}
+            onClick={() => void handleSetDefault(status.id, { modelId: model.id }, `${status.name} · ${model.name}`)}
+          >
+            <Pin size={13} />
+          </button>
+        )}
+        {onToggleFavorite && (
+          <button type="button" className={`icon-button t3-star-btn ${pinned ? 'starred' : ''}`}
+            aria-label={favorite ? `Remove ${model.name} from favorites` : `${pinned ? 'Unstar' : 'Star'} ${model.name}`}
+            aria-pressed={pinned} onClick={() => void onToggleFavorite({ harness: status.id, modelId: model.id })}>
+            <Star size={13} fill={pinned ? 'currentColor' : 'none'} />
+          </button>
+        )}
+      </div>
+    );
+  }
 
-  function chooseHarnessModel(harness: HarnessKind, model?: HarnessModelInfo) {
+  function chooseHarnessModel(harness: HarnessKind, model: HarnessModelInfo) {
     if (!onSelectHarnessSelection) return;
     const nextEffort = (
       activeHarness === harness && activeHarnessEffort
@@ -235,6 +275,11 @@ export function HarnessModelPicker({
           placeholder="Search models or providers…"
           value={query}
           onChange={e => setQuery(e.target.value)}
+          onKeyDown={event => {
+            if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            if (needle) list.current?.querySelector<HTMLButtonElement>('.composer-model-option:enabled')?.click();
+          }}
         />
         {query && (
           <button
@@ -248,316 +293,252 @@ export function HarnessModelPicker({
         )}
       </div>
 
-      <div className="composer-model-list">
-        {libraryError && (
-          <p className="error" role="alert">
-            {libraryError}
-          </p>
-        )}
-
-        {onSelectHarnessSelection && favoriteItems.length > 0 && (
-          <div className="composer-provider-group">
-            <div className="t3-picker-group-head">
-              <span className="t3-picker-group-icon is-fav" aria-hidden="true">
-                <Star size={11} fill="currentColor" />
-              </span>
-              <span className="composer-provider-title">Favorites</span>
+      <div className="model-browser">
+        <div className="account-options" role="group" aria-label="Providers">
+          <div className="t3-picker-group-head">Providers</div>
+          {onSelectHarnessSelection && externalHarnesses?.filter(item => item.enabled &&
+            (item.connected || item.verificationRequired || (item.installed && transientAgentError(item.error)))).map(item => (
+            <button type="button" key={item.id} className="account-choice" aria-pressed={!needle && account === item.id}
+              disabled={!item.connected} title={item.name} onClick={() => chooseAccount(item.id)}>
+              <ProviderIcon driver={item.driver ?? item.id} size={17} />
+              <span><strong>{item.name}</strong> <small>{item.connected ? accountSubtitle(item) : item.verificationRequired ? 'Verification required' : 'Interrupted'}</small></span>
+              {defaultHarness === item.id && <Pin size={12} aria-label="Default account" />}
+            </button>
+          ))}
+          {apiProviders.map(provider => (
+            <button type="button" className="account-choice" key={provider.id} title={provider.name}
+              aria-pressed={!needle && !!selectedApi && selectedApi.id === provider.id}
+              onClick={() => chooseAccount('locallm', provider.id)}>
+              <Cloud size={17} aria-hidden />
+              <span><strong>{provider.name}</strong><small>API</small></span>
+            </button>
+          ))}
+          <button type="button" className="account-choice" aria-pressed={!needle && showLocal} onClick={() => chooseAccount('locallm')}>
+            <Cpu size={17} aria-hidden />
+            <span><strong>Local models</strong><small>On this computer</small></span>
+          </button>
+        </div>
+        <div className="model-catalog">
+          {onSelectHarnessSelection && !needle && selectedAccount && (
+            <div className="account-current">
+              <strong>{selectedAccount.name}</strong>
+              {account === defaultHarness && <span className="t3-picker-default-badge">Default</span>}
+              {onSetDefaultProvider && account !== defaultHarness && (
+                <button
+                  type="button"
+                  className="secondary t3-compact-btn t3-picker-set-default-btn"
+                  aria-label={`Set ${selectedAccount.name} as default`}
+                  title="Use as default provider for new chats"
+                  disabled={defaultBusy}
+                  onClick={() => {
+                    const nextModel =
+                      activeHarness === selectedAccount.id && activeHarnessModel
+                        ? activeHarnessModel
+                        : undefined;
+                    void handleSetDefault(
+                      selectedAccount.id,
+                      nextModel ? { modelId: nextModel } : undefined,
+                      selectedAccount.name,
+                    );
+                  }}
+                >
+                  Set default
+                </button>
+              )}
+              {onConfigureHarnesses && <button type="button" className="icon-button account-rename"
+                aria-label={`Rename ${selectedAccount.name}`} title="Rename account"
+                onClick={() => { onClose(); onConfigureHarnesses(account); }}>
+                <Pencil size={14} />
+              </button>}
             </div>
-            {favoriteItems.map(item => {
-              const selected =
-                activeHarness === item.fav.harness &&
-                (activeHarnessModel === item.fav.modelId ||
-                  (!activeHarnessModel && item.model?.isDefault));
-              return (
-                <div key={`fav-${item.fav.harness}-${item.fav.modelId}`} className="t3-picker-row">
-                  <button
-                    type="button"
-                    className={`composer-model-option t3-picker-option ${selected ? 'selected' : ''}`}
-                    onClick={() =>
-                      chooseHarnessModel(
-                        item.fav.harness,
-                        item.model ?? {
-                          id: item.fav.modelId,
-                          name: item.displayName,
-                          description: '',
-                          isDefault: false,
-                          isCustom: false,
-                          hidden: false,
-                          supportedEfforts: [],
-                          defaultEffort: null,
-                        },
-                      )
-                    }
-                  >
-                    <span className="t3-picker-option-main">
-                      <strong>{item.displayName}</strong>
-                      <small>{item.harnessName}</small>
-                    </span>
-                    {selected && (
-                      <span className="t3-picker-check" aria-hidden="true">
-                        <Check size={13} />
-                      </span>
-                    )}
-                  </button>
-                  {onToggleFavorite && (
-                    <button
-                      type="button"
-                      className="icon-button t3-star-btn starred"
-                      aria-label={`Remove ${item.displayName} from favorites`}
-                      onClick={() => void onToggleFavorite(item.fav)}
-                    >
-                      <Star size={13} fill="currentColor" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {onSelectHarnessSelection && !needle && harnessSections.length === 0 && (
-          <p className="t3-picker-empty" role="status">
-            Connect a provider in Settings → Connections
-          </p>
-        )}
-
-        {onSelectHarnessSelection &&
-          harnessSections.map(({ status, models }) => {
-            const dotClass = status.installed
-              ? status.authDetected
-                ? 'ready'
-                : 'warn'
-              : '';
-            const activeDefaultModel = resolveActiveModelInfo(
-              externalHarnesses,
-              status.id,
-              activeHarness === status.id ? activeHarnessModel : undefined,
-            );
-            const versionLabel = formatProviderVersion(status.version);
-            const metaText = status.installed
-              ? [status.protocol, versionLabel].filter(Boolean).join(' · ')
-              : 'CLI not found';
-            return (
-              <div key={status.id} className="composer-provider-group">
+          )}
+          {defaultNotice && <p className="t3-picker-status-note" role="status">{defaultNotice}</p>}
+          {defaultError && <p className="error t3-picker-status-note" role="alert">{defaultError}</p>}
+          <div ref={list} className="composer-model-list" key={JSON.stringify([account, apiId, needle])}>
+            {showLocal && libraryError && <p className="error" role="alert">{libraryError}</p>}
+            {!needle && !builtIn && !selectedAccount && (
+              <p className="t3-picker-empty" role="status">
+                {externalHarnesses?.some(item => item.id === account && item.verificationRequired)
+                  ? 'Complete Google verification in Settings → Connected agents.'
+                  : connected.length || apiProviders.length ? 'Choose another provider or refresh models.' : 'Connect an account in Settings → Connected agents'}
+              </p>
+            )}
+            {catalogs.map(({ status, models, starred }) => (
+              <div key={status.id} className="composer-provider-group" role="group" aria-label={status.name}>
+                {needle && <div className="t3-picker-group-head">{status.name}</div>}
+                {!models.length && <p role="status" className="t3-picker-empty">No models available. Refresh this account in Settings.</p>}
+                {starred.length > 0 && <div className="t3-picker-group-head"><Star size={12} />Favorites</div>}
+                {starred.map(model => modelRow(status, model, true))}
+                {starred.length > 0 && starred.length < models.length && <div className="t3-picker-group-head">More models</div>}
+                {models.filter(model => !isFavorited(status.id, model.id)).map(model => modelRow(status, model))}
+              </div>
+            ))}
+            {filteredProviders.map(({ provider: p, models }) => (
+              <div key={p.id} className="composer-provider-group">
                 <div className="t3-picker-group-head">
-                  <span className="t3-picker-group-icon" aria-hidden="true">
-                    <ProviderIcon driver={status.driver ?? status.id} size={13} />
-                  </span>
-                  <span className={`t3-status-dot ${dotClass}`} aria-hidden="true" />
-                  <span className="composer-provider-title">{status.name}</span>
-                  {metaText && <span className="t3-picker-group-meta">{metaText}</span>}
+                  <span className="composer-provider-title">{p.name}</span>
                 </div>
-
-                {models.length > 0 ? (
-                  models.map(model => {
-                    const selected =
-                      activeHarness === status.id &&
-                      (activeHarnessModel
-                        ? activeHarnessModel === model.id
-                        : activeDefaultModel?.id === model.id);
-                    const starred = isFavorited(status.id, model.id);
-                    return (
-                      <div key={`${status.id}-${model.id}`} className="t3-picker-row">
+                {models.map(m => {
+                  const ready = remoteModelReady(p, m);
+                  const selected = activeHarness === 'locallm' && modelSelection?.providerId === p.id && modelSelection.modelId === m.id;
+                  const isDefaultModel = defaultHarness === 'locallm' && savedPreferred?.providerId === p.id && savedPreferred?.modelId === m.id;
+                  return (
+                    <div key={m.id} className="t3-picker-row">
+                      <button
+                        type="button"
+                        className={`composer-model-option t3-picker-option ${selected ? 'selected' : ''}`}
+                        aria-pressed={selected}
+                        disabled={!ready}
+                        title={
+                          ready
+                            ? undefined
+                            : isSubscriptionFormat(p.apiFormat)
+                              ? 'Subscription providers are not selectable in this build'
+                              : !m.contextLength
+                                ? 'Set a context capacity in API providers to use this model'
+                                : 'Add an API key in API providers to use this model'
+                        }
+                        onClick={() => {
+                          void onSelectModel?.({ providerId: p.id, modelId: m.id });
+                          onClose();
+                        }}
+                      >
+                        <span className="t3-picker-option-main">
+                          <strong>
+                            <span className="t3-picker-option-name">{m.id}</span>
+                            {isDefaultModel && <span className="t3-picker-default-badge">Default</span>}
+                          </strong>
+                          <small>
+                            {m.contextLength
+                              ? `${(m.contextLength / 1024).toFixed(0)}k context capacity`
+                              : 'Context not configured'}
+                          </small>
+                        </span>
+                        {selected && <Check size={13} aria-hidden />}
+                      </button>
+                      {onSetDefaultProvider && ready && !isDefaultModel && (
                         <button
                           type="button"
-                          className={`composer-model-option t3-picker-option ${selected ? 'selected' : ''}`}
-                          onClick={() => chooseHarnessModel(status.id, model)}
+                          className="icon-button t3-default-btn"
+                          aria-label={`Set ${m.id} as default`}
+                          title={`Use ${p.name} · ${m.id} as default for new chats`}
+                          disabled={defaultBusy}
+                          onClick={() =>
+                            void handleSetDefault(
+                              'locallm',
+                              { preferredModel: { providerId: p.id, modelId: m.id } },
+                              `${p.name} · ${m.id}`,
+                            )
+                          }
                         >
-                          <span className="t3-picker-option-main">
-                            <strong>
-                              <span className="t3-picker-option-name">{model.name}</span>
-                              {model.isCustom && <span className="t3-pill">Custom</span>}
-                            </strong>
-                            <small>{model.description || model.id}</small>
-                          </span>
-                          {selected && (
-                            <span className="t3-picker-check" aria-hidden="true">
-                              <Check size={13} />
-                            </span>
-                          )}
+                          <Pin size={13} />
                         </button>
-                        {onToggleFavorite && (
-                          <button
-                            type="button"
-                            className={`icon-button t3-star-btn ${starred ? 'starred' : ''}`}
-                            aria-label={
-                              starred ? `Unstar ${model.name}` : `Star ${model.name}`
-                            }
-                            aria-pressed={starred}
-                            onClick={() =>
-                              void onToggleFavorite({ harness: status.id, modelId: model.id })
-                            }
-                          >
-                            <Star size={13} fill={starred ? 'currentColor' : 'none'} />
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })
-                ) : !status.installed || !status.authDetected ? (
-                  <button
-                    type="button"
-                    className="composer-model-option t3-picker-option"
-                    onClick={() => {
-                      if (onConfigureHarnesses) {
-                        onClose();
-                        onConfigureHarnesses();
-                      } else {
-                        chooseHarnessModel(status.id);
-                      }
-                    }}
-                  >
-                    <span className="t3-picker-option-main">
-                      <strong>
-                        {status.installed
-                          ? `Authorize ${status.name}`
-                          : `${status.name} not installed`}
-                      </strong>
-                      <small>
-                        {status.installed
-                          ? 'Sign in under Providers to load live models'
-                          : 'Install the official CLI or set binary path in Providers'}
-                      </small>
-                    </span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className={`composer-model-option t3-picker-option ${activeHarness === status.id ? 'selected' : ''}`}
-                    onClick={() => chooseHarnessModel(status.id)}
-                  >
-                    <span className="t3-picker-option-main">
-                      <strong>{status.name} (CLI default)</strong>
-                      <small>
-                        {status.authLabel || 'Authenticated · Official CLI connector'}
-                      </small>
-                    </span>
-                    {activeHarness === status.id && (
-                      <span className="t3-picker-check" aria-hidden="true">
-                        <Check size={13} />
-                      </span>
-                    )}
-                  </button>
-                )}
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-            );
-          })}
+            ))}
 
-        {(showLocalRuntime || completedLocalModels.length > 0 || filteredProviders.length > 0) && (
-          <div className="composer-provider-group">
-            <div className="t3-picker-group-head">
-              <span className="t3-picker-group-icon" aria-hidden="true">
-                <Cpu size={12} />
-              </span>
-              <span className="composer-provider-title">Local &amp; API Providers</span>
-            </div>
-            {onConfigureLocalModel &&
-              completedLocalModels.map(model => (
-                <button
-                  type="button"
-                  className="composer-model-option t3-picker-option"
-                  key={model.id}
-                  onClick={() => {
-                    onClose();
-                    onConfigureLocalModel(model.id);
-                  }}
-                >
-                  <span className="t3-picker-option-main">
-                    <strong>{localModelLabel(model.filename)}</strong>
-                    <small>{model.repo ?? 'Local GGUF'} · Use model</small>
+            {showLocal && (showLocalRuntime || completedLocalModels.length > 0) && (
+              <div className="composer-provider-group">
+                <div className="t3-picker-group-head">
+                  <span className="t3-picker-group-icon" aria-hidden="true">
+                    <Cpu size={12} />
                   </span>
-                </button>
-              ))}
-            {showLocalRuntime && (
-              <button
-                type="button"
-                className={`composer-model-option t3-picker-option ${activeHarness === 'locallm' ? 'selected' : ''}`}
-                onClick={() => {
-                  if (activeHarness !== 'locallm') {
-                    void onSelectHarnessSelection?.({ harness: 'locallm' });
-                  }
-                  void onSelectModel?.({ providerId: null, modelId: '' });
-                  onClose();
-                }}
-              >
-                <span className="t3-picker-option-main">
-                  <strong>Local model</strong>
-                  <small>llama.cpp local runtime</small>
-                </span>
-                {activeHarness === 'locallm' && (
-                  <span className="t3-picker-check" aria-hidden="true">
-                    <Check size={13} />
-                  </span>
-                )}
-              </button>
+                  <span className="composer-provider-title">On this computer</span>
+                </div>
+                {onConfigureLocalModel &&
+                  completedLocalModels.map(model => (
+                    <button
+                      type="button"
+                      className="composer-model-option t3-picker-option"
+                      key={model.id}
+                      onClick={() => {
+                        onClose();
+                        onConfigureLocalModel(model.id);
+                      }}
+                    >
+                      <span className="t3-picker-option-main">
+                        <strong>{localModelLabel(model.filename)}</strong>
+                        <small>{model.repo ?? 'Local GGUF'} · Use model</small>
+                      </span>
+                    </button>
+                  ))}
+                {showLocalRuntime && (() => {
+                  const isDefaultLocal = defaultHarness === 'locallm' && !savedPreferred?.providerId;
+                  return (
+                    <div className="t3-picker-row">
+                      <button
+                        type="button"
+                        aria-label="Local model"
+                        aria-pressed={localActive}
+                        className={`composer-model-option t3-picker-option ${localActive ? 'selected' : ''}`}
+                        onClick={() => {
+                          void onSelectModel?.({ providerId: null, modelId: '' });
+                          onClose();
+                        }}
+                      >
+                        <span className="t3-picker-option-main">
+                          <strong>
+                            <span className="t3-picker-option-name">Local model</span>
+                            {isDefaultLocal && <span className="t3-picker-default-badge">Default</span>}
+                          </strong>
+                          <small>llama.cpp local runtime</small>
+                        </span>
+                        {localActive && (
+                          <span className="t3-picker-check" aria-hidden="true">
+                            <Check size={13} />
+                          </span>
+                        )}
+                      </button>
+                      {onSetDefaultProvider && !isDefaultLocal && (
+                        <button
+                          type="button"
+                          className="icon-button t3-default-btn"
+                          aria-label="Set Local model as default"
+                          title="Use LM Code · Local model as default for new chats"
+                          disabled={defaultBusy}
+                          onClick={() =>
+                            void handleSetDefault(
+                              'locallm',
+                              { preferredModel: { providerId: null, modelId: '' } },
+                              'LM Code · Local model',
+                            )
+                          }
+                        >
+                          <Pin size={13} />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+
+            {needle && !hasAnyMatches && (
+              <p className="t3-picker-empty" role="status">
+                No models matching “{query.trim()}”
+              </p>
             )}
           </div>
-        )}
 
-        {filteredProviders.map(({ provider: p, models }) => (
-          <div key={p.id} className="composer-provider-group">
-            <div className="t3-picker-group-head">
-              <span className="composer-provider-title">{p.name}</span>
-            </div>
-            {models.map(m => {
-              const ready = remoteModelReady(p, m);
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  className="composer-model-option t3-picker-option"
-                  disabled={!ready}
-                  title={
-                    ready
-                      ? undefined
-                      : isSubscriptionFormat(p.apiFormat)
-                        ? 'Subscription providers are not selectable in this build'
-                        : !m.contextLength
-                          ? 'Set a context capacity in Models & runtime to use this model'
-                          : 'Add an API key in Models & runtime to use this model'
-                  }
-                  onClick={() => {
-                    if (activeHarness !== 'locallm') {
-                      void onSelectHarnessSelection?.({ harness: 'locallm' });
-                    }
-                    void onSelectModel?.({ providerId: p.id, modelId: m.id });
-                    onClose();
-                  }}
-                >
-                  <span className="t3-picker-option-main">
-                    <strong>{m.id}</strong>
-                    <small>
-                      {m.contextLength
-                        ? `${(m.contextLength / 1024).toFixed(0)}k context capacity`
-                        : 'Context not configured'}
-                    </small>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        ))}
-
-        {needle && !hasAnyMatches && (
-          <p className="t3-picker-empty" role="status">
-            No models matching “{query.trim()}”
-          </p>
-        )}
+        </div>
       </div>
-
       <div className="composer-model-footer">
         {onConfigureHarnesses && (
           <button
             type="button"
             onClick={() => {
               onClose();
-              onConfigureHarnesses();
+              onConfigureHarnesses(builtIn ? undefined : account);
             }}
           >
-            <span>Providers</span>
+            <span>Accounts</span>
             <ArrowUpRight size={12} aria-hidden="true" />
           </button>
         )}
+        {onConfigureApi && <button type="button" onClick={() => { onClose(); onConfigureApi(); }}>API keys <ArrowUpRight size={12} /></button>}
         <button
           type="button"
           onClick={() => {
@@ -565,7 +546,7 @@ export function HarnessModelPicker({
             onConfigure();
           }}
         >
-          <span>Models &amp; runtime</span>
+          <span>On device</span>
           <ArrowUpRight size={12} aria-hidden="true" />
         </button>
       </div>

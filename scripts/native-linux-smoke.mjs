@@ -13,7 +13,7 @@ const run = (command, args, env = process.env) => new Promise((resolveRun, rejec
   child.once('error', reject);
   child.once('exit', code => code === 0 ? resolveRun() : reject(new Error(`${command} exited ${code}`)));
 });
-await run('cargo', ['build', '--manifest-path', 'src-tauri/Cargo.toml', '--example', 'desktop_capture_smoke', '--bin', 'locallm']);
+await run('cargo', ['build', '--manifest-path', 'src-tauri/Cargo.toml', '--example', 'desktop_capture_smoke', '--bin', 'lm-code']);
 // A debug Tauri binary uses the configured Vite URL.
 const response = await fetch('http://127.0.0.1:1420', { signal: AbortSignal.timeout(5000) });
 if (!response.ok) throw new Error('Start npm run dev before the native debug smoke test.');
@@ -28,7 +28,7 @@ try {
     lines.once('line', line => { clearTimeout(timer); lines.close(); /^\d+$/.test(line) ? resolveDisplay(line) : reject(new Error('Invalid Xvfb display')); });
   });
   const env = { ...process.env, DISPLAY: `:${number}`, WAYLAND_DISPLAY: '', GDK_BACKEND: 'x11', XDG_SESSION_TYPE: 'x11', XDG_DATA_HOME: resolve(output, 'data'), XDG_CONFIG_HOME: resolve(output, 'config'), XDG_CACHE_HOME: resolve(output, 'cache'), LOCALLM_DESKTOP_TEST_ISOLATED: '1', LIBGL_ALWAYS_SOFTWARE: '1', WEBKIT_DISABLE_COMPOSITING_MODE: '1' };
-  app = spawn('dbus-run-session', ['--', resolve('src-tauri/target/debug/locallm')], { env, detached: true, stdio: ['ignore', log.fd, log.fd] });
+  app = spawn('dbus-run-session', ['--', resolve('src-tauri/target/debug/lm-code')], { env, detached: true, stdio: ['ignore', log.fd, log.fd] });
   let windowId;
   for (let attempt = 0; attempt < 60; attempt++) {
     if (app.exitCode !== null || app.signalCode !== null) throw new Error('Native app exited before creating a window. Inspect native-app.log.');
@@ -37,7 +37,7 @@ try {
       child.stdout.on('data', chunk => { text += chunk; });
       child.once('exit', () => resolveWindows(text));
     });
-    for (const found of windows.matchAll(/(0x[0-9a-f]+) "LocalLM"/gi)) {
+    for (const found of windows.matchAll(/(0x[0-9a-f]+) "LM Code"/gi)) {
       const detail = await new Promise(resolveDetail => {
         const child = spawn('xwininfo', ['-id', found[1]], { env }); let text = '';
         child.stdout.on('data', chunk => { text += chunk; }); child.once('exit', () => resolveDetail(text));

@@ -85,7 +85,7 @@ it('keeps one streaming indicator below the latest block until the response fini
   const prose = 'Here is the code.';
   const view = render(<MarkdownView content={prose} streaming />);
   const indicator = screen.getByRole('status');
-  expect(indicator).toHaveTextContent('Generating…');
+  expect(indicator).toHaveTextContent('Writing');
   expect(indicator.previousElementSibling).toHaveTextContent(prose);
 
   const content = prose + '\n\n```ts\nconst value = 1;\n```';

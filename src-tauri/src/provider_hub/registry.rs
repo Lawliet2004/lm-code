@@ -19,13 +19,13 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
-    time::Instant,
 };
 use tauri::ipc::Channel;
 
 /// Result of probing a single provider instance's binary, auth, and live models.
 #[derive(Clone, Debug, Default)]
 pub struct DriverProbeOutput {
+    pub verification: Option<super::types::AccountVerification>,
     pub installed: bool,
     pub resolved_path: Option<PathBuf>,
     pub version: Option<String>,
@@ -68,8 +68,7 @@ pub struct ProtocolTurnResult {
 pub struct NativeTurnContext<'a> {
     pub state: &'a AppState,
     pub instance: &'a ProviderInstanceConfig,
-    pub resolved_env: &'a [(String, String)],
-    pub executable: &'a Path,
+    pub invocation: &'a CliInvocation,
     pub cwd: &'a Path,
     pub conversation_id: &'a str,
     pub prompt: &'a str,
@@ -82,7 +81,6 @@ pub struct NativeTurnContext<'a> {
     pub channel: &'a Channel<ChatEvent>,
     pub cancellation: &'a mut tokio::sync::watch::Receiver<bool>,
     pub seq: &'a mut u32,
-    pub started: Instant,
 }
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -113,8 +111,7 @@ pub trait ProviderDriver: Send + Sync {
         probe_cwd: &'a Path,
     ) -> BoxFuture<'a, DriverProbeOutput>;
 
-    /// Build the official CLI invocation for a streaming headless turn (used as primary
-    /// runner for stream-json drivers or fallback for native JSON-RPC drivers).
+    /// Prepare one invocation for this account. Interactive agents receive prompts over RPC.
     fn build_cli_invocation(
         &self,
         instance: &ProviderInstanceConfig,
@@ -125,8 +122,7 @@ pub trait ProviderDriver: Send + Sync {
     ) -> Result<CliInvocation, String>;
 
     /// Optional native protocol turn driver (e.g. Codex App Server, Antigravity ACP).
-    /// Returning `None` skips straight to `build_cli_invocation`. Returning
-    /// `Some(Err("UNSUPPORTED_PROTOCOL"))` falls back cleanly to `build_cli_invocation`.
+    /// Only drivers returning `None` use a noninteractive CLI.
     fn run_native_turn<'a>(
         &'a self,
         _ctx: NativeTurnContext<'a>,
@@ -134,8 +130,10 @@ pub trait ProviderDriver: Send + Sync {
         None
     }
 
-    /// Parse one stdout JSONL line emitted by this driver's CLI fallback invocation.
-    fn parse_stream_line(&self, line: &str) -> Vec<ExternalEvent>;
+    /// Parse JSONL only for the noninteractive drivers.
+    fn parse_stream_line(&self, _line: &str) -> Vec<ExternalEvent> {
+        Vec::new()
+    }
 
     /// Build the official CLI command for interactive / in-app login.
     fn build_login_command(

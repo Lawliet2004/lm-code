@@ -232,7 +232,7 @@ pub async fn save_project(
 ) -> Result<WorkspaceIndex, String> {
     let _guard = state
         .operation
-        .try_lock()
+        .try_shared()
         .map_err(|_| "Wait for the active operation.")?;
     save_project_record(&*state.database()?, &mut project)
 }
@@ -1250,5 +1250,13 @@ mod tests {
         let (id, root, _) = resolve_search_root(&index, "C:/proj-b", None, None).unwrap();
         assert_eq!(id, "workspace");
         assert_eq!(root, "C:/proj-b");
+    }
+
+    #[test]
+    fn operation_gate_allows_adding_a_project_while_a_turn_holds_a_shared_lease() {
+        let gate = crate::OperationGate::default();
+        let _active_turn = gate.try_shared().expect("active turn holds shared lease");
+        assert!(gate.try_shared().is_ok(), "save_project uses shared lease so it succeeds alongside an active turn");
+        assert!(gate.try_lock().is_err(), "destructive operations still wait for active turns");
     }
 }

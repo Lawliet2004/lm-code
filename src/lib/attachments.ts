@@ -1,18 +1,86 @@
 export interface Attachment { id: string; name: string; size: number; content: string; imageUrl?: string; mediaUrl?: string }
 export const attachmentAccept = '.png,.jpg,.jpeg,.webp,.pdf,.mp4,.txt,.md,.csv,.tsv,.json,.jsonl,.yaml,.yml,.xml,.html,.css,.js,.jsx,.ts,.tsx,.py,.rs,.go,.java,.c,.cpp,.h,.sql,.sh,.ps1,.toml,.ini,.log';
 const mediaTypes = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf', 'video/mp4'];
+const imageExtensions = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+
+function defaultNameForMime(mime: string): string {
+  if (mime === 'image/png') return 'pasted-image.png';
+  if (mime === 'image/jpeg') return 'pasted-image.jpg';
+  if (mime === 'image/webp') return 'pasted-image.webp';
+  if (mime === 'application/pdf') return 'pasted-file.pdf';
+  if (mime === 'video/mp4') return 'pasted-video.mp4';
+  return 'pasted-file.txt';
+}
+
+function decodeBase64Bytes(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+export function clipboardImageToFile(image: { name: string; mimeType: string; base64: string }): File {
+  const bytes = decodeBase64Bytes(image.base64);
+  const name = image.name.trim() || defaultNameForMime(image.mimeType);
+  return new File([bytes.buffer as ArrayBuffer], name, { type: image.mimeType });
+}
+
+export function extractClipboardFiles(data: DataTransfer | null | undefined): File[] {
+  if (!data) return [];
+  const files = Array.from(data.files ?? []);
+  if (files.length) return files;
+  const fromItems: File[] = [];
+  for (const item of Array.from(data.items ?? [])) {
+    if (item.kind !== 'file' && !item.type.startsWith('image/')) continue;
+    const file = item.getAsFile();
+    if (file) fromItems.push(file);
+  }
+  if (fromItems.length) return fromItems;
+  const plainText = typeof data.getData === 'function' ? data.getData('text/plain') : '';
+  const html = typeof data.getData === 'function' ? data.getData('text/html') : '';
+  if (!plainText.trim() && html) {
+    const match = html.match(/<img\b[^>]*\bsrc=["'](data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\s]+))["']/i);
+    if (match) {
+      try {
+        const mimeType = match[2].toLowerCase();
+        const base64 = match[3].replace(/\s+/g, '');
+        return [clipboardImageToFile({ name: defaultNameForMime(mimeType), mimeType, base64 })];
+      } catch {
+        return [];
+      }
+    }
+  }
+  return [];
+}
+
+export function hasClipboardImageUri(data: DataTransfer | null | undefined): boolean {
+  if (!data || typeof data.getData !== 'function') return false;
+  const uriList = data.getData('text/uri-list');
+  if (!uriList) return false;
+  return uriList
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(line => line && !line.startsWith('#'))
+    .some(uri => {
+      if (!uri.toLowerCase().startsWith('file://')) return false;
+      const clean = uri.split(/[?#]/)[0];
+      const dot = clean.lastIndexOf('.');
+      return dot >= 0 && imageExtensions.has(clean.slice(dot).toLowerCase());
+    });
+}
 
 export async function readAttachment(file: File): Promise<Attachment> {
-  const extension = '.' + file.name.split('.').pop()?.toLowerCase();
+  const displayName = file.name.trim();
+  const extension = displayName.includes('.') ? '.' + displayName.split('.').pop()?.toLowerCase() : '';
   const media = mediaTypes.includes(file.type) || ['.png', '.jpg', '.jpeg', '.webp', '.pdf', '.mp4'].includes(extension);
   if (!media && !attachmentAccept.split(',').includes(extension) && !file.type.startsWith('text/')) {
-    throw new Error(`${file.name}: attach PNG, JPEG, WebP, PDF, MP4, or UTF-8 text.`);
+    throw new Error(`${displayName || 'file'}: attach PNG, JPEG, WebP, PDF, MP4, or UTF-8 text.`);
   }
-  if (file.size > (media ? 10 * 1024 * 1024 : 256000)) throw new Error(`${file.name}: choose a file under ${media ? '10 MiB' : '250 KB'}.`);
+  if (file.size > (media ? 10 * 1024 * 1024 : 256000)) throw new Error(`${displayName || 'file'}: choose a file under ${media ? '10 MiB' : '250 KB'}.`);
   const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result as ArrayBuffer);
-    reader.onerror = () => reject(new Error(`${file.name}: could not read this file. Try attaching it again.`));
+    reader.onerror = () => reject(new Error(`${displayName || 'file'}: could not read this file. Try attaching it again.`));
     reader.readAsArrayBuffer(file);
   });
   if (media) {
@@ -23,17 +91,18 @@ export async function readAttachment(file: File): Promise<Attachment> {
     const pdf = new TextDecoder().decode(data.slice(0, 5)) === '%PDF-';
     const mp4 = new TextDecoder().decode(data.slice(4, 8)) === 'ftyp' && (extension === '.mp4' || file.type === 'video/mp4');
     const mime = png ? 'image/png' : jpeg ? 'image/jpeg' : webp ? 'image/webp' : pdf ? 'application/pdf' : mp4 ? 'video/mp4' : null;
-    if (!mime) throw new Error(`${file.name}: media format is not supported or is invalid.`);
+    if (!mime) throw new Error(`${displayName || 'file'}: media format is not supported or is invalid.`);
     let binary = '';
     for (let offset = 0; offset < data.length; offset += 8192) binary += String.fromCharCode(...data.subarray(offset, offset + 8192));
     const url = `data:${mime};base64,${btoa(binary)}`;
-    return { id: crypto.randomUUID(), name: file.name, size: file.size, content: '', ...(mime.startsWith('image/') ? { imageUrl: url } : { mediaUrl: url }) };
+    const name = displayName || defaultNameForMime(mime);
+    return { id: crypto.randomUUID(), name, size: file.size, content: '', ...(mime.startsWith('image/') ? { imageUrl: url } : { mediaUrl: url }) };
   }
   let content: string;
   try { content = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
-  catch { throw new Error(`${file.name}: save this file as UTF-8 text before attaching it.`); }
-  if (content.includes('\0')) throw new Error(`${file.name}: attach UTF-8 text, not binary data.`);
-  return { id: crypto.randomUUID(), name: file.name, size: file.size, content };
+  catch { throw new Error(`${displayName || 'file'}: save this file as UTF-8 text before attaching it.`); }
+  if (content.includes('\0')) throw new Error(`${displayName || 'file'}: attach UTF-8 text, not binary data.`);
+  return { id: crypto.randomUUID(), name: displayName || 'pasted-file.txt', size: file.size, content };
 }
 
 export function composeMessage(draft: string, attachments: Attachment[]): string {

@@ -256,7 +256,7 @@ export function VoiceAgentSettings({
           <div>
             <h1>Voice Agent</h1>
             <p>
-              Hands-free voice commands for your default harness and quick desktop actions, even when LocalLM runs in the system tray.
+              Hands-free voice commands for your default harness and quick desktop actions, even when LM Code runs in the system tray.
             </p>
           </div>
           <div className="t3-page-head-actions">
@@ -320,7 +320,7 @@ export function VoiceAgentSettings({
           <div className="preference-row">
             <div className="preference-copy">
               <label htmlFor="voice-tray">Keep running in background</label>
-              <p>Closing the window hides LocalLM to the system tray so your global shortcut still works.</p>
+              <p>Closing the window hides LM Code to the system tray so your global shortcut still works.</p>
             </div>
             <input
               id="voice-tray"
@@ -375,12 +375,12 @@ export function VoiceAgentSettings({
                 <span className="preference-title">ChatGPT account</span>
                 <span className="preference-desc">
                   {!codexStatus.installed
-                    ? 'Install the official Codex CLI (`codex`) to sign in with ChatGPT.'
+                    ? 'Install the `codex` CLI to sign in with ChatGPT.'
                     : chatgptConnected
                       ? `Signed in${codexStatus.authLabel ? ` · ${codexStatus.authLabel}` : ''}. Voice can use this account with no API key.`
                       : chatgptAuth && chatgptAuth.phase !== 'idle'
                         ? chatgptAuth.message || 'Waiting for ChatGPT sign-in…'
-                        : 'Sign in with the official Codex login. No API key needed.'}
+                        : 'Sign in with ChatGPT. No API key needed.'}
                 </span>
               </div>
               {codexStatus.installed && (
@@ -414,7 +414,7 @@ export function VoiceAgentSettings({
                   Routing spoken tasks to{' '}
                   {voiceState?.activeHarness && voiceState.activeHarness !== 'locallm'
                     ? formatInstanceDisplayName(voiceState.activeHarness, externalHarnesses)
-                    : 'LocalLM Native'}
+                    : 'LM Code Native'}
                   .
                 </span>
               </span>
@@ -652,7 +652,7 @@ export function VoiceAgentSettings({
           <div className="preference-row">
             <div className="preference-copy">
               <label htmlFor="voice-notify">Desktop notifications</label>
-              <p>Shows a brief system notification when LocalLM is hidden in the tray.</p>
+              <p>Shows a brief system notification when LM Code is hidden in the tray.</p>
             </div>
             <input
               id="voice-notify"
@@ -676,7 +676,7 @@ export function VoiceAgentSettings({
             <div className="preference-copy">
               <label htmlFor="voice-desktop-actions">Allow safe desktop actions</label>
               <p>
-                Handles “open YouTube”, “launch Firefox”, “switch harness to Antigravity”, and “show LocalLM” directly without a shell.
+                Handles “open YouTube”, “launch Firefox”, “switch harness to Antigravity”, and “show LM Code” directly without a shell.
               </p>
             </div>
             <input

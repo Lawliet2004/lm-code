@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path $PSScriptRoot -Parent
-$taskExe = Join-Path $taskRoot 'src-tauri/target/debug/locallm.exe'
+$taskExe = Join-Path $taskRoot 'src-tauri/target/debug/lm-code.exe'
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9223'
 Add-Type @'
 using System;
@@ -27,7 +27,7 @@ function Start-LocalLM {
 function Close-LocalLM($process) {
   $process.Refresh()
   if ($process.Path -ne $taskExe) { throw 'Unexpected executable path' }
-  if (!$process.CloseMainWindow() -or !$process.WaitForExit(15000)) { throw 'LocalLM did not close cleanly' }
+  if (!$process.CloseMainWindow() -or !$process.WaitForExit(15000)) { throw 'LM Code did not close cleanly' }
 }
 function Get-Rect($process) {
   $rect = New-Object LocalLMWindowTest+Rect

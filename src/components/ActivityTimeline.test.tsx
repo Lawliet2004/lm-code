@@ -232,10 +232,19 @@ it('keeps envelope failures visible outside the collapsed group', () => {
   expect(screen.getByText('execute_command').closest('details')).toBeNull();
 });
 
-it('keeps consecutive exploration individually visible alongside errors and edits', () => {
+it('folds only adjacent successes around errors and approvals and keeps their original order', () => {
   const tool = (id: string, name: string, status: Message['status'] = 'complete', decision = 'allowed'): Message => ({ ...assistant(status), id, role: 'tool', content: JSON.stringify({ request: { name, arguments: { path: `${id}.ts` }, decision }, result: {} }) });
   const tools = [tool('r1', 'read_file'), tool('r2', 'read_file'), tool('bad', 'search', 'error'), tool('r3', 'read_file'), tool('edit', 'edit_file'), tool('pending', 'execute_command', 'streaming', 'pending'), tool('r4', 'read_file'), tool('r5', 'read_file')];
   const { container } = render(<ActivityTimeline events={[]} messages={tools} {...props} renderTool={m => <p data-tool={m.id}>{m.id}</p>} />);
+  expect(screen.getByText('bad')).toBeVisible();
+  expect(screen.getByText('pending')).toBeVisible();
+  const groups = screen.getAllByRole('button');
+  expect(groups.map(group => group.textContent)).toEqual(['Read 2 files', 'Read 1 file, made 1 edit', 'Read 2 files']);
+  for (const group of groups) {
+    expect(group).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(group);
+    expect(group).toHaveAttribute('aria-expanded', 'true');
+  }
   expect([...container.querySelectorAll('[data-tool]')].map(row => row.getAttribute('data-tool'))).toEqual(tools.map(tool => tool.id));
   for (const tool of tools) expect(screen.getByText(tool.id)).toBeVisible();
 });
@@ -260,4 +269,61 @@ it('keeps replay row identity and never attaches a later result to a reused call
   const second = activityTools(events, [persisted, assistant('streaming')]);
   expect(JSON.parse(first[0].content).result.value).toBe('old');
   expect(first[1]).toBe(persisted); expect(second[0]).toBe(first[0]);
+});
+
+it('keeps a single external tool row and recovers rich journal details after log streaming finishes', () => {
+  const shape = { stepId: 'external_tool', toolCallId: 'native-1' };
+  const request = { name: 'fileChange', connector: 'Codex', arguments: { path: 'index.ts' } };
+  const changes = [{ path: 'index.ts', kind: { type: 'add' }, diff: '@@ -0,0 +1 @@\n+const ok = true;' }];
+  const call = { ...event(1, 'tool_call', request), ...shape };
+  const settled = { ...event(2, 'tool_result', { result: { changes } }), ...shape };
+  const transient: Message = { ...assistant(), role: 'tool', id: 'temp', content: JSON.stringify({
+    request: { ...request, stepId: shape.stepId, runId: 'run', callId: shape.toolCallId }, result: { stdout: '' },
+  }) };
+  const tools = activityTools([call, settled], [transient]);
+  expect(tools).toHaveLength(1);
+  expect(JSON.parse(tools[0].content).result.changes).toEqual(changes);
+});
+
+it('never folds running processes, nonzero exits, denied actions or generated files into a success', () => {
+  const rows: Message[] = [
+    { data: { processId: 'process', processState: 'running' } },
+    { data: { process: { state: 'exited', exitCode: 3 } } },
+    { isError: true },
+    { status: 'denied' },
+    { status: 'partial', error: null },
+    { artifacts: [{ path: 'result.txt' }] },
+    { _artifactId: 'saved' },
+  ].map((result, i) => ({ ...assistant(), id: String(i), role: 'tool', content: JSON.stringify({ request: { name: 'shell_run' }, result }) }));
+  const { container } = render(<ActivityTimeline events={[]} messages={rows} {...props} />);
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(container.querySelectorAll('.activity-steps > p')).toHaveLength(rows.length);
+});
+
+it('retires an orphaned journal action after the active session ends', () => {
+  const call = event(1, 'tool_call', { name: 'shell_run' }, 'cmd');
+  const view = render(<ActivityTimeline events={[call]} messages={[]} {...props} generating renderTool={m => <p>{m.status}</p>} />);
+  expect(screen.getByText('streaming')).toBeVisible();
+  view.rerender(<ActivityTimeline events={[call]} messages={[]} {...props} renderTool={m => <p>{m.status}</p>} />);
+  expect(screen.getByText('interrupted')).toBeVisible();
+});
+
+it('keeps the last successful steps in place while the next command is prepared', () => {
+  const events = [
+    event(1, 'tool_call', { name: 'read_file', arguments: { path: 'a.ts' } }, 'a'),
+    event(2, 'tool_result', { result: {} }, 'a'),
+    event(3, 'tool_call', { name: 'read_file', arguments: { path: 'b.ts' } }, 'b'),
+    event(4, 'tool_result', { result: {} }, 'b'),
+    event(5, 'item.started', { item: { kind: 'tool', id: 'next', round: 1, runId: 'run', status: 'running', startedAt: 5, payload: { name: 'shell_run' } } }),
+  ];
+  const view = render(<ActivityTimeline {...props} messages={[]} events={events} generating />);
+  expect(screen.getByText('Preparing command')).toBeVisible();
+  expect(screen.queryByRole('button')).toBeNull();
+  const first = screen.getAllByText('read_file')[0];
+  const calls = [...events, event(6, 'item.completed', { itemId: 'next', status: 'completed' }), event(7, 'tool_call', { name: 'shell_run' }, 'cmd')];
+  view.rerender(<ActivityTimeline {...props} messages={[]} events={calls} generating />);
+  expect(screen.getAllByText('read_file')[0]).toBe(first);
+  expect(screen.queryByRole('button')).toBeNull();
+  view.rerender(<ActivityTimeline {...props} messages={[]} events={[...calls, event(8, 'tool_result', { result: { exitCode: 0 } }, 'cmd')]} />);
+  expect(screen.getByRole('button', { name: 'Read 2 files, ran 1 command' })).toHaveAttribute('aria-expanded', 'false');
 });

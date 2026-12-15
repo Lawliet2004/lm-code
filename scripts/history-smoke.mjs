@@ -17,7 +17,7 @@ const previousWorkspace = await invoke('get_workspace');
 try {
   await invoke('set_workspace', { path: folder });
   await page.reload();
-  await page.getByRole('button', { name: 'Models & runtime', exact: true }).click();
+  await page.getByRole('button', { name: 'Local models', exact: true }).click();
   if (await page.getByRole('button', { name: 'Load model', exact: true }).count()) {
     await page.getByRole('button', { name: 'Load model', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Unload', exact: true })).toBeVisible({ timeout: 120000 });

@@ -333,12 +333,14 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
   </section>;
 }
 
-export function Providers({ providers, selection, busy = false, onSaveSelection, onRefresh }: {
+export function Providers({ providers, selection, busy = false, onSaveSelection, onRefresh, selectionLabel = 'In use', actionLabel = 'Use' }: {
   providers: ProviderConnection[];
   selection: ModelSelection;
   busy?: boolean;
   onSaveSelection: (selection: ModelSelection) => Promise<void>;
   onRefresh?: () => Promise<void>;
+  selectionLabel?: string;
+  actionLabel?: string;
 }) {
   const custom = providers.filter(provider => !isSubscriptionFormat(provider.apiFormat));
   // The store seeds two subscription rows regardless of sign-in; show only
@@ -434,8 +436,8 @@ export function Providers({ providers, selection, busy = false, onSaveSelection,
           ].filter(Boolean).join(' · ');
           return <li key={model.id} className="provider-model">
             <div className="provider-model-info"><strong>{model.id}</strong><small>{meta}</small></div>
-            {inUse && <span className={`provider-chip${ready ? ' verified' : ''}`}>{ready ? 'In use' : 'Selected · unavailable'}</span>}
-            {!inUse && ready && <button type="button" className="secondary" disabled={actionsDisabled || !!pending} onClick={() => use(provider, model.id)}>Use</button>}
+            {inUse && <span className={`provider-chip${ready ? ' verified' : ''}`}>{ready ? selectionLabel : `${selectionLabel === 'In use' ? 'Selected' : selectionLabel} · unavailable`}</span>}
+            {!inUse && ready && <button type="button" className="secondary" disabled={actionsDisabled || !!pending} onClick={() => use(provider, model.id)}>{actionLabel}</button>}
             {!ready && manageable && !provider.verified &&
               <button type="button" className="secondary" disabled={actionsDisabled || !!pending} title="Send a tiny 1-token inference request to verify this endpoint serves the model" onClick={() => void testModel(provider, model.id)}>{pending === `infer-${provider.id}-${model.id}` ? 'Testing…' : 'Test inference'}</button>}
           </li>;
@@ -483,11 +485,16 @@ export function Providers({ providers, selection, busy = false, onSaveSelection,
     </section>;
   }
 
+  const defaultProvider = selection.providerId ? providers.find(p => p.id === selection.providerId) : null;
+  const defaultLabel = selection.providerId
+    ? `${defaultProvider?.name ?? 'Deleted provider'}${selection.modelId ? ` · ${selection.modelId}` : ' · Choose a model'}`
+    : 'Local model (llama.cpp)';
   return <div className="providers-tab">
     <div className="section-heading provider-heading">
       <div>
         <h3>API providers</h3>
         <p className="provider-sub">Connect a Chat Completions, Responses or Claude endpoint — hosted or on this computer. Verified models with a context capacity can be selected for chat; selecting one sends requests to its endpoint.</p>
+        <p className="provider-sub">Default for new chats: <strong>{defaultLabel}</strong></p>
       </div>
       {editing === null && custom.length > 0 && <button type="button" className="secondary" onClick={() => { setError(''); setNotice(''); setEditing('new'); }}><Plus size={14} />Add provider</button>}
     </div>

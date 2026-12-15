@@ -1,3 +1,4 @@
+import { toolRecord } from '../lib/toolActivity';
 import { safeSourceUrl, sourceIdentity } from '../lib/sources';
 import { ExternalLink } from 'lucide-react';
 import { api } from '../lib/api';
@@ -5,7 +6,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { Message, SessionEvent } from '../lib/types';
 
 export interface AnswerSource { url: string; title?: string; snippet?: string; date?: string; ids: string[] }
-export function collectAnswerSources(messages: Message[], events: SessionEvent[] = []): AnswerSource[] {
+export function collectSources(values: unknown[]): AnswerSource[] {
   const sources = new Map<string, AnswerSource>();
   function visit(value: unknown, depth = 0) {
     if (!value || typeof value !== 'object' || depth > 6) return;
@@ -28,10 +29,17 @@ export function collectAnswerSources(messages: Message[], events: SessionEvent[]
     }
     for (const [key, nested] of Object.entries(object)) if (key !== 'sources') visit(nested, depth + 1);
   }
-  for (const message of messages) if (message.role === 'tool') { try { visit(JSON.parse(message.content)); } catch { /* Legacy text. */ } }
-  for (const event of events) if (event.eventType === 'tool_result') visit(event.payload);
+  for (const value of values) visit(value);
   return [...sources.values()];
 }
+
+export function collectAnswerSources(messages: Message[], events: SessionEvent[] = []): AnswerSource[] {
+  return collectSources([
+    ...messages.filter(message => message.role === 'tool').map(toolRecord),
+    ...events.filter(event => event.eventType === 'tool_result').map(event => event.payload),
+  ]);
+}
+
 export interface AnswerEvidence { sources: AnswerSource[]; metadataError: boolean }
 const artifactCache = new Map<string, Promise<Message>>();
 function loadSourceArtifact(id: string, conversationId: string): Promise<Message> {
@@ -62,9 +70,10 @@ export function useAnswerEvidence(messages: Message[], events: SessionEvent[] = 
       for (const child of Object.values(record)) if (child && typeof child === 'object') visit(child, depth + 1);
     };
     for (const message of messages) if (message.role === 'tool') {
-      try { const record = JSON.parse(message.content); if (/web|search|fetch|visit|research/.test(String(record.request?.name ?? record.name ?? ''))) visit(record.result); } catch { /* Legacy text. */ }
+      const record = toolRecord(message);
+      if (/web|search|fetch|visit|research/i.test(String(record.request?.name ?? record.name ?? ''))) visit(record.result);
     }
-    for (const event of events) if (event.eventType === 'tool_result' && /web|search|fetch|visit|research/.test(String((event.payload as { name?: string })?.name ?? ''))) visit(event.payload);
+    for (const event of events) if (event.eventType === 'tool_result' && /web|search|fetch|visit|research/i.test(String((event.payload as { name?: string })?.name ?? ''))) visit(event.payload);
     return JSON.stringify([...ids].sort());
   }, [messages, events]);
   useEffect(() => {
@@ -101,6 +110,23 @@ export function AnswerSources({ messages, events = [], evidence }: { messages: M
   const recovered = useAnswerEvidence(messages, events, !evidence);
   const { sources, metadataError } = evidence ?? recovered;
   if (!sources.length && !metadataError) return null;
-  // Citation IDs stay available on hover; the visible line names the domain only.
-  return <section className="answer-sources" aria-label="Answer sources"><h3>Sources <span>{sources.length}</span></h3><ol className="web-source-list">{sources.map((source, index) => <li key={source.url} className="web-source"><span className="web-source-index" aria-hidden="true">{index + 1}</span><span className="web-source-main"><a className="web-source-link" href={source.url} target="_blank" rel="noreferrer">{source.title || hostOf(source.url)}</a><small className="web-source-domain" title={source.ids.length ? `Citation ${source.ids.join(', ')}` : undefined}>{hostOf(source.url)}{source.date ? ` · ${source.date}` : ''}</small>{source.snippet && <p className="answer-source-snippet">{source.snippet}</p>}</span><ExternalLink size={12} className="web-source-open" aria-hidden="true" /></li>)}</ol>{metadataError && <p role="status">Some stored source details are unavailable. Existing source links remain available.</p>}</section>;
+  return <section className="answer-sources" aria-label="Answer sources">
+    <h3>Sources <span>{sources.length}</span></h3>
+    <SourceList sources={sources} />
+    {metadataError && <p role="status">Some stored source details are unavailable. Existing source links remain available.</p>}
+  </section>;
+}
+
+export function SourceList({ sources }: { sources: AnswerSource[] }) {
+  return <ol className="web-source-list">
+    {sources.map((source, index) => <li key={source.url} className="web-source">
+      <span className="web-source-index" aria-hidden="true">{index + 1}</span>
+      <span className="web-source-main">
+        <a className="web-source-link" href={source.url} target="_blank" rel="noreferrer" title={source.url}>{source.title || hostOf(source.url)}</a>
+        <small className="web-source-domain" title={source.ids.length ? `Citation ${source.ids.join(', ')}` : undefined}>{hostOf(source.url)}{source.date && ` · ${source.date}`}</small>
+        {source.snippet && <span className="answer-source-snippet">{source.snippet}</span>}
+      </span>
+      <ExternalLink size={13} className="web-source-open" aria-hidden="true" />
+    </li>)}
+  </ol>;
 }

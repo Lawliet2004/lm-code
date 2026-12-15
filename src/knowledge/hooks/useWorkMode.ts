@@ -101,7 +101,7 @@ export function useWorkMode(conversationId: string | null = null) {
   }, [reload]);
 
   const setMode = useCallback(
-    async (mode: WorkMode, profile?: KnowledgeDomainProfile, scope: 'global' | 'conversation' = 'global') => {
+    async (mode: WorkMode, profile?: KnowledgeDomainProfile, scope: 'global' | 'conversation' = settings.overrideMode ? 'conversation' : 'global') => {
       setSaving(true);
       setError('');
       try {
@@ -111,17 +111,19 @@ export function useWorkMode(conversationId: string | null = null) {
           profile ?? null,
         );
         setSettings(next);
+        return true;
       } catch (e) {
         setError(e instanceof Error ? e.message : 'Could not update work mode.');
+        return false;
       } finally {
         setSaving(false);
       }
     },
-    [conversationId],
+    [conversationId, settings.overrideMode],
   );
 
   const setProfile = useCallback(
-    async (profile: KnowledgeDomainProfile, scope: 'global' | 'conversation' = 'global') => {
+    async (profile: KnowledgeDomainProfile, scope: 'global' | 'conversation' = settings.overrideMode ? 'conversation' : 'global') => {
       setSaving(true);
       setError('');
       try {
@@ -131,13 +133,15 @@ export function useWorkMode(conversationId: string | null = null) {
           profile,
         );
         setSettings(next);
+        return true;
       } catch (e) {
         setError(e instanceof Error ? e.message : 'Could not update domain profile.');
+        return false;
       } finally {
         setSaving(false);
       }
     },
-    [conversationId, settings.effectiveMode],
+    [conversationId, settings.effectiveMode, settings.overrideMode],
   );
 
   return { settings, saving, error, setMode, setProfile, reload };

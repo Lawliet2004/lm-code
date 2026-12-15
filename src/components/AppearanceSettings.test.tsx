@@ -67,10 +67,16 @@ it('replays the sample at the selected speed and respects reduced motion', () =>
   expect(firstCard).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText('Animation speed'), { target: { value: 'slow' } });
   expect(document.documentElement).toHaveAttribute('data-motion-speed', 'slow');
-  fireEvent.change(screen.getByLabelText('Animations'), { target: { value: 'reduced' } });
+  const motion = screen.getByRole('switch', { name: 'Reduce motion' });
+  expect(motion).not.toBeChecked();
+  fireEvent.click(motion);
+  expect(motion).toBeChecked();
   expect(screen.getByRole('button', { name: 'Replay animation' })).toBeDisabled();
   expect(screen.getByText('Workspace ready').closest('.appearance-motion-card')).not.toHaveClass('is-animated');
   expect(JSON.parse(localStorage.getItem(APPEARANCE_STORAGE_KEY)!)).toMatchObject({ motion: 'reduced', motionSpeed: 'slow' });
+  fireEvent.click(motion);
+  expect(screen.getByRole('button', { name: 'Replay animation' })).toBeEnabled();
+  expect(JSON.parse(localStorage.getItem(APPEARANCE_STORAGE_KEY)!)).toMatchObject({ motion: 'system' });
 });
 
 it('does not play motion when the operating system asks to reduce it', () => {

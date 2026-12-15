@@ -51,11 +51,8 @@
 ------------------------------------------------------------- */
 :root {
   --trace-line: var(--border);
-  --trace-icon-bg: var(--hover);
-  --trace-icon-border: var(--border);
   --trace-text: var(--secondary);
   --trace-text-strong: var(--text);
-  --trace-violet: var(--cat-reasoning);
   --trace-sky: var(--cat-web);
   --trace-emerald: var(--cat-edit);
   --trace-blue: var(--cat-command);
@@ -68,30 +65,19 @@
 }
 
 
-/* Kind chips: one icon language for every trace row. Rendered as <i> so
-   legacy ".tool-record summary span" rules cannot push or mute them. */
+/* Shared outline glyphs for transcript activity. */
 .trace-icon {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 24px; height: 24px; border-radius: 7px; flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
   font-style: normal;
-  color: var(--trace-text);
-  background: var(--trace-icon-bg);
-  border: 1px solid var(--trace-icon-border);
+  color: var(--muted);
 }
 .trace-icon svg { display: block; }
-.trace-icon .cmd-icon, .trace-icon .file-icon-log { color: inherit; }
-.trace-icon-thought,
-.trace-icon-task { color: var(--trace-violet); background: var(--cat-reasoning-soft); border-color: var(--cat-reasoning-border); }
-.trace-icon-web { color: var(--trace-sky); background: var(--cat-web-soft); border-color: var(--cat-web-border); }
-.trace-icon-search,
-.trace-icon-explore,
-.trace-icon-folder { color: var(--trace-teal); background: var(--cat-read-soft); border-color: var(--cat-read-border); }
-.trace-icon-read { color: var(--trace-teal); background: var(--cat-read-soft); border-color: var(--cat-read-border); }
-.trace-icon-edit { color: var(--trace-amber); background: var(--cat-edit-soft); border-color: var(--cat-edit-border); }
-.trace-icon-command { color: var(--trace-blue); background: var(--cat-command-soft); border-color: var(--cat-command-border); }
-.trace-icon-tool { color: var(--trace-slate); background: var(--cat-tool-soft); border-color: var(--cat-tool-border); }
-.trace-icon-system { color: var(--muted); }
-.trace-icon .thinking-pulsar { margin-right: 0; background: var(--trace-violet); }
+
 
 /* Collapsible group of related actions. */
 .activity-group { display: flex; flex-direction: column; margin: 2px 0; }
@@ -477,6 +463,10 @@
 .menubar-nav-group { display: flex; align-items: center; gap: 2px; margin-right: 8px; }
 .menubar-nav-btn { width: 28px; height: 28px; color: var(--secondary); border-radius: 6px; display: grid; place-items: center; }
 .menubar-nav-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.menubar-right-actions { display: flex; align-items: center; gap: 2px; margin-right: 4px; flex-shrink: 0; }
+.menubar-panel-toggle { width: 28px; height: 28px; color: var(--muted); border-radius: 6px; display: grid; place-items: center; }
+.menubar-panel-toggle:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.menubar-panel-toggle[aria-expanded=true] { background: var(--hover); color: var(--text); }
 .workspace-panel-container { display: contents; }
 .app-brand { display: flex; align-items: center; gap: 9px; height: 100%; margin-right: 12px; color: var(--text); font-size: 14px; font-weight: 600; letter-spacing: -.2px; }
 .app-brand > * { pointer-events: none; }
@@ -1893,25 +1883,6 @@ details.trace-thought-details:hover,
 .command-run-card.failed { border-color: color-mix(in srgb, var(--error) 40%, var(--border)); }
 .command-run-card.awaiting_approval { border-color: color-mix(in srgb, var(--warn) 40%, var(--border)); }
 .command-run-card.running { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
-
-/* Category color sits on the card's left edge; status stays on badges. */
-.command-run-card[data-kind] { border-left-width: 2px; }
-.command-run-card[data-kind=command] { border-left-color: var(--cat-command-border); }
-.command-run-card[data-kind=web] { border-left-color: var(--cat-web-border); }
-.command-run-card[data-kind=read],
-.command-run-card[data-kind=search],
-.command-run-card[data-kind=folder],
-.command-run-card[data-kind=explore] { border-left-color: var(--cat-read-border); }
-.command-run-card[data-kind=edit] { border-left-color: var(--cat-edit-border); }
-.command-run-card[data-kind=tool],
-.command-run-card[data-kind=task] { border-left-color: var(--cat-tool-border); }
-.command-run-card.failed[data-kind] { border-left-color: color-mix(in srgb, var(--error) 40%, var(--border)); }
-.command-run-card.awaiting_approval[data-kind] { border-left-color: color-mix(in srgb, var(--warn) 40%, var(--border)); }
-.command-run-card.running[data-kind] { border-left-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
-
-/* Reasoning disclosure keeps a violet tint in both themes. */
-details.trace-thought-details { border-left-width: 2px; border-left-color: var(--cat-reasoning-border); }
-details.trace-thought-details .trace-thought-content { background: var(--cat-reasoning-soft); }
 
 .command-run-card > summary.card-header,
 details.trace-thought-details > summary.trace-thought-pill {

@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { createHash } from 'node:crypto';
 const output = resolve(process.argv[2] || `.local/qa/response-review-${Date.now()}`);
-const binary = resolve(process.env.LOCALLM_NATIVE_BINARY || 'src-tauri/target/debug/locallm');
+const binary = resolve(process.env.LOCALLM_NATIVE_BINARY || 'src-tauri/target/debug/lm-code');
 try { await access(resolve(output, 'data')); throw Error('Use a fresh output directory; existing review data is preserved.'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
 const files = [...new Set(execFileSync('git', ['ls-files', '-co', '--exclude-standard', 'src', 'src-tauri/src', 'src-tauri/tauri.conf.json'], { encoding: 'utf8' }).trim().split('\n').filter(Boolean))].sort();
 async function sourceHash() { const hash = createHash('sha256'); for (const path of files) { hash.update(path); hash.update(await readFile(path)); } return hash.digest('hex'); }

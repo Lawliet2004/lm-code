@@ -5,8 +5,7 @@ test('API providers tab shows the empty state and an explorable editor in the br
   page.on('pageerror', error => errors.push(error.message));
   await page.goto('/');
   await page.getByRole('button', { name: 'Open settings', exact: true }).click();
-  await page.getByRole('button', { name: 'Settings: Models & runtime', exact: true }).click();
-  await page.getByRole('tab', { name: 'API providers', exact: true }).click();
+  await page.getByRole('button', { name: 'Settings: API providers', exact: true }).click();
 
   await expect(page.getByText('No API providers yet')).toBeVisible();
   await page.getByRole('button', { name: 'Add provider', exact: true }).click();
@@ -46,8 +45,7 @@ test('API providers tab fits narrow and desktop widths in both themes', async ({
   page.on('pageerror', error => errors.push(error.message));
   await page.goto('/');
   await page.getByRole('button', { name: 'Open settings', exact: true }).click();
-  await page.getByRole('button', { name: 'Settings: Models & runtime', exact: true }).click();
-  await page.getByRole('tab', { name: 'API providers', exact: true }).click();
+  await page.getByRole('button', { name: 'Settings: API providers', exact: true }).click();
   await page.getByRole('button', { name: 'Add provider', exact: true }).click();
 
   for (const width of [320, 390, 768, 1440]) {
@@ -62,8 +60,7 @@ test('API providers tab fits narrow and desktop widths in both themes', async ({
   // Theme select lives in Appearance settings; switch to dark, then return.
   await page.getByRole('button', { name: 'Settings: Appearance', exact: true }).click();
   await page.getByRole('combobox', { name: 'Theme', exact: true }).selectOption('dark');
-  await page.getByRole('button', { name: 'Settings: Models & runtime', exact: true }).click();
-  await page.getByRole('tab', { name: 'API providers', exact: true }).click();
+  await page.getByRole('button', { name: 'Settings: API providers', exact: true }).click();
   await page.getByRole('button', { name: 'Add provider', exact: true }).click();
   await expect(page.locator('.provider-editor')).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
@@ -83,6 +80,10 @@ test('saved provider retries keep one ID and refreshed models can be selected fo
       let providers = [], selection = {providerId:null,modelId:''}, tests = 0;
       window.__providerSaveIds = [];
       export const api = {
+        getProviderHubSnapshot: async () => ({
+          config:{defaultInstanceId:'locallm',instances:[],favorites:[],projectOverrides:{}},
+          drivers:[],statuses:[],checkedAt:Date.now()
+        }),
         bootstrap: async () => ({conversations:[],config:defaultRuntimeConfig,
           preferences:{runtimePath:'',modelPath:'',temperature:1,topP:0.95,maxTokens:2048,systemPrompt:''},
           runtime:{phase:'stopped',message:'No model loaded',modelPath:null},providers,preferredModel:selection,
@@ -122,8 +123,8 @@ test('saved provider retries keep one ID and refreshed models can be selected fo
     body: 'export const getCurrentWindow=()=>({isMaximized:async()=>false,onResized:async()=>()=>{}});',
   }));
   await page.goto('/');
-  await page.getByRole('button', { name: 'Models & runtime', exact: true }).click();
-  await page.getByRole('tab', { name: 'API providers', exact: true }).click();
+  await page.getByRole('button', { name: 'Open settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Settings: API providers', exact: true }).click();
   await page.getByRole('button', { name: 'Add provider', exact: true }).click();
   const editor = page.locator('.provider-editor');
   await editor.getByLabel('Provider name').fill('Acme');
@@ -142,26 +143,27 @@ test('saved provider retries keep one ID and refreshed models can be selected fo
   await expect(card.getByText('Verified', { exact: true })).toBeVisible();
   await card.getByRole('button', { name: 'Use', exact: true }).click();
   await expect(card.getByText('In use', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Conversations', exact: true }).click();
+  await page.getByRole('button', { name: 'Close settings', exact: true }).click();
   await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Hello');
   await expect(page.getByRole('button', { name: 'Send message', exact: true })).toBeEnabled();
   await page.locator('.composer-model').click();
   await expect(page.getByRole('dialog', { name: 'Select model' }).getByRole('button', { name: /needs-context/ })).toBeDisabled();
+  await page.keyboard.press('Escape');
   expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain('fixture-secret');
-  await page.getByRole('button', { name: 'Models & runtime', exact: true }).click();
-  await page.getByRole('tab', { name: 'API providers', exact: true }).click();
+  await page.getByRole('button', { name: 'Open settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Settings: API providers', exact: true }).click();
   await card.getByRole('button', { name: 'Delete API key', exact: true }).click();
   await card.getByRole('button', { name: 'Delete API key', exact: true }).click();
   await expect(card.getByText('No API key saved', { exact: false })).toBeVisible();
   await expect(card.getByText('Not verified', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Conversations', exact: true }).click();
+  await page.getByRole('button', { name: 'Close settings', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Send message', exact: true })).toBeDisabled();
-  await page.getByRole('button', { name: 'Models & runtime', exact: true }).click();
-  await page.getByRole('tab', { name: 'API providers', exact: true }).click();
+  await page.getByRole('button', { name: 'Open settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Settings: API providers', exact: true }).click();
   await card.getByRole('button', { name: 'Remove', exact: true }).click();
   await card.getByRole('button', { name: 'Remove', exact: true }).click();
   await expect(card).toHaveCount(0);
-  await page.getByRole('button', { name: 'Conversations', exact: true }).click();
+  await page.getByRole('button', { name: 'Close settings', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Send message', exact: true })).toBeDisabled();
   expect(errors).toEqual([]);
 });

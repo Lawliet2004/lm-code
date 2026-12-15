@@ -10,7 +10,7 @@ let changed = false;
 try {
   const before = await invoke('runtime_install_status');
   if (before.busy) throw new Error('An installation is already running; do not duplicate it.');
-  await page.getByRole('button', { name: 'Models & runtime', exact: true }).click();
+  await page.getByRole('button', { name: 'Local models', exact: true }).click();
   await page.getByRole('tab', { name: 'Model files', exact: true }).click();
   const panel = page.getByRole('region', { name: 'CUDA runtime download' });
   if (reuse && before.phase !== 'ready') throw new Error('No completed installation is available to resume.');

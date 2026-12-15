@@ -17,7 +17,7 @@ try{
  await page.getByRole('button',{name:/New conversation/}).click();await input.fill('New conversation draft');
  await page.reload();await expect(input).toHaveValue('New conversation draft');
  await page.getByRole('button',{name:`Draft B ${suffix}`,exact:true}).click();await expect(input).toHaveValue('Unsent beta');
- await page.getByRole('button',{name:'Models & runtime',exact:true}).click();await page.getByRole('button',{name:'Conversations',exact:true}).click();await expect(input).toHaveValue('Unsent beta');
+ await page.getByRole('button',{name:'Local models',exact:true}).click();await page.getByRole('button',{name:'Conversations',exact:true}).click();await expect(input).toHaveValue('Unsent beta');
  const report={testedAt:new Date().toISOString(),isolatedDrafts:true,reload:true,pageNavigation:true,newChatDraft:true};writeFileSync('test-results/drafts-smoke.json',JSON.stringify(report,null,2));console.log(JSON.stringify(report));
 }finally{
  for(const chat of chats)await invoke('delete_conversation',{id:chat.id});

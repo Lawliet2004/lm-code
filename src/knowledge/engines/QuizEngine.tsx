@@ -17,6 +17,7 @@ type AnswerValue = number | boolean | string | number[] | Record<string, string>
 interface QuizState {
   answers: Record<string, AnswerValue>;
   submitted: boolean;
+  level?: 'all' | QuizArtifact['difficulty'];
 }
 
 function storageKey(conversationId: string | undefined, artifactId: string) {
@@ -98,6 +99,7 @@ export function QuizEngine({ artifact, conversationId, messageId }: QuizEnginePr
         const parsed = JSON.parse(raw) as QuizState;
         setAnswers(parsed?.answers && typeof parsed.answers === 'object' ? parsed.answers : {});
         setSubmitted(Boolean(parsed?.submitted));
+        setDifficultyFilter(parsed.level ?? 'all');
         return;
       }
     } catch {
@@ -118,6 +120,7 @@ export function QuizEngine({ artifact, conversationId, messageId }: QuizEnginePr
         if (match?.state && typeof match.state === 'object') {
           const st = match.state as Partial<QuizState>;
           if (st.answers && typeof st.answers === 'object') setAnswers(st.answers);
+          setDifficultyFilter(st.level ?? 'all');
           if (typeof st.submitted === 'boolean') setSubmitted(st.submitted);
         }
       })
@@ -142,18 +145,19 @@ export function QuizEngine({ artifact, conversationId, messageId }: QuizEnginePr
 
   const persist = useCallback(
     (nextAnswers: Record<string, AnswerValue>, nextSubmitted: boolean) => {
+      const correct = visibleQuestions.filter(q => evaluateQuestion(q, nextAnswers[q.id])).length;
+      const total = visibleQuestions.length;
+      const score = nextSubmitted && total ? Number(((correct / total) * 100).toFixed(1)) : null;
+      const mastered = nextSubmitted ? correct : 0;
+      const state = { answers: nextAnswers, submitted: nextSubmitted, level: difficultyFilter };
       try {
         localStorage.setItem(
           storageKey(conversationId, artifact.id),
-          JSON.stringify({ answers: nextAnswers, submitted: nextSubmitted }),
+          JSON.stringify({ ...state, title: artifact.title, total, score, mastered, updatedAt: Date.now() }),
         );
       } catch {
-        /* ignore */
+        /* Native progress can still be saved. */
       }
-      const correct = artifact.questions.filter((q) => evaluateQuestion(q, nextAnswers[q.id])).length;
-      const pct = artifact.questions.length
-        ? Number(((correct / artifact.questions.length) * 100).toFixed(1))
-        : 0;
       if (nativeAvailable && api.saveLearningProgress) {
         void api
           .saveLearningProgress({
@@ -162,15 +166,15 @@ export function QuizEngine({ artifact, conversationId, messageId }: QuizEnginePr
             artifactKey: artifact.id,
             kind: 'quiz',
             title: artifact.title,
-            state: { answers: nextAnswers, submitted: nextSubmitted },
-            score: nextSubmitted ? pct : null,
-            total: artifact.questions.length,
-            mastered: nextSubmitted ? correct : 0,
+            state,
+            score,
+            total,
+            mastered,
           })
           .catch(() => {});
       }
     },
-    [artifact.id, artifact.questions, artifact.title, conversationId, messageId],
+    [artifact.id, visibleQuestions, difficultyFilter, artifact.title, conversationId, messageId],
   );
 
   const setAnswer = (qid: string, value: AnswerValue) => {
@@ -222,6 +226,7 @@ export function QuizEngine({ artifact, conversationId, messageId }: QuizEnginePr
           {hasMixedDifficulty && (
             <select
               aria-label="Filter quiz difficulty"
+              disabled={submitted}
               value={difficultyFilter}
               onChange={(e) =>
                 setDifficultyFilter(

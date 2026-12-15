@@ -81,7 +81,7 @@ def database_ready(database):
 
 def window_for(pid):
     tree = subprocess.run(['xwininfo', '-root', '-tree'], capture_output=True, text=True, check=True).stdout
-    for match in re.finditer(r'(0x[0-9a-f]+)\s+"LocalLM"', tree, re.I):
+    for match in re.finditer(r'(0x[0-9a-f]+)\s+"LM Code"', tree, re.I):
         identifier = match.group(1)
         prop = subprocess.run(['xprop', '-id', identifier, '_NET_WM_PID'], capture_output=True, text=True).stdout
         if re.search(r'=\s*' + str(pid) + r'\s*$', prop):
@@ -260,7 +260,7 @@ try:
     height = int(os.environ.get('LOCALLM_REVIEW_HEIGHT', '840'))
     if os.environ.get('LOCALLM_REVIEW_THEME') == 'dark':
         click(app, 'Use dark theme')
-    click(app, 'LocalLM home')
+    click(app, 'LM Code home')
     capture(window, 'home')
     opened_at = time.monotonic()
     click(app, 'Conversation review fixture')

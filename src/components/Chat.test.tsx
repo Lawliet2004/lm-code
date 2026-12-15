@@ -11,6 +11,7 @@ const apiMocks = vi.hoisted(() => ({
   compactConversation: vi.fn(),
   getTodos: vi.fn<() => Promise<any[]>>(async () => []),
   getSessionEvents: vi.fn<() => Promise<any[]>>(async () => []),
+  readClipboardImage: vi.fn<() => Promise<any>>(async () => null),
 }));
 vi.mock('../lib/api', () => ({
   nativeAvailable: true,
@@ -25,6 +26,7 @@ vi.mock('../lib/api', () => ({
     compactConversation: apiMocks.compactConversation,
     getTodos: apiMocks.getTodos,
     getSessionEvents: apiMocks.getSessionEvents,
+    readClipboardImage: apiMocks.readClipboardImage,
   },
 }));
 
@@ -39,6 +41,8 @@ afterEach(() => {
   apiMocks.contextPreflight.mockResolvedValue({ available: false });
   apiMocks.compactConversation.mockReset();
   apiMocks.compactConversation.mockResolvedValue({ note: '', checkpoint: null });
+  apiMocks.readClipboardImage.mockReset();
+  apiMocks.readClipboardImage.mockResolvedValue(null);
 });
 
 const props = { generating: false, ready: true, loading: false, onSend: vi.fn(), onCancel: vi.fn(), onConfigure: vi.fn() };
@@ -53,6 +57,14 @@ describe('audit regressions', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
     expect(send).toHaveBeenCalledWith('Question');
     expect(apiMocks.setPresentationMode).not.toHaveBeenCalled();
+  });
+
+  it('sends connected-agent prompts without running the local model preflight', async () => {
+    const send = vi.fn(async () => {});
+    render(<Chat {...props} messages={[]} draft="Inspect this project" activeHarness="codex-work" onSend={send} />);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send message' })); });
+    expect(send).toHaveBeenCalledWith('Inspect this project');
+    expect(apiMocks.contextPreflight).not.toHaveBeenCalled();
   });
 
   it('counts the composed attachment payload, refreshes on model change, and ignores stale preflight responses', async () => {
@@ -76,7 +88,7 @@ describe('audit regressions', () => {
     render(<Chat {...props} messages={[]} providers={[]} onSelectModel={vi.fn()} />);
     const trigger = screen.getByRole('button', { name: 'Local model' });
     fireEvent.click(trigger);
-    expect(screen.getByRole('button', { name: 'Close model picker' })).toHaveFocus();
+    expect(screen.getByRole('searchbox', { name: 'Search models or providers' })).toHaveFocus();
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('dialog', { name: 'Select model' })).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
@@ -249,6 +261,69 @@ describe('chat action reporting and submission', () => {
     await screen.findByRole('button', { name: /Remove pasted\.png/ });
     expect(onSend).not.toHaveBeenCalled();
   });
+  it('falls back to native clipboard when paste event has empty clipboardData (WebKitGTK)', async () => {
+    const pngBase64 = btoa(String.fromCharCode(137, 80, 78, 71, 13, 10, 26, 10));
+    apiMocks.readClipboardImage.mockResolvedValueOnce({
+      name: 'pasted-image.png',
+      mimeType: 'image/png',
+      base64: pngBase64,
+      size: 8,
+    });
+    render(<Chat {...props} messages={[]} />);
+    const input = screen.getByLabelText('Message');
+    fireEvent.paste(input, { clipboardData: { files: [], items: [], getData: () => '' } });
+    await screen.findByRole('button', { name: 'Remove pasted-image.png' });
+    expect(apiMocks.readClipboardImage).toHaveBeenCalledTimes(1);
+  });
+  it('falls back to native clipboard when WebKitGTK suppresses the paste event on Ctrl+V', async () => {
+    const pngBase64 = btoa(String.fromCharCode(137, 80, 78, 71, 13, 10, 26, 10));
+    apiMocks.readClipboardImage.mockResolvedValueOnce({
+      name: 'screenshot.png',
+      mimeType: 'image/png',
+      base64: pngBase64,
+      size: 8,
+    });
+    render(<Chat {...props} messages={[]} />);
+    const input = screen.getByLabelText('Message');
+    fireEvent.keyDown(input, { key: 'v', ctrlKey: true });
+    await screen.findByRole('button', { name: 'Remove screenshot.png' });
+    expect(apiMocks.readClipboardImage).toHaveBeenCalledTimes(1);
+  });
+  it('does not hijack normal plain-text paste', async () => {
+    render(<Chat {...props} messages={[]} />);
+    const input = screen.getByLabelText('Message');
+    fireEvent.keyDown(input, { key: 'v', ctrlKey: true });
+    fireEvent.paste(input, {
+      clipboardData: {
+        files: [],
+        items: [],
+        getData: (type: string) => (type === 'text/plain' ? 'hello world' : ''),
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 70));
+    expect(apiMocks.readClipboardImage).not.toHaveBeenCalled();
+  });
+  it('attaches copied image file URIs via native clipboard instead of pasting raw URI text', async () => {
+    const pngBase64 = btoa(String.fromCharCode(137, 80, 78, 71, 13, 10, 26, 10));
+    apiMocks.readClipboardImage.mockResolvedValueOnce({
+      name: 'diagram.png',
+      mimeType: 'image/png',
+      base64: pngBase64,
+      size: 8,
+    });
+    render(<Chat {...props} messages={[]} />);
+    const input = screen.getByLabelText('Message');
+    fireEvent.paste(input, {
+      clipboardData: {
+        files: [],
+        items: [],
+        getData: (type: string) =>
+          type === 'text/uri-list' ? 'file:///home/user/diagram.png' : 'file:///home/user/diagram.png',
+      },
+    });
+    await screen.findByRole('button', { name: 'Remove diagram.png' });
+    expect(apiMocks.readClipboardImage).toHaveBeenCalledTimes(1);
+  });
   it('attaches file contents and removes chips', async () => {
     const onSend = vi.fn(async (_content: string) => {});
     render(<Chat {...props} messages={[]} onSend={onSend} />);
@@ -276,7 +351,7 @@ describe('chat action reporting and submission', () => {
     const message: Message = { id:'tool', conversationId:'chat', role:'tool', reasoning:'', createdAt:0, status:'complete', content:JSON.stringify({request:{connector:'local-stable-id',localServerName:'Research server',name:'lookup',arguments:{query:'example'},authorization:'user approval decision'},result:{isError:false}}) };
     const { rerender } = render(<Chat {...props} messages={[message]} />);
     const summary = screen.getByLabelText('Tool lookup Research server');
-    expect(summary).toHaveTextContent('lookup(Research server)');
+    expect(summary).toHaveTextContent('lookup Research server');
     fireEvent.click(summary);
     fireEvent.click(screen.getByText('Execution details'));
     expect(screen.getByText('local-stable-id')).toBeVisible();
@@ -294,7 +369,7 @@ describe('chat action reporting and submission', () => {
       }),
     };
     render(<Chat {...props} messages={[message]} />);
-    expect(screen.getByText('WebSearch')).toBeInTheDocument();
+    expect(screen.getByText('Searched the web')).toBeInTheDocument();
     expect(screen.getByText('fusion yield')).toBeInTheDocument();
     expect(screen.getByText('1 result')).toBeInTheDocument();
     fireEvent.click(screen.getByText('fusion yield'));
@@ -438,7 +513,7 @@ it('hands off the backend tool status to the matching live transcript row', () =
   view.rerender(<Chat {...props} messages={[message]} generating liveActivity={activity} onCancel={onCancel}
     contextUsage={{ inputTokens: 512, responseReserve: 256, contextLength: 4096, outputTokens: 120 }} />);
   expect(screen.queryByText('Running execute_command')).not.toBeInTheDocument();
-  expect(screen.getByTestId('status-running')).toHaveTextContent('Bash(npm test)');
+  expect(screen.getByTestId('status-running')).toHaveTextContent('Running npm test');
   expect(screen.getByLabelText('Transcript status')).toHaveTextContent('tokens 120tools 1');
   fireEvent.keyDown(screen.getByRole('region', { name: 'Conversation transcript' }), { key: 'Escape' });
   expect(onCancel).toHaveBeenCalledOnce();
@@ -452,9 +527,12 @@ it('keeps one writing cue once answer text is on screen', () => {
   const view = render(<Chat {...props} messages={messages} generating liveActivity={{ activity: 'Generating response…' }} />);
   const answer = screen.getByRole('article', { name: 'assistant message' });
   expect(within(answer).getByText('Here is the answer')).toBeInTheDocument();
-  expect(within(answer).getByRole('status')).toHaveTextContent('Generating…');
+  expect(within(answer).getByRole('status')).toHaveTextContent('Writing');
   expect(screen.queryByText('Writing the answer')).not.toBeInTheDocument();
   expect(within(answer).queryByRole('button', { name: 'Copy message' })).not.toBeInTheDocument();
+  view.rerender(<Chat {...props} messages={messages} generating activeHarness="antigravity" liveActivity={{ state: 'running', activity: 'Running antigravity…' }} />);
+  expect(screen.getByRole('status')).toHaveTextContent('Writing');
+  expect(view.container.querySelector('.activity-live')).toBeNull();
   view.rerender(<Chat {...props} messages={messages} generating liveActivity={{ state: 'ExecutingTools', activity: 'Reading src/App.tsx' }} />);
   expect(screen.getByText('Reading src/App.tsx').closest('[role="status"]')).toBeInTheDocument();
   expect(screen.getByText('Using tools')).toBeInTheDocument();
@@ -544,7 +622,7 @@ it('opens model popover and triggers onSelectModel for local and remote models',
   fireEvent.click(modelTrigger);
 
   expect(screen.getByRole('dialog', { name: 'Select model' })).toBeInTheDocument();
-  expect(screen.getByText('OpenAI')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /^OpenAI/ }));
   expect(screen.getByText('gpt-4o-mini')).toBeInTheDocument();
 
   // Select remote model
@@ -553,7 +631,7 @@ it('opens model popover and triggers onSelectModel for local and remote models',
 
   // Re-open and select local model
   fireEvent.click(modelTrigger);
-  fireEvent.click(screen.getByRole('button', { name: /Local model/ }));
+  fireEvent.click(screen.getByRole('button', { name: /^Local model\b/ }));
   expect(onSelectModel).toHaveBeenCalledWith({ providerId: null, modelId: '' });
 });
 
@@ -588,14 +666,17 @@ it('disables unconfigured or uncredentialed provider models in the picker', asyn
   render(<Chat {...props} messages={[]} providers={providers} onSelectModel={onSelectModel} modelLabel="Local · llama.cpp" />);
   fireEvent.click(screen.getByRole('button', { name: /Local · llama\.cpp/ }));
 
+  fireEvent.click(screen.getByRole('button', { name: /^OpenAI/ }));
   const unconfigured = screen.getByRole('button', { name: /unconfigured/ });
   expect(unconfigured).toBeDisabled();
   expect(unconfigured.getAttribute('title')).toContain('context capacity');
+  fireEvent.click(unconfigured);
+  fireEvent.click(screen.getByRole('button', { name: /^NoKey/ }));
   const keyless = screen.getByRole('button', { name: /keyless/ });
   expect(keyless).toBeDisabled();
   expect(keyless.getAttribute('title')).toContain('API key');
-  fireEvent.click(unconfigured);
   fireEvent.click(keyless);
+  fireEvent.click(screen.getByRole('button', { name: /^OpenAI/ }));
   expect(onSelectModel).not.toHaveBeenCalled();
 
   fireEvent.click(screen.getByRole('button', { name: /^configured/ }));
@@ -723,4 +804,63 @@ it('navigates completed answer sections using canonical rendered headings', asyn
     if (original) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', original);
     else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
   }
+});
+
+it('folds successful work when the answer arrives and retains the inspected tabs on reopen', () => {
+  const base: Message = { id: 'u', role: 'user', conversationId: 'chat', status: 'complete', content: 'Test it', reasoning: '', createdAt: 0 };
+  const read: Message = { ...base, role: 'tool', id: 'read', content: JSON.stringify({
+    request: { name: 'Read', arguments: { file_path: 'timer.ts' } }, result: { stdout: 'const remaining = 0' },
+  }) };
+  const run = (status: Message['status']): Message => ({ ...base, role: 'tool', id: 'run', status, content: JSON.stringify({
+    request: { name: 'commandExecution', arguments: { command: 'npm test' } }, result: { stdout: 'testing' },
+  }) });
+  const view = render(<Chat {...props} messages={[base, read, run('streaming')]} generating liveActivity={{ state: 'running', activity: 'Running ChatGPT…' }} />);
+  expect(screen.getByText('timer.ts')).toBeVisible();
+  expect(screen.queryByText('Running ChatGPT…')).toBeNull();
+  expect(view.container.querySelectorAll('.activity-sweep')).toHaveLength(1);
+  expect(view.container.querySelectorAll('.terminal-cursor')).toHaveLength(1);
+  const answer: Message = { ...base, role: 'assistant', id: 'answer', status: 'streaming', content: 'All tests passed.' };
+  view.rerender(<Chat {...props} messages={[base, read, run('complete'), answer]} generating />);
+  const group = screen.getByRole('button', { name: 'Read 1 file, ran 1 command' });
+  const steps = document.getElementById(group.getAttribute('aria-controls')!)!;
+  expect(group).toHaveAttribute('aria-expanded', 'false');
+  expect(steps).toHaveAttribute('inert');
+  expect(screen.getByText('All tests passed.')).toBeVisible();
+  expect(view.container.querySelector('.terminal-cursor')).toBeNull();
+  fireEvent.click(group);
+  expect(steps).not.toHaveAttribute('inert');
+  fireEvent.click(screen.getByLabelText('Ran npm test'));
+  fireEvent.click(screen.getByRole('button', { name: 'Command' }));
+  const command = screen.getByLabelText('bash source');
+  fireEvent.click(group);
+  fireEvent.click(group);
+  expect(screen.getByLabelText('bash source')).toBe(command);
+});
+
+it('keeps inspected command output open as temporary IDs are replaced by saved audit IDs', () => {
+  const base: Message = { id: 'user', role: 'user', conversationId: 'chat', status: 'complete', content: 'Verify it', reasoning: '', createdAt: 0 };
+  const command = (id: string, callId: string, status: Message['status']): Message => ({ ...base, id, role: 'tool', status, content: JSON.stringify({
+    request: { name: 'shell_run', arguments: { command: callId }, runId: 'run', stepId: 'step', callId },
+    result: { stdout: status === 'streaming' ? 'Working' : 'Done' },
+  }) });
+  const view = render(<Chat {...props} messages={[base, command('temp1', 'build', 'complete'), command('temp2', 'test', 'streaming')]} generating />);
+  expect(screen.queryByText('Writing the answer')).toBeNull();
+  fireEvent.click(screen.getByLabelText('Running test'));
+  const viewport = screen.getByTestId('terminal-viewport');
+  view.rerender(<Chat {...props} messages={[base, command('saved1', 'build', 'complete'), command('saved2', 'test', 'complete')]} />);
+  expect(screen.getByRole('button', { name: 'Ran 2 commands' })).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.getByTestId('terminal-viewport')).toBe(viewport);
+  expect(viewport).toHaveTextContent('Done');
+  expect(viewport.querySelector('.shell-prompt')).toHaveTextContent('$test');
+  expect(screen.getByRole('button', { name: 'Ran 2 commands' }).querySelector('.trace-icon-command')).toBeInTheDocument();
+});
+
+it('keeps a file open when a running read hands off to file contents', () => {
+  const request = { name: 'read_file', arguments: { path: 'info.txt' } };
+  const reading: Message = { id: 'file', conversationId: 'chat', role: 'tool', status: 'streaming', content: JSON.stringify({ request }), reasoning: '', createdAt: 0 };
+  const view = render(<Chat {...props} generating messages={[reading]} />);
+  fireEvent.click(screen.getByLabelText('Reading file info.txt'));
+  view.rerender(<Chat {...props} messages={[{ ...reading, status: 'complete', content: JSON.stringify({ request, result: { content: 'Ready' } }) }]} />);
+  expect(screen.getByLabelText('Read file info.txt').closest('details')).toHaveAttribute('open');
+  expect(screen.getByLabelText('Contents of info.txt')).toHaveTextContent('Ready');
 });

@@ -17,7 +17,7 @@ try {
     // Retain this application-managed hard link as the installed model; no extra weight storage.
     linkSync(source, metadata.destination);
   }
-  await page.getByRole('button', { name: 'Models & runtime', exact: true }).click();
+  await page.getByRole('button', { name: 'Local models', exact: true }).click();
   await page.getByRole('tab', { name: 'Model files' }).click();
   const panel = page.getByRole('region', { name: 'Recommended model download' });
   await panel.getByRole('button', { name: 'Verify managed model' }).click();

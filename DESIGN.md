@@ -1,28 +1,26 @@
-# LocalLM interface
-
-This system replaces the previous neutral blue desktop presentation for the requested home and settings redesign. Product facts are recorded in PRODUCT.md.
+# LM Code interface
 
 ## Visual language
 
-Warm paper surfaces, forest text, and a restrained green accent make long working sessions feel calm. Light surfaces are #fcfcf8, sidebars #f3f3ed, and application chrome #eeeee7; green #356349 marks actions, current selections, and focus. Dark appearance uses green charcoal surfaces with pale sage accents. Shared values live in src/tokens.css.
+Use slate text on white and cool gray surfaces, with cobalt for primary actions, selection and focus. Dark appearance uses layered charcoal surfaces. Keep semantic colors in `src/tokens.css`. Use the bundled IBM Plex Sans for interface text and JetBrains Mono for commands and code. Honor appearance preferences, keyboard focus and reduced motion.
 
-IBM Plex Sans carries headings, application text, labels, navigation, and controls. Fonts are self hosted under src/assets/fonts with the accompanying license. Body text uses 14px, secondary controls 11–13px, section titles 15px, the home heading 26px, and settings page titles 31px. Do not add eyebrows, decorative gradients, or ornamental motion.
+## Workspace
 
-## Composition
+Keep project history in the sidebar and frequently used destinations in the navigation rail. Center the new conversation composer with the active folder and a single account and model picker. Keep provider-specific shortcuts off the home screen. Move the composer below the transcript during a conversation. Preserve drafts across navigation and settings.
 
-The persistent 56px navigation rail sits beside contextual project or settings navigation. The main canvas and sidebar share one rounded outer frame. New conversation is the primary sidebar action. Empty projects explain the purpose of adding a folder.
+The model picker shows one account at a time. Only list models reported by that account, including its favorites. Make refresh and account management reachable when discovery fails. Keep API providers and local models in a separate picker option and distinct settings destinations. Response presentation belongs in Settings.
 
-Home places a modest heading and a single composer in one centered group. Remove marketing copy, empty workspace labels, and footer slogans. Show model setup guidance below the composer only when needed. Conversation starters live inside the collapsed Suggestions disclosure and close after selection. Project selection remains available in the workspace header; show the composer project strip and trajectory after a conversation begins. Existing conversations retain the scrolling message area and bottom composer. Starter buttons populate the draft and focus the input. Model, attachment, context, plan, and approval controls keep their original behavior.
+## Conversation
 
-When the active project is known, home shows it as a quiet pill under the heading. In conversations, user messages are compact bubbles and the copy action appears beside the bubble on hover or keyboard focus (always visible on touch devices). Project rows keep chevron, folder, name, and count on one line; the active chat is marked by the accent bar on the tree line, not the project row.
+Make assistant text the main reading path. Keep tool summaries compact, show progress and failure states, and let users expand command output, search results and file changes. Use shared code blocks, terminal formatting, diffs and copy feedback. Keep approval actions visible when a decision is needed.
 
-Settings use a centered readable column, consistent section dividers, aligned preference controls, and searchable navigation. Appearance includes selectable miniature previews synchronized with the native theme select. Permissions display the actual approval mode and scope. Workspace actions lead to their existing destinations. Secondary settings pages inherit the same colors, spacing, typography, and control treatment.
+## Settings
 
-## Components and states
+Use searchable navigation and a consistent detail column. Show account names, connection status, model visibility and project scope together. Keep executable paths and other advanced configuration behind a disclosure. Allow controls to wrap on narrow windows.
 
-Use 8px control radii and 12–14px grouping radii. Borders describe surfaces; shadows are reserved for overlays. Green is an action or state signal. Keep native selects, visible labels, accessible icon names, and keyboard focus. No decorative loading sequence. Respect reduced motion.
+## Previous releases
 
-Below 760px, project navigation becomes an overlay and settings navigation becomes a scrollable horizontal strip. Preference rows stack. The composer wraps its controls below 420px. Short windows scroll the home group instead of clipping its beginning.
+The following notes describe earlier versions of the interface.
 
 ## Scope and evidence
 

@@ -11,7 +11,7 @@ try {
   expect((await invoke('model_install_status')).busy).toBe(false);
   const before = statSync(metadata.destination);
   const preferences = (await invoke('bootstrap')).preferences;
-  await page.getByRole('button', { name: 'Models & runtime', exact: true }).click();
+  await page.getByRole('button', { name: 'Local models', exact: true }).click();
   const panel = page.getByRole('region', { name: 'Recommended model download' });
   await panel.getByRole('button', { name: 'Verify managed model' }).click();
   await expect.poll(async () => (await invoke('model_install_status')).received).toBeGreaterThan(0);

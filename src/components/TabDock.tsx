@@ -1,6 +1,3 @@
-// Floating pill dock: the app's primary navigation, detached from the
-// window edges. Vertical pill centered on the left at desktop widths,
-// horizontal pill centered along the bottom below 760px.
 import { House, Moon, Settings, ShieldCheck, Sun } from 'lucide-react';
 import type { Page } from './Sidebar';
 import { DOCK_PAGES, SETTINGS_ONLY_PAGES, SETTINGS_REGISTRY } from '../settings/registry';
@@ -21,25 +18,6 @@ export function TabDock({
   const themeLabel = `Use ${theme === 'dark' ? 'light' : 'dark'} theme`;
   return (
     <nav className="app-dock" aria-label="Main navigation">
-      <button
-        className="dock-logo"
-        aria-label="LocalLM home"
-        onClick={() => onPage('chat')}
-        data-tooltip="LocalLM"
-      >
-        <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true">
-          <path
-            d="M5 4v16h14"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.4"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <circle cx="17" cy="7" r="3" fill="var(--accent)" />
-        </svg>
-      </button>
-      <span className="dock-divider" aria-hidden="true" />
       <button
         aria-label="Conversations"
         aria-current={page === 'chat' ? 'page' : undefined}

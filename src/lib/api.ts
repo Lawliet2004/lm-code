@@ -1,7 +1,7 @@
 import { listen } from '@tauri-apps/api/event';
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import type {
-  Project, TaskMeta, WorkspaceIndex,
+  Project, TaskMeta, WorkspaceIndex, ProviderHubSnapshot, ProviderInstanceStatus,
   ArtifactRecord,
   Bootstrap,
   Capability,
@@ -45,6 +45,7 @@ import type {
 
 export const nativeAvailable = isTauri();
 export interface TerminalEvent { type: 'output' | 'exit'; data?: string; code?: number; seq?: number }
+export interface ClipboardImage { name: string; mimeType: string; base64: string; size: number }
 export interface EditorDocument { content: string; sha256: string }
 export type EditorMutation =
   | { kind: 'createFile' | 'createDirectory'; path: string }
@@ -195,7 +196,8 @@ export const api = {
   signInConnector: (id: string) => invoke<ConnectorView>('sign_in_connector', { id }),
   cancelConnectorSignIn: () => invoke<void>('cancel_connector_sign_in'),
   bootstrap: () => invoke<Bootstrap>('bootstrap'),
-  createConversation: (projectId?: string | null) => invoke<Conversation>('create_conversation', { projectId }),
+  createConversation: (projectId?: string | null, agent?: { harness: string; model?: string | null; reasoningEffort?: string | null; approvalMode?: string | null }) =>
+    invoke<Conversation>('create_conversation', { projectId, agent }),
   renameConversation: (id: string, title: string) => invoke<void>('rename_conversation', { id, title }),
   deleteConversation: (id: string) => invoke<void>('delete_conversation', { id }),
   conversationTools: (id: string) => invoke<ConversationTools>('get_conversation_tools', { id }),
@@ -367,8 +369,11 @@ export const api = {
     invoke<void>('clear_harness_session', { conversationId, harness: harness ?? null }),
   listProviderDrivers: () =>
     invoke<import('./types').DriverDescriptor[]>('list_provider_drivers'),
-  getProviderHubSnapshot: () =>
-    invoke<import('./types').ProviderHubSnapshot>('get_provider_hub_snapshot'),
+  getProviderHubSnapshot: (onUpdate?: (value: ProviderHubSnapshot | ProviderInstanceStatus) => void) => {
+    const updates = new Channel<ProviderHubSnapshot | ProviderInstanceStatus>();
+    if (onUpdate) updates.onmessage = onUpdate;
+    return invoke<ProviderHubSnapshot>('get_provider_hub_snapshot', { updates });
+  },
   saveProviderHubConfig: (config: import('./types').ProviderHubConfig) =>
     invoke<import('./types').ProviderHubConfig>('save_provider_hub_config', { config }),
   createProviderInstance: (input: import('./types').CreateProviderInstanceInput) =>
@@ -435,6 +440,7 @@ export const api = {
   resetVoiceConversation: () =>
     invoke<void>('reset_voice_conversation'),
   quitApp: () => invoke<void>('quit_app'),
+  readClipboardImage: () => invoke<ClipboardImage | null>('read_clipboard_image'),
   onVoiceState: (onState: (state: import('./types').VoiceStateSnapshot) => void) =>
     listen<import('./types').VoiceStateSnapshot>('locallm://voice-state', event => {
       onState(event.payload);

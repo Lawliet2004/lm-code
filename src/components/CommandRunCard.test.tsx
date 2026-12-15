@@ -27,7 +27,7 @@ it('renders web search as a compact searched-the-web card with sources', () => {
       })}
     />
   );
-  expect(screen.getByText('WebSearch')).toBeInTheDocument();
+  expect(screen.getByText('Searched the web')).toBeInTheDocument();
   expect(screen.getByText('fusion yield 2024')).toBeInTheDocument();
   expect(screen.getByText('2 results')).toBeInTheDocument();
   fireEvent.click(screen.getByText('fusion yield 2024'));
@@ -44,8 +44,8 @@ it('shows one running title with the command and real output', () => {
       stdout="Compiling test..."
     />
   );
-  expect(screen.getByTestId('status-running')).toHaveTextContent('Bash(cargo test)');
-  expect(screen.getByTestId('status-running')).toHaveClass('activity-sweep');
+  expect(screen.getByTestId('status-running')).toHaveTextContent('Running cargo test');
+  expect(screen.getByText('Running')).toHaveClass('activity-sweep');
   expect(screen.getByText('cargo test')).toBeInTheDocument();
   expect(screen.getByText('Compiling test...')).toBeInTheDocument();
 });
@@ -436,6 +436,11 @@ it('shows the most recent 2000 lines when expanded and keeps the full copy avail
   expect(screen.getByText('record 2100')).toBeInTheDocument();
   expect(screen.queryByText('record 100')).toBeNull();
   expect(screen.getByText('Showing the last 2000 of 2100 lines')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Earlier lines' }));
+  expect(screen.getByText('record 1')).toBeVisible();
+  expect(screen.getByText('record 100')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Jump to latest output' }));
+  expect(screen.getByText('record 2100')).toBeVisible();
   fireEvent.click(screen.getByTitle('Copy terminal output'));
   expect(writeText).toHaveBeenCalledWith(output);
 });
@@ -490,4 +495,73 @@ it('defers completed command contents until inspection and preserves them on col
   fireEvent.click(summary);
   view.rerender(<CommandRunCard toolName="execute_command" command="cargo test" status="completed" stdout={stdout} stderr="warning: slow test" />);
   expect(screen.getByTestId('terminal-viewport')).toBe(viewport);
+});
+
+it('shows the exact Antigravity command for review even without terminal output', () => {
+  const command = 'echo "$HOME"\npwd';
+  render(<CommandRunCard toolName="Run command" environment="Antigravity" arguments={{ acpKind: 'execute', CommandLine: command }} status="completed" />);
+  expect(screen.getByTestId('command-run-card')).toHaveAttribute('data-kind', 'command');
+  openInspector();
+  expect(screen.getByLabelText('bash source').textContent).toBe(command);
+  expect(screen.getByRole('button', { name: 'Command' })).toHaveAttribute('aria-pressed', 'true');
+});
+
+it('renders Codex web actions with deduplicated, validated source links and readable snippets', () => {
+  render(<CommandRunCard toolName="webSearch" environment="Codex" arguments={{ action: { type: 'search', queries: ['A', 'B'] } }}
+    status="completed" structuredResult={JSON.stringify({ sources: [
+      { url: 'https://example.com/docs', title: 'Guide', snippet: 'Release notes' },
+      { url: 'https://example.com/docs#start' }, { url: 'javascript:alert(0)' },
+    ] })} />);
+  expect(screen.getByText('A · B')).toBeInTheDocument();
+  expect(screen.getByText('1 result')).toBeInTheDocument();
+  openInspector();
+  expect(screen.getAllByRole('link')).toHaveLength(1);
+  expect(screen.getByRole('link', { name: 'Guide' })).toHaveAttribute('href', 'https://example.com/docs#start');
+  expect(screen.getByText('Release notes')).toBeVisible();
+});
+
+it('reports copy failures outside a closed command disclosure', async () => {
+  Object.assign(navigator, { clipboard: { writeText: vi.fn().mockRejectedValue(new Error('unavailable')) } });
+  render(<CommandRunCard toolName="commandExecution" command="cargo test" status="completed" />);
+  fireEvent.click(screen.getByRole('button', { name: 'Copy command' }));
+  expect(await screen.findByRole('alert')).toBeVisible();
+  expect(screen.getByTestId('command-run-card')).not.toHaveAttribute('open');
+});
+
+it('keeps terminal lines stable across chunk boundaries, rewrites, and a moving tail', () => {
+  const props = { status: 'running' as const, toolName: 'Bash', command: 'build' };
+  const view = render(<CommandRunCard {...props} stdout={'one\ntwo\nthree\nfour\nfive\n10%'} />);
+  const second = screen.getByText('two');
+  const progress = screen.getByText('10%');
+  view.rerender(<CommandRunCard {...props} stdout={'one\ntwo\nthree\nfour\nfive\n10%\r80%\ndone'} />);
+  expect(screen.getByText('two')).toBe(second);
+  expect(screen.getByText('80%')).toBe(progress);
+  expect(screen.queryByText('one')).toBeNull();
+  expect(view.container.querySelectorAll('.terminal-cursor')).toHaveLength(1);
+  openInspector();
+  expect(screen.getByTestId('terminal-viewport').querySelectorAll('.terminal-cursor')).toHaveLength(1);
+  view.rerender(<CommandRunCard {...props} status="interrupted" stdout="partial log" />);
+  expect(view.container.querySelector('.terminal-cursor, .activity-sweep')).toBeNull();
+});
+
+it('pauses only the live motion offscreen and detaches observers at completion', () => {
+  const callbacks: ((entries: { isIntersecting: boolean }[]) => void)[] = [];
+  const disconnect = vi.fn();
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: typeof callbacks[number]) { callbacks.push(callback); }
+    observe() {}
+    disconnect = disconnect;
+  });
+  try {
+    const view = render(<CommandRunCard status="running" toolName="Edit" arguments={{ file_path: 'src/main.ts' }} />);
+    const label = screen.getByText('Editing');
+    expect(screen.getByText('src/main.ts')).toBeVisible();
+    callbacks[0]([{ isIntersecting: false }]);
+    expect(label.style.animationPlayState).toBe('paused');
+    callbacks[0]([{ isIntersecting: true }]);
+    expect(label.style.animationPlayState).toBe('running');
+    view.rerender(<CommandRunCard status="completed" toolName="Edit" arguments={{ file_path: 'src/main.ts' }} />);
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(view.container.querySelector('.activity-sweep')).toBeNull();
+  } finally { vi.unstubAllGlobals(); }
 });

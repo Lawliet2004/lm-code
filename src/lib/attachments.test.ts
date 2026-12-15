@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { composeMessage, readAttachment } from './attachments';
+import { composeMessage, extractClipboardFiles, hasClipboardImageUri, readAttachment } from './attachments';
 
 it('includes the actual file contents as quoted reference data in the message', async () => {
   const file = new File(['name,value\nalpha,42'], 'results.csv', { type: 'text/csv' });
@@ -34,4 +34,27 @@ it('keeps unnamed clipboard images and binary uploads in the attachment envelope
   expect(message.attachments[0].imageUrl).toMatch(/^data:image\/png;base64,/);
   expect(message.attachments[1].mediaUrl).toMatch(/^data:application\/pdf;base64,/);
   expect(message.attachments[2].mediaUrl).toMatch(/^data:video\/mp4;base64,/);
+});
+
+it('assigns a default name to unnamed pasted images and extracts html/uri clipboard images', async () => {
+  const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const unnamed = await readAttachment(new File([png], '', { type: 'image/png' }));
+  expect(unnamed.name).toBe('pasted-image.png');
+  expect(unnamed.imageUrl).toMatch(/^data:image\/png;base64,/);
+
+  const b64 = btoa(String.fromCharCode(...png));
+  const extracted = extractClipboardFiles({
+    files: [] as unknown as FileList,
+    items: [] as unknown as DataTransferItemList,
+    getData: (type: string) => (type === 'text/html' ? `<img src="data:image/png;base64,${b64}">` : ''),
+  } as DataTransfer);
+  expect(extracted).toHaveLength(1);
+  expect(extracted[0].type).toBe('image/png');
+
+  expect(hasClipboardImageUri({
+    getData: (type: string) => (type === 'text/uri-list' ? 'file:///tmp/shot.png' : ''),
+  } as DataTransfer)).toBe(true);
+  expect(hasClipboardImageUri({
+    getData: (type: string) => (type === 'text/uri-list' ? 'file:///tmp/notes.txt' : ''),
+  } as DataTransfer)).toBe(false);
 });
