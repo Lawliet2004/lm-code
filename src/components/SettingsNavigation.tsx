@@ -1,17 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronRight, Search, X } from 'lucide-react';
+import { Search, X } from 'lucide-react';
 import type { Page } from './Sidebar';
-import { getSettingsNavItem, SETTINGS_GROUPS, SETTINGS_REGISTRY } from '../settings/registry';
+import { SETTINGS_GROUPS, SETTINGS_REGISTRY } from '../settings/registry';
 
 export const settingsItems = SETTINGS_REGISTRY;
 
+const UNLABELED_GROUPS = new Set<string>(['General', 'System']);
+
 export function SettingsNavigation({ page, onPage }: { page: Page; onPage: (page: Page) => void }) {
   const [query, setQuery] = useState('');
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({ 'Models & providers': true });
-  const activeGroup = getSettingsNavItem(page)?.group;
-  useEffect(() => {
-    if (activeGroup) setExpanded((prev) => ({ ...prev, [activeGroup]: true }));
-  }, [activeGroup]);
   const input = useRef<HTMLInputElement>(null);
   const navigation = useRef<HTMLElement>(null);
 
@@ -46,8 +43,9 @@ export function SettingsNavigation({ page, onPage }: { page: Page; onPage: (page
   }, []);
 
   const trimmedQuery = query.trim().toLowerCase();
-  const terms = trimmedQuery.split(/\s+/);
+  const terms = trimmedQuery ? trimmedQuery.split(/\s+/) : [];
   const filtered = SETTINGS_REGISTRY.filter((item) => {
+    if (terms.length === 0) return true;
     const text = `${item.label} ${item.keywords} ${item.group}`.toLowerCase();
     return terms.every((term) => text.includes(term));
   });
@@ -60,7 +58,7 @@ export function SettingsNavigation({ page, onPage }: { page: Page; onPage: (page
           ref={input}
           type="search"
           aria-label="Search settings"
-          placeholder="Search settings"
+          placeholder="Search"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
@@ -85,50 +83,44 @@ export function SettingsNavigation({ page, onPage }: { page: Page; onPage: (page
         {SETTINGS_GROUPS.map((group) => {
           const items = filtered.filter((item) => item.group === group);
           if (items.length === 0) return null;
-          const pinned = group === 'General';
-          const open = pinned || !!trimmedQuery || (expanded[group] ?? group === activeGroup);
+          const showHeading = !UNLABELED_GROUPS.has(group) || !!trimmedQuery;
           return (
-            <div className="settings-navigation-group" data-group={group} key={group}>
-              {trimmedQuery ? (
-                <p>{group}</p>
-              ) : (
-                !pinned && (
-                  <button
-                    type="button"
-                    className="settings-group-toggle"
-                    aria-expanded={open}
-                    onClick={() => setExpanded((prev) => ({ ...prev, [group]: !open }))}
-                  >
-                    <ChevronRight size={14} aria-hidden="true" />
-                    {group}
-                  </button>
-                )
-              )}
-              {open &&
-                items.map(({ page: target, label, icon: Icon }) => (
-                  <button
-                    key={target}
-                    data-page={target}
-                    type="button"
-                    className={page === target ? 'selected' : ''}
-                    aria-label={`Settings: ${label}`}
-                    aria-current={page === target ? 'page' : undefined}
-                    onClick={() => onPage(target)}
-                  >
-                    <Icon size={16} />
-                    <span>{label}</span>
-                  </button>
-                ))}
+            <div
+              className={`settings-navigation-group${group === 'System' ? ' settings-navigation-group-system' : ''}`}
+              data-group={group}
+              key={group}
+            >
+              {showHeading && <p className="settings-group-heading">{group}</p>}
+              {items.map(({ page: target, label, icon: Icon }) => (
+                <button
+                  key={target}
+                  data-page={target}
+                  type="button"
+                  className={page === target ? 'selected' : ''}
+                  aria-label={`Settings: ${label}`}
+                  aria-current={page === target ? 'page' : undefined}
+                  onClick={() => onPage(target)}
+                >
+                  <Icon size={16} />
+                  <span>{label}</span>
+                </button>
+              ))}
             </div>
           );
         })}
-        {!filtered.length && (
-          <p className="settings-no-results" role="status">
-            No settings found for “{query}”.
-            <button type="button" onClick={() => setQuery('')}>
+        {filtered.length === 0 && (
+          <div className="settings-no-results" role="status">
+            No settings found for &ldquo;{query.trim()}&rdquo;.
+            <button
+              type="button"
+              onClick={() => {
+                setQuery('');
+                input.current?.focus();
+              }}
+            >
               Clear search
             </button>
-          </p>
+          </div>
         )}
       </nav>
     </aside>

@@ -690,29 +690,6 @@ fn is_device(part: &str) -> bool {
             && (stem.starts_with("COM") || stem.starts_with("LPT"))
             && stem.as_bytes()[3].is_ascii_digit())
 }
-/// Full-file diff for a reviewed language-server proposal. Unlike display-only
-/// workspace previews this must retain every changed byte, including line ends.
-pub(crate) fn language_diff(path: &str, before: &str, after: &str) -> String {
-    let old = before.split_inclusive('\n').count();
-    let new = after.split_inclusive('\n').count();
-    let mut diff = format!(
-        "--- a/{path}\n+++ b/{path}\n@@ -{},{} +{},{} @@\n",
-        usize::from(old > 0),
-        old,
-        usize::from(new > 0),
-        new
-    );
-    for (prefix, text) in [('-', before), ('+', after)] {
-        for line in text.split_inclusive('\n') {
-            diff.push(prefix);
-            diff.push_str(line);
-            if !line.ends_with('\n') {
-                diff.push_str("\n\\ No newline at end of file\n");
-            }
-        }
-    }
-    diff
-}
 pub(crate) fn unified_diff(path: &str, before: &str, after: &str) -> String {
     // A small reviewable hunk around the single unique replacement site.
     // The edit backend already guarantees exactly one match.
@@ -823,83 +800,6 @@ impl Workspace {
             );
         }
         String::from_utf8(bytes).map_err(|_| "Language server document must be UTF-8.".into())
-    }
-    /// Online backup preserves WAL consistency. Pin/check native identities and
-    /// refuse linked main/sidecar files; external writers still share SQLite locks.
-    pub(crate) fn sqlite_backup(&self, path: &str, target: &Path) -> Result<(), String> {
-        let _guard = self
-            .transaction_lock
-            .read()
-            .map_err(|_| "Workspace transaction lock unavailable.")?;
-        patch::ensure_clear(&self.directory)?;
-        valid_path(path, false)?;
-        let main = open_file_no_links(&self.directory, path, OpenOptions::new().read(true))
-            .map_err(|e| e.to_string())?;
-        let identity = patch::file_identity::single_link_identity(&main)?;
-        for suffix in ["-wal", "-shm"] {
-            let side = format!("{path}{suffix}");
-            match self.directory.symlink_metadata(&side) {
-                Ok(_) => {
-                    let file =
-                        open_file_no_links(&self.directory, &side, OpenOptions::new().read(true))
-                            .map_err(|e| e.to_string())?;
-                    patch::file_identity::single_link_identity(&file)?;
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                Err(e) => return Err(e.to_string()),
-            }
-        }
-        let source = rusqlite::Connection::open_with_flags(
-            self.root.join(path),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW
-                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|e| e.to_string())?;
-        source
-            .busy_timeout(std::time::Duration::from_millis(250))
-            .map_err(|e| e.to_string())?;
-        let size: i64 = source
-            .query_row(
-                "SELECT page_count*page_size FROM pragma_page_count(),pragma_page_size()",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(|e| e.to_string())?;
-        if size > 32 * 1024 * 1024 {
-            return Err("SQLite backup exceeds 32 MiB.".into());
-        }
-        let mut destination = rusqlite::Connection::open(target).map_err(|e| e.to_string())?;
-        {
-            let backup = rusqlite::backup::Backup::new(&source, &mut destination)
-                .map_err(|e| e.to_string())?;
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            loop {
-                if std::time::Instant::now() > deadline {
-                    return Err("SQLite online backup timed out under concurrent writes.".into());
-                }
-                match backup.step(64).map_err(|e| e.to_string())? {
-                    rusqlite::backup::StepResult::Done => break,
-                    rusqlite::backup::StepResult::More => (),
-                    rusqlite::backup::StepResult::Busy | rusqlite::backup::StepResult::Locked => {
-                        std::thread::sleep(std::time::Duration::from_millis(10))
-                    }
-                    _ => return Err("Unknown SQLite backup state.".into()),
-                }
-                if backup.progress().pagecount > 8192 * 16 {
-                    return Err("SQLite backup grew beyond the page budget.".into());
-                }
-            }
-        }
-        destination
-            .execute_batch("PRAGMA journal_mode=DELETE;")
-            .map_err(|e| e.to_string())?;
-        let check = open_file_no_links(&self.directory, path, OpenOptions::new().read(true))
-            .map_err(|e| e.to_string())?;
-        if patch::file_identity::single_link_identity(&check)? != identity {
-            return Err("SQLite source identity changed during backup.".into());
-        }
-        Ok(())
     }
     pub(crate) fn language_optional_source(&self, path: &str) -> Result<Option<String>, String> {
         valid_path(path, false)?;
@@ -1709,7 +1609,12 @@ pub async fn set_workspace(
     if !path.is_empty() {
         Workspace::open(&path)?;
     }
-    state.database()?.save_workspace_path(&path)
+    let store = state.database()?;
+    store.save_workspace_path(&path)?;
+    if !path.is_empty() {
+        crate::workspace_ui::record_last_project_for_path(&store, &path)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

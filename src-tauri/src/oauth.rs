@@ -84,7 +84,7 @@ pub async fn sign_in(
         .map_err(|_| "The provider's authorization settings could not be discovered.")?;
     manager.set_metadata(resolution.metadata);
     let request = AuthorizationRequest::new(&redirect)
-        .with_client_name("LocalLM")
+        .with_client_name("LM Code")
         .with_application_type("native");
     let session = tokio::time::timeout(Duration::from_secs(30),AuthorizationSession::new(manager,request)).await.map_err(|_| "Account registration timed out.")?
         .map_err(|_| "The provider did not accept automatic app registration. It may require a pre-registered OAuth client.")?;
@@ -135,12 +135,12 @@ pub async fn sign_in(
             let (status, body) = if result.is_ok() {
                 (
                     "200 OK",
-                    "Sign-in complete. Return to LocalLM. You can close this tab.",
+                    "Sign-in complete. Return to LM Code. You can close this tab.",
                 )
             } else {
                 (
                     "400 Bad Request",
-                    "Sign-in could not be verified. Return to LocalLM and try again.",
+                    "Sign-in could not be verified. Return to LM Code and try again.",
                 )
             };
             let response = format!("HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());

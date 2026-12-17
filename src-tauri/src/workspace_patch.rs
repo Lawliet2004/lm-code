@@ -901,40 +901,6 @@ fn subtree_relative<'a>(path: &'a str, root: &str) -> &'a str {
 }
 
 impl Workspace {
-    pub(crate) fn case_rename_destination(&self, old: &str, new: &str) -> Result<bool, String> {
-        let _guard = self
-            .transaction_lock
-            .read()
-            .map_err(|_| "Workspace lock unavailable.")?;
-        ensure_clear(&self.directory)?;
-        case_destination(&self.directory, old, new)
-    }
-
-    /// Apply approved language-server text edits through the existing journal
-    /// and all-file preflight. No model-controlled paths bypass native policy.
-    pub(crate) fn apply_language_resources(
-        &self,
-        changes: Vec<(String, Option<String>, Option<String>)>,
-        guards: Vec<(String, String)>,
-    ) -> Result<Value, String> {
-        let _guard = self
-            .transaction_lock
-            .write()
-            .map_err(|_| "Workspace transaction lock unavailable.")?;
-        ensure_clear(&self.directory)?;
-        self.transact(
-            changes
-                .into_iter()
-                .map(|(path, expected, after)| Desired {
-                    path,
-                    expected,
-                    after: after.map(String::into_bytes),
-                    permissions: None,
-                })
-                .collect(),
-            &guards,
-        )
-    }
     fn patch_desired(&self, arguments: Value) -> Result<Vec<Desired>, String> {
         let request: Patch = serde_json::from_value(arguments).map_err(|e| e.to_string())?;
         if request.changes.is_empty() || request.changes.len() > 16 {

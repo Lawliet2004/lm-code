@@ -15,9 +15,10 @@ describe('TabDock', () => {
     renderDock();
     const nav = screen.getByRole('navigation', { name: 'Main navigation' });
     expect(nav).toHaveClass('app-dock');
-    for (const name of ['Conversations', 'Connected agents', 'Local models', 'Execution', 'Connectors', 'Skills', 'Tools', 'Use dark theme', 'Open settings']) {
+    for (const name of ['Conversations', 'Connected agents', 'Execution', 'Connectors', 'Skills', 'Tools', 'Use dark theme', 'Open settings']) {
       expect(screen.getByRole('button', { name })).toBeInTheDocument();
     }
+    expect(screen.queryByRole('button', { name: 'Local models' })).not.toBeInTheDocument();
   });
 
   it('marks the current page and navigates on click', async () => {

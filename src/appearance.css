@@ -23,7 +23,6 @@
 :root[data-density=compact] .desktop-app .composer-meta-item { height: 28px; padding: 0 10px 0 4px; font-size: 12px; }
 :root[data-density=compact] .desktop-app .composer-meta-badge { width: 20px; height: 20px; }
 :root[data-density=compact] .desktop-app .composer-meta-bar .composer-plan-label { height: 28px; padding: 0 9px; font-size: 11.5px; }
-:root[data-density=compact] .desktop-app .composer-tray-settings { width: 28px; height: 28px; }
 :root[data-density=compact] .desktop-app .message { padding-bottom: 16px; }
 :root[data-density=compact] .desktop-app .message-user { padding: 9px 15px; margin-bottom: max(18px, var(--prompt-copy-space, 0px)); }
 :root[data-density=compact] .desktop-app .markdown { line-height: 1.65; }
@@ -53,8 +52,7 @@
   border-radius: var(--radius-xl);
   background: color-mix(in srgb, var(--surface) 86%, transparent);
 }
-:root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .composer-meta-item,
-:root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .composer-tray-settings {
+:root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .composer-meta-item {
   background: color-mix(in srgb, var(--surface) 78%, transparent);
   border-color: var(--glass-border);
   backdrop-filter: blur(18px) saturate(1.4);
@@ -62,8 +60,7 @@
   box-shadow: inset 0 1px 0 var(--glass-rim);
 }
 :root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .codex-composer-wrapper:focus-within .composer-meta-bar[data-has-workspace="true"] .composer-meta-item,
-:root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .composer-meta-item:hover,
-:root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .composer-tray-settings:hover {
+:root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .composer-meta-item:hover {
   background: color-mix(in srgb, var(--surface) 88%, transparent);
   border-color: color-mix(in srgb, var(--accent) 34%, var(--glass-border));
 }
@@ -84,4 +81,36 @@
 :root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .codex-composer-body:focus-within {
   border-color: color-mix(in srgb, var(--accent) 42%, var(--glass-border)) !important;
   box-shadow: var(--shadow-lg), inset 0 1px 0 var(--glass-rim), 0 0 0 3px var(--accent-subtle);
+}
+
+/* Gloss is confined to chrome and controls. Reading and editing surfaces
+   stay solid, and the chat wallpaper keeps its own background layers. */
+:root[data-finish=glossy] .desktop-app :is(.app-menubar, .workspace-tabs, .settings-topbar, .code-block-header, .appearance-chat-nav) {
+  background-image: var(--gloss-surface);
+  box-shadow: inset 0 1px 0 var(--glass-rim);
+  border-bottom-color: var(--gloss-edge);
+}
+:root[data-finish=glossy] .desktop-app :is(.sidebar, .settings-sidebar, .app-dock) {
+  background-image: linear-gradient(to bottom, var(--gloss-highlight), transparent 22%, var(--accent-soft));
+  border-right-color: var(--gloss-edge);
+}
+:root[data-finish=glossy] .desktop-app :is(.sidebar-action-item, .settings-page .preference-group, .settings-navigation-group > button.selected,
+  .appearance-chat-input, .appearance-chat-sample p, .chat-transcript .message-user, .sidechat-message-user) {
+  background-image: var(--gloss-surface);
+  border-color: var(--gloss-edge);
+  box-shadow: var(--gloss-depth);
+}
+:root[data-finish=glossy] .desktop-app :is(.chat-layout .codex-composer-body, .sidechat-composer):not(.composer-dragging) {
+  background-image: var(--gloss-surface) !important;
+  border-color: var(--gloss-edge) !important;
+  box-shadow: var(--gloss-depth), var(--shadow-md);
+}
+:root[data-finish=glossy] .desktop-app :is(.chat-layout .codex-composer-body, .sidechat-composer):not(.composer-dragging):focus-within {
+  border-color: var(--focus-border) !important;
+  box-shadow: var(--gloss-depth), var(--shadow-lg);
+}
+:root[data-finish=glossy] .desktop-app :is(.send-button:not(.send-stop):enabled, .sidechat-send:enabled,
+  .primary:enabled, .appearance-chat-send, .appearance-swatch, .settings-page input.switch:checked) {
+  background-image: var(--gloss-control);
+  box-shadow: var(--gloss-depth);
 }

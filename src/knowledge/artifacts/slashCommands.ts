@@ -1,4 +1,4 @@
-// Optional Knowledge Work chat slash commands. Natural language works without
+// Optional chat slash commands. Natural language works without
 // these; commands simply offer a fast keyboard shortcut for explicit visuals.
 
 export interface KnowledgeSlashCommand {
@@ -46,16 +46,28 @@ export const KNOWLEDGE_SLASH_COMMANDS: KnowledgeSlashCommand[] = [
     placeholder: '/flashcards Key Linux virtual memory concepts',
   },
   {
-    command: '/template',
-    label: 'Smart template',
-    description: 'Editable scorecard, study guide, SWOT, Kanban, or HR template',
-    placeholder: '/template Candidate interview scorecard for Staff Frontend Engineer',
+    command: '/visual',
+    label: 'Custom visual',
+    description: 'Draw an interactive scene directly in chat',
+    placeholder: '/visual Show how a pendulum moves',
+  },
+  {
+    command: '/plot',
+    label: 'Math plot',
+    description: 'Graph a function with adjustable parameters',
+    placeholder: '/plot Graph sin(ax) and vary a',
+  },
+  {
+    command: '/sketch',
+    label: 'Whiteboard',
+    description: 'Open a blank sketch in chat',
+    placeholder: '/sketch Concept map',
   },
   {
     command: '/simulate',
     label: 'Simulation',
-    description: 'Step-by-step interactive algorithm, networking, or math visualization',
-    placeholder: '/simulate TCP congestion control AIMD slow start',
+    description: 'Interactive models, algorithms and animations',
+    placeholder: '/simulate Projectile motion with adjustable gravity',
   },
   {
     command: '/summary',

@@ -135,7 +135,7 @@ async fn registered_local_model_comparison() {
             "errorCode":result["error"]["code"],"failed":crate::tool_envelope::failed(result)})
     }).collect();
     let result = json!({
-        "schemaVersion":"locallm.harness-comparison-result/2", "harness":"LocalLM",
+        "schemaVersion":"locallm.harness-comparison-result/2", "harness":"LM Code",
         "elapsedMs":started.elapsed().as_secs_f64()*1000.0, "error":error,
         "messages":messages, "modelHistory":history, "allowedTools":WORKSPACE_ALIASES, "toolAudits":tool_audits,
         "recognizedCalls":events.iter().filter(|event|event.event_type=="tool_call").count(),

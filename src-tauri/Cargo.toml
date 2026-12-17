@@ -28,13 +28,10 @@ tokio = { version = "1.53.3", features = ["process", "io-util", "time", "sync", 
 uuid = { version = "1.26.0", features = ["v4"] }
 futures-util = "0.3.34"
 notify = "8.2"
-tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake", "native-tls"] }
+webrtc = "0.14.0"
+opus = "0.4.0"
 csv = "1.3"
-roxmltree = "0.21"
-serde_yaml_ng = "0.10"
-sqlx-core = { version = "0.8.6", default-features = false, features = ["_rt-tokio", "_tls-native-tls", "json"] }
-sqlx-postgres = { version = "0.8.6", default-features = false, features = ["json"] }
-sqlx-mysql = { version = "0.8.6", default-features = false, features = ["json"] }
 toml = "0.9"
 bytes = "1"
 sse-stream = "0.2.6"
@@ -53,8 +50,6 @@ process-wrap = { version = "10.0.0", default-features = false, features = ["toki
 tauri-plugin-single-instance = "2"
 tauri-plugin-window-state = "2"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std", "serde"] }
-enigo = { version = "=0.6.1", default-features = true }
-xcap = "=0.9.8"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 cap-fs-ext = "4"
 jsonschema = { version = "=0.58.6", default-features = false }
@@ -66,7 +61,7 @@ lopdf = { version = "=0.44.0", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_Storage_FileSystem"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["fs", "process"] }
@@ -74,6 +69,11 @@ rustix = { version = "1.1", features = ["fs", "process"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 gtk = "=0.18.2"
+gdk = "=0.18.2"
+cairo-rs = "=0.18.5"
+libc = "=0.2.189"
+zbus = "=5.19.0"
+webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
@@ -94,8 +94,6 @@ strip = true
 [dev-dependencies]
 tempfile = "3.27.0"
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-webkit2gtk = "=2.0.2"
 
 # GTK3 requires glib 0.18. Backport its upstream FFI fix without changing
 # ABI or pretending this package is a newer release. See vendor/glib/LOCALLM-BACKPORT.json.

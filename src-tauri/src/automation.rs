@@ -86,7 +86,6 @@ type SessionSlot = Arc<Mutex<Option<BrowserSession>>>;
 #[derive(Default)]
 pub struct Manager {
     sessions: Mutex<HashMap<String, SessionSlot>>,
-    desktop: Arc<Mutex<()>>,
 }
 impl Manager {
     pub async fn stop_all(&self) {
@@ -112,7 +111,7 @@ impl Manager {
         let mut sessions = self.sessions.lock().await;
         if !sessions.contains_key(id) && sessions.len() >= 8 {
             return Err(
-                "Eight browser sessions are open. Reset sessions in Execution settings.".into(),
+                "Eight browser sessions are open. Reset sessions in Browser settings.".into(),
             );
         }
         Ok(sessions.entry(id.into()).or_default().clone())
@@ -246,7 +245,7 @@ fn browser_server(
     }
     Ok(crate::local_mcp_config::LocalServer {
         id: format!("local-{}", uuid::Uuid::new_v4()),
-        name: "LocalLM browser".into(),
+        name: "LM Code browser".into(),
         executable: executor.node_path.clone(),
         arguments,
         working_directory: directory.to_string_lossy().into_owned(),
@@ -281,33 +280,20 @@ impl Executor {
     pub async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
         if name.starts_with("browser_") {
             if !self.config.browser_enabled {
-                return Err("Browser use is disabled in Execution settings.".into());
+                return Err("Browser use is disabled in Browser settings.".into());
+            }
+            if let Ok(store) = crate::store::Store::open(&self.data_dir.join("locallm.sqlite")) {
+                if store.setting::<bool>("offline_mode").unwrap_or(false) {
+                    return Err("Offline mode is enabled. Turn off Offline mode in Security settings to use browser automation.".into());
+                }
             }
             return self.manager.browser(self, name, args).await;
         }
         if !self.config.computer_enabled {
-            return Err("Computer use is disabled in Execution settings.".into());
+            return Err("Desktop computer-use automation is not enabled in this build.".into());
         }
-        let serial = self.manager.desktop.clone().lock_owned().await;
-        let name = name.to_string();
-        let output = tokio::task::spawn_blocking(move || {
-            // Keep ownership on the OS thread even if the async caller is
-            // cancelled. A late screenshot/atomic input cannot overlap the
-            // next desktop action after the async future is dropped.
-            let _serial = serial;
-            crate::computer_use::call(&name, args)
-        })
-        .await
-        .map_err(|_| "Desktop driver failed unexpectedly.")??;
-        match output {
-            crate::computer_use::ComputerOutput::Json(value) => Ok(value),
-            crate::computer_use::ComputerOutput::Screenshot { png, width, height } => {
-                use base64::Engine;
-                Ok(
-                    json!({"content":[{"type":"image","mimeType":"image/png","data":base64::engine::general_purpose::STANDARD.encode(png)}],"width":width,"height":height,"coordinateSpace":"original primary-monitor physical pixels"}),
-                )
-            }
-        }
+        let _ = (name, args);
+        Err("Desktop computer-use automation is not enabled in this build.".into())
     }
 }
 pub fn browser_tools() -> Vec<ToolView> {
@@ -680,9 +666,7 @@ pub async fn automation_diagnostics(
             Err("Configure Node.js in Execution settings.".into())
         }
     });
-    let desktop = tokio::task::spawn_blocking(crate::computer_use::diagnostics)
-        .await
-        .map_err(|_| "Could not inspect desktop support.")?;
+    let desktop = json!({"available": false, "message": "Desktop computer-use automation is disabled."});
     Ok(
         json!({"browser":{"available":browser.is_ok(),"message":browser.unwrap_or_else(|e|e)},"computer":desktop,"browserVersion":BROWSER_VERSION}),
     )
@@ -979,7 +963,7 @@ mod tests {
         });
         for view in browser_tools()
             .into_iter()
-            .chain(crate::computer_use::tool_definitions())
+            .chain(std::iter::empty::<ToolView>())
         {
             let computer = view.name.starts_with("computer_");
             let tool = crate::connectors::AgentTool::automation(executor.clone(), view, computer);

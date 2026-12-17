@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>NSMicrophoneUsageDescription</key>
+<string>LM Code uses your microphone for voice conversations.</string>
+</dict></plist>

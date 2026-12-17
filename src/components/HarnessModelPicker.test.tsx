@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { HarnessModelPicker } from './HarnessModelPicker';
@@ -137,6 +137,21 @@ const sampleConfig: ExternalHarnessConfig = {
 };
 
 describe('HarnessModelPicker', () => {
+  it('changes reasoning for the active model only within its own account', async () => {
+    const select = vi.fn(async () => {});
+    render(<HarnessModelPicker externalHarnesses={sampleHarnesses} externalHarnessConfig={sampleConfig}
+      activeHarness="codex" activeHarnessModel="gpt-6-luna" activeHarnessEffort="medium"
+      onSelectHarnessSelection={select} providers={[]} downloadedModels={[]}
+      onConfigure={vi.fn()} onClose={vi.fn()} />);
+    const thinking = screen.getByRole('listbox', { name: 'Thinking level' });
+    expect(within(thinking).getByRole('option', { name: 'Medium' })).toHaveAttribute('aria-selected', 'true');
+    expect(within(thinking).getByRole('option', { name: 'Extra' })).toBeInTheDocument();
+    await userEvent.click(within(thinking).getByRole('option', { name: 'High' }));
+    expect(select).toHaveBeenCalledWith({ harness: 'codex', model: 'gpt-6-luna', reasoningEffort: 'high' });
+    await chooseAccount(/^Antigravity Work/);
+    expect(screen.queryByRole('listbox', { name: 'Thinking level' })).toBeNull();
+  });
+
   it('shows only the chosen account’s live models and favorites, excluding disabled or signed-out accounts', async () => {
     const onSelectHarnessSelection = vi.fn(async () => {});
     const onToggleFavorite = vi.fn(async () => {});
@@ -162,14 +177,14 @@ describe('HarnessModelPicker', () => {
 
     expect(screen.queryByText('Favorites')).not.toBeInTheDocument();
     expect(screen.queryByText('Gemini 4 Hydrogen')).not.toBeInTheDocument();
-    expect(screen.getByText('GPT-6-Luna')).toBeInTheDocument();
-    expect(screen.getByText('GPT-5.6-Luna')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^GPT-6-Luna/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^GPT-5\.6-Luna/ })).toBeInTheDocument();
     expect(screen.queryByText('grok-4.7')).not.toBeInTheDocument();
     expect(screen.queryByText('Claude')).not.toBeInTheDocument();
     await chooseAccount(/^Antigravity Work/);
     expect(screen.getByText('Favorites')).toBeInTheDocument();
     expect(screen.getByText('Gemini 4 Hydrogen')).toBeInTheDocument();
-    expect(screen.queryByText('GPT-6-Luna')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^GPT-6-Luna/ })).not.toBeInTheDocument();
     await chooseAccount(/^Grok/);
 
     // Star a Grok model
@@ -256,7 +271,7 @@ describe('HarnessModelPicker', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Clear model search' }));
     expect(search).toHaveValue('');
-    expect(screen.getByText('GPT-6-Luna')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^GPT-6-Luna/ })).toBeInTheDocument();
   });
 
   it('switches between two Antigravity catalogs without leaking models between accounts', async () => {
@@ -482,4 +497,65 @@ it('selects a model from another provider directly from search', async () => {
     harness: sampleHarnesses.find(h => h.name === 'Antigravity Work')!.id,
     model: sampleHarnesses.find(h => h.name === 'Antigravity Work')!.models[0].id,
   }));
+});
+
+it('supports the Favorites rail tab, multi-account badges (AN/A2/A3), and Ctrl+1..9 quick select', async () => {
+  const select = vi.fn(async () => {});
+  const onClose = vi.fn();
+  const harnesses: HarnessDetectionStatus[] = [
+    sampleHarnesses[0],
+    sampleHarnesses[1],
+    { ...sampleHarnesses[2], id: 'antigravity', name: 'Antigravity' },
+    {
+      ...sampleHarnesses[2],
+      id: 'antigravity-2',
+      name: 'Antigravity 2',
+      models: [{ ...sampleHarnesses[2].models[0], id: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+    },
+    {
+      ...sampleHarnesses[2],
+      id: 'antigravity-3',
+      name: 'Antigravity 3',
+      models: [{ ...sampleHarnesses[2].models[0], id: 'gemini-4-helium', name: 'Gemini 4 Helium' }],
+    },
+  ];
+  const { container } = render(
+    <HarnessModelPicker
+      externalHarnesses={harnesses}
+      externalHarnessConfig={{
+        defaultHarness: 'antigravity',
+        connectors: {},
+        favorites: [{ harness: 'antigravity-2', modelId: 'gemini-4-neon' }],
+      }}
+      activeHarness="codex"
+      activeHarnessModel="gpt-6-luna"
+      activeHarnessEffort="medium"
+      onSelectHarnessSelection={select}
+      providers={[]}
+      downloadedModels={[]}
+      onConfigure={vi.fn()}
+      onClose={onClose}
+    />,
+  );
+
+  // Multi-account Antigravity badges AN / A2 / A3 appear in the rail; single-account ChatGPT / Grok have none
+  const rail = screen.getByRole('group', { name: 'Providers' });
+  expect(within(rail).getByText('AN')).toBeInTheDocument();
+  expect(within(rail).getByText('A2')).toBeInTheDocument();
+  expect(within(rail).getByText('A3')).toBeInTheDocument();
+  expect(container.querySelectorAll('.mp-rail .ph-icon-badge')).toHaveLength(3);
+
+  // Favorites rail tab shows starred models across accounts
+  await userEvent.click(screen.getByRole('button', { name: 'Favorites' }));
+  expect(screen.getByRole('button', { name: /^Gemini 4 Neon/ })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /^GPT-6-Luna/ })).not.toBeInTheDocument();
+
+  // Ctrl+1 selects the first visible model directly
+  fireEvent.keyDown(document, { key: '1', ctrlKey: true });
+  expect(select).toHaveBeenCalledWith({
+    harness: 'antigravity-2',
+    model: 'gemini-4-neon',
+    reasoningEffort: 'high',
+  });
+  expect(onClose).toHaveBeenCalledTimes(1);
 });

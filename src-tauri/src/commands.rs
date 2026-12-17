@@ -33,7 +33,7 @@ pub fn list_active_runs(state: State<'_, AppState>) -> Result<Vec<crate::session
 pub async fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
     let runtime = state.runtime.lock().await.inspect();
     let store = state.database()?;
-    let providers = provider_views(&store, &state.daytona_vault)?;
+    let providers = provider_views(&store, &state.vault)?;
     let saved_preferences = store.preferences()?;
     let config = store.runtime_config()?;
     let mut preferences = saved_preferences.clone().apply_model_defaults();
@@ -58,29 +58,25 @@ pub async fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> 
     })
 }
 
-fn provider_views(
-    store: &crate::store::Store,
-    vault: &crate::vault::Vault,
-) -> Result<Vec<ProviderConnection>, String> {
-    store
-        .providers()?
-        .into_iter()
-        .map(|mut provider| {
-            if provider.id == "chatgpt-subscription"
-                || provider.api_format == providers::CHATGPT_SUBSCRIPTION
-            {
-                provider.has_api_key =
-                    vault.contains(crate::subscription_auth::VAULT_CHATGPT_SUB)?;
-            } else if provider.id == "grok-subscription"
-                || provider.api_format == providers::GROK_SUBSCRIPTION
-            {
-                provider.has_api_key = vault.contains(crate::subscription_auth::VAULT_GROK_SUB)?;
-            } else {
-                provider.has_api_key = vault.contains(&providers::credential_id(&provider.id))?;
-            }
-            Ok(provider)
-        })
-        .collect()
+fn subscription_provider_kind(provider: &ProviderConnection) -> Option<(&'static str, &'static str)> {
+    if provider.id == "chatgpt-subscription" || provider.api_format == providers::CHATGPT_SUBSCRIPTION {
+        Some(("chatgpt", crate::subscription_auth::VAULT_CHATGPT_SUB))
+    } else if provider.id == "grok-subscription" || provider.api_format == providers::GROK_SUBSCRIPTION {
+        Some(("grok", crate::subscription_auth::VAULT_GROK_SUB))
+    } else {
+        None
+    }
+}
+
+fn provider_has_key(vault: &crate::vault::Vault, provider: &ProviderConnection) -> Result<bool, String> {
+    match subscription_provider_kind(provider) {
+        Some((_, key)) => vault.contains(key),
+        None => vault.contains(&providers::credential_id(&provider.id)),
+    }
+}
+
+fn provider_views(store: &crate::store::Store, vault: &crate::vault::Vault) -> Result<Vec<ProviderConnection>, String> {
+    store.providers()?.into_iter().map(|mut p| { p.has_api_key = provider_has_key(vault, &p)?; Ok(p) }).collect()
 }
 
 #[tauri::command]
@@ -92,13 +88,13 @@ pub async fn save_provider(
         .operation
         .try_lock()
         .map_err(|_| "Wait for the active operation before changing providers.")?;
-    providers::save_connection(&*state.database()?, &state.daytona_vault, draft)
+    providers::save_connection(&*state.database()?, &state.vault, draft)
 }
 
 #[tauri::command]
 pub fn list_providers(state: State<'_, AppState>) -> Result<Vec<ProviderConnection>, String> {
     let store = state.database()?;
-    provider_views(&store, &state.daytona_vault)
+    provider_views(&store, &state.vault)
 }
 
 #[tauri::command]
@@ -107,7 +103,7 @@ pub async fn delete_provider(state: State<'_, AppState>, id: String) -> Result<(
         .operation
         .try_lock()
         .map_err(|_| "Stop the active operation before deleting a provider.")?;
-    providers::delete_connection(&*state.database()?, &state.daytona_vault, &id)
+    providers::delete_connection(&*state.database()?, &state.vault, &id)
 }
 
 #[tauri::command]
@@ -116,28 +112,14 @@ pub async fn delete_provider_api_key(state: State<'_, AppState>, id: String) -> 
         .operation
         .try_lock()
         .map_err(|_| "Stop the active operation before deleting an API key.")?;
-    providers::delete_api_key(&*state.database()?, &state.daytona_vault, &id)
+    providers::delete_api_key(&*state.database()?, &state.vault, &id)
 }
 
-async fn resolve_provider_key(
-    state: &State<'_, AppState>,
-    provider: &ProviderConnection,
-) -> Result<String, String> {
-    if provider.api_format == providers::CHATGPT_SUBSCRIPTION
-        || provider.id == "chatgpt-subscription"
-    {
-        crate::subscription_auth::get_valid_access_token(&state.daytona_vault, "chatgpt").await
-    } else if provider.api_format == providers::GROK_SUBSCRIPTION
-        || provider.id == "grok-subscription"
-    {
-        crate::subscription_auth::get_valid_access_token(&state.daytona_vault, "grok").await
+async fn resolve_provider_key(state: &State<'_, AppState>, provider: &ProviderConnection) -> Result<String, String> {
+    if let Some((kind, _)) = subscription_provider_kind(provider) {
+        crate::subscription_auth::get_valid_access_token(&state.vault, kind).await
     } else {
-        providers::resolve_api_key(
-            provider,
-            state
-                .daytona_vault
-                .load_blocking(&providers::credential_id(&provider.id)).await?,
-        )
+        providers::resolve_api_key(provider, state.vault.load_blocking(&providers::credential_id(&provider.id)).await?)
     }
 }
 
@@ -245,9 +227,7 @@ pub async fn list_provider_models(
     state.database()?.update_provider_models(&id, &models)?;
     let mut updated = provider;
     updated.models = models;
-    updated.has_api_key = state
-        .daytona_vault
-        .contains(&providers::credential_id(&id))?;
+    updated.has_api_key = provider_has_key(&state.vault, &updated)?;
     Ok(updated)
 }
 
@@ -299,6 +279,48 @@ pub fn create_conversation(
     }
     Ok(conversation)
 }
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForkedConversation {
+    pub conversation: Conversation,
+    pub workspace: crate::workspace_ui::WorkspaceIndex,
+}
+
+fn fork_conversation_impl(
+    state: &AppState,
+    conversation_id: &str,
+    through_message_id: &str,
+) -> Result<ForkedConversation, String> {
+    let _operation = state
+        .operation
+        .try_shared()
+        .map_err(|_| "Wait for the active operation before forking a conversation.")?;
+    let _turn = state
+        .turns
+        .acquire(conversation_id)
+        .map_err(|_| "Wait for the active response to finish before forking.")?;
+    let store = state.database()?;
+    let conversation = store.fork_conversation(conversation_id, through_message_id)?;
+    if let Err(err) = crate::workspace_ui::inherit_task_meta(&store, conversation_id, &conversation.id) {
+        let _ = store.delete_conversation(&conversation.id);
+        return Err(err);
+    }
+    if let Ok(Some(override_cfg)) = crate::provider_hub::config::conversation_override(&store, conversation_id) {
+        let _ = crate::provider_hub::config::set_conversation_override(&store, &conversation.id, Some(override_cfg));
+    }
+    let workspace = crate::workspace_ui::index(&store)?;
+    Ok(ForkedConversation { conversation, workspace })
+}
+
+#[tauri::command]
+pub fn fork_conversation(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    through_message_id: String,
+) -> Result<ForkedConversation, String> {
+    fork_conversation_impl(&state, &conversation_id, &through_message_id)
+}
+
 #[tauri::command]
 pub fn rename_conversation(
     state: State<'_, AppState>,
@@ -352,6 +374,62 @@ mod conversation_delete_tests {
         assert!(acquire_conversation_delete(&state, "other").is_err());
         drop(exclusive);
         assert!(acquire_conversation_delete(&state, "other").is_ok());
+    }
+
+    #[test]
+    fn fork_conversation_copies_prefix_task_meta_override_and_respects_turn_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::app_state(dir.path());
+        let project_dir = dir.path().join("repo");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        let store = state.database().unwrap();
+        let source = store.create_conversation().unwrap();
+        store.rename_conversation(&source.id, "Original chat").unwrap();
+        let selection = crate::workspace_ui::select_task_workspace(
+            &store,
+            &project_dir.to_string_lossy(),
+            Some(&source.id),
+        )
+        .unwrap();
+        let project_id = selection.project.id.clone();
+        crate::provider_hub::config::set_conversation_override(
+            &store,
+            &source.id,
+            Some(crate::provider_hub::types::ConversationProviderOverride {
+                instance_id: "locallm".into(),
+                model: None,
+                reasoning_effort: Some("high".into()),
+                approval_mode: None,
+            }),
+        )
+        .unwrap();
+        let u1 = store.append_message(&source.id, "user", "First", "complete").unwrap();
+        let a1 = store.append_message(&source.id, "assistant", "Reply 1", "complete").unwrap();
+        let _u2 = store.append_message(&source.id, "user", "Second", "complete").unwrap();
+        let _a2 = store.append_message(&source.id, "assistant", "Reply 2", "complete").unwrap();
+        drop(store);
+
+        // Active turn blocks forking until the turn completes.
+        let turn = state.turns.acquire(&source.id).unwrap();
+        assert!(fork_conversation_impl(&state, &source.id, &a1.id).is_err());
+        drop(turn);
+
+        let forked = fork_conversation_impl(&state, &source.id, &a1.id).unwrap();
+        assert_ne!(forked.conversation.id, source.id);
+        assert_eq!(forked.conversation.title, "Fork of Original chat");
+        assert_eq!(
+            forked.workspace.tasks.get(&forked.conversation.id).and_then(|m| m.project_id.as_deref()),
+            Some(project_id.as_str())
+        );
+
+        let store = state.database().unwrap();
+        let copied = store.messages(&forked.conversation.id).unwrap();
+        assert_eq!(copied.len(), 2);
+        assert_eq!(copied[0].content, u1.content);
+        assert_eq!(copied[1].content, a1.content);
+        let inherited_override = crate::provider_hub::config::conversation_override(&store, &forked.conversation.id).unwrap();
+        assert_eq!(inherited_override.as_ref().map(|o| o.instance_id.as_str()), Some("locallm"));
+        assert_eq!(inherited_override.as_ref().and_then(|o| o.reasoning_effort.as_deref()), Some("high"));
     }
 
     #[test]
@@ -460,7 +538,6 @@ pub fn save_runtime_config(
             store.save_preferences(&preferences)?;
         }
     }
-    crate::model_library::save_active_profile(&state, &config)?;
     Ok(())
 }
 #[tauri::command]
@@ -497,28 +574,11 @@ pub(crate) async fn load_selected_model(state: &AppState) -> Result<RuntimeStatu
         store.save_preferences(&preferences)?;
         store.save_runtime_config(&config)?;
     }
-    crate::model_library::save_active_profile(state, &config)?;
     state.runtime.lock().await.load(&preferences, &config).await
 }
 
-fn find_standard_runtime(data_dir: &Path, project_root: &Path) -> Option<std::path::PathBuf> {
-    let development = project_root.join(crate::model_catalog::STANDARD_RUNTIME_RELATIVE);
-    if development.is_file() {
-        return Some(development);
-    }
-    let root = data_dir.join("runtimes");
-    let mut candidates = std::fs::read_dir(root)
-        .ok()?
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            name.starts_with("llama-b10855-cuda12.4-")
-                .then(|| entry.path().join("llama-server.exe"))
-        })
-        .filter(|path| path.is_file())
-        .collect::<Vec<_>>();
-    candidates.sort();
-    candidates.into_iter().next()
+fn find_standard_runtime(_data_dir: &Path, _project_root: &Path) -> Option<std::path::PathBuf> {
+    None
 }
 
 /// Ensure a llama-server executable is selected before loading. An empty
@@ -542,24 +602,6 @@ fn configure_local_model_runtime(
     preferences.runtime_path = canonical.to_string_lossy().into_owned();
     state.database()?.save_preferences(preferences)?;
     Ok(())
-}
-
-#[cfg(test)]
-mod model_runtime_tests {
-    use super::*;
-
-    #[test]
-    fn finds_development_standard_runtime_before_managed_copies() {
-        let project = tempfile::tempdir().unwrap();
-        let data = tempfile::tempdir().unwrap();
-        let development = project.path().join(".local/runtime/llama-server.exe");
-        std::fs::create_dir_all(development.parent().unwrap()).unwrap();
-        std::fs::write(&development, b"runtime").unwrap();
-        assert_eq!(
-            find_standard_runtime(data.path(), project.path()),
-            Some(development)
-        );
-    }
 }
 
 #[tauri::command]
@@ -657,159 +699,9 @@ pub fn get_run_events(
 }
 
 #[tauri::command]
-pub fn get_conversation_runs(
-    state: State<'_, AppState>,
-    conversation_id: String,
-) -> Result<Vec<crate::agent_run::RunRecord>, String> {
-    state.database()?.runs_for_conversation(&conversation_id)
-}
-
-#[tauri::command]
 pub fn get_artifact(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Option<crate::artifacts::ArtifactRecord>, String> {
     state.database()?.artifact(&id)
-}
-
-#[tauri::command]
-pub fn detect_subscription_cli() -> crate::subscription_auth::CliDetectionResult {
-    crate::subscription_auth::detect_cli_sessions()
-}
-
-#[tauri::command]
-pub async fn import_subscription_cli(
-    state: State<'_, AppState>,
-    provider: String,
-) -> Result<crate::subscription_auth::SubscriptionStatus, String> {
-    let _operation = state
-        .operation
-        .try_lock()
-        .map_err(|_| "Wait for the active operation before syncing credentials.")?;
-    crate::subscription_auth::import_cli_session(&state.daytona_vault, &provider)?;
-    if let Ok(store) = state.database() {
-        let provider_id = if provider == "chatgpt" {
-            "chatgpt-subscription"
-        } else {
-            "grok-subscription"
-        };
-        if let Ok(Some(prov)) = store.provider(provider_id) {
-            let _ = store.update_provider_test(
-                provider_id,
-                true,
-                Some(crate::store::now()),
-                &prov.models,
-            );
-        }
-    }
-    crate::subscription_auth::get_subscription_status(&state.daytona_vault, &provider)
-}
-
-#[tauri::command]
-pub fn get_subscription_status(
-    state: State<'_, AppState>,
-    provider: String,
-) -> Result<crate::subscription_auth::SubscriptionStatus, String> {
-    crate::subscription_auth::get_subscription_status(&state.daytona_vault, &provider)
-}
-
-#[tauri::command]
-pub async fn save_manual_subscription_token(
-    state: State<'_, AppState>,
-    provider: String,
-    token: String,
-    refresh_token: Option<String>,
-    account_id: Option<String>,
-) -> Result<crate::subscription_auth::SubscriptionStatus, String> {
-    let _operation = state
-        .operation
-        .try_lock()
-        .map_err(|_| "Wait for the active operation before saving credentials.")?;
-    crate::subscription_auth::save_manual_token(
-        &state.daytona_vault,
-        &provider,
-        &token,
-        refresh_token.as_deref(),
-        account_id.as_deref(),
-    )?;
-    if let Ok(store) = state.database() {
-        let provider_id = if provider == "chatgpt" {
-            "chatgpt-subscription"
-        } else {
-            "grok-subscription"
-        };
-        if let Ok(Some(prov)) = store.provider(provider_id) {
-            let _ = store.update_provider_test(
-                provider_id,
-                true,
-                Some(crate::store::now()),
-                &prov.models,
-            );
-        }
-    }
-    crate::subscription_auth::get_subscription_status(&state.daytona_vault, &provider)
-}
-
-#[tauri::command]
-pub async fn disconnect_subscription(
-    state: State<'_, AppState>,
-    provider: String,
-) -> Result<(), String> {
-    let _operation = state
-        .operation
-        .try_lock()
-        .map_err(|_| "Wait for the active operation before disconnecting.")?;
-    crate::subscription_auth::clear_session(&state.daytona_vault, &provider)?;
-    if let Ok(store) = state.database() {
-        let provider_id = if provider == "chatgpt" {
-            "chatgpt-subscription"
-        } else {
-            "grok-subscription"
-        };
-        if let Ok(Some(prov)) = store.provider(provider_id) {
-            let _ = store.update_provider_test(provider_id, false, None, &prov.models);
-        }
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn start_subscription_sign_in(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    provider: String,
-) -> Result<crate::subscription_auth::SubscriptionStatus, String> {
-    let _operation = state
-        .oauth_operation
-        .try_lock()
-        .map_err(|_| "Another account sign-in is already in progress.")?;
-    state.oauth_cancel.send_replace(false);
-    crate::subscription_auth::sign_in_subscription(
-        &app,
-        &provider,
-        state.daytona_vault.clone(),
-        state.oauth_cancel.subscribe(),
-    )
-    .await?;
-    if let Ok(store) = state.database() {
-        let provider_id = if provider == "chatgpt" {
-            "chatgpt-subscription"
-        } else {
-            "grok-subscription"
-        };
-        if let Ok(Some(prov)) = store.provider(provider_id) {
-            let _ = store.update_provider_test(
-                provider_id,
-                true,
-                Some(crate::store::now()),
-                &prov.models,
-            );
-        }
-    }
-    crate::subscription_auth::get_subscription_status(&state.daytona_vault, &provider)
-}
-
-#[tauri::command]
-pub fn cancel_subscription_sign_in(state: State<'_, AppState>) {
-    state.oauth_cancel.send_replace(true);
 }

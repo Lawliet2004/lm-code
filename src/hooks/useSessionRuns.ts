@@ -35,5 +35,13 @@ export function useSessionRuns() {
     if (current.current[id]?.generating) return;
     const next = { ...current.current }; delete next[id]; current.current = next; setRuns(next);
   }, []);
-  return { runs, get, update, move, forget };
+  const markAllRead = useCallback(() => {
+    const next = { ...current.current };
+    for (const [id, run] of Object.entries(next)) {
+      if (run.unread) next[id] = { ...run, unread: false };
+    }
+    current.current = next;
+    setRuns(next);
+  }, []);
+  return { runs, get, update, move, forget, markAllRead };
 }

@@ -355,12 +355,8 @@ pub fn save_external_harness_config(
     let current = hub_load_config(&store, Some(&state.vault))?;
     let updated = apply_legacy_into_hub(current, &config);
     let saved = hub_save_config(&store, Some(&state.vault), &updated)?;
-    let active_kind = resolve_driver_kind(&saved, &saved.default_instance_id);
-    let legacy = hub_to_legacy_config(&saved);
-    state.voice_agent.update_state(Some(&app), |s| {
-        s.active_harness = active_kind;
-    });
-    Ok(legacy)
+    let _ = app;
+    Ok(hub_to_legacy_config(&saved))
 }
 
 #[tauri::command]

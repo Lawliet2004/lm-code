@@ -1,4 +1,4 @@
-// Shared reactive theme helper reading LocalLM's semantic tokens from tokens.css.
+// Shared reactive theme helper reading LM Code's semantic tokens from tokens.css.
 // Ensures Mermaid, ECharts, React Flow, and Excalidraw match light/dark/palette
 // themes seamlessly without hardcoding duplicate color palettes.
 

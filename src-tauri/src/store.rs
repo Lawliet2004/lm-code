@@ -153,73 +153,6 @@ pub struct Store {
     scratch: Option<tempfile::TempDir>,
 }
 
-fn remap_fork_run(value: &mut serde_json::Value, old: &str, new: &str) {
-    match value {
-        serde_json::Value::Object(fields) => {
-            for (key, value) in fields {
-                if matches!(key.as_str(), "runId" | "parentRunId") && value.as_str() == Some(old) {
-                    *value = json!(new);
-                } else {
-                    remap_fork_run(value, old, new);
-                }
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items { remap_fork_run(item, old, new); }
-        }
-        _ => (),
-    }
-}
-
-fn replay_legacy_plan_result(
-    name: &str,
-    args: &serde_json::Value,
-    result: &serde_json::Value,
-    created_at: i64,
-    todos: Option<&mut Vec<crate::plans::Todo>>,
-    goal: Option<&mut Option<String>>,
-) {
-    if crate::tool_envelope::failed(result) || result.is_null() {
-        return;
-    }
-    let data = if crate::tool_envelope::is_envelope(result) { &result["data"] } else { result };
-    match name {
-        "todo_write" if data["saved"].is_u64() => {
-            if let (Some(todos), Ok(mut saved)) = (todos, crate::plans::parse_todo_write(args)) {
-                for todo in &mut saved { todo.updated_at = created_at; }
-                *todos = saved;
-            }
-        }
-        "todo_add" => {
-            if let (Some(todos), Ok(todo)) = (todos, serde_json::from_value(data["added"].clone())) {
-                if todos.len() < 50 && crate::plans::validate_todos(std::slice::from_ref(&todo)).is_ok() {
-                    todos.push(todo);
-                }
-            }
-        }
-        "todo_update" if data["saved"].is_u64() => {
-            if let (Some(todos), Some(index)) = (todos, args["index"].as_u64()) {
-                if let Some(todo) = todos.get_mut(index as usize) {
-                    let mut update = todo.clone();
-                    if let Some(text) = args["text"].as_str() { update.text = text.into(); }
-                    if let Some(status) = args["status"].as_str() { update.status = status.into(); }
-                    update.updated_at = created_at;
-                    if crate::plans::validate_todos(std::slice::from_ref(&update)).is_ok() { *todo = update; }
-                }
-            }
-        }
-        "goal_set" => {
-            if let (Some(goal), Some(objective)) = (goal, data["goal"].as_str()) {
-                if crate::plans::validate_objective(objective).is_ok() { *goal = Some(objective.into()); }
-            }
-        }
-        "goal_clear" if data["cleared"] == true => {
-            if let Some(goal) = goal { *goal = None; }
-        }
-        _ => (),
-    }
-}
-
 /// Copy only references reachable from the selected branch prefix.
 struct ForkArtifacts<'a> {
     store: &'a Store,
@@ -458,8 +391,29 @@ impl Store {
         connection
             .busy_timeout(std::time::Duration::from_secs(5))
             .map_err(db_error)?;
-        connection.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;
+        // Check version before running any DDL so a newer-build database is
+        // never mutated before rejection, and already-initialized DBs skip DDL.
+        let version = Self::schema_version(&connection)?;
+        if version > Self::SCHEMA_VERSION {
+            return Err(format!(
+                "This conversation database was written by a newer version of LM Code (schema {version}, this build supports {}). Update the app, or start with a fresh data directory.",
+                Self::SCHEMA_VERSION
+            ));
+        }
+        connection
+            .execute_batch(
+                "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+                 PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000; PRAGMA mmap_size=268435456;",
+            )
+            .map_err(db_error)?;
+        if version == Self::SCHEMA_VERSION {
+            let store = Self { connection, data_dir, scratch };
+            store.seed_remembered_tools()?;
+            return Ok(store);
+        }
+        connection.execute_batch("
             CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY, title TEXT NOT NULL, updated_at INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS conversations_updated ON conversations(updated_at DESC);
             CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
                 role TEXT NOT NULL CHECK(role IN ('user','assistant','tool')), content TEXT NOT NULL, reasoning TEXT NOT NULL DEFAULT '',
                 status TEXT NOT NULL CHECK(status IN ('complete','streaming','interrupted','error')), created_at INTEGER NOT NULL);
@@ -665,15 +619,6 @@ impl Store {
             CREATE INDEX IF NOT EXISTS session_events_conv_seq ON session_events(conversation_id, seq);
             CREATE INDEX IF NOT EXISTS session_events_run ON session_events(run_id);
             CREATE INDEX IF NOT EXISTS session_events_type ON session_events(event_type);").map_err(db_error)?;
-        // A database written by a newer build must not be opened here: the
-        // older schema would silently drop columns the newer build relies on.
-        let version = Self::schema_version(&connection)?;
-        if version > Self::SCHEMA_VERSION {
-            return Err(format!(
-                "This conversation database was written by a newer version of LocalLM (schema {version}, this build supports {}). Update the app, or start with a fresh data directory.",
-                Self::SCHEMA_VERSION
-            ));
-        }
         if version < 2 {
             connection.execute_batch("CREATE TABLE IF NOT EXISTS pending_turns (
                 conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
@@ -682,18 +627,22 @@ impl Store {
                 created_at INTEGER NOT NULL
             );").map_err(db_error)?;
         }
-        for (table, column) in [
-            ("snapshots", "workspace_json"),
-            ("staged_reverts", "targets_json"),
-            ("pending_turns", "resume_task_id"),
-            ("research_tasks", "context_json"),
+        for (table, column, definition) in [
+            ("snapshots", "workspace_json", "TEXT"),
+            ("staged_reverts", "targets_json", "TEXT"),
+            ("pending_turns", "resume_task_id", "TEXT"),
+            ("research_tasks", "context_json", "TEXT"),
+            ("messages", "error", "TEXT"),
+            ("conversations", "provider_id", "TEXT"),
+            ("conversations", "model_id", "TEXT"),
+            ("conversations", "provider_selection_required", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             let exists: bool = connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
                 params![table, column], |row| row.get(0),
             ).map_err(db_error)?;
             if !exists {
-                connection.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"), [])
+                connection.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"), [])
                     .map_err(db_error)?;
             }
         }
@@ -703,52 +652,13 @@ impl Store {
                 [],
             ).map_err(db_error)?;
         }
-        let has_error: bool = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='error')",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(db_error)?;
-        if !has_error {
-            connection
-                .execute("ALTER TABLE messages ADD COLUMN error TEXT", [])
-                .map_err(db_error)?;
-        }
-        for (column, definition) in [
-            ("provider_id", "TEXT"),
-            ("model_id", "TEXT"),
-            ("provider_selection_required", "INTEGER NOT NULL DEFAULT 0"),
-        ] {
-            let exists: bool = connection
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversations') WHERE name=?1)",
-                    [column],
-                    |row| row.get(0),
-                )
-                .map_err(db_error)?;
-            if !exists {
-                connection
-                    .execute(
-                        &format!("ALTER TABLE conversations ADD COLUMN {column} {definition}"),
-                        [],
-                    )
-                    .map_err(db_error)?;
-            }
-        }
         crate::presentation::initialize(&connection)?;
         crate::knowledge::initialize(&connection)?;
-        // Every additive step above has succeeded; record the version so the
-        // next open knows what has already run.
-        Self::set_schema_version(&connection, Self::SCHEMA_VERSION)?;
-        let store = Self {
-            connection,
-            data_dir,
-            scratch,
-        };
+        let store = Self { connection, data_dir, scratch };
         store.seed_remembered_tools()?;
-        store.seed_subscription_providers()?;
+        store.prune_unverified_subscription_providers()?;
         Self::migrate_historical_to_session_events(&store.connection)?;
+        Self::set_schema_version(&store.connection, Self::SCHEMA_VERSION)?;
         Ok(store)
     }
     /// One-shot crash recovery. Call this **once**, at startup, on the
@@ -861,14 +771,11 @@ impl Store {
         }
         Ok(())
     }
-    fn seed_subscription_providers(&self) -> Result<()> {
-        for provider in default_subscription_providers() {
-            let models = serde_json::to_string(&provider.models).map_err(|e| e.to_string())?;
-            self.connection.execute(
-                "INSERT OR IGNORE INTO providers(id,name,api_format,base_url,verified,last_tested_at,models) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-                rusqlite::params![provider.id, provider.name, provider.api_format, provider.base_url, 0, None::<i64>, models],
-            ).map_err(db_error)?;
-        }
+    fn prune_unverified_subscription_providers(&self) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM providers WHERE verified = 0 AND id IN ('chatgpt-subscription', 'grok-subscription')",
+            [],
+        ).map_err(db_error)?;
         Ok(())
     }
     pub fn finish_message(
@@ -1916,10 +1823,11 @@ impl Store {
         forked.title = format!("Fork of {}", source.title);
         forked.provider_id = source.provider_id;
         forked.model_id = source.model_id;
+        forked.provider_selection_required = source.provider_selection_required;
         self.connection
             .execute(
-                "UPDATE conversations SET title=?1, updated_at=?2, provider_id=?3, model_id=?4 WHERE id=?5",
-                params![forked.title, now(), forked.provider_id, forked.model_id, forked.id],
+                "UPDATE conversations SET title=?1, updated_at=?2, provider_id=?3, model_id=?4, provider_selection_required=?5 WHERE id=?6",
+                params![forked.title, now(), forked.provider_id, forked.model_id, forked.provider_selection_required, forked.id],
             )
             .map_err(db_error)?;
         if let Ok(tools) = self.conversation_tools(source_id) {
@@ -2203,288 +2111,6 @@ impl Store {
         let mut events = rows.collect::<std::result::Result<Vec<_>, _>>().map_err(db_error)?;
         if backward { events.reverse(); }
         Ok(events)
-    }
-    /// Read a fixed journal prefix in pages. Replay snapshots the high-water
-    /// mark before reading; a live writer cannot extend the replay.
-    pub(crate) fn session_event_prefix(
-        &self,
-        conversation_id: &str,
-        cutoff: Option<u64>,
-    ) -> Result<Vec<crate::sessions::SessionEvent>> {
-        const PAGE: u32 = 5000;
-        let cutoff = cutoff.unwrap_or(self.next_session_event_seq(conversation_id)?.saturating_sub(1));
-        let mut from = 0;
-        let mut events = Vec::new();
-        while from <= cutoff {
-            let mut page = self.session_events(conversation_id, Some(from), Some(PAGE))?;
-            page.retain(|event| event.seq <= cutoff);
-            let last = page.last().map(|event| event.seq);
-            events.append(&mut page);
-            match last {
-                Some(seq) if seq < cutoff && seq < i64::MAX as u64 => from = seq + 1,
-                _ => break,
-            }
-        }
-        Ok(events)
-    }
-
-    pub fn fork_session_events(
-        &self,
-        source_id: &str,
-        up_to_seq: u64,
-    ) -> Result<(Conversation, u64)> {
-        // The whole copy is atomic. A failure part-way through would
-        // otherwise leave a half-forked conversation in the database.
-        let transaction = rusqlite::Transaction::new_unchecked(
-            &self.connection,
-            rusqlite::TransactionBehavior::Immediate,
-        )
-        .map_err(db_error)?;
-        let forked = self.fork_session_events_inner(source_id, up_to_seq)?;
-        transaction.commit().map_err(db_error)?;
-        Ok(forked)
-    }
-
-    fn fork_session_events_inner(
-        &self,
-        source_id: &str,
-        up_to_seq: u64,
-    ) -> Result<(Conversation, u64)> {
-        let source: Conversation = self
-            .connection
-            .query_row(
-                "SELECT id, title, updated_at, provider_id, model_id, provider_selection_required FROM conversations WHERE id=?1",
-                [source_id],
-                |row| {
-                    Ok(Conversation {
-                        id: row.get(0)?,
-                        title: row.get(1)?,
-                        updated_at: row.get(2)?,
-                        provider_id: row.get(3)?,
-                        model_id: row.get(4)?,
-                        provider_selection_required: row.get(5)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(db_error)?
-            .ok_or_else(|| "Source conversation no longer exists.".to_string())?;
-
-        let events = self.session_event_prefix(source_id, Some(up_to_seq))?;
-        if events.is_empty() {
-            return Err("No events found up to the specified sequence number.".into());
-        }
-        let mut forked = self.create_conversation()?;
-        forked.title = format!("Fork of {}", source.title);
-        forked.provider_id = source.provider_id;
-        forked.model_id = source.model_id;
-        forked.provider_selection_required = source.provider_selection_required;
-        self.connection.execute(
-            "UPDATE conversations SET title=?1, provider_id=?2, model_id=?3, provider_selection_required=?4 WHERE id=?5",
-            params![forked.title, forked.provider_id, forked.model_id, forked.provider_selection_required, forked.id],
-        ).map_err(db_error)?;
-        self.save_conversation_tools(&forked.id, &self.conversation_tools(source_id)?)?;
-        if let Some(preset) = self.connection.query_row(
-            "SELECT preset FROM conversation_presets WHERE conversation_id=?1",
-            [source_id], |row| row.get::<_, String>(0),
-        ).optional().map_err(db_error)? {
-            self.save_conversation_preset(&forked.id, &preset)?;
-        }
-        if let Some(freeze) = self.prompt_freeze(source_id)? {
-            self.save_prompt_freeze(&PromptFreeze { conversation_id: forked.id.clone(), ..freeze })?;
-        }
-
-        let messages = self.messages(source_id)?;
-        let contents = self.model_contents(source_id)?;
-        let by_id: std::collections::HashMap<_, _> = messages.iter().map(|m| (m.id.as_str(), m)).collect();
-        let mut legacy_turn: Option<(Option<String>, &[Message])> = None;
-        let mut ids = std::collections::HashMap::new();
-        let mut runs = std::collections::HashMap::new();
-        let mut artifacts = ForkArtifacts {
-            store: self, source: source_id, target: &forked.id, ids: Default::default(),
-        };
-        let mut todos = None;
-        let mut goal = None;
-        let mut legacy_todos = Vec::new();
-        let mut legacy_goal = None;
-        let mut recorded_goal = false;
-        let mut legacy_plan_calls = std::collections::HashMap::new();
-        let mut checkpoint = None;
-        let mut legacy_user = None;
-        let count = events.len() as u64;
-        for mut event in events {
-            if let Some(call_id) = &event.tool_call_id {
-                let key = (event.run_id.clone(), event.step_id.clone(), call_id.clone());
-                if event.event_type == "tool_call"
-                    && event.payload["name"].as_str().is_some_and(|name| matches!(name, "todo_write" | "todo_add" | "todo_update" | "goal_set" | "goal_clear"))
-                {
-                    legacy_plan_calls.insert(key, event.payload.clone());
-                } else if event.event_type == "tool_result" {
-                    if let Some(call) = legacy_plan_calls.remove(&key) {
-                        replay_legacy_plan_result(
-                            call["name"].as_str().unwrap_or_default(), &call["arguments"],
-                            event.payload.get("result").unwrap_or(&event.payload), event.created_at,
-                            todos.is_none().then_some(&mut legacy_todos),
-                            (!recorded_goal).then_some(&mut legacy_goal),
-                        );
-                    }
-                }
-            }
-            let role = match event.event_type.as_str() {
-                "user_msg" => Some("user"),
-                "turn_end" | "assistant_msg" => Some("assistant"),
-                "step_end" if event.payload["role"] == "assistant" => Some("assistant"),
-                "tool_result" => Some("tool"),
-                _ => None,
-            };
-            if let Some(role) = role {
-                let mut source_message = event.payload["messageId"].as_str()
-                    .and_then(|id| by_id.get(id).copied().filter(|m| m.role == role));
-                if role == "user" {
-                    if let Some(recorded) = event.payload["content"].as_str() {
-                        source_message = source_message.filter(|message| message.content == recorded);
-                    }
-                    legacy_turn = None;
-                    if source_message.is_none() {
-                        if let Some(content) = event.payload["content"].as_str() {
-                            let mut matches = messages.iter().enumerate()
-                                .filter(|(_, m)| m.role == "user" && m.content == content);
-                            if let Some((start, user)) = matches.next().filter(|_| matches.next().is_none()) {
-                                let tail = &messages[start + 1..];
-                                let end = tail.iter().position(|m| m.role == "user").unwrap_or(tail.len());
-                                source_message = Some(user);
-                                legacy_turn = Some((event.run_id.clone(), &tail[..end]));
-                            }
-                        }
-                    }
-                } else if let Some((_, turn)) = legacy_turn.as_ref().filter(|(run, _)| *run == event.run_id) {
-                    if source_message.is_none() && role == "assistant" && event.event_type == "turn_end" {
-                        let mut candidates = turn.iter().filter(|m| m.role == "assistant"
-                            && event.payload["answerLength"].as_u64() == Some(m.content.len() as u64)
-                            && event.payload["status"].as_str() == Some(m.status.as_str()));
-                        source_message = candidates.next().filter(|_| candidates.next().is_none());
-                    }
-                    if source_message.is_none() && role == "tool" {
-                        if let Some(call) = event.tool_call_id.as_deref() {
-                            let mut candidates = turn.iter().filter(|m| {
-                                if m.role != "tool" || m.status != "complete" { return false; }
-                                let Ok(audit) = serde_json::from_str::<serde_json::Value>(&m.content) else { return false; };
-                                audit["request"]["callId"] == call
-                                    && audit["request"]["stepId"].as_str() == event.step_id.as_deref()
-                            });
-                            source_message = candidates.next().filter(|_| candidates.next().is_none());
-                        }
-                    }
-                }
-                if let Some(message) = source_message {
-                    if !ids.contains_key(&message.id) {
-                        let id = self.copy_fork_message(message, &forked.id, &mut artifacts, contents.get(&message.id))?;
-                        ids.insert(message.id.clone(), id);
-                    }
-                    event.payload["messageId"] = json!(ids[&message.id]);
-                } else if let Some(content) = event.payload["content"].as_str()
-                    .filter(|_| matches!(role, "user" | "assistant"))
-                {
-                    // Legacy journal rows carry the visible content but no
-                    // durable association. Replay that content directly.
-                    let content = artifacts.rewrite(content)?;
-                    let row = self.insert_message_row(&forked.id, role, &content, "complete", event.created_at)?;
-                    event.payload["messageId"] = json!(row.id);
-                    legacy_user = (role == "user").then_some(event.run_id.clone());
-                } else if role == "assistant" && legacy_user.as_ref() == Some(&event.run_id) {
-                    if let Some(answer) = event.payload["answer"].as_str() {
-                        let answer = artifacts.rewrite(answer)?;
-                        let row = self.insert_message_row(&forked.id, role, &answer, "complete", event.created_at)?;
-                        event.payload["messageId"] = json!(row.id);
-                    }
-                    legacy_user = None;
-                }
-            }
-            if event.event_type == "turn_end" {
-                if let Some(audit_ids) = event.payload["toolAuditIds"].as_array_mut() {
-                    for value in audit_ids.iter_mut() {
-                        if let Some(message) = value.as_str().and_then(|id| by_id.get(id))
-                            .filter(|m| m.role == "tool" && m.status == "complete")
-                        {
-                            if !ids.contains_key(&message.id) {
-                                let id = self.copy_fork_message(message, &forked.id, &mut artifacts, contents.get(&message.id))?;
-                                ids.insert(message.id.clone(), id);
-                            }
-                            *value = json!(ids[&message.id]);
-                        } else {
-                            *value = serde_json::Value::Null;
-                        }
-                    }
-                    audit_ids.retain(|value| !value.is_null());
-                }
-            }
-            if let Some(value) = event.payload.get("todos").filter(|_| event.event_type == "plan_state") {
-                todos = Some(serde_json::from_value::<Vec<crate::plans::Todo>>(value.clone()).map_err(|e| e.to_string())?);
-            }
-            if let Some(value) = event.payload.get("goal").filter(|_| event.event_type == "plan_state") {
-                goal = value.as_str().map(str::to_owned);
-                recorded_goal = true;
-            }
-            if event.event_type == "compaction" {
-                if let Some((id, cutoff)) = event.payload["artifact"].as_str().zip(event.payload["cutoff"].as_i64()) {
-                    checkpoint = Some((id.to_string(), cutoff, event.created_at));
-                }
-            }
-
-            if let Some(id) = event.payload["failedMessageId"].as_str() {
-                event.payload["failedMessageId"] = json!(ids.get(id));
-            }
-            if let Some(old_id) = event.run_id.take() {
-                if !runs.contains_key(&old_id) {
-                    if let Some(mut run) = self.run(&old_id)?.filter(|run| run.conversation_id == source_id) {
-                        run.id = format!("run-{}", uuid::Uuid::new_v4());
-                        run.conversation_id = forked.id.clone();
-                        run.status = crate::agent_run::RunState::Cancelled;
-                        run.checkpoint = None;
-                        run.error = None;
-                        run.updated_at = event.created_at;
-                        self.save_run(&run)?;
-                        runs.insert(old_id.clone(), run.id);
-                    }
-                }
-                event.run_id = runs.get(&old_id).cloned();
-                if let Some(new_id) = event.run_id.as_deref() {
-                    remap_fork_run(&mut event.payload, &old_id, new_id);
-                }
-                if event.event_type == "turn_end" {
-                    if let Some(run_id) = &event.run_id {
-                        use crate::agent_run::RunState;
-                        let status = match event.payload["status"].as_str() {
-                            Some("complete") => RunState::Completed,
-                            Some("error") => RunState::Failed,
-                            _ => RunState::Cancelled,
-                        };
-                        self.update_run_status(run_id, status, event.payload["error"].as_str(), None)?;
-                    }
-                }
-            }
-            event.id = uuid::Uuid::new_v4().to_string();
-            event.conversation_id = forked.id.clone();
-            artifacts.rewrite_value(&mut event.payload)?;
-            self.insert_session_event(&event, event.seq)?;
-        }
-        let todos = todos.unwrap_or(legacy_todos);
-        if !todos.is_empty() {
-            self.replace_todos(&forked.id, &todos)?;
-        }
-        if let Some(goal) = if recorded_goal { goal } else { legacy_goal } {
-            self.set_goal_row(&forked.id, &goal)?;
-        }
-        if let Some((id, cutoff, created_at)) = checkpoint {
-            let artifact_id = artifacts.rewrite(&id)?;
-            if artifact_id != id {
-                self.save_compaction(&crate::compaction::Checkpoint {
-                    conversation_id: forked.id.clone(), cutoff, artifact_id, created_at,
-                })?;
-            }
-        }
-        crate::workspace_ui::inherit_task_meta(self, source_id, &forked.id)?;
-        Ok((forked, count))
     }
 
     fn copy_fork_message(
@@ -3357,40 +2983,6 @@ impl Store {
         let text = serde_json::to_string(value).map_err(|error| error.to_string())?;
         self.connection.execute("INSERT INTO settings VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key,text]).map_err(db_error)?;
         Ok(())
-    }
-    /// Commit a rehearsal intent and its discovery index together before any
-    /// remote creation. Taking the SQLite write lock before reading prevents
-    /// concurrent rehearsal starts from losing each other's discovery handles.
-    pub(crate) fn save_rehearsal_ledger(&self, id: &str, ledger: &serde_json::Value) -> Result<()> {
-        uuid::Uuid::parse_str(id).map_err(|_| "Invalid rehearsal ID.")?;
-        let tx = self.connection.unchecked_transaction().map_err(db_error)?;
-        tx.execute(
-            "INSERT OR IGNORE INTO settings(key,value) VALUES ('development.rehearsal_index','[]')",
-            [],
-        )
-        .map_err(db_error)?;
-        let text: String = tx
-            .query_row(
-                "SELECT value FROM settings WHERE key='development.rehearsal_index'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(db_error)?;
-        let mut index: Vec<String> =
-            serde_json::from_str(&text).map_err(|_| "Invalid rehearsal discovery index.")?;
-        if !index.iter().any(|entry| entry == id) {
-            if index.len() >= 128 {
-                return Err("Rehearsal journal limit reached; inspect existing ledgers.".into());
-            }
-            index.push(id.into());
-        }
-        tx.execute("INSERT INTO settings(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![format!("development.rehearsal.{id}"), serde_json::to_string(ledger).map_err(|e| e.to_string())?]).map_err(db_error)?;
-        tx.execute(
-            "UPDATE settings SET value=?1 WHERE key='development.rehearsal_index'",
-            [serde_json::to_string(&index).map_err(|e| e.to_string())?],
-        )
-        .map_err(db_error)?;
-        tx.commit().map_err(db_error)
     }
     pub fn runtime_config(&self) -> Result<RuntimeConfig> {
         self.setting("runtime")
@@ -4777,7 +4369,7 @@ mod tests {
     }
 
     #[test]
-    fn session_events_monotonic_sequence_and_forking() {
+    fn session_events_monotonic_sequence() {
         let store = Store::open_memory().unwrap();
         let conv = store.create_conversation().unwrap();
         let run = crate::agent_run::RunRecord {
@@ -4793,7 +4385,7 @@ mod tests {
         };
         store.save_run(&run).unwrap();
 
-        // 1. Monotonic sequence auto-assignment when seq = 0
+        // Monotonic sequence auto-assignment when seq = 0
         let ev1 = crate::sessions::SessionEvent {
             id: "ev-1".into(),
             conversation_id: conv.id.clone(),
@@ -4845,88 +4437,6 @@ mod tests {
         assert_eq!(events[0].seq, 1);
         assert_eq!(events[1].seq, 2);
         assert_eq!(events[2].seq, 3);
-
-        // 2. Fork session up to seq 2
-        let (forked, copied_count) = store.fork_session_events(&conv.id, 2).unwrap();
-        assert_eq!(copied_count, 2);
-        assert_ne!(forked.id, conv.id);
-
-        let forked_events = store.session_events(&forked.id, None, None).unwrap();
-        assert_eq!(forked_events.len(), 2);
-        assert_eq!(forked_events[0].seq, 1);
-        assert_eq!(forked_events[0].event_type, "user_msg");
-        assert_eq!(forked_events[1].seq, 2);
-        assert_eq!(forked_events[1].event_type, "tool_call");
-
-        // Appending to forked conversation continues sequence from max(seq)
-        let ev4 = crate::sessions::SessionEvent {
-            id: "ev-4".into(),
-            conversation_id: forked.id.clone(),
-            run_id: None,
-            seq: 0,
-            step_id: Some("step-1".into()),
-            tool_call_id: None,
-            event_type: "user_msg".into(),
-            payload: serde_json::json!({"content": "Followup in fork"}),
-            ignorable: false,
-            created_at: 4000,
-        };
-        let seq4 = store.append_session_event(&ev4).unwrap();
-        assert_eq!(seq4, 3);
-    }
-
-    #[test]
-    fn forked_conversation_keeps_message_history_and_run_lineage() {
-        let store = Store::open_memory().unwrap();
-        let conv = store.create_conversation().unwrap();
-        let user = store
-            .append_message(&conv.id, "user", "Plan the release", "complete")
-            .unwrap();
-        let assistant = store
-            .append_message(&conv.id, "assistant", "Here is the plan", "complete")
-            .unwrap();
-        // Real run row so session_events.run_id FK lineage is preserved.
-        let now = now();
-        store
-            .save_run(&crate::agent_run::RunRecord {
-                id: "run-1".into(),
-                conversation_id: conv.id.clone(),
-                status: crate::agent_run::RunState::Completed,
-                model_provider: None,
-                model_id: None,
-                checkpoint: None,
-                error: None,
-                created_at: now,
-                updated_at: now,
-            })
-            .unwrap();
-        for (seq, event_type) in [(1u64, "user_msg"), (2u64, "assistant_msg")] {
-            store
-                .append_session_event(&crate::sessions::SessionEvent {
-                    id: format!("ev-{seq}"),
-                    conversation_id: conv.id.clone(),
-                    run_id: Some("run-1".into()),
-                    seq,
-                    step_id: Some("step-0".into()),
-                    tool_call_id: None,
-                    event_type: event_type.into(),
-                    payload: json!({"messageId": if seq == 1 { &user.id } else { &assistant.id }}),
-                    ignorable: false,
-                    created_at: 1000,
-                })
-                .unwrap();
-        }
-        let (forked, _) = store.fork_session_events(&conv.id, 2).unwrap();
-        let messages = store.messages(&forked.id).unwrap();
-        assert_eq!(messages.len(), 2);
-        assert_eq!(messages[0].role, "user");
-        let history = crate::history::model_history(&messages).unwrap();
-        assert!(history.iter().any(|m| m["role"] == "user"));
-        let events = store.session_events(&forked.id, None, None).unwrap();
-        let new_run = events[0].run_id.as_deref().unwrap();
-        assert_ne!(new_run, "run-1");
-        assert!(events.iter().all(|e| e.run_id.as_deref() == Some(new_run)));
-        assert_eq!(store.run(new_run).unwrap().unwrap().conversation_id, forked.id);
     }
 
     #[test]
@@ -4961,63 +4471,6 @@ mod tests {
 
         let no_hits = store.search_sessions("nonexistent_needle_xyz", 10).unwrap();
         assert!(no_hits.is_empty());
-    }
-
-    #[test]
-    fn journal_fork_pages_and_excludes_future_rows_while_copying_reachable_artifacts() {
-        use sha2::{Digest, Sha256};
-        let store = Store::open_memory().unwrap();
-        let source = store.create_conversation().unwrap().id;
-        let first = store.append_message(&source, "user", "original request", "complete").unwrap();
-        let second = store.append_message(&source, "user", "future instruction", "complete").unwrap();
-        let answer = store.append_message(&source, "assistant", "future answer", "complete").unwrap();
-        let image = crate::artifacts::ArtifactRecord {
-            id: "art_fixture_image".into(), conversation_id: source.clone(), run_id: None,
-            tool_name: "view_image".into(), mime_type: "image/png".into(), size_bytes: 4,
-            sha256: "image-checksum".into(), content: "data".into(), created_at: 1,
-        };
-        store.save_artifact(&image).unwrap();
-        let archived = json!({"messages":[{"imageArtifactId":image.id}]}).to_string();
-        let archive = crate::artifacts::ArtifactRecord {
-            id: "art_fixture_archive".into(), conversation_id: source.clone(), run_id: None,
-            tool_name: "compact_conversation".into(), mime_type: "application/json".into(),
-            size_bytes: archived.len(), sha256: format!("{:x}", Sha256::digest(archived.as_bytes())),
-            content: archived, created_at: 2,
-        };
-        store.save_artifact(&archive).unwrap();
-        let tx = store.connection.unchecked_transaction().unwrap();
-        for seq in 1..=5005 {
-            let (kind, payload) = match seq {
-                1 => ("user_msg", json!({"messageId":first.id})),
-                5001 => ("compaction", json!({"artifact":archive.id})),
-                5003 => ("user_msg", json!({"messageId":second.id})),
-                5005 => ("turn_end", json!({"messageId":answer.id, "status":"complete"})),
-                _ => ("step_start", json!({})),
-            };
-            let event = crate::sessions::SessionEvent {
-                id: format!("fixture-{seq}"), conversation_id: source.clone(), run_id: None, seq,
-                step_id: None, tool_call_id: None, event_type: kind.into(), payload, ignorable: false, created_at: seq as i64,
-            };
-            store.insert_session_event(&event, seq).unwrap();
-        }
-        tx.commit().unwrap();
-        store.save_goal(&source, "future goal").unwrap();
-        assert_eq!(store.session_event_prefix(&source, None).unwrap().len(), 5006);
-        let (fork, copied) = store.fork_session_events(&source, 5002).unwrap();
-        assert_eq!(copied, 5002);
-        let forked = store.messages(&fork.id).unwrap();
-        assert_eq!(forked.len(), 1);
-        assert_eq!(forked[0].content, "original request");
-        assert!(store.goal(&fork.id).unwrap().is_none());
-        let events = store.session_event_prefix(&fork.id, None).unwrap();
-        let fork_archive = store.artifact(events[5000].payload["artifact"].as_str().unwrap()).unwrap().unwrap();
-        assert_ne!(fork_archive.id, archive.id);
-        assert_eq!(fork_archive.conversation_id, fork.id);
-        let body: serde_json::Value = serde_json::from_str(&fork_archive.content).unwrap();
-        let copied_image = store.artifact(body["messages"][0]["imageArtifactId"].as_str().unwrap()).unwrap().unwrap();
-        assert_eq!(copied_image.conversation_id, fork.id);
-        assert_eq!(copied_image.content, image.content);
-        assert_ne!(copied_image.id, image.id);
     }
 
 }

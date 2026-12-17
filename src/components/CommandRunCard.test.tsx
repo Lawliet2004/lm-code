@@ -565,3 +565,15 @@ it('pauses only the live motion offscreen and detaches observers at completion',
     expect(view.container.querySelector('.activity-sweep')).toBeNull();
   } finally { vi.unstubAllGlobals(); }
 });
+
+it('uses a live terminal glyph and distinguishes a successful silent shell from pending output', () => {
+  const view = render(<CommandRunCard status="running" toolName="shell_run" command="npm test" />);
+  expect(view.container.querySelector('.trace-icon-command[data-live] .terminal-icon-caret')).toBeInTheDocument();
+  expect(screen.queryByText('Success')).toBeNull();
+  view.rerender(<CommandRunCard status="completed" toolName="shell_run" command="npm test" exitCode={0} />);
+  expect(view.container.querySelector('.trace-icon-command[data-live]')).toBeNull();
+  openInspector();
+  expect(screen.getByTestId('terminal-viewport')).toHaveTextContent('$npm test');
+  expect(screen.getByText('No output')).toBeVisible();
+  expect(screen.getByText('Success')).toBeVisible();
+});

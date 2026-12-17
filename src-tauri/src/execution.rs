@@ -357,18 +357,6 @@ impl Drop for ExecutionChild {
     }
 }
 impl ExecutionChild {
-    #[cfg(unix)]
-    pub(crate) fn signal_process_group(&self, signal: rustix::process::Signal) -> std::io::Result<()> {
-        #[cfg(target_os = "linux")]
-        { self.guardian.signal(signal) }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let pid = self.inner.id().and_then(|pid| rustix::process::Pid::from_raw(pid as i32))
-                .ok_or_else(|| std::io::Error::other("Owned process group is unavailable."))?;
-            rustix::process::kill_process_group(pid, signal).map_err(Into::into)
-        }
-    }
-
     pub(crate) fn start_kill(&mut self) -> std::io::Result<()> {
         #[cfg(target_os = "linux")]
         { self.guardian.kill() }
@@ -823,35 +811,8 @@ impl LocalExecution {
         }
         let mut command = tokio::process::Command::new(program);
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        command
-            .args(&arg_refs)
-            .current_dir(&directory)
-            .env_clear()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for name in [
-            "SystemRoot",
-            "WINDIR",
-            "TEMP",
-            "TMP",
-            "PATH",
-            "PATHEXT",
-            "COMSPEC",
-            "USERPROFILE",
-            "HOME",
-            "APPDATA",
-            "LOCALAPPDATA",
-            "TERM",
-            "COLORTERM",
-        ] {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
-        command
-            .env("PYTHONIOENCODING", "utf-8")
-            .env("PYTHONUTF8", "1");
+        command.args(&arg_refs);
+        configure_base_env(&mut command, &directory);
         if python {
             command.envs(&self.config.python.environment);
             if !self.config.python_venv.is_empty() {
@@ -876,71 +837,20 @@ impl LocalExecution {
                     std::env::join_paths(paths).map_err(|e| e.to_string())?,
                 );
             }
-        }
-        if python {
             memory_limit(&mut command, &self.config.python);
         }
-        let mut child = managed_spawn(command)
-            .map_err(|error| format!("Interpreter launch failed: {error}"))?;
-        let mut input = child.stdin().take().ok_or("Missing process input pipe.")?;
-        let output = child
-            .stdout()
-            .take()
-            .ok_or("Missing process output pipe.")?;
-        let errors = child.stderr().take().ok_or("Missing process error pipe.")?;
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let started = std::time::Instant::now();
-        let out_cb = on_chunk.clone();
-        let err_cb = on_chunk;
-        let result = tokio::time::timeout(Duration::from_secs(timeout), async {
-            let write = async {
-                // Structured-result helpers ride in front of the approved code
-                // so plain prints stay logs and only marker lines count. For
-                // PowerShell the helper is defined in the -Command prelude.
-                let payload = if python {
-                    json!({"code":request.code, "args":request.args, "stdin":request.stdin,
-                        "file":request.file.as_ref().map(|file| self.directory.join(file).to_string_lossy().into_owned())}).to_string()
-                } else if matches!(request.language, Language::Powershell) {
-                    request.code.clone()
-                } else {
-                    format!("{wrapped_code}{}", request.code)
-                };
-                match input.write_all(payload.as_bytes()).await {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
-                    Err(error) => return Err(error.to_string()),
-                };
-                drop(input);
-                Ok(())
-            };
-            let wait = async { child.wait().await.map_err(|error| error.to_string()) };
-            let (_, _, _, status) = tokio::try_join!(
-                write,
-                read_output(output, &mut stdout, "stdout", out_cb),
-                read_output(errors, &mut stderr, "stderr", err_cb),
-                wait
-            )?;
-            Ok::<_, String>(status)
-        })
-        .await;
-        let (exit_code, error) = match result {
-            Ok(Ok(status)) => (status.code(), None),
-            result => {
-                let error = match result {
-                    Err(_) => "Execution timed out.".into(),
-                    Ok(Err(error)) => error,
-                    _ => unreachable!(),
-                };
-                let _ = child.start_kill();
-                let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
-                (None, Some(error))
-            }
+        let payload = if python {
+            json!({"code":request.code, "args":request.args, "stdin":request.stdin,
+                "file":request.file.as_ref().map(|file| self.directory.join(file).to_string_lossy().into_owned())}).to_string()
+        } else if matches!(request.language, Language::Powershell) {
+            request.code.clone()
+        } else {
+            format!("{wrapped_code}{}", request.code)
         };
-        drop(child);
+        let (exit_code, stdout, stderr, error, duration_ms) =
+            run_child_io(command, "Interpreter launch failed", payload.as_bytes(), timeout, on_chunk).await?;
         let stdout_text = String::from_utf8_lossy(&stdout).into_owned();
         let stderr_text = String::from_utf8_lossy(&stderr).into_owned();
-        let duration_ms = started.elapsed().as_millis();
         let structured = parse_structured_results(&stdout_text);
         let (artifacts, artifact_errors) = self.collect_artifacts(&request.artifacts);
         let legacy = json!({"provider":"local","cwd":directory.to_string_lossy(),"workspace":self.directory.to_string_lossy(),"interpreter":program,"exitCode":exit_code,"stdout":stdout_text,"stderr":stderr_text,"error":error,"isError":error.is_some() || exit_code!=Some(0),"durationMs":duration_ms,"artifacts":artifacts,"artifactErrors":artifact_errors});
@@ -1005,87 +915,11 @@ impl LocalExecution {
             cmd.args(["-c", &request.command]);
         }
 
-        cmd.current_dir(&target_dir)
-            .env_clear()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        for name in [
-            "SystemRoot",
-            "WINDIR",
-            "TEMP",
-            "TMP",
-            "PATH",
-            "PATHEXT",
-            "COMSPEC",
-            "USERPROFILE",
-            "HOME",
-            "APPDATA",
-            "LOCALAPPDATA",
-            "TERM",
-            "COLORTERM",
-        ] {
-            if let Some(value) = std::env::var_os(name) {
-                cmd.env(name, value);
-            }
-        }
-        cmd.env("PYTHONIOENCODING", "utf-8")
-            .env("PYTHONUTF8", "1")
-            .envs(&self.config.bash.environment);
-
+        configure_base_env(&mut cmd, &target_dir);
+        cmd.envs(&self.config.bash.environment);
         memory_limit(&mut cmd, &self.config.bash);
-        let mut child =
-            managed_spawn(cmd).map_err(|error| format!("Command launch failed: {error}"))?;
-        let mut input = child.stdin().take().ok_or("Missing process input pipe.")?;
-
-        let output = child
-            .stdout()
-            .take()
-            .ok_or("Missing process output pipe.")?;
-        let errors = child.stderr().take().ok_or("Missing process error pipe.")?;
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let started = std::time::Instant::now();
-
-        let out_cb = on_chunk.clone();
-        let err_cb = on_chunk;
-
-        let result = tokio::time::timeout(Duration::from_secs(timeout), async {
-            let write = async {
-                match input.write_all(request.stdin.as_bytes()).await {
-                    Ok(()) => (),
-                    Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => (),
-                    Err(e) => return Err(e.to_string()),
-                }
-                drop(input);
-                Ok(())
-            };
-            let wait = async { child.wait().await.map_err(|error| error.to_string()) };
-            let (_, _, _, status) = tokio::try_join!(
-                write,
-                read_output(output, &mut stdout, "stdout", out_cb),
-                read_output(errors, &mut stderr, "stderr", err_cb),
-                wait
-            )?;
-            Ok::<_, String>(status)
-        })
-        .await;
-
-        let (exit_code, error) = match result {
-            Ok(Ok(status)) => (status.code(), None),
-            result => {
-                let error = match result {
-                    Err(_) => "Execution timed out.".into(),
-                    Ok(Err(error)) => error,
-                    _ => unreachable!(),
-                };
-                let _ = child.start_kill();
-                let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
-                (None, Some(error))
-            }
-        };
-        drop(child);
+        let (exit_code, stdout, stderr, error, duration_ms) =
+            run_child_io(cmd, "Command launch failed", request.stdin.as_bytes(), timeout, on_chunk).await?;
         let (artifacts, artifact_errors) = self.collect_artifacts(&request.artifacts);
         Ok(json!({
             "provider": "local",
@@ -1100,10 +934,79 @@ impl LocalExecution {
             "stderr": String::from_utf8_lossy(&stderr),
             "error": error,
             "isError": error.is_some() || exit_code != Some(0),
-            "durationMs": started.elapsed().as_millis()
+            "durationMs": duration_ms
         }))
     }
 }
+
+fn configure_base_env(cmd: &mut tokio::process::Command, dir: &Path) {
+    cmd.current_dir(dir)
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for name in [
+        "SystemRoot", "WINDIR", "TEMP", "TMP", "PATH", "PATHEXT", "COMSPEC",
+        "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "TERM", "COLORTERM",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            cmd.env(name, value);
+        }
+    }
+    cmd.env("PYTHONIOENCODING", "utf-8").env("PYTHONUTF8", "1");
+}
+
+async fn run_child_io(
+    cmd: tokio::process::Command,
+    launch_label: &str,
+    stdin_bytes: &[u8],
+    timeout_secs: u64,
+    on_chunk: Option<ChunkCallback>,
+) -> Result<(Option<i32>, Vec<u8>, Vec<u8>, Option<String>, u128), String> {
+    let mut child = managed_spawn(cmd).map_err(|error| format!("{launch_label}: {error}"))?;
+    let mut input = child.stdin().take().ok_or("Missing process input pipe.")?;
+    let output = child.stdout().take().ok_or("Missing process output pipe.")?;
+    let errors = child.stderr().take().ok_or("Missing process error pipe.")?;
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
+        let write = async {
+            match input.write_all(stdin_bytes).await {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+                Err(e) => return Err(e.to_string()),
+            }
+            drop(input);
+            Ok(())
+        };
+        let wait = async { child.wait().await.map_err(|e| e.to_string()) };
+        let (_, _, _, status) = tokio::try_join!(
+            write,
+            read_output(output, &mut stdout, "stdout", on_chunk.clone()),
+            read_output(errors, &mut stderr, "stderr", on_chunk),
+            wait
+        )?;
+        Ok::<_, String>(status)
+    })
+    .await;
+    let (exit_code, error) = match result {
+        Ok(Ok(status)) => (status.code(), None),
+        result => {
+            let error = match result {
+                Err(_) => "Execution timed out.".into(),
+                Ok(Err(error)) => error,
+                _ => unreachable!(),
+            };
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+            (None, Some(error))
+        }
+    };
+    drop(child);
+    Ok((exit_code, stdout, stderr, error, started.elapsed().as_millis()))
+}
+
 async fn read_output(
     mut stream: impl AsyncRead + Unpin,
     output: &mut Vec<u8>,

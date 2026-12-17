@@ -1,13 +1,15 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { Copy, ExternalLink, RotateCw, Save } from 'lucide-react';
+import { Fragment, lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { ChevronRight, Copy, ExternalLink, RotateCw, Save } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
+import { FileTypeIcon } from './FileTypeIcon';
 import type { DialogOptions, DialogResult } from './WorkspaceDialog';
 
 const CodeEditor = lazy(() => import('./CodeEditor').then(module => ({ default: module.CodeEditor })));
 
 export interface EditorHandle { save: () => Promise<boolean>; dirty: () => boolean; saving: () => boolean }
-export function FileEditor({ root, path, active, onDirty, onSaved, register, requestDialog }: {
+export function FileEditor({ root, path, active, focusLine, onDirty, onSaved, register, requestDialog }: {
   root: string; path: string; active: boolean;
+  focusLine?: { line: number; seq: number } | null;
   onDirty: (dirty: boolean) => void; onSaved: () => void;
   register: (handle: EditorHandle | null) => void;
   requestDialog: (options: DialogOptions) => Promise<DialogResult>;
@@ -78,9 +80,17 @@ export function FileEditor({ root, path, active, onDirty, onSaved, register, req
     setReload(n => n + 1);
   }
 
+  const rootName = root.split(/[\\/]/).filter(Boolean).pop();
+  const pathParts = path.split('/').filter(Boolean);
+  const fileName = pathParts.pop() ?? path;
+
   return <section className="file-view" hidden={!active} aria-label={`Editor ${path}`}>
     <div className="file-bar">
-      <span className="file-breadcrumb" title={`${root}/${path}`}><strong>{root.split(/[\\/]/).filter(Boolean).pop()}</strong> › {path}</span>
+      <span className="file-breadcrumb" title={`${root}/${path}`}>
+        {rootName && <><strong>{rootName}</strong><ChevronRight size={12} className="breadcrumb-sep" aria-hidden="true" /></>}
+        {pathParts.map((segment, index) => <Fragment key={`${segment}-${index}`}><span>{segment}</span><ChevronRight size={12} className="breadcrumb-sep" aria-hidden="true" /></Fragment>)}
+        <span className="file-breadcrumb-leaf"><FileTypeIcon path={path} size={14} /><span>{fileName}</span></span>
+      </span>
       <div className="file-bar-actions">
         <button className="icon-button" aria-label="Copy file contents" disabled={!loaded} onClick={() => void navigator.clipboard.writeText(content).then(() => setNotice('Copied')).catch(e => setError(errorMessage(e)))}><Copy size={15} /></button>
         <button className="icon-button" aria-label="Open in external editor" onClick={() => void api.openWorkspacePath(`${root}/${path}`).catch(e => setError(errorMessage(e)))}><ExternalLink size={15} /></button>
@@ -90,7 +100,7 @@ export function FileEditor({ root, path, active, onDirty, onSaved, register, req
     </div>
     {error && <div className="editor-error" role="alert">{error}<button onClick={() => void reloadFile()} disabled={saving}>Reload from disk</button></div>}
     {!loaded && !error && <p className="tree-loading" role="status">Opening file…</p>}
-    {loaded && <Suspense fallback={<p role="status">Loading editor…</p>}><CodeEditor key={loaded.key} initialContent={loaded.content} path={path} onChange={value => { setContent(value); setNotice(''); }} onSave={() => void saveRef.current()} onCursor={(line, column) => setCursor({ line, column })} /></Suspense>}
+    {loaded && <Suspense fallback={<p role="status">Loading editor…</p>}><CodeEditor key={loaded.key} initialContent={loaded.content} path={path} focusLine={focusLine} onChange={value => { setContent(value); setNotice(''); }} onSave={() => void saveRef.current()} onCursor={(line, column) => setCursor({ line, column })} /></Suspense>}
     {loaded && <footer className="editor-status"><span role="status">{dirty ? 'Unsaved changes' : notice || 'Saved'}</span><span>Ln {cursor.line}, Col {cursor.column}</span><span>UTF-8 · {loaded.ending === '\r\n' ? 'CRLF' : 'LF'}</span><span>Ctrl+S save · Ctrl+F find</span></footer>}
   </section>;
 }

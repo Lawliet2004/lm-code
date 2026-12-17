@@ -1,0 +1,769 @@
+/* Voice Agent settings. Built on the shared settings rows (preference-group /
+   preference-row / switch); this file only adds what the page needs on top.
+   Colors come from tokens.css. */
+
+.va-page .preference-section {
+  margin-bottom: 28px;
+}
+
+.va-page .preference-row > select {
+  max-width: 260px;
+}
+
+/* Banners */
+.va-banner {
+  margin: 0 0 18px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--settings-line);
+  background: var(--overlay);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--secondary);
+}
+
+.va-banner-error {
+  border-color: color-mix(in srgb, var(--error) 35%, transparent);
+  background: var(--error-bg);
+  color: var(--error);
+}
+
+/* Status row */
+.va-hero-row {
+  min-height: 72px;
+}
+
+.va-page .preference-group > .va-hero-row {
+  justify-content: flex-start;
+  gap: 14px;
+}
+
+.va-hero-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  color: var(--secondary);
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+.va-hero-mark.ready {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.va-title-with-dot,
+.va-title-with-icon {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 8px;
+}
+
+.va-title-with-icon svg {
+  color: var(--secondary);
+}
+
+.va-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+}
+
+.va-page .button svg {
+  flex-shrink: 0;
+}
+
+.va-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--elevated);
+  color: var(--secondary);
+  cursor: pointer;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+.va-icon-button:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.va-icon-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.va-icon-button:focus-visible,
+.va-kbd-button:focus-visible,
+.va-segmented button:focus-visible,
+.va-swatch:focus-visible,
+.va-preset:focus-visible,
+.va-stage-tabs button:focus-visible {
+  outline: none;
+  box-shadow: var(--ring-strong);
+}
+
+/* Rows whose control needs the full width sit under the label. */
+.va-page .preference-group > .va-stack-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.va-path-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.va-path-field input,
+.va-path-field select {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: none;
+  height: 34px;
+}
+
+.va-path-field input {
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--elevated);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+.va-path-field input:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--ring);
+}
+
+.va-folder-icon {
+  display: inline-flex;
+  color: var(--secondary);
+  margin-right: 2px;
+}
+
+.va-target-name {
+  color: var(--text) !important;
+  font-weight: 500;
+}
+
+/* Mic meter */
+.va-mic-meter {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.va-mic-bar-track {
+  width: 100%;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--settings-line);
+  overflow: hidden;
+}
+
+.va-mic-bar-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  transition: width 160ms var(--ease);
+}
+
+.va-error-note {
+  margin: 4px 0 0 !important;
+  font-size: 12.5px;
+  color: var(--error) !important;
+}
+
+.va-hint-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--secondary);
+}
+
+/* Section heading with actions on the right */
+.va-heading-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+/* Shortcuts */
+.va-backend {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.va-shortcut-row.capturing {
+  background: var(--accent-subtle);
+}
+
+.va-kbd-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-width: 112px;
+  min-height: 34px;
+  padding: 4px 6px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+
+.va-kbd-button:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.va-kbd-button.capturing {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.va-kbd-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.va-keycaps {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.va-keycaps kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  background: var(--elevated);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.va-kbd-capture {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--accent);
+  animation: va-blink 1.2s ease-in-out infinite;
+}
+
+@keyframes va-blink {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* Segmented control */
+.va-segmented {
+  display: inline-flex;
+  flex: 0 0 auto;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 9px;
+  border: 1px solid var(--settings-line);
+  background: var(--overlay);
+}
+
+.va-segmented button {
+  min-width: 58px;
+  padding: 5px 11px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+.va-segmented button:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.va-segmented button[aria-checked='true'] {
+  background: var(--elevated);
+  color: var(--text);
+  box-shadow: var(--shadow-sm), 0 0 0 1px var(--settings-line);
+}
+
+.va-segmented button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+/* Pill preview stage: a small stand-in for the screen, so position and size read true. */
+.va-stage {
+  position: relative;
+  display: grid;
+  grid-template-rows: 1fr auto;
+  justify-items: center;
+  gap: 14px;
+  padding: 16px 16px 14px;
+  background: var(--overlay);
+}
+
+.va-stage-screen {
+  grid-row: 1;
+  grid-column: 1;
+  justify-self: stretch;
+  height: 176px;
+  border-radius: 10px;
+  border: 1px solid var(--settings-line);
+  background:
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--text) 3%, var(--surface)) 0%,
+      var(--surface) 100%
+    );
+  overflow: hidden;
+}
+
+.va-stage-bar {
+  display: block;
+  height: 22px;
+  border-bottom: 1px solid var(--settings-line);
+  background: color-mix(in srgb, var(--text) 4%, var(--surface));
+}
+
+.va-stage-slot {
+  grid-row: 1;
+  grid-column: 1;
+  align-self: end;
+  margin-bottom: 14px;
+  width: min(250px, calc(100% - 32px));
+  display: flex;
+  justify-content: center;
+  transition: width 220ms var(--ease);
+}
+
+.va-stage[data-position='top'] .va-stage-slot {
+  align-self: start;
+  margin: 34px 0 0;
+}
+
+/* Mirrors the overlay window widths in voice_agent/pill.rs, minus 8px shadow padding. */
+.va-stage-slot[data-style='minimal'][data-size='compact'] {
+  width: min(116px, calc(100% - 32px));
+}
+
+.va-stage-slot[data-style='minimal'][data-size='regular'] {
+  width: min(140px, calc(100% - 32px));
+}
+
+.va-stage-slot[data-style='minimal'][data-size='large'] {
+  width: min(168px, calc(100% - 32px));
+}
+
+.va-stage-slot[data-style='minimal'][data-expanded='true'][data-size='compact'] {
+  width: min(216px, calc(100% - 32px));
+}
+
+.va-stage-slot[data-style='minimal'][data-expanded='true'][data-size='regular'] {
+  width: min(248px, calc(100% - 32px));
+}
+
+.va-stage-slot[data-style='minimal'][data-expanded='true'][data-size='large'] {
+  width: min(284px, calc(100% - 32px));
+}
+
+.va-stage-slot[data-size='compact'] {
+  width: min(244px, calc(100% - 32px));
+}
+
+.va-stage-slot[data-size='regular'] {
+  width: min(284px, calc(100% - 32px));
+}
+
+.va-stage-slot[data-size='large'] {
+  width: min(332px, calc(100% - 32px));
+}
+
+.va-stage-slot[data-style='transcript'][data-expanded='true'][data-size='compact'] {
+  width: min(336px, calc(100% - 32px));
+}
+
+.va-stage-slot[data-style='transcript'][data-expanded='true'][data-size='regular'] {
+  width: min(384px, calc(100% - 32px));
+}
+
+.va-stage-slot[data-style='transcript'][data-expanded='true'][data-size='large'] {
+  width: min(436px, calc(100% - 32px));
+}
+
+.va-stage-tabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  border: 1px solid var(--settings-line);
+  background: var(--surface);
+}
+
+.va-stage-tabs button {
+  border: 0;
+  background: transparent;
+  color: var(--secondary);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.va-stage-tabs button:hover {
+  color: var(--text);
+}
+
+.va-stage-tabs button.active {
+  background: var(--overlay);
+  color: var(--text);
+  box-shadow: 0 0 0 1px var(--settings-line);
+}
+
+/* Design style cards */
+.va-block {
+  padding: 14px 18px 16px;
+}
+
+.va-block-head {
+  margin-bottom: 12px;
+}
+
+.va-block-head p {
+  margin: 3px 0 0;
+  font-size: 13px;
+  color: var(--settings-caption, var(--secondary));
+}
+
+.va-style-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  .va-style-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.va-preset {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 10px 10px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--settings-line);
+  background: var(--surface);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+
+.va-preset:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--hover);
+}
+
+.va-preset[aria-checked='true'] {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.va-preset:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.va-style-thumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 62px;
+  margin-bottom: 8px;
+  padding: 8px;
+  border-radius: 7px;
+  background: var(--overlay);
+  border: 1px solid var(--settings-line);
+  box-sizing: border-box;
+}
+
+.va-preset-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.va-preset-meta {
+  font-size: 11.5px;
+  color: var(--secondary);
+}
+
+/* Static miniature pills used in style cards */
+.va-mini-pill {
+  --mp-bg: var(--pill-charcoal-bg);
+  --mp-fg: var(--pill-charcoal-fg);
+  --mp-border: var(--pill-charcoal-border);
+
+  display: inline-flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 4px 8px 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--mp-bg);
+  border: 1px solid var(--mp-border);
+  color: var(--mp-fg);
+  box-shadow: 0 3px 8px #090c1426;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.va-mini-pill[data-style='minimal'] {
+  padding: 3px 6px 3px 9px;
+}
+
+.va-mini-pill[data-style='standard'] {
+  width: 100%;
+  max-width: 146px;
+}
+
+.va-mini-pill[data-style='transcript'] {
+  width: 100%;
+  max-width: 156px;
+  padding: 6px 8px 7px;
+  border-radius: 10px;
+}
+
+.va-mini-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+}
+
+.va-mini-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--pill-mode-new);
+  flex-shrink: 0;
+}
+
+.va-mini-pill[data-surface='cobalt'] .va-mini-dot {
+  background: var(--pill-cobalt-fg);
+}
+
+.va-mini-label {
+  flex: 1 1 auto;
+  height: 4px;
+  min-width: 18px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--mp-fg) 42%, transparent);
+}
+
+.va-mini-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px solid color-mix(in srgb, var(--mp-fg) 14%, transparent);
+}
+
+.va-mini-lines i {
+  display: block;
+  height: 3.5px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--mp-fg) 46%, transparent);
+}
+
+.va-mini-pill[data-surface='obsidian'] {
+  --mp-bg: var(--pill-obsidian-bg);
+  --mp-fg: var(--pill-obsidian-fg);
+  --mp-border: var(--pill-obsidian-border);
+}
+
+.va-mini-pill[data-surface='slate'] {
+  --mp-bg: var(--pill-slate-bg);
+  --mp-fg: var(--pill-slate-fg);
+  --mp-border: var(--pill-slate-border);
+}
+
+.va-mini-pill[data-surface='cobalt'] {
+  --mp-bg: var(--pill-cobalt-bg);
+  --mp-fg: var(--pill-cobalt-fg);
+  --mp-border: var(--pill-cobalt-border);
+}
+
+.va-mini-pill[data-surface='paper'] {
+  --mp-bg: var(--pill-paper-bg);
+  --mp-fg: var(--pill-paper-fg);
+  --mp-border: var(--pill-paper-border);
+}
+
+.va-mini-pill[data-surface='frosted'] {
+  --mp-bg: var(--pill-frosted-bg);
+  --mp-fg: var(--pill-frosted-fg);
+  --mp-border: var(--pill-frosted-border);
+}
+
+.va-mini-pill[data-surface='theme'] {
+  --mp-bg: var(--elevated);
+  --mp-fg: var(--text);
+  --mp-border: var(--border-strong);
+}
+
+.va-mini-bars,
+.va-mini-dots {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.va-mini-pill[data-style='minimal'] .va-mini-bars,
+.va-mini-pill[data-style='minimal'] .va-mini-dots,
+.va-mini-pill[data-style='minimal'] .va-mini-wave {
+  width: 48px;
+}
+
+.va-mini-bars {
+  gap: 2px;
+}
+
+.va-mini-bars i {
+  display: block;
+  width: 2px;
+  border-radius: var(--radius-pill);
+  background: currentColor;
+}
+
+.va-mini-dots {
+  gap: 3px;
+}
+
+.va-mini-dots i {
+  display: block;
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.va-mini-wave {
+  width: 36px;
+  height: 14px;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+.va-mini-x {
+  opacity: 0.55;
+  flex-shrink: 0;
+}
+
+/* Surface swatches */
+.va-swatches {
+  display: inline-flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.va-swatch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--mp-border);
+  background: var(--mp-bg);
+  color: var(--mp-fg);
+  cursor: pointer;
+  transition: box-shadow var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+
+.va-swatch[data-surface='charcoal'] { --mp-bg: var(--pill-charcoal-bg); --mp-fg: var(--pill-charcoal-fg); --mp-border: var(--pill-charcoal-border); }
+.va-swatch[data-surface='obsidian'] { --mp-bg: var(--pill-obsidian-bg); --mp-fg: var(--pill-obsidian-fg); --mp-border: var(--pill-obsidian-border); }
+.va-swatch[data-surface='slate'] { --mp-bg: var(--pill-slate-bg); --mp-fg: var(--pill-slate-fg); --mp-border: var(--pill-slate-border); }
+.va-swatch[data-surface='cobalt'] { --mp-bg: var(--pill-cobalt-bg); --mp-fg: var(--pill-cobalt-fg); --mp-border: var(--pill-cobalt-border); }
+.va-swatch[data-surface='frosted'] { --mp-bg: var(--pill-frosted-bg); --mp-fg: var(--pill-frosted-fg); --mp-border: var(--pill-frosted-border); }
+.va-swatch[data-surface='paper'] { --mp-bg: var(--pill-paper-bg); --mp-fg: var(--pill-paper-fg); --mp-border: var(--border-strong); }
+.va-swatch[data-surface='theme'] {
+  --mp-fg: var(--text);
+  --mp-border: var(--border-strong);
+  background: linear-gradient(135deg, var(--elevated) 50%, var(--accent) 50%);
+}
+
+.va-swatch:hover:not(:disabled) {
+  transform: scale(1.08);
+}
+
+.va-swatch[aria-checked='true'] {
+  box-shadow: 0 0 0 2px var(--settings-panel, var(--surface)), 0 0 0 4px var(--accent);
+}
+
+.va-swatch:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+@media (max-width: 640px) {
+  .va-page .preference-group > .preference-row:has(.va-segmented),
+  .va-page .preference-group > .preference-row:has(.va-swatches) {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .va-kbd-capture {
+    animation: none;
+  }
+
+  .va-stage-slot,
+  .va-swatch {
+    transition: none;
+  }
+}

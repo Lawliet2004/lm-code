@@ -56,13 +56,6 @@ pub struct SessionEvent {
     pub created_at: i64,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ForkSessionResult {
-    pub new_conversation: crate::store::Conversation,
-    pub copied_events_count: u64,
-}
-
 #[tauri::command]
 pub async fn get_session_events(
     state: tauri::State<'_, crate::AppState>,
@@ -77,33 +70,6 @@ pub async fn get_session_events(
         return store.session_events_before(&conversation_id, before, limit);
     }
     store.session_events(&conversation_id, from_seq, limit)
-}
-
-#[tauri::command]
-pub async fn fork_session(
-    state: tauri::State<'_, crate::AppState>,
-    conversation_id: String,
-    from_seq: u64,
-) -> Result<ForkSessionResult, String> {
-    let store = state.database()?;
-    if let Some(path) = crate::workspace_ui::task_workspace(&store, &conversation_id)? {
-        crate::workspace_ui::ensure_workspace_available(&store, &path)?;
-    }
-    let (new_conversation, copied_events_count) =
-        store.fork_session_events(&conversation_id, from_seq)?;
-    Ok(ForkSessionResult {
-        new_conversation,
-        copied_events_count,
-    })
-}
-
-#[tauri::command]
-pub async fn replay_session(
-    state: tauri::State<'_, crate::AppState>,
-    conversation_id: String,
-) -> Result<Vec<SessionEvent>, String> {
-    let store = state.database()?;
-    store.session_event_prefix(&conversation_id, None)
 }
 
 #[tauri::command]

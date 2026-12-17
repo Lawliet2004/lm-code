@@ -198,9 +198,12 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
       // retry edits the saved provider instead of creating a duplicate.
       setApiKey('');
       setSavedId(saved.id);
-      // Freshly added models have no probe result — verify tool calling once
-      // in the background; failures keep verified=false and change nothing.
-      for (const row of rows.filter(r => r.newlyAdded && r.id)) void runProbe(row, saved.id);
+      // Freshly added models have no probe result — verify tool calling before
+      // refreshing settings so the saved provider picks up probe status cleanly.
+      const toProbe = rows.filter(r => r.newlyAdded && r.id.trim());
+      if (toProbe.length > 0) {
+        await Promise.allSettled(toProbe.map(row => runProbe(row, saved.id)));
+      }
       setHasApiKey(saved.hasApiKey);
       setSavedEndpoint({ baseUrl: saved.baseUrl, apiFormat: saved.apiFormat });
     } catch (e) {
@@ -231,7 +234,7 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
     <h2>{provider || savedId ? `Edit ${provider?.name ?? (name || 'provider')}` : 'Add API provider'}</h2>
     <form className="runtime-form" onSubmit={event => { event.preventDefault(); void submit('save'); }}>
       <fieldset disabled={busy || pending !== ''}>
-        <p className="section-description">Connect a hosted API or a local engine. Saving a provider keeps local inference available; choose a model to start using this connection.</p>
+        <p className="section-description">Connect a hosted API or a local OpenAI/Claude-compatible server. Choose a verified model to use this provider in chat.</p>
         {!savedId && <label>Quick setup
           <select aria-label="Quick setup" value={preset} onChange={event => {
             setPreset(event.target.value);
@@ -488,7 +491,7 @@ export function Providers({ providers, selection, busy = false, onSaveSelection,
   const defaultProvider = selection.providerId ? providers.find(p => p.id === selection.providerId) : null;
   const defaultLabel = selection.providerId
     ? `${defaultProvider?.name ?? 'Deleted provider'}${selection.modelId ? ` · ${selection.modelId}` : ' · Choose a model'}`
-    : 'Local model (llama.cpp)';
+    : 'None selected (choose a connected agent or API provider)';
   return <div className="providers-tab">
     <div className="section-heading provider-heading">
       <div>

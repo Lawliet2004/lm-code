@@ -235,7 +235,7 @@ fn rollback_vault_entries(vault: &Vault, backups: &[(String, Option<Vec<u8>>)]) 
 }
 
 /// Persist `ProviderHubConfig` into SQLite and synchronize any sensitive
-/// environment variable values into LocalLM's encrypted `Vault`.
+/// environment variable values into LM Code's encrypted `Vault`.
 pub fn save_config(
     store: &Store,
     vault: Option<&Vault>,

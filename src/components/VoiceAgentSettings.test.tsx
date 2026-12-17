@@ -1,192 +1,309 @@
-import { render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { VoiceAgentSettings } from './VoiceAgentSettings';
-import type { VoiceAgentConfig, VoiceDiagnostics } from '../lib/types';
+import type { ProviderHub } from '../hooks/useProviderHub';
+import type { VoiceAgentAuthStatus, VoiceAgentConfig, VoiceStateSnapshot } from '../lib/types';
 
-const mocks = vi.hoisted(() => ({
-  getVoiceAgentConfig: vi.fn(),
-  saveVoiceAgentConfig: vi.fn(),
-  voiceAgentDiagnostics: vi.fn(),
-  listAudioInputs: vi.fn(),
-  testMicrophone: vi.fn(),
-  resetVoiceConversation: vi.fn(),
-  installVoiceShortcut: vi.fn(),
-  voiceAgentSubmitText: vi.fn(),
-  voiceAgentToggle: vi.fn(),
+const apiMocks = vi.hoisted(() => ({
+  voiceAgentGetConfig: vi.fn(),
+  voiceAgentSaveConfig: vi.fn(),
+  voiceAgentAuthStatus: vi.fn(),
+  voiceAgentStartAuth: vi.fn(),
+  voiceAgentDisconnectAuth: vi.fn(),
+  voiceAgentListMicrophones: vi.fn(),
+  voiceAgentTestMicrophone: vi.fn(),
+  voiceAgentSetShortcutCapture: vi.fn(),
+  voiceAgentTrigger: vi.fn(),
+  voiceAgentCancel: vi.fn(),
+  voiceAgentClearLastSession: vi.fn(),
+  onVoiceAuth: vi.fn(() => Promise.resolve(() => {})),
+}));
+
+vi.mock('@tauri-apps/plugin-dialog', () => ({
+  open: vi.fn(),
 }));
 
 vi.mock('../lib/api', () => ({
-  nativeAvailable: true,
+  api: apiMocks,
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
-  api: {
-    getVoiceAgentConfig: mocks.getVoiceAgentConfig,
-    saveVoiceAgentConfig: mocks.saveVoiceAgentConfig,
-    voiceAgentDiagnostics: mocks.voiceAgentDiagnostics,
-    listAudioInputs: mocks.listAudioInputs,
-    testMicrophone: mocks.testMicrophone,
-    resetVoiceConversation: mocks.resetVoiceConversation,
-    installVoiceShortcut: mocks.installVoiceShortcut,
-    voiceAgentSubmitText: mocks.voiceAgentSubmitText,
-    voiceAgentToggle: mocks.voiceAgentToggle,
-  },
 }));
 
-const baseConfig: VoiceAgentConfig = {
+import { VoiceAgentSettings } from './VoiceAgentSettings';
+
+const BASE_CONFIG: VoiceAgentConfig = {
   enabled: true,
   keepRunningInBackground: true,
-  hotkey: 'Meta+Shift+Space',
+  authSource: 'auto',
+  codexAuthPath: '',
   microphone: '',
-  speechLanguage: 'auto',
-  removeFillerWords: true,
-  sttBackend: 'auto',
-  whisperExecutable: '',
-  whisperModelPath: '',
-  customSttCommand: '',
-  sttProviderId: null,
-  ttsBackend: 'auto',
-  ttsVoice: '',
-  ttsRate: 0,
-  silenceTimeoutMs: 1800,
-  maxRecordSeconds: 45,
-  speakReplies: true,
+  language: '',
+  removeFillerWords: false,
+  shortcutNew: 'Shift+Super',
+  shortcutFollowup: 'Alt+Super',
+  holdToTalk: true,
+  targetInstanceId: 'antigravity',
+  targetModel: 'gemini-4-hydrogen',
+  targetReasoningEffort: 'medium',
+  targetApprovalMode: 'auto',
+  defaultWorkspace: '/home/papan/Desktop/Projects',
+  smartProjectRouting: true,
+  busyFollowupBehavior: 'queue',
   desktopNotifications: true,
-  allowDesktopActions: true,
-  voiceConversationId: null,
-  customApps: [],
+  pillPosition: 'bottom',
+  pillStyle: 'standard',
+  pillSize: 'regular',
+  pillSurface: 'charcoal',
+  pillWaveform: 'bars',
+  pillLiveTranscript: false,
+  lastVoiceConversationId: 'conv-1',
 };
 
-const baseDiagnostics: VoiceDiagnostics = {
-  platform: 'linux',
-  sessionType: 'wayland',
-  desktopEnv: 'KDE',
-  recorderTool: 'pw-record',
-  sttReady: true,
-  sttDetail: 'Auto -> Gemini Audio API',
-  ttsTool: 'spd-say',
-  notifyTool: 'notify-send',
-  openerTool: 'xdg-open',
-  socketPath: '/run/user/1000/locallm-voice.sock',
-  shortcutTriggerCommand: '/home/user/.local/bin/locallm-voice-trigger',
-  kdeShortcutSupported: true,
+const BASE_AUTH: VoiceAgentAuthStatus = {
+  connected: true,
+  sourceLabel: 'Voice Agent ChatGPT sign-in',
+  authPath: '/home/papan/.local/share/app.locallm.desktop/voice-codex/auth.json',
+  accountEmail: 'papan@example.com',
+  planType: 'free',
+  expiresAt: null,
+  codexInstalled: true,
+  codexPath: '/home/papan/.local/bin/codex',
+  codexInstances: [],
+  loginInProgress: false,
+  detail: 'papan@example.com · Voice Agent ChatGPT sign-in',
 };
 
-beforeEach(() => {
-  vi.clearAllMocks();
-  mocks.getVoiceAgentConfig.mockResolvedValue(baseConfig);
-  mocks.saveVoiceAgentConfig.mockImplementation(async (cfg: VoiceAgentConfig) => cfg);
-  mocks.voiceAgentDiagnostics.mockResolvedValue(baseDiagnostics);
-  mocks.listAudioInputs.mockResolvedValue([
-    { id: '', label: 'System default microphone', isDefault: true },
-    { id: 'alsa_input.mic1', label: 'Ryzen HD Audio Controller Digital Microphone', isDefault: true },
-  ]);
-  mocks.testMicrophone.mockResolvedValue({
-    ok: true,
-    peakLevel: 0.42,
-    avgLevel: 0.18,
-    heardAudio: true,
-    recorder: 'pw-record',
-    message: 'Microphone is live via pw-record (peak 42%).',
-  });
-  mocks.resetVoiceConversation.mockResolvedValue(undefined);
-  mocks.installVoiceShortcut.mockResolvedValue({
-    ok: true,
-    hotkey: 'Meta+Shift+Space',
-    triggerScript: '/home/user/.local/bin/locallm-voice-trigger',
-    desktopFile: '/home/user/.local/share/applications/locallm-voice-trigger.desktop',
-    kdeRegistered: true,
-    message: 'Registered Meta+Shift+Space in KDE Plasma shortcuts.',
-  });
-  mocks.voiceAgentSubmitText.mockResolvedValue({
-    phase: 'idle',
-    activeHarness: 'antigravity',
-    audioLevel: 0,
-    lastTranscript: 'open YouTube',
-    lastReply: 'Opening YouTube.',
-    lastAction: 'Opened YouTube',
-    error: null,
-    conversationId: null,
-    updatedAt: 1,
-  });
-  mocks.voiceAgentToggle.mockResolvedValue({
-    phase: 'listening',
-    activeHarness: 'antigravity',
-    audioLevel: 0.1,
-    lastTranscript: '',
-    lastReply: '',
-    lastAction: null,
-    error: null,
-    conversationId: null,
-    updatedAt: 2,
-  });
-});
+const BASE_STATE: VoiceStateSnapshot = {
+  phase: 'idle',
+  action: null,
+  handsFree: false,
+  provisional: false,
+  audioLevel: 0,
+  liveTranscript: '',
+  statusLabel: '',
+  detail: '',
+  error: null,
+  lastConversationId: 'conv-1',
+  lastConversationTitle: 'Check Dynavec PRs',
+  queuedFollowups: 0,
+  shortcutBackend: 'KDE Global Shortcuts + Wayland Keystate',
+  shortcutCanHold: true,
+  shortcutNewError: null,
+  shortcutFollowupError: null,
+  pill: {
+    position: 'bottom',
+    style: 'standard',
+    size: 'regular',
+    surface: 'charcoal',
+    waveform: 'bars',
+    liveTranscript: false,
+  },
+  updatedAt: 1,
+};
+
+const MOCK_HUB = {
+  snapshot: {
+    config: {
+      defaultInstanceId: 'antigravity',
+      instances: [
+        {
+          id: 'antigravity',
+          driver: 'antigravity',
+          displayName: 'Antigravity 1',
+          enabled: true,
+          binaryPath: '',
+          homePath: '~/.gemini',
+          shadowHomePath: '',
+          model: 'gemini-4-hydrogen',
+          reasoningEffort: 'medium',
+          approvalMode: 'auto',
+          launchArgs: [],
+          env: [],
+          customModels: [],
+          hiddenModels: [],
+        },
+      ],
+      favorites: [],
+      projectOverrides: {},
+    },
+    drivers: [
+      {
+        kind: 'antigravity',
+        displayName: 'Antigravity',
+        shortDescription: '',
+        protocolLabel: 'ACP',
+        defaultBinary: 'agy',
+        defaultHomeDir: '~/.gemini',
+        supportsMultipleInstances: true,
+        supportsShadowHome: false,
+        supportsInAppAuth: true,
+        featured: true,
+        safetyNote: '',
+        runtimeFields: [],
+        envFields: [],
+      },
+    ],
+    statuses: [
+      {
+        instanceId: 'antigravity',
+        driver: 'antigravity',
+        displayName: 'Antigravity 1',
+        enabled: true,
+        isDefault: true,
+        installed: true,
+        resolvedPath: '/home/papan/.local/bin/agy',
+        version: '1.5.24',
+        protocol: 'ACP',
+        safetyNote: '',
+        auth: {
+          status: 'authenticated',
+          email: null,
+          planLabel: null,
+          method: 'google',
+          hint: '',
+        },
+        models: [
+          {
+            id: 'gemini-4-hydrogen',
+            name: 'Gemini 4 Hydrogen',
+            description: '',
+            isDefault: true,
+            isCustom: false,
+            hidden: false,
+            supportedEfforts: ['low', 'medium', 'high'],
+            defaultEffort: 'medium',
+          },
+        ],
+        supportedModes: ['default', 'auto', 'turbo'],
+        checkedAt: 1,
+        connected: true,
+        error: null,
+      },
+    ],
+    checkedAt: 1,
+  },
+} as unknown as ProviderHub;
 
 describe('VoiceAgentSettings', () => {
-  it('loads microphones, tests microphone input, toggles filler removal, and installs shortcut', async () => {
-    render(<VoiceAgentSettings />);
-
-    expect(await screen.findByText('pw-record')).toBeInTheDocument();
-    expect(await screen.findByRole('option', { name: 'Ryzen HD Audio Controller Digital Microphone' })).toBeInTheDocument();
-
-    await userEvent.selectOptions(screen.getByLabelText('Microphone'), 'alsa_input.mic1');
-    await waitFor(() => {
-      expect(mocks.saveVoiceAgentConfig).toHaveBeenCalledWith(
-        expect.objectContaining({ microphone: 'alsa_input.mic1' }),
-      );
-    });
-
-    await userEvent.click(screen.getByRole('button', { name: 'Test mic' }));
-    expect(await screen.findByText('Microphone is live via pw-record (peak 42%).')).toBeInTheDocument();
-
-    await userEvent.selectOptions(screen.getByLabelText('Transcription language'), 'en');
-    await waitFor(() => {
-      expect(mocks.saveVoiceAgentConfig).toHaveBeenCalledWith(
-        expect.objectContaining({ speechLanguage: 'en' }),
-      );
-    });
-
-    await userEvent.click(screen.getByLabelText('Remove filler words'));
-    await waitFor(() => {
-      expect(mocks.saveVoiceAgentConfig).toHaveBeenCalledWith(
-        expect.objectContaining({ removeFillerWords: false }),
-      );
-    });
-
-    await userEvent.click(screen.getByRole('button', { name: 'Install Desktop Shortcut' }));
-    await waitFor(() => {
-      expect(mocks.installVoiceShortcut).toHaveBeenCalledWith('Meta+Shift+Space');
-    });
-    expect(await screen.findByText('Registered Meta+Shift+Space in KDE Plasma shortcuts.')).toBeInTheDocument();
+  beforeEach(() => {
+    vi.clearAllMocks();
+    apiMocks.voiceAgentGetConfig.mockResolvedValue(BASE_CONFIG);
+    apiMocks.voiceAgentSaveConfig.mockImplementation(async (cfg: VoiceAgentConfig) => cfg);
+    apiMocks.voiceAgentAuthStatus.mockResolvedValue(BASE_AUTH);
+    apiMocks.voiceAgentListMicrophones.mockResolvedValue([
+      { id: '', label: 'System default microphone', isDefault: true },
+    ]);
+    apiMocks.voiceAgentStartAuth.mockResolvedValue('Browser opened for ChatGPT sign-in.');
+    apiMocks.voiceAgentSetShortcutCapture.mockResolvedValue(undefined);
   });
 
-  it('adds a custom app alias, resets voice thread, and simulates a spoken command', async () => {
-    render(<VoiceAgentSettings />);
-    await screen.findByText('pw-record');
+  it('loads configuration, shows ChatGPT auth & KDE backend, and persists model/effort updates', async () => {
+    render(
+      <VoiceAgentSettings
+        nativeAvailable
+        providerHub={MOCK_HUB}
+        voiceState={BASE_STATE}
+      />,
+    );
 
-    await userEvent.click(screen.getByText(/Custom app shortcuts/));
-    await userEvent.type(screen.getByLabelText('Voice app alias name'), 'editor');
-    await userEvent.type(screen.getByLabelText('Voice app alias target'), 'code');
-    await userEvent.click(screen.getByRole('button', { name: 'Add' }));
+    expect(await screen.findByText('ChatGPT voice-to-text ready')).toBeInTheDocument();
+    expect(screen.getByText('KDE Global Shortcuts + Wayland Keystate')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'New agent task shortcut: Shift+Super' }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Follow-up shortcut: Alt+Super' })).toBeInTheDocument();
+    expect(screen.getByText('Check Dynavec PRs')).toBeInTheDocument();
 
+    const effortSelect = screen.getByLabelText('Reasoning effort') as HTMLSelectElement;
+    expect(effortSelect.value).toBe('medium');
+
+    fireEvent.change(effortSelect, { target: { value: 'high' } });
     await waitFor(() => {
-      expect(mocks.saveVoiceAgentConfig).toHaveBeenCalledWith(
+      expect(apiMocks.voiceAgentSaveConfig).toHaveBeenCalledWith(
         expect.objectContaining({
-          customApps: [{ name: 'editor', target: 'code' }],
+          targetInstanceId: 'antigravity',
+          targetModel: 'gemini-4-hydrogen',
+          targetReasoningEffort: 'high',
+        }),
+      );
+    });
+  });
+
+  it('switches pill preview tabs and keeps style, color, size, and waveform independent', async () => {
+    render(
+      <VoiceAgentSettings
+        nativeAvailable
+        providerHub={MOCK_HUB}
+        voiceState={BASE_STATE}
+      />,
+    );
+
+    await screen.findByText('ChatGPT voice-to-text ready');
+    fireEvent.click(screen.getByRole('tab', { name: 'Follow-up' }));
+    expect(screen.getByText('Follow-up · Check Dynavec PRs')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Hands-free' }));
+    expect(screen.getByText('Hands-free', { selector: '.voice-pill-hf-tag' })).toBeInTheDocument();
+
+    // Picking a color updates only pillSurface and leaves style intact.
+    fireEvent.click(screen.getByRole('radio', { name: 'Cobalt' }));
+    await waitFor(() => {
+      expect(apiMocks.voiceAgentSaveConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ pillSurface: 'cobalt', pillStyle: 'standard' }),
+      );
+    });
+
+    // Picking Live text updates pillStyle + pillLiveTranscript without overwriting color.
+    fireEvent.click(screen.getByRole('radio', { name: /Live text/i }));
+    await waitFor(() => {
+      expect(apiMocks.voiceAgentSaveConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          pillStyle: 'transcript',
+          pillLiveTranscript: true,
+          pillSurface: 'cobalt',
         }),
       );
     });
 
-    await userEvent.click(screen.getByRole('button', { name: 'Reset thread' }));
+    // Picking Small pill switches to minimal style while preserving color.
+    fireEvent.click(screen.getByRole('radio', { name: /Small pill/i }));
     await waitFor(() => {
-      expect(mocks.resetVoiceConversation).toHaveBeenCalledTimes(1);
+      expect(apiMocks.voiceAgentSaveConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          pillStyle: 'minimal',
+          pillLiveTranscript: false,
+          pillSurface: 'cobalt',
+        }),
+      );
     });
 
-    await userEvent.type(screen.getByLabelText('Simulate voice command'), 'open YouTube');
-    await userEvent.click(screen.getByRole('button', { name: 'Run' }));
-
+    // Size scales independently of style.
+    fireEvent.click(screen.getByRole('radio', { name: 'Large' }));
     await waitFor(() => {
-      expect(mocks.voiceAgentSubmitText).toHaveBeenCalledWith('open YouTube');
+      expect(apiMocks.voiceAgentSaveConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ pillSize: 'large', pillStyle: 'minimal' }),
+      );
     });
-    expect(await screen.findByText('Opened YouTube: Opening YouTube.')).toBeInTheDocument();
+  });
+
+  it('surfaces shortcut conflict errors and launches ChatGPT sign-in', async () => {
+    render(
+      <VoiceAgentSettings
+        nativeAvailable
+        providerHub={MOCK_HUB}
+        voiceState={{
+          ...BASE_STATE,
+          shortcutNewError: '`Ctrl+Super` is already assigned to Revoice (dictate).',
+        }}
+      />,
+    );
+
+    await screen.findByText('ChatGPT voice-to-text ready');
+    expect(
+      screen.getByText('`Ctrl+Super` is already assigned to Revoice (dictate).'),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Reconnect ChatGPT/i }));
+    await waitFor(() => {
+      expect(apiMocks.voiceAgentStartAuth).toHaveBeenCalledTimes(1);
+    });
   });
 });

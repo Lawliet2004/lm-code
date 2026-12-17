@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
-import { ChevronRight, FolderOpen, ShieldCheck } from 'lucide-react';
-import { errorMessage } from '../lib/api';
+import { Brain, ChevronRight, FolderOpen, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import { api, errorMessage, type MemoryFact } from '../lib/api';
 import type { ProviderHub } from '../hooks/useProviderHub';
 import type {
   AccessMode,
@@ -14,7 +14,6 @@ import type { Page } from './Sidebar';
 import { ApprovalSegmented, approvalNotes } from './ApprovalSegmented';
 import { ProjectDocuments } from './ProjectDocuments';
 import { DefaultProviderControl } from '../settings/providers/DefaultProviderControl';
-import { WorkModeToggle } from '../knowledge/components/WorkModeToggle';
 
 export function GeneralSettings({
   accessMode,
@@ -55,7 +54,52 @@ export function GeneralSettings({
   const [savingDefault, setSavingDefault] = useState(false);
   const [defaultError, setDefaultError] = useState('');
   const [workspaceError, setWorkspaceError] = useState('');
+  const [facts, setFacts] = useState<MemoryFact[]>([]);
+  const [newFact, setNewFact] = useState('');
+  const [factsError, setFactsError] = useState('');
+  const [savingFact, setSavingFact] = useState(false);
+  const memoryScope = projectPath || 'global';
   const disabled = busy || !nativeAvailable;
+
+  useEffect(() => {
+    if (!nativeAvailable || typeof api.listFacts !== 'function') {
+      setFacts([]);
+      return;
+    }
+    let disposed = false;
+    setFactsError('');
+    void api.listFacts(memoryScope, 50)
+      .then(list => { if (!disposed) setFacts(Array.isArray(list) ? list : []); })
+      .catch(e => { if (!disposed) setFactsError(errorMessage(e)); });
+    return () => { disposed = true; };
+  }, [nativeAvailable, memoryScope]);
+
+  async function handleTeachFact() {
+    const trimmed = newFact.trim();
+    if (!trimmed || savingFact || !nativeAvailable || typeof api.teachFact !== 'function') return;
+    setSavingFact(true);
+    setFactsError('');
+    try {
+      const saved = await api.teachFact(memoryScope, trimmed);
+      setFacts(prev => [saved, ...prev.filter(item => item.id !== saved.id)]);
+      setNewFact('');
+    } catch (e) {
+      setFactsError(errorMessage(e));
+    } finally {
+      setSavingFact(false);
+    }
+  }
+
+  async function handleForgetFact(id: string) {
+    if (savingFact || !nativeAvailable || typeof api.forgetFact !== 'function') return;
+    setFactsError('');
+    try {
+      await api.forgetFact(id);
+      setFacts(prev => prev.filter(item => item.id !== id));
+    } catch (e) {
+      setFactsError(errorMessage(e));
+    }
+  }
 
   async function updateDefaultProvider(
     instanceId: string,
@@ -100,8 +144,6 @@ export function GeneralSettings({
         <p>Choose how you work, what the assistant can do and which files it can use.</p>
       </div>
 
-      <WorkModeToggle detailed disabled={busy} />
-
       {providerHub?.snapshot?.config && onSetDefaultProvider && (
         <>
           <DefaultProviderControl
@@ -122,7 +164,6 @@ export function GeneralSettings({
             }
             onOpenHarnesses={() => onPage('harnesses')}
             onOpenApiProviders={() => onPage('api-providers')}
-            onOpenModels={() => onPage('models')}
           />
           {defaultError && (
             <p className="settings-error" role="alert">
@@ -210,6 +251,64 @@ export function GeneralSettings({
       </section>
 
       <ProjectDocuments key={projectPath} root={projectPath} busy={busy} />
+
+      <section className="preference-section" aria-labelledby="memory-heading">
+        <div className="preference-section-heading">
+          <h2 id="memory-heading"><Brain size={17} aria-hidden="true" />Memory</h2>
+        </div>
+        <div className="preference-group">
+          <form
+            className="preference-row memory-add-row"
+            onSubmit={e => {
+              e.preventDefault();
+              void handleTeachFact();
+            }}
+          >
+            <input
+              type="text"
+              aria-label="Remember a fact"
+              placeholder={projectPath ? 'Add a fact for this workspace…' : 'Add a global fact…'}
+              value={newFact}
+              disabled={disabled || savingFact}
+              maxLength={500}
+              onChange={e => setNewFact(e.target.value)}
+            />
+            <button type="submit" className="secondary" disabled={disabled || savingFact || !newFact.trim()}>
+              <Plus size={14} aria-hidden="true" />
+              <span>Save</span>
+            </button>
+          </form>
+          {facts.length === 0 ? (
+            <div className="preference-row">
+              <span className="preference-desc">No saved facts for {projectPath ? 'this workspace' : 'global scope'} yet.</span>
+            </div>
+          ) : (
+            facts.map(item => (
+              <div className="preference-row memory-fact-row" key={item.id}>
+                <span className="preference-copy">
+                  <span className="preference-title">{item.fact}</span>
+                  <span className="preference-desc">{item.source}</span>
+                </span>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label={`Forget fact: ${item.fact}`}
+                  title="Forget fact"
+                  disabled={disabled}
+                  onClick={() => void handleForgetFact(item.id)}
+                >
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+        {factsError && (
+          <p className="settings-error" role="alert">
+            {factsError}
+          </p>
+        )}
+      </section>
     </div>
   );
 }

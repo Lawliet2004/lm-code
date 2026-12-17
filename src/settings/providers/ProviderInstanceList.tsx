@@ -1,4 +1,5 @@
 import {
+  computeAccountBadges,
   formatInstanceSubtitle,
   formatDriverLabel,
   isInstanceEnabledForScope,
@@ -27,6 +28,14 @@ export function ProviderInstanceList({
   onSelect: (instanceId: string) => void;
   onToggleEnabled: (instance: ProviderInstanceConfig, nextEnabled: boolean) => void;
 }) {
+  const badges = computeAccountBadges(
+    config.instances.map(inst => ({
+      id: inst.id,
+      driver: inst.driver,
+      name: inst.displayName.trim() || formatDriverLabel(inst.driver),
+    })),
+  );
+
   return (
     <div className="ph-instance-rail" role="listbox" aria-label="Provider instances">
       {config.instances.map(instance => {
@@ -52,7 +61,7 @@ export function ProviderInstanceList({
               title={label + ' · ' + subtitle}
               onClick={() => onSelect(instance.id)}
             >
-              <ProviderIcon driver={instance.driver} size={18} />
+              <ProviderIcon driver={instance.driver} size={18} badge={badges.get(instance.id)} />
               <span className="ph-instance-item-copy">
                 <span className="ph-instance-item-top">
                   <span className="ph-instance-item-name">{label}</span>

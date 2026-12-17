@@ -281,7 +281,7 @@ mod regressions {
         let state = crate::test_support::app_state(root.path());
         crate::test_support::select_fixture_model(&state, root.path());
         state
-            .daytona_vault
+            .vault
             .save(
                 &crate::providers::credential_id("fixture-loopback"),
                 b"fixture-only-not-a-real-key",
@@ -335,6 +335,31 @@ mod regressions {
             run_id: "presentation-regression",
         }
     }
+    #[tokio::test]
+    async fn inline_answers_keep_the_original_program_without_a_formatting_round() {
+        let (_root, state, plan, conversation, message) = fixture("http://127.0.0.1:1").await;
+        assert!(plan.injections.iter().any(|(key, hint)|
+            key == "knowledge_intent" && hint.contains("lm-chart")));
+        let (_sender, mut cancel) = tokio::sync::watch::channel(false);
+        for mode in [Mode::Auto, Mode::Visual] {
+            let result = generate(
+                &state, &plan,
+                FinalAnswer {
+                    answer: "```lm-visual\n// Graph\nplot(Math.cos);\n```",
+                    mode,
+                    ..final_answer(&conversation, &message)
+                },
+                &Channel::new(|_| Ok(())), &mut cancel,
+            ).await.unwrap();
+            assert!(result.is_none());
+        }
+        let ordinary = crate::chat::assemble_turn(
+            &state, &conversation, "Compare two algorithms", vec![], Some(vec![]), None, None,
+        ).await.unwrap();
+        assert!(!eligible(&state, &ordinary, Mode::Auto));
+        assert!(!ordinary.injections.iter().any(|(key, _)| key == "knowledge_intent"));
+    }
+
     #[tokio::test]
     async fn transport_failures_and_usage_are_distinct_from_render_success() {
         for (delta, finish, expected) in [

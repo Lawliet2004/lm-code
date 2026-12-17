@@ -4,24 +4,20 @@ import type {
   Project, TaskMeta, WorkspaceIndex, ProviderHubSnapshot, ProviderInstanceStatus,
   ArtifactRecord,
   Bootstrap,
-  Capability,
   ChatEvent,
   TodoItem,
   ConnectorView,
   Conversation,
   ConversationTools,
   ExecutionConfig,
-  HardwareStatus,
   Message,
   ModelSelection,
   Preferences,
   RememberedTools,
-  RunEvent,
   RunRecord,
   RuntimeConfig,
   RuntimeStatus,
   SessionEvent,
-  ForkSessionResult,
   Hit,
   SkillDependencyStatus,
   SkillUpdateStatus,
@@ -41,7 +37,17 @@ import type {
   StagedRevertView,
   RevertReportView,
   PluginView,
+  DetectedEditor,
 } from './types';
+
+export interface MemoryFact {
+  id: string;
+  scope: string;
+  fact: string;
+  source: string;
+  createdAt: number;
+  updatedAt: number;
+}
 
 export const nativeAvailable = isTauri();
 export interface TerminalEvent { type: 'output' | 'exit'; data?: string; code?: number; seq?: number }
@@ -83,27 +89,14 @@ export const api = {
   rejectPresentation: (conversationId:string,messageId:string,program:string) => invoke<void>('reject_presentation',{conversationId,messageId,program}),
   getPresentationMode: (conversationId: string | null) => invoke<import('./types').PresentationModes>('get_presentation_mode', { conversationId }),
   setPresentationMode: (conversationId: string | null, mode: import('./types').PresentationMode | null) => invoke<void>('set_presentation_mode', { conversationId, mode }),
-  getPresentations: (conversationId: string) => invoke<import('./types').PresentationRecord[]>('get_presentations', { conversationId }),
   saveVisualState: (conversationId: string, messageId: string, visualState: Record<string, unknown>) => invoke<void>('save_visual_state', { conversationId, messageId, visualState }),
-  getDebuggerPolicy: () => invoke<import('./types').DebuggerPolicy>('get_debugger_policy'),
-  saveDebuggerPolicy: (policy: import('./types').DebuggerPolicy) => invoke<void>('save_debugger_policy', { policy }),
-  getProfilerConfig: () => invoke<import('./types').ProfilerConfig>('get_profile_config'),
-  saveProfilerConfig: (config: import('./types').ProfilerConfig) => invoke<void>('save_profile_config', { config }),
-  listHttpCredentials: () => invoke<import('./types').HttpCredentialView[]>('list_http_credentials'),
-  saveHttpCredential: (name: string, header: string, secret: string, origin: string) => invoke<import('./types').HttpCredentialView>('save_http_credential', { name, header, secret, origin }),
-  deleteHttpCredential: (id: string) => invoke<void>('delete_http_credential', { id }),
-  getReferenceOrigins: () => invoke<string[]>('get_reference_origins'),
-  saveReferenceOrigins: (origins: string[]) => invoke<void>('save_reference_origins', { origins }),
-  listDatabaseProfiles: () => invoke<import('./types').DatabaseProfile[]>('list_database_profiles'),
-  saveDatabaseProfile: (profile: import('./types').DatabaseProfile, password: string | null) => invoke<import('./types').DatabaseProfile>('save_database_profile', { profile, password }),
-  deleteDatabaseProfile: (id: string) => invoke<void>('delete_database_profile', { id }),
-  testDatabaseProfile: (id: string) => invoke<unknown>('test_database_profile', { id }),
   getAutomationConfig: () => invoke<import('./types').AutomationConfig>('get_automation_config'),
   saveAutomationConfig: (config: import('./types').AutomationConfig) => invoke<void>('save_automation_config', { config }),
   installBrowserEngine: () => invoke<import('./types').AutomationConfig>('install_browser_engine'),
   automationDiagnostics: (config: import('./types').AutomationConfig) => invoke<{ browser: { available: boolean; message: string }; computer: Record<string, unknown> }>('automation_diagnostics', { config }),
   resetAutomation: () => invoke<void>('reset_automation'),
   workspaceIndex: () => invoke<WorkspaceIndex>('workspace_index'),
+  projectRepositories: () => invoke<Record<string, string>>('project_repositories'),
   saveProject: (project: Project) => invoke<WorkspaceIndex>('save_project', { project }),
   removeProject: (id: string) => invoke<WorkspaceIndex>('remove_project', { id }),
   saveTaskMeta: (id: string, meta: TaskMeta) => invoke<WorkspaceIndex>('save_task_meta', { id, meta }),
@@ -131,7 +124,6 @@ export const api = {
   browserGoBack: (label: string) => invoke<void>('browser_go_back', { label }),
   browserGoForward: (label: string) => invoke<void>('browser_go_forward', { label }),
   browserUrl: (label: string) => invoke<{ url: string | null }>('browser_url', { label }),
-  listProviders: () => invoke<ProviderConnection[]>('list_providers'),
   saveProvider: (draft: ProviderDraft) => invoke<ProviderConnection>('save_provider', { draft }),
   deleteProvider: (id: string) => invoke<void>('delete_provider', { id }),
   deleteProviderApiKey: (id: string) => invoke<void>('delete_provider_api_key', { id }),
@@ -147,35 +139,7 @@ export const api = {
   readLocalConnector: (id: string) => invoke<LocalServerConfig>('read_local_connector', { id }),
   saveLocalConnector: (server: LocalServerConfig) => invoke<void>('save_local_connector', { server }),
   removeLocalConnector: (id: string) => invoke<void>('remove_local_connector', { id }),
-  listInstalledRuntimes: () => invoke<{ id: string; path: string; complete: boolean; problem: string | null }[]>('list_installed_runtimes'),
-  runtimeDownloadInfo: () => invoke<{ bytes: number; requiredBytes: number; availableBytes: number; destination: string; supported?: boolean; platform?: string; message?: string | null }>('runtime_download_info'),
-  runtimeInstallStatus: () => invoke<ModelInstallStatus>('runtime_install_status'),
-  installRuntime: () => invoke<ModelInstallStatus>('install_runtime'),
-  cancelRuntimeInstall: () => invoke<void>('cancel_runtime_install'),
-  modelDownloadInfo: (filename?: string) => invoke<ModelDownloadInfo>('model_download_info', { filename }),
-  listInstalledModels: () => invoke<import('./types').InstalledModel[]>('list_installed_models'),
-  searchHuggingFace: (query: string, token?: string) => invoke<import('./types').HubSearchHit[]>('search_hugging_face', { query, token }),
-  huggingFaceFiles: (repo: string, token?: string) => invoke<import('./types').HubRepo>('hugging_face_files', { repo, token }),
-  downloadHuggingFaceModel: (repo: string, revision: string, filename: string, token?: string, projector?: string | null) => invoke<ModelInstallStatus>('download_hugging_face_model', { repo, revision, filename, token, projector }),
-  deleteInstalledModel: (id: string) => invoke<void>('delete_installed_model', { id }),
-  useInstalledModel: (id: string) => invoke<RuntimeStatus>('use_installed_model', { id }),
-  readModelMetadata: (path: string) => invoke<import('./types').ModelMetadata>('read_model_metadata', { path }),
-  modelInstallStatus: () => invoke<ModelInstallStatus>('model_install_status'),
-  installModel: (filename?: string) => invoke<ModelInstallStatus>('install_model', { filename }),
-  cancelModelInstall: () => invoke<void>('cancel_model_install'),
-  readRuntimeLog: () => invoke<{ content: string; truncated: boolean }>('read_runtime_log'),
-  hasDaytonaKey: () => invoke<boolean>('has_daytona_key'),
-  saveDaytonaKey: (key: string) => invoke<void>('save_daytona_key', { key }),
-  forgetDaytonaKey: () => invoke<void>('forget_daytona_key'),
-  retryDaytonaCleanup: (name: string) => invoke<void>('retry_daytona_cleanup', { name }),
-  pendingDaytonaOperations: () => invoke<{ name: string; sandboxId: string | null; createdAt: number; cleanupError: string | null }[]>('pending_daytona_operations'),
-  hardwareStatus: () => invoke<HardwareStatus>('hardware_status'),
   getExecutionConfig: () => invoke<ExecutionConfig>('get_execution_config'),
-  getLspConfig: () => invoke<import('./types').LspConfig>('get_lsp_config'),
-  saveLspConfig: (config: import('./types').LspConfig) => invoke<void>('save_lsp_config', { config }),
-  testLspServer: (server: string, root: string) => invoke<{ ready: boolean; message: string }>('test_lsp_server', { server, root }),
-  getWeatherConfig: () => invoke<import('./types').WeatherConfig>('get_weather_config'),
-  saveWeatherConfig: (config: import('./types').WeatherConfig) => invoke<void>('save_weather_config', { config }),
   saveExecutionConfig: (config: ExecutionConfig) => invoke<void>('save_execution_config', { config }),
   detectInterpreters: () => invoke<ExecutionConfig>('detect_interpreters'),
   testInterpreter: (path: string) => invoke<string>('test_interpreter', { path }),
@@ -190,7 +154,6 @@ export const api = {
   skillDependencies: (id: string) => invoke<SkillDependencyStatus[]>('skill_dependencies', { id }),
   skillUpdateStatus: (id: string) => invoke<SkillUpdateStatus>('skill_update_status', { id }),
   listConnectors: () => invoke<ConnectorView[]>('list_connectors'),
-  listLocalConnectors: () => invoke<ConnectorView[]>('list_local_connectors'),
   connectConnector: (id: string, apiToken?: string) => invoke<ConnectorView>('connect_connector', { id, apiToken }),
   disconnectConnector: (id: string, forget = false) => invoke<void>('disconnect_connector', { id, forget }),
   signInConnector: (id: string) => invoke<ConnectorView>('sign_in_connector', { id }),
@@ -198,6 +161,8 @@ export const api = {
   bootstrap: () => invoke<Bootstrap>('bootstrap'),
   createConversation: (projectId?: string | null, agent?: { harness: string; model?: string | null; reasoningEffort?: string | null; approvalMode?: string | null }) =>
     invoke<Conversation>('create_conversation', { projectId, agent }),
+  forkConversation: (conversationId: string, throughMessageId: string) =>
+    invoke<{ conversation: Conversation; workspace: WorkspaceIndex }>('fork_conversation', { conversationId, throughMessageId }),
   renameConversation: (id: string, title: string) => invoke<void>('rename_conversation', { id, title }),
   deleteConversation: (id: string) => invoke<void>('delete_conversation', { id }),
   conversationTools: (id: string) => invoke<ConversationTools>('get_conversation_tools', { id }),
@@ -215,7 +180,6 @@ export const api = {
     ]);
     return messages.map(message => ({ ...message, presentation: presentations?.find(p => p.messageId === message.id) }));
   },
-  getRun: (id: string) => invoke<RunRecord | null>('get_run', { id }),
   getConversationRun: (conversationId: string) => invoke<RunRecord | null>('get_conversation_run', { conversationId }),
   listActiveRuns: () => invoke<import('./types').ActiveRunSnapshot[]>('list_active_runs'),
   getPendingTurn: (conversationId: string) => invoke<import('./types').PendingTurn | null>('get_pending_turn', { conversationId }),
@@ -223,13 +187,8 @@ export const api = {
   conversationWorktree: (conversationId: string) => invoke<{ original: string; path: string; branch: string; state?: 'creating' | 'active' | 'detached' } | null>('conversation_worktree', { conversationId }),
   enterConversationWorktree: (conversationId: string, name: string) => invoke<unknown>('enter_conversation_worktree', { conversationId, name }),
   exitConversationWorktree: (conversationId: string, action: 'keep' | 'remove') => invoke<unknown>('exit_conversation_worktree', { conversationId, action }),
-  getRunEvents: (runId: string) => invoke<RunEvent[]>('get_run_events', { runId }),
-  listCapabilities: (conversationId?: string | null) => invoke<Capability[]>('list_capabilities', { conversationId }),
-  setCapabilityEnabled: (id: string, enabled: boolean) => invoke<Capability[]>('set_capability_enabled', { id, enabled }),
-  dumpConfig: (conversationId?: string | null) => invoke<Record<string, unknown>>('dump_config', { conversationId }),
   contextPreflight: (conversationId: string | null, draft: string, preset: string | null, connectorIds: string[], connectorTools: ToolSelection[], planMode = false, reasoningMode?: Preferences['reasoningMode'], presentationMode?: import('./types').PresentationMode, projectId?: string | null) =>
     invoke<{ available: boolean; reason?: string; breakdown?: PreflightBreakdown }>('context_preflight', { conversationId, draft, preset, connectorIds, connectorTools, planMode, reasoningMode, presentationMode, projectId }),
-  listPresets: () => invoke<Preset[]>('list_presets'),
   getPreset: (conversationId: string) => invoke<Preset>('get_preset', { conversationId }),
   setPreset: (conversationId: string, preset: string) => invoke<Preset>('set_preset', { conversationId, preset }),
   compactConversation: (conversationId: string) => invoke<CompactionOutcome>('compact_conversation_cmd', { conversationId }),
@@ -244,37 +203,29 @@ export const api = {
   documentIndexStatus: (root: string) => invoke<{ enabled: boolean; paths: string[]; updatedAt: number }>('document_index_status', { root }),
   saveDocumentIndex: (root: string, enabled: boolean, paths: string[]) => invoke<{ enabled: boolean; paths: string[]; updatedAt: number }>('save_document_index', { root, enabled, paths }),
   searchDocumentIndex: (root: string, query: string) => invoke<{ path: string; line: number; excerpt: string }[]>('search_document_index', { root, query }),
-  runLatencyDiagnostic: (task: string, mode: 'auto' | 'quick' | 'think', samples: number) => invoke<unknown>('run_latency_diagnostic', { task, mode, samples }),
-  localReasoningCapability: () => invoke<string | null>('local_reasoning_capability'),
-  runtimeStatus: () => invoke<RuntimeStatus>('runtime_status'),
-  retestToolCalling: () => invoke<{ supported: boolean; message: string }>('retest_tool_calling'),
   sendMessage: (conversationId: string, content: string, onEvent: (event: ChatEvent) => void, connectorIds: string[] = [], connectorTools: ToolSelection[] = [], planMode = false, reasoningMode?: Preferences['reasoningMode'], recoveryId?: string, resumeFailedMessageId?: string, resumeTaskId?: string) => {
     const channel = new Channel<ChatEvent>();
     channel.onmessage = onEvent;
     return invoke<void>('send_message', { conversationId, content, channel, connectorIds, connectorTools, planMode, reasoningMode, recoveryId, resumeFailedMessageId, resumeTaskId });
   },
   cancelGeneration: (conversationId?: string) => invoke<void>('cancel_generation', { conversationId }),
-  pauseGeneration: (conversationId?: string) => invoke<void>('pause_generation', { conversationId }),
   resumeGeneration: (conversationId: string, taskId?: string) => invoke<{ taskId: string; question: string; pending: string[]; completed: string[]; checkpoint: string }>('resume_generation', { conversationId, taskId }),
-  restartGeneration: () => invoke<{ replayedWriteIds: string[]; unconditionalSuccess: boolean }>('restart_generation'),
   resolveToolApproval: (id: string, allow: boolean) => invoke<void>('resolve_tool_approval', { id, allow }),
   resolveAskUser: (id: string, choice: string | null) => invoke<void>('resolve_ask_user', { id, choice }),
   resolveMcpInput: (id: string, action: 'accept' | 'decline' | 'cancel', content?: Record<string, unknown>) => invoke<void>('resolve_mcp_input', { requestId: id, action, content }),
   getTodos: (conversationId: string) => invoke<TodoItem[]>('get_todos', { conversationId }),
-  getGoal: (conversationId: string) => invoke<string | null>('get_goal', { conversationId }),
   clearTodos: (conversationId: string) => invoke<void>('clear_todos', { conversationId }),
   listSubagentRuns: (conversationId: string) => invoke<import('./types').SubagentRun[]>('list_subagent_runs', { conversationId }),
   interruptSubagent: (childRunId: string) => invoke<boolean>('interrupt_subagent', { childRunId }),
+  listFacts: (scope: string, limit?: number) => invoke<MemoryFact[]>('list_facts', { scope, limit }),
+  teachFact: (scope: string, fact: string) => invoke<MemoryFact>('teach_fact_cmd', { scope, fact }),
+  forgetFact: (id: string) => invoke<boolean>('forget_fact', { id }),
   onSessionActivity: (conversationId: string, onActivity: (seq: number) => void) =>
     listen<{ conversationId: string; seq: number }>('locallm://session-activity', event => {
       if (event.payload.conversationId === conversationId && Number.isSafeInteger(event.payload.seq)) onActivity(event.payload.seq);
     }),
   getSessionEvents: (conversationId: string, fromSeq?: number | null, limit?: number | null, page?: { beforeSeq?: number; latest?: boolean }) =>
     invoke<SessionEvent[]>('get_session_events', { conversationId, fromSeq, limit, ...page }),
-  forkSession: (conversationId: string, fromSeq: number) =>
-    invoke<ForkSessionResult>('fork_session', { conversationId, fromSeq }),
-  replaySession: (conversationId: string) =>
-    invoke<SessionEvent[]>('replay_session', { conversationId }),
   searchSessions: (query: string, limit?: number | null) =>
     invoke<Hit[]>('search_sessions', { query, limit }),
   getWebSearchConfig: () => invoke<WebSearchConfig>('get_web_search_config'),
@@ -296,28 +247,19 @@ export const api = {
   // hands it to the operating system; the renderer cannot open an arbitrary
   // absolute path.
   openWorkspacePath: (path: string, root?: string | null) => invoke<void>('open_workspace_path', { path, root: root ?? null }),
+  detectEditors: () => invoke<DetectedEditor[]>('detect_editors'),
+  openInEditor: (editorId: string, path: string, root?: string | null) =>
+    invoke<void>('open_in_editor', { editorId, path, root: root ?? null }),
   listPermissionRules: () => invoke<PermissionRuleView[]>('list_permission_rules'),
   savePermissionRules: (rules: PermissionRuleView[]) => invoke<void>('save_permission_rules', { rules }),
   listSnapshots: (conversationId: string) => invoke<SnapshotView[]>('list_snapshots', { conversationId }),
+  getStagedRevert: (conversationId: string) => invoke<StagedRevertView | null>('get_staged_revert', { conversationId }),
   stageRevert: (conversationId: string, snapshotId: string) => invoke<StagedRevertView>('stage_revert', { conversationId, snapshotId }),
   discardRevert: (stagedId: string) => invoke<void>('discard_revert', { stagedId }),
   commitRevert: (stagedId: string) => invoke<RevertReportView>('commit_revert', { stagedId }),
-  captureSnapshot: (conversationId: string, step: number, paths: string[]) => invoke<SnapshotView>('capture_snapshot', { conversationId, step, paths }),
   listPlugins: () => invoke<PluginView[]>('list_plugins'),
   savePlugin: (plugin: PluginView) => invoke<PluginView>('save_plugin', { plugin }),
   removePlugin: (name: string) => invoke<void>('remove_plugin', { name }),
-  getWorkMode: (conversationId: string | null = null) =>
-    invoke<import('./types').WorkModeSettings>('get_work_mode', { conversationId }),
-  setWorkMode: (
-    conversationId: string | null,
-    mode: import('./types').WorkMode | null,
-    domainProfile: import('./types').KnowledgeDomainProfile | null = null,
-  ) =>
-    invoke<import('./types').WorkModeSettings>('set_work_mode', {
-      conversationId,
-      mode,
-      domainProfile,
-    }),
   listKnowledgeArtifacts: (conversationId: string | null = null, savedOnly = false) =>
     invoke<import('./types').KnowledgeArtifactRecord[]>('list_knowledge_artifacts', {
       conversationId,
@@ -333,24 +275,8 @@ export const api = {
     }),
   saveLearningProgress: (progress: import('./types').LearningProgressInput) =>
     invoke<import('./types').LearningProgressRecord>('save_learning_progress', { progress }),
-  listCustomTemplates: () =>
-    invoke<import('./types').CustomTemplateRecord[]>('list_custom_templates'),
-  saveCustomTemplate: (template: import('./types').CustomTemplateInput) =>
-    invoke<import('./types').CustomTemplateRecord>('save_custom_template', { template }),
-  deleteCustomTemplate: (id: string) =>
-    invoke<void>('delete_custom_template', { id }),
-  getExternalHarnessConfig: () =>
-    invoke<import('./types').ExternalHarnessConfig>('get_external_harness_config'),
   saveExternalHarnessConfig: (config: import('./types').ExternalHarnessConfig) =>
     invoke<import('./types').ExternalHarnessConfig>('save_external_harness_config', { config }),
-  detectExternalHarnesses: () =>
-    invoke<import('./types').HarnessDetectionStatus[]>('detect_external_harnesses'),
-  listHarnessModels: (harness: string) =>
-    invoke<import('./types').HarnessModelInfo[]>('list_harness_models', { harness }),
-  testExternalHarness: (harness: string) =>
-    invoke<import('./types').HarnessTestResult>('test_external_harness', { harness }),
-  launchHarnessLogin: (harness: string) =>
-    invoke<import('./types').HarnessLoginLaunchResult>('launch_harness_login', { harness }),
   getConversationHarness: (conversationId: string | null = null) =>
     invoke<import('./types').ConversationHarnessState>('get_conversation_harness', { conversationId }),
   setConversationHarness: (
@@ -365,10 +291,6 @@ export const api = {
       reasoningEffort: options?.reasoningEffort ?? null,
       approvalMode: options?.approvalMode ?? null,
     }),
-  clearHarnessSession: (conversationId: string, harness?: string | null) =>
-    invoke<void>('clear_harness_session', { conversationId, harness: harness ?? null }),
-  listProviderDrivers: () =>
-    invoke<import('./types').DriverDescriptor[]>('list_provider_drivers'),
   getProviderHubSnapshot: (onUpdate?: (value: ProviderHubSnapshot | ProviderInstanceStatus) => void) => {
     const updates = new Channel<ProviderHubSnapshot | ProviderInstanceStatus>();
     if (onUpdate) updates.onmessage = onUpdate;
@@ -390,8 +312,6 @@ export const api = {
     }),
   probeProviderInstance: (instanceId: string) =>
     invoke<import('./types').ProviderInstanceStatus>('probe_provider_instance', { instanceId }),
-  listProviderInstanceModels: (instanceId: string) =>
-    invoke<import('./types').ProviderModelInfo[]>('list_provider_instance_models', { instanceId }),
   testProviderInstance: (instanceId: string) =>
     invoke<import('./types').ProviderInstanceTestResult>('test_provider_instance', { instanceId }),
   startProviderAuth: (instanceId: string) =>
@@ -413,37 +333,44 @@ export const api = {
     listen<import('./types').ProviderAuthFlowState>('locallm://provider-auth', event => {
       onState(event.payload);
     }),
-  getVoiceAgentConfig: () =>
-    invoke<import('./types').VoiceAgentConfig>('get_voice_agent_config'),
-  saveVoiceAgentConfig: (config: import('./types').VoiceAgentConfig) =>
-    invoke<import('./types').VoiceAgentConfig>('save_voice_agent_config', { config }),
-  getVoiceAgentState: () =>
-    invoke<import('./types').VoiceStateSnapshot>('get_voice_agent_state'),
-  voiceAgentDiagnostics: () =>
-    invoke<import('./types').VoiceDiagnostics>('voice_agent_diagnostics'),
-  voiceAgentToggle: () =>
-    invoke<import('./types').VoiceStateSnapshot>('voice_agent_toggle'),
-  voiceAgentStart: () =>
-    invoke<import('./types').VoiceStateSnapshot>('voice_agent_start'),
-  voiceAgentStop: () =>
-    invoke<import('./types').VoiceStateSnapshot>('voice_agent_stop'),
-  voiceAgentSubmitText: (transcript: string) =>
-    invoke<import('./types').VoiceStateSnapshot>('voice_agent_submit_text', { transcript }),
-  voiceAgentSubmitAudio: (wavBase64: string) =>
-    invoke<import('./types').VoiceStateSnapshot>('voice_agent_submit_audio', { wavBase64 }),
-  installVoiceShortcut: (hotkey?: string | null) =>
-    invoke<import('./types').VoiceShortcutInstallResult>('install_voice_shortcut', { hotkey: hotkey ?? null }),
-  listAudioInputs: () =>
-    invoke<import('./types').AudioInputDevice[]>('list_audio_inputs'),
-  testMicrophone: () =>
-    invoke<import('./types').MicrophoneTestResult>('test_microphone'),
-  resetVoiceConversation: () =>
-    invoke<void>('reset_voice_conversation'),
-  quitApp: () => invoke<void>('quit_app'),
   readClipboardImage: () => invoke<ClipboardImage | null>('read_clipboard_image'),
+  voiceAgentGetConfig: () => invoke<import('./types').VoiceAgentConfig>('voice_agent_get_config'),
+  voiceAgentSaveConfig: (config: import('./types').VoiceAgentConfig) =>
+    invoke<import('./types').VoiceAgentConfig>('voice_agent_save_config', { config }),
+  voiceAgentGetState: () => invoke<import('./types').VoiceStateSnapshot>('voice_agent_get_state'),
+  voiceAgentAuthStatus: () => invoke<import('./types').VoiceAgentAuthStatus>('voice_agent_auth_status'),
+  voiceAgentStartAuth: () => invoke<string>('voice_agent_start_auth'),
+  voiceAgentDisconnectAuth: () => invoke<import('./types').VoiceAgentAuthStatus>('voice_agent_disconnect_auth'),
+  voiceAgentListMicrophones: () => invoke<import('./types').AudioInputDevice[]>('voice_agent_list_microphones'),
+  voiceAgentTestMicrophone: (device: string) =>
+    invoke<import('./types').MicrophoneTestResult>('voice_agent_test_microphone', { device }),
+  voiceAgentSetShortcutCapture: (capturing: boolean) =>
+    invoke<void>('voice_agent_set_shortcut_capture', { capturing }),
+  voiceAgentTrigger: (mode: 'new' | 'followup') => invoke<void>('voice_agent_trigger', { mode }),
+  voiceAgentCancel: () => invoke<void>('voice_agent_cancel'),
+  voiceAgentClearLastSession: () => invoke<import('./types').VoiceAgentConfig>('voice_agent_clear_last_session'),
+  voiceAgentPillReady: () => invoke<import('./types').VoiceStateSnapshot>('voice_agent_pill_ready'),
+  voiceAgentPillAction: (action: 'cancel' | 'stop') =>
+    invoke<void>('voice_agent_pill_action', { action }),
   onVoiceState: (onState: (state: import('./types').VoiceStateSnapshot) => void) =>
-    listen<import('./types').VoiceStateSnapshot>('locallm://voice-state', event => {
+    listen<import('./types').VoiceStateSnapshot>('locallm://voice-agent-state', event => {
       onState(event.payload);
+    }),
+  onVoiceAuth: (onAuth: (status: import('./types').VoiceAgentAuthStatus) => void) =>
+    listen<import('./types').VoiceAgentAuthStatus>('locallm://voice-agent-auth', event => {
+      onAuth(event.payload);
+    }),
+  onVoiceAgentUpdated: (onUpdate: (update: import('./types').VoiceAgentUpdateEvent) => void) =>
+    listen<import('./types').VoiceAgentUpdateEvent>('locallm://voice-agent-updated', event => {
+      onUpdate(event.payload);
+    }),
+  onOpenConversation: (onOpen: (conversationId: string) => void) =>
+    listen<{ conversationId: string }>('locallm://open-conversation', event => {
+      if (event.payload?.conversationId) onOpen(event.payload.conversationId);
+    }),
+  onOpenSettings: (onOpen: (page: string) => void) =>
+    listen<{ page: string }>('locallm://open-settings', event => {
+      if (event.payload?.page) onOpen(event.payload.page);
     }),
 };
 

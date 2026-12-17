@@ -1,6 +1,6 @@
 //! Workspace snapshots: capture the files an agent changed, and restore them.
 //!
-//! A snapshot is the localLM answer to "the agent broke my file". The agent
+//! A snapshot is the LM Code answer to "the agent broke my file". The agent
 //! loop captures the workspace files it is about to touch before dispatch;
 //! `/undo` stages a rollback of the latest
 //! snapshot, committing it restores the captured bytes, and discarding it
@@ -1163,6 +1163,16 @@ pub fn list_snapshots(
         .into_iter()
         .map(SnapshotView::from)
         .collect())
+}
+
+/// Return the latest pending staged revert for a conversation, if any.
+#[tauri::command]
+pub fn get_staged_revert(
+    state: tauri::State<'_, crate::AppState>,
+    conversation_id: String,
+) -> Result<Option<StagedRevertView>, String> {
+    let store = state.database()?;
+    Ok(pending_revert(&store, &conversation_id)?.map(StagedRevertView::from))
 }
 
 /// Stage a revert of a snapshot.

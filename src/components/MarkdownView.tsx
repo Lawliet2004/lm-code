@@ -1,6 +1,6 @@
 import { createContext, useContext, Fragment, Children, isValidElement, lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { PanelRight, X } from 'lucide-react';
-import ReactMarkdown, { type Components } from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import type { PluggableList } from 'unified';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -9,14 +9,15 @@ import 'katex/dist/katex.min.css';
 import { citationPlugin } from '../lib/sources';
 import { MarkdownBlockBuffer } from '../lib/markdownBlocks';
 import { mathMarkdown } from '../lib/mathMarkdown';
-import { ActivityMarker } from './ActivityIndicator';
+import { parseFileHref, parseInlineFileMention, resolveKnownFile } from '../lib/fileLinks';
 import { CodeBlock } from './CodeBlock';
+import { FileTypeIcon } from './FileTypeIcon';
 import { isKnowledgeFence } from '../knowledge/artifacts/parser';
 
 // The OpenUI runtime (~300 kB) only downloads when a message actually
 // contains an ```openui block; until then the plain code block shows.
 const GenUiBlock = lazy(() => import('./GenUiBlock').then(module => ({ default: module.GenUiBlock })));
-// Knowledge Work visual engines (Mermaid, ECharts, React Flow, Excalidraw,
+// inline visual engines (Mermaid, ECharts, React Flow, Excalidraw,
 // quizzes, flashcards, simulations, templates) lazy-load only when rendered.
 const KnowledgeArtifactBlock = lazy(() => import('../knowledge/components/KnowledgeArtifactBlock'));
 
@@ -63,18 +64,23 @@ export interface MarkdownViewProps {
   assistant?: boolean;
   /** True while content may still be growing. */
   streaming?: boolean;
-  showStreamingIndicator?: boolean;
   /** Serialized citation map: citation id -> URL. */
   sourceLinks?: string;
   onSendPrompt?: (text: string) => void;
   onOpenCanvas?: (code: string, language: string) => void;
+  /** Open a workspace file in the right-side inspector/editor panel. */
+  onOpenFile?: (path: string, line?: number) => void;
+  /** Active workspace root used to resolve absolute file:// links to relative paths. */
+  workspacePath?: string;
+  /** Known workspace-relative files from tool calls in the conversation/turn. */
+  knownFiles?: ReadonlyMap<string, string>;
   /** Visual answers only permit links already grounded in their evidence. */
   allowedLinkUrls?: readonly string[];
   allowImages?: boolean;
   /** Optional ownership metadata for persisting interactive artifact state. */
   conversationId?: string;
   messageId?: string;
-  /** Enable inline Knowledge Work visual artifacts (Mermaid, ECharts, Flow, Quiz, Flashcards, Templates, Simulations). Defaults to `assistant`. */
+  /** Enable inline visuals (Mermaid, ECharts, Flow, Quiz, Flashcards, Templates, Simulations). Defaults to `assistant`. */
   allowKnowledgeArtifacts?: boolean;
   /** Keep plain markdown presentation for OpenUI while preserving other assistant affordances (Canvas, Knowledge blocks). */
   suppressOpenUi?: boolean;
@@ -86,6 +92,12 @@ interface MarkdownRenderContext extends Omit<MarkdownViewProps, 'content'> {
 }
 
 const MarkdownContext = createContext<MarkdownRenderContext>({});
+const InsideLinkContext = createContext(false);
+
+function markdownUrlTransform(url: string): string {
+  if (/^file:\/\//i.test(url.trim())) return url.trim();
+  return defaultUrlTransform(url);
+}
 
 const EMPTY_HEADING_MAP = new Map<string, string>();
 
@@ -106,7 +118,42 @@ function extractHeadingTitles(markdown: string): Map<string, string> {
   return map;
 }
 const MARKDOWN_COMPONENTS: Components = {
-  a: function Link({ children, href }) { const { allowedLinkUrls } = useContext(MarkdownContext); return !href || (allowedLinkUrls && !allowedLinkUrls.includes(href)) ? <span>{children}</span> : <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>; },
+  a: function Link({ children, href }) {
+    const { allowedLinkUrls, onOpenFile, workspacePath, knownFiles } = useContext(MarkdownContext);
+    if (!href) return <span>{children}</span>;
+    if (onOpenFile && !allowedLinkUrls) {
+      const parsed = parseFileHref(href, workspacePath);
+      if (parsed) {
+        const resolved = resolveKnownFile(parsed.path, knownFiles);
+        const title = parsed.line
+          ? parsed.endLine
+            ? `${resolved}:${parsed.line}-${parsed.endLine}`
+            : `${resolved}:${parsed.line}`
+          : resolved;
+        return (
+          <InsideLinkContext.Provider value={true}>
+            <button
+              type="button"
+              className="file-ref-link"
+              title={`Open ${title}`}
+              onClick={() => onOpenFile(resolved, parsed.line)}
+            >
+              <FileTypeIcon path={resolved} size={14} className="file-ref-icon" />
+              <span className="file-ref-name">{children}</span>
+            </button>
+          </InsideLinkContext.Provider>
+        );
+      }
+    }
+    if (/^file:\/\//i.test(href) || (allowedLinkUrls && !allowedLinkUrls.includes(href))) {
+      return <span>{children}</span>;
+    }
+    return (
+      <InsideLinkContext.Provider value={true}>
+        <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
+      </InsideLinkContext.Provider>
+    );
+  },
   img: function Image({ src, alt }) { const { allowImages } = useContext(MarkdownContext); return allowImages ? <ImageLightbox src={src} alt={alt} /> : <span>{alt || 'Image reference'}</span>; },
   table: ({ children }) => <div className="markdown-table-scroll" role="region" aria-label="Table" tabIndex={0}><table>{children}</table></div>,
   pre: function Fence({ children }) {
@@ -142,7 +189,32 @@ const MARKDOWN_COMPONENTS: Components = {
     }
     return <pre>{children}</pre>;
   },
-  code: ({ className, children, ...rest }) => <code className={className} {...rest}>{children}</code>,
+  code: function InlineCode({ className, children, ...rest }) {
+    const { assistant, onOpenFile, workspacePath, knownFiles, allowedLinkUrls } = useContext(MarkdownContext);
+    const insideLink = useContext(InsideLinkContext);
+    if (!insideLink && !className && assistant && onOpenFile && !allowedLinkUrls && typeof children === 'string') {
+      const match = parseInlineFileMention(children, knownFiles, workspacePath);
+      if (match) {
+        const title = match.line
+          ? match.endLine
+            ? `${match.path}:${match.line}-${match.endLine}`
+            : `${match.path}:${match.line}`
+          : match.path;
+        return (
+          <button
+            type="button"
+            className="file-ref-link"
+            title={`Open ${title}`}
+            onClick={() => onOpenFile(match.path, match.line)}
+          >
+            <FileTypeIcon path={match.path} size={14} className="file-ref-icon" />
+            <span className="file-ref-name">{match.display}</span>
+          </button>
+        );
+      }
+    }
+    return <code className={className} {...rest}>{children}</code>;
+  },
 };
 
 /**
@@ -157,12 +229,12 @@ const MarkdownBlockView = memo(function MarkdownBlockView({ content, context, pl
 }) {
   const renderedContent = useMemo(() => mathMarkdown(content), [content]);
   return <MarkdownContext.Provider value={context}><div className="markdown-block">
-    <ReactMarkdown remarkPlugins={plugins} rehypePlugins={KATEX_PLUGINS} components={MARKDOWN_COMPONENTS}>{renderedContent}</ReactMarkdown>
+    <ReactMarkdown remarkPlugins={plugins} rehypePlugins={KATEX_PLUGINS} urlTransform={markdownUrlTransform} components={MARKDOWN_COMPONENTS}>{renderedContent}</ReactMarkdown>
   </div></MarkdownContext.Provider>;
 });
 const KATEX_PLUGINS: PluggableList = [[rehypeKatex, { trust: false, strict: 'ignore', throwOnError: false, maxSize: 20, maxExpand: 1000 }]];
 
-export const MarkdownView = memo(function MarkdownView({ content, assistant = false, allowKnowledgeArtifacts, suppressOpenUi = false, streaming = false, showStreamingIndicator = true, sourceLinks = '{}', onSendPrompt, onOpenCanvas, allowedLinkUrls, allowImages = true, conversationId, messageId }: MarkdownViewProps) {
+export const MarkdownView = memo(function MarkdownView({ content, assistant = false, allowKnowledgeArtifacts, suppressOpenUi = false, streaming = false, sourceLinks = '{}', onSendPrompt, onOpenCanvas, onOpenFile, workspacePath, knownFiles, allowedLinkUrls, allowImages = true, conversationId, messageId }: MarkdownViewProps) {
   const buffer = useRef(new MarkdownBlockBuffer());
   const blocks = useMemo(() => buffer.current.update(content), [content]);
   const plugins = useMemo<PluggableList>(() => {
@@ -178,15 +250,9 @@ export const MarkdownView = memo(function MarkdownView({ content, assistant = fa
   const headingTitlesRef = useRef<Map<string, string>>(new Map());
   headingTitlesRef.current = useMemo(() => extractHeadingTitles(content), [content]);
   const getHeadingTitle = useMemo(() => (code: string) => headingTitlesRef.current.get(code), []);
-  const stableContext = useMemo(() => ({ assistant, allowKnowledgeArtifacts, suppressOpenUi, streaming: false, getHeadingTitle, onSendPrompt, onOpenCanvas, allowedLinkUrls, allowImages, conversationId, messageId }), [assistant, allowKnowledgeArtifacts, suppressOpenUi, getHeadingTitle, onSendPrompt, onOpenCanvas, allowedLinkUrls, allowImages, conversationId, messageId]);
+  const stableContext = useMemo(() => ({ assistant, allowKnowledgeArtifacts, suppressOpenUi, streaming: false, getHeadingTitle, onSendPrompt, onOpenCanvas, onOpenFile, workspacePath, knownFiles, allowedLinkUrls, allowImages, conversationId, messageId }), [assistant, allowKnowledgeArtifacts, suppressOpenUi, getHeadingTitle, onSendPrompt, onOpenCanvas, onOpenFile, workspacePath, knownFiles, allowedLinkUrls, allowImages, conversationId, messageId]);
   const liveContext = useMemo(() => ({ ...stableContext, streaming }), [stableContext, streaming]);
   return <div className="markdown">
     {blocks.map((block, index) => <Fragment key={block.offset}>{index > 0 ? '\n' : null}<MarkdownBlockView content={block.content} context={block.stable ? stableContext : liveContext} plugins={plugins} /></Fragment>)}
-    {streaming && showStreamingIndicator && Boolean(content.trim()) && (
-      <span className="response-streaming-indicator" role="status">
-        <ActivityMarker />
-        Writing
-      </span>
-    )}
   </div>;
 });

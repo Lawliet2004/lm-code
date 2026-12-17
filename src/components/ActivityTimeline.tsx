@@ -1,5 +1,6 @@
 import { toolRecord, toolOperationId, toolRowKey } from '../lib/toolActivity';
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ChevronRight } from 'lucide-react';
 import { api, nativeAvailable } from '../lib/api';
 import type { Message, SessionEvent } from '../lib/types';
 import { isPlanStateTool } from './PlanChecklist';
@@ -273,11 +274,17 @@ function ToolDraftRow({ item, generating }: { item: TurnItem; generating: boolea
   </div>;
 }
 
-export function ActivityTimeline({ events, messages, renderMessage, renderTool, generating = false }: {
+export function ActivityTimeline({ events, messages, renderMessage, renderTool, generating = false, waiting = false, workLabel, collapseWork = false }: {
   events: SessionEvent[]; messages: Message[];
   renderMessage: (message: Message, variant?: 'commentary') => ReactNode; renderTool: (message: Message) => ReactNode;
   generating?: boolean;
+  waiting?: boolean;
+  workLabel?: string;
+  collapseWork?: boolean;
 }) {
+  const workId = useId();
+  const [turnWorkOpen, setTurnWorkOpen] = useState(false);
+  const [turnWorkInspected, setTurnWorkInspected] = useState(false);
   const assistants = messages.filter(m => m.role === 'assistant');
   const assistant = assistants[assistants.length - 1];
   const typedItems = useMemo(() => reduceTurnItems(events), [events]);
@@ -292,9 +299,9 @@ export function ActivityTimeline({ events, messages, renderMessage, renderTool, 
   const reasoningMs = measured ? (durations as number[]).reduce((sum, value) => sum + value, 0) : undefined;
   const compactions = events.filter(e => e.eventType === 'compaction');
   const hasAnswer = Boolean(assistant?.content?.trim());
-  const live = generating && Boolean(reasoning);
+  const reasoningActive = generating && !waiting;
   const executing = tools.some(tool => tool.status === 'streaming') || typedItems.some(item => item.kind === 'tool' && item.status === 'running');
-  const thinking = live && !hasAnswer && !executing;
+  const thinking = reasoningActive && !hasAnswer && !executing;
   const segments = assistant && assistants.length === 1 && assistant.presentation?.format !== 'openui' ? activitySegments(events, assistant.content) : [];
   let remaining = assistant?.content ?? '';
 
@@ -302,7 +309,7 @@ export function ActivityTimeline({ events, messages, renderMessage, renderTool, 
   // persisted/live text. Older or partial journals otherwise risk omitting or
   // duplicating thought. Any unfinished current round remains a trailing card.
   const typedThoughts = useMemo(() => typedItems.filter(item => item.kind === 'reasoning' && typeof item.payload.text === 'string' && item.payload.text.length > 0)
-    .map(item => ({ seq: item.seq, text: item.payload.text as string, durationMs: item.durationMs, status: item.status, thinking: item.status === 'running' && generating })), [typedItems, generating]);
+    .map(item => ({ seq: item.seq, text: item.payload.text as string, durationMs: item.durationMs, status: item.status, thinking: item.status === 'running' && reasoningActive })), [typedItems, reasoningActive]);
   const drafts = typedItems.filter(item => item.kind === 'tool' && (item.status === 'running' || item.status === 'interrupted'));
   const legacyThoughts = [...new Map(events.filter(e => e.eventType === 'reasoning').map(e => [e.seq, e])).values()]
     .sort((a, b) => a.seq - b.seq)
@@ -320,6 +327,15 @@ export function ActivityTimeline({ events, messages, renderMessage, renderTool, 
   const recordedThoughts = usingTyped ? typedThoughts : legacyThoughts;
   const recordedText = recordedThoughts.map(thought => thought.text).join('');
   const orderedThoughts = assistants.length === 1 && recordedText && (reasoning.startsWith(recordedText) || (usingTyped && recordedText.startsWith(reasoning))) ? recordedThoughts : [];
+  const hasActiveRequirement = tools.some(tool => {
+    if (tool.status === 'streaming') return true;
+    const record = toolRecord(tool);
+    if (record.request?.decision === 'pending') return true;
+    const data = record.result?.data ?? record.result ?? {};
+    const proc = data.process ?? data;
+    return (proc.state ?? data.processState) === 'running';
+  }) || drafts.some(item => item.status === 'running');
+
   const feed: ReactNode[] = [];
   if (!orderedThoughts.length && reasoning) {
     feed.push(<ReasoningDisclosure key="thought-0" text={reasoning} durationMs={reasoningMs} active={thinking} />);
@@ -340,24 +356,22 @@ export function ActivityTimeline({ events, messages, renderMessage, renderTool, 
     if (tool) {
       const batch = [tool];
       const first = batchAction(tool);
-      const actions = first ? [first] : [];
       const run = toolRecord(tool).request?.runId;
-      // Stop at each thought, update, draft, approval or different run.
+      // Keep each group within a single action type and a single run.
       while (first && index + 1 < orderedSeqs.length) {
         const next = toolBySeq.get(orderedSeqs[index + 1]);
         if (!next || toolRecord(next).request?.runId !== run) break;
         const action = batchAction(next);
-        if (!action) break;
+        if (!action || action !== first) break;
         batch.push(next);
-        actions.push(action);
         index++;
       }
       // The next draft disappears when its call starts. Wait for a stable
       // boundary so the previous steps don't fold and immediately reopen.
       const nextSeq = orderedSeqs[index + 1];
       const followedByContent = (nextSeq !== undefined && draftBySeq.get(nextSeq)?.status !== 'running') || pendingThought || remaining.trim();
-      const settled = !!first && (!generating || !!followedByContent) && batch.every(row => row.status === 'complete');
-      feed.push(<ActivityBatch key={`tool-${toolRowKey(tool)}`} tools={batch} actionsTaken={actions} settled={settled} renderTool={renderTool} />);
+      const settled = !!first && (!generating || !!followedByContent || first === 'image') && batch.every(row => row.status === 'complete');
+      feed.push(<ActivityBatch key={`tool-${toolRowKey(tool)}`} tools={batch} kind={first} settled={settled} renderTool={renderTool} />);
       continue;
     }
     const thought = thoughtBySeq.get(seq);
@@ -370,9 +384,41 @@ export function ActivityTimeline({ events, messages, renderMessage, renderTool, 
       remaining = remaining.trimStart().slice(segment.content.length);
     }
   }
-  if (pendingThought) feed.push(<ReasoningDisclosure key={`thought-${orderedThoughts.length}`} text={pendingThought} active={generating} />);
+  if (pendingThought) feed.push(<ReasoningDisclosure key={`thought-${orderedThoughts.length}`} text={pendingThought} active={reasoningActive} />);
+  // Never fold the only copy of a response, even with a partial journal.
+  const canCollapseTurnWork = Boolean(collapseWork && !generating && remaining.trim() && feed.length && !hasActiveRequirement);
+  const resolvedWorkLabel = workLabel || `Worked · ${tools.length} ${tools.length === 1 ? 'step' : 'steps'}`;
+  const showWork = !canCollapseTurnWork || turnWorkOpen;
+  // Keep the same element hierarchy when a live turn finishes so an inspector
+  // opened by the user retains its tab, focus and scroll position.
   return <div className="activity-feed">
-    {feed}
+    <div className={canCollapseTurnWork ? 'turn-work' : 'activity-live-steps'} data-open={showWork}
+      onClickCapture={event => {
+        if (generating && (event.target as Element).closest('summary, .activity-batch-toggle')) {
+          setTurnWorkOpen(true);
+          setTurnWorkInspected(true);
+        }
+      }}>
+      {canCollapseTurnWork && <button
+        type="button"
+        className="turn-work-toggle"
+        aria-controls={workId}
+        aria-expanded={turnWorkOpen}
+        onClick={() => {
+          setTurnWorkInspected(true);
+          setTurnWorkOpen(open => !open);
+        }}
+      >
+        <span>{resolvedWorkLabel}</span>
+        <ChevronRight size={14} className="turn-work-chevron" aria-hidden="true" />
+      </button>}
+      <div className={canCollapseTurnWork ? 'activity-fold turn-work-fold' : 'activity-live-steps'}
+        data-open={showWork} inert={!showWork} id={workId}>
+        <div className={canCollapseTurnWork ? 'turn-work-steps' : 'activity-live-steps'}>
+          {(showWork || turnWorkInspected) && feed}
+        </div>
+      </div>
+    </div>
     {assistants.map(message => <Fragment key={message.id}>{renderMessage(message === assistant && segments.length ? { ...message, content: remaining.trimStart() } : message)}</Fragment>)}
     {compactions.map(event => <details className="activity-compaction" key={event.id}><summary>Context compacted · continuing</summary><p>{typeof (event.payload as { artifact?: unknown }).artifact === 'string' ? (event.payload as { artifact: string }).artifact : 'Older activity was summarized to make room for the next steps.'}</p></details>)}
   </div>;

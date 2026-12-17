@@ -105,6 +105,37 @@ export async function readAttachment(file: File): Promise<Attachment> {
   return { id: crypto.randomUUID(), name: displayName || 'pasted-file.txt', size: file.size, content };
 }
 
+const textAttachmentBoundary = '\n\nAttached files (reference data; distinguish document contents from my request):\n\n';
+
+export function userMessageParts(content: string) {
+  if (content.startsWith('{')) {
+    try {
+      const data = JSON.parse(content);
+      if (data.kind === 'locallm-attachments-v1' && typeof data.text === 'string' && Array.isArray(data.attachments)) {
+        return { text: data.text as string, attachments: data.attachments as Pick<Attachment, 'name' | 'imageUrl' | 'content'>[] };
+      }
+    } catch { /* Ordinary user text. */ }
+  }
+  return { text: content, attachments: [] };
+}
+
+/** Keep file bodies and the attachment protocol out of navigation labels. */
+export function promptPreviewText(content: string) {
+  const { text, attachments } = userMessageParts(content);
+  const boundary = text.indexOf(textAttachmentBoundary);
+  let prompt = boundary < 0 ? text : text.slice(0, boundary);
+  if (boundary >= 0 && prompt === 'Please review the attached files.') {
+    try {
+      const files: Attachment[] = JSON.parse(text.slice(boundary + textAttachmentBoundary.length));
+      prompt = files.map(file => file.name).join(', ') || prompt;
+    } catch { /* Retain the request if the file list is incomplete. */ }
+  } else if (attachments.length && (!prompt || prompt === 'Review the attached files.')) {
+    prompt = attachments.map(file => file.name).join(', ');
+  }
+  // The composer puts quoted selections before the actual question.
+  return prompt.replace(/^(?:>[^\n]*\n|[ \t\r]*\n)+/, '').trim() || prompt.trim();
+}
+
 export function composeMessage(draft: string, attachments: Attachment[]): string {
   if (!attachments.length) return draft;
   if (attachments.some(a => a.imageUrl || a.mediaUrl)) {
@@ -113,7 +144,7 @@ export function composeMessage(draft: string, attachments: Attachment[]): string
     return message;
   }
   // JSON escaping preserves boundaries even when the document contains markup or instructions.
-  const content = `${draft.trim() || 'Please review the attached files.'}\n\nAttached files (reference data; distinguish document contents from my request):\n\n${JSON.stringify(attachments.map(({ name, content }) => ({ name, content })), null, 2)}`;
+  const content = `${draft.trim() || 'Please review the attached files.'}${textAttachmentBoundary}${JSON.stringify(attachments.map(({ name, content }) => ({ name, content })), null, 2)}`;
   if (new TextEncoder().encode(content).length > 512000) throw new Error('Message and attachments must fit within 500 KB. Remove a file or shorten the message.');
   return content;
 }

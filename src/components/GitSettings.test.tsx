@@ -1,0 +1,137 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  workspaceGit: vi.fn(),
+  workspaceGitAction: vi.fn(),
+  confirm: vi.fn(),
+}));
+
+vi.mock('../lib/api', () => ({
+  nativeAvailable: true,
+  errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+  api: {
+    workspaceGit: mocks.workspaceGit,
+    workspaceGitAction: mocks.workspaceGitAction,
+  },
+}));
+
+vi.mock('@tauri-apps/plugin-dialog', () => ({
+  confirm: mocks.confirm,
+}));
+
+import { GitSettings } from './GitSettings';
+import { WorktreesSettings } from './WorktreesSettings';
+import { ReviewPanel } from './ReviewPanel';
+
+const baseRepo = {
+  repository: true,
+  repoRoot: '/repo',
+  branch: 'main',
+  branches: ['main', 'feature/x'],
+  upstream: 'origin/main',
+  ahead: 1,
+  behind: 0,
+  remotes: [{ name: 'origin', url: 'https://example.com/repo.git' }],
+  stashes: [{ index: 0, refName: 'stash@{0}', message: 'WIP on main' }],
+  worktrees: [
+    { path: '/repo', head: 'abcdef1234567', branch: 'main', bare: false, detached: false, main: true },
+    { path: '/repo-wt', head: '1234567abcdef', branch: 'feature/x', bare: false, detached: false, main: false },
+  ],
+  identity: { name: 'Ada', email: 'ada@example.com' },
+  ghAvailable: true,
+  stagedTree: 'tree123',
+  status: 'MM src/app.ts',
+  files: [{ path: 'src/app.ts', status: 'MM' }],
+  diff: 'diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-old\n+new\n',
+};
+
+describe('GitSettings, WorktreesSettings, and ReviewPanel', () => {
+  beforeEach(() => {
+    mocks.workspaceGit.mockReset();
+    mocks.workspaceGitAction.mockReset();
+    mocks.confirm.mockReset();
+    mocks.workspaceGit.mockResolvedValue(baseRepo);
+    mocks.workspaceGitAction.mockResolvedValue(baseRepo);
+    mocks.confirm.mockResolvedValue(true);
+  });
+
+  it('displays repo status, saves local identity, and loads PRs in GitSettings', async () => {
+    const user = userEvent.setup();
+    const onOpenReview = vi.fn();
+    render(<GitSettings root="/repo" onOpenReview={onOpenReview} />);
+
+    await waitFor(() => expect(screen.getByText(/origin\/main · ↑1 ↓0/)).toBeVisible());
+    expect(screen.getByLabelText('Git user name')).toHaveValue('Ada');
+    expect(screen.getByLabelText('Git user email')).toHaveValue('ada@example.com');
+
+    await user.click(screen.getByRole('button', { name: 'Save local identity' }));
+    expect(mocks.workspaceGitAction).toHaveBeenCalledWith('/repo', {
+      action: 'setIdentity',
+      name: 'Ada',
+      email: 'ada@example.com',
+    });
+
+    mocks.workspaceGitAction.mockResolvedValueOnce({
+      pullRequests: [{ number: 42, title: 'Add git UI', state: 'OPEN', url: 'https://example.com/pr/42', headRefName: 'feature/x', author: { login: 'ada' } }],
+    });
+    await user.click(screen.getByRole('button', { name: /Load open PRs/i }));
+    await waitFor(() => expect(screen.getByText(/Add git UI/)).toBeVisible());
+  });
+
+  it('lists, adds, and removes non-main worktrees in WorktreesSettings', async () => {
+    const user = userEvent.setup();
+    render(<WorktreesSettings root="/repo" />);
+
+    await waitFor(() => expect(screen.getByText(/Repository worktrees \(2\)/)).toBeVisible());
+    expect(screen.queryByRole('button', { name: 'Remove worktree /repo' })).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Remove worktree /repo-wt' }));
+    expect(mocks.confirm).toHaveBeenCalled();
+    expect(mocks.workspaceGitAction).toHaveBeenCalledWith('/repo', {
+      action: 'worktreeRemove',
+      path: '/repo-wt',
+      confirmed: true,
+    });
+
+    await user.type(screen.getByLabelText('Worktree path'), '../repo-next');
+    await user.type(screen.getByLabelText('Worktree branch'), 'feature/next');
+    await user.click(screen.getByRole('button', { name: /Add worktree/i }));
+    expect(mocks.workspaceGitAction).toHaveBeenCalledWith('/repo', {
+      action: 'worktreeAdd',
+      path: '../repo-next',
+      branch: 'feature/next',
+      createBranch: true,
+    });
+  });
+
+  it('supports stageAll, discard with confirmation, stash, amend, and commit diff in ReviewPanel', async () => {
+    const user = userEvent.setup();
+    render(
+      <ReviewPanel root="/repo" revision="1" busy={false} onChoose={vi.fn()} onOpenFile={vi.fn()} />,
+    );
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Stage all' })).toBeVisible());
+    await user.click(screen.getByRole('button', { name: 'Stage all' }));
+    expect(mocks.workspaceGitAction).toHaveBeenCalledWith('/repo', { action: 'stageAll' });
+
+    await user.click(screen.getByRole('button', { name: 'Discard src/app.ts' }));
+    expect(mocks.confirm).toHaveBeenCalled();
+    expect(mocks.workspaceGitAction).toHaveBeenCalledWith('/repo', {
+      action: 'discard',
+      paths: ['src/app.ts'],
+      confirmed: true,
+    });
+
+    await user.type(screen.getByLabelText('Commit message'), 'chore: amend message');
+    await user.click(screen.getByLabelText('Amend last commit'));
+    await user.click(screen.getByRole('button', { name: 'Review and amend' }));
+    expect(mocks.workspaceGitAction).toHaveBeenCalledWith('/repo', {
+      action: 'commitAmend',
+      message: 'chore: amend message',
+      expectedTree: 'tree123',
+      confirmed: true,
+    });
+  });
+});

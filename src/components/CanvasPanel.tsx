@@ -7,6 +7,7 @@ import type { CanvasArtifact } from '../lib/canvas';
 
 const KIND_LABELS: Record<string, string> = {
   mermaid: 'Diagram',
+  'lm-visual': 'Visual',
   'locallm-diagram': 'Diagram',
   'locallm-chart': 'Chart',
   'locallm-flow': 'Flow',
@@ -18,7 +19,7 @@ const KIND_LABELS: Record<string, string> = {
 };
 
 function formatKnowledgeLanguage(language: string) {
-  return KIND_LABELS[language] ?? language.replace(/^locallm-/, '');
+  return KIND_LABELS[language] ?? KIND_LABELS[language.replace(/^lm-/, 'locallm-')] ?? language;
 }
 
 const GenUiSurface = lazy(() => import('../genui/GenUiSurface').then(module => ({ default: module.GenUiSurface })));
@@ -76,11 +77,12 @@ export function CanvasPanel({ artifact, versionCount, onVersion, onClose, onFoll
   // Escape dismisses fullscreen first, otherwise closes the canvas drawer.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
       if (fullscreen) {
         event.preventDefault();
         closeFullscreen();
       } else {
+        if (document.querySelector('dialog[open], [role="dialog"], .app-menu[open]')) return;
         onClose();
       }
     };
@@ -110,7 +112,7 @@ export function CanvasPanel({ artifact, versionCount, onVersion, onClose, onFoll
   const previewDoc = useMemo(() => {
     if (artifact.kind !== 'html') return artifact.code;
     const dark = document.documentElement.dataset.theme === 'dark'
-      || (document.documentElement.dataset.theme !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      || (document.documentElement.dataset.theme !== 'light' && Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches));
     const base = `<style>html{color-scheme:${dark ? 'dark' : 'light'}}body{font-family:'IBM Plex Sans',system-ui,sans-serif;margin:0;padding:16px;line-height:1.55;font-size:14px;background:${dark ? '#1f2521' : '#ffffff'};color:${dark ? '#e5eae4' : '#26382f'}}</style>`;
     return /<head[^>]*>/i.test(artifact.code)
       ? artifact.code.replace(/<head[^>]*>/i, match => match + base)

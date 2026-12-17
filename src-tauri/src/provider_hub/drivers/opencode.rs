@@ -5,7 +5,10 @@
 //! Zero hardcoded model catalogs.
 
 use crate::provider_hub::{
-    process::{non_empty_str, probe_cli_version, probe_models_command, resolve_binary, strip_ansi},
+    process::{
+        non_empty_str, probe_cli_version, probe_models_command, probe_models_command_with_args,
+        resolve_binary, strip_ansi, user_home_dir,
+    },
     registry::{BoxFuture, DriverAuthCommand, DriverProbeOutput, ProviderDriver},
     types::{
         CliInvocation, DriverDescriptor, DriverFieldDescriptor, ExternalEvent, ProviderAuthStatus,
@@ -13,9 +16,100 @@ use crate::provider_hub::{
     },
 };
 use serde_json::{json, Value};
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 pub struct OpenCodeDriver;
+
+fn default_xdg_data_base() -> Option<PathBuf> {
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        let path = PathBuf::from(xdg);
+        if !path.as_os_str().is_empty() {
+            return Some(path);
+        }
+    }
+    user_home_dir().map(|home| home.join(".local").join("share"))
+}
+
+/// Detect whether the user manages OpenCode credentials via OpenCode Desktop
+/// (`<xdg_data_base>/opencode-desktop/opencode/auth.json`) rather than the CLI
+/// (`<xdg_data_base>/opencode/auth.json`).
+///
+/// Only inspects filesystem metadata (existence, non-empty size, mtime) — never
+/// reads or parses credential contents.
+fn detect_desktop_xdg_data_home(xdg_data_base: &Path) -> Option<PathBuf> {
+    let desktop_xdg = xdg_data_base.join("opencode-desktop");
+    let desktop_auth = desktop_xdg.join("opencode").join("auth.json");
+    let desktop_meta = std::fs::metadata(&desktop_auth).ok()?;
+    if !desktop_meta.is_file() || desktop_meta.len() <= 2 {
+        return None;
+    }
+
+    let cli_auth = xdg_data_base.join("opencode").join("auth.json");
+    match std::fs::metadata(&cli_auth) {
+        Ok(cli_meta) if cli_meta.is_file() && cli_meta.len() > 2 => {
+            let desktop_mtime = desktop_meta.modified().ok()?;
+            let cli_mtime = cli_meta.modified().ok()?;
+            (desktop_mtime > cli_mtime).then_some(desktop_xdg)
+        }
+        _ => Some(desktop_xdg),
+    }
+}
+
+fn has_env_key(env: &[(String, String)], key: &str) -> bool {
+    env.iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case(key) && !v.trim().is_empty())
+}
+
+fn has_server_or_standalone_flag(launch_args: &[String]) -> (bool, bool) {
+    let mut has_server = false;
+    let mut has_standalone = false;
+    for arg in launch_args {
+        if arg == "--server" || arg.starts_with("--server=") {
+            has_server = true;
+        } else if arg == "--standalone" {
+            has_standalone = true;
+        }
+    }
+    (has_server, has_standalone)
+}
+
+/// Resolve effective environment variables and whether `--standalone` should be
+/// passed so `opencode` CLI uses OpenCode Desktop's data directory when Desktop
+/// holds the user's provider credentials (bypassing any background CLI service
+/// bound to `~/.local/share/opencode`).
+fn resolve_opencode_runtime_with_base(
+    resolved_env: &[(String, String)],
+    launch_args: &[String],
+    xdg_data_base: Option<&Path>,
+) -> (Vec<(String, String)>, bool) {
+    let mut env = resolved_env.to_vec();
+    let (has_server, has_standalone) = has_server_or_standalone_flag(launch_args);
+    if has_server || has_env_key(&env, "XDG_DATA_HOME") {
+        return (env, false);
+    }
+    let Some(base) = xdg_data_base else {
+        return (env, false);
+    };
+    let Some(desktop_xdg) = detect_desktop_xdg_data_home(base) else {
+        return (env, false);
+    };
+    env.push((
+        "XDG_DATA_HOME".into(),
+        desktop_xdg.to_string_lossy().into_owned(),
+    ));
+    (env, !has_standalone)
+}
+
+fn resolve_opencode_runtime(
+    resolved_env: &[(String, String)],
+    launch_args: &[String],
+) -> (Vec<(String, String)>, bool) {
+    let base = default_xdg_data_base();
+    resolve_opencode_runtime_with_base(resolved_env, launch_args, base.as_deref())
+}
 
 /// Parse `opencode models` stdout lines (`<provider>/<model>`).
 pub fn parse_opencode_models_output(raw: &str) -> Vec<ProviderModelInfo> {
@@ -192,17 +286,53 @@ impl ProviderDriver for OpenCodeDriver {
                 return out;
             };
 
-            match probe_cli_version(&bin, resolved_env, &[]).await {
+            let (effective_env, use_standalone) =
+                resolve_opencode_runtime(resolved_env, &instance.launch_args);
+
+            match probe_cli_version(&bin, &effective_env, &[]).await {
                 Ok(v) => out.version = Some(v),
                 Err(err) => out.error = Some(err),
             }
 
-            let res = match probe_models_command(&bin, resolved_env, "OpenCode").await {
-                Ok(output) => output,
-                Err(error) => {
-                    out.auth.hint = error.clone();
-                    out.error = Some(error);
-                    return out;
+            let res = if use_standalone {
+                match probe_models_command_with_args(
+                    &bin,
+                    &effective_env,
+                    &["--standalone"],
+                    "OpenCode",
+                )
+                .await
+                {
+                    Ok(output) if output.status.success() => output,
+                    Ok(output) => {
+                        let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+                        if stderr.contains("unknown") && stderr.contains("standalone") {
+                            match probe_models_command(&bin, &effective_env, "OpenCode").await {
+                                Ok(fallback) => fallback,
+                                Err(error) => {
+                                    out.auth.hint = error.clone();
+                                    out.error = Some(error);
+                                    return out;
+                                }
+                            }
+                        } else {
+                            output
+                        }
+                    }
+                    Err(error) => {
+                        out.auth.hint = error.clone();
+                        out.error = Some(error);
+                        return out;
+                    }
+                }
+            } else {
+                match probe_models_command(&bin, &effective_env, "OpenCode").await {
+                    Ok(output) => output,
+                    Err(error) => {
+                        out.auth.hint = error.clone();
+                        out.error = Some(error);
+                        return out;
+                    }
                 }
             };
             let parsed = parse_opencode_models_output(&String::from_utf8_lossy(&res.stdout));
@@ -245,7 +375,14 @@ impl ProviderDriver for OpenCodeDriver {
             "OpenCode CLI (`opencode`) was not found. Install it or set Binary path in Settings → Providers."
                 .to_string()
         })?;
-        let mut args = vec!["run".into(), "--format".into(), "json".into()];
+        let (effective_env, use_standalone) =
+            resolve_opencode_runtime(resolved_env, &instance.launch_args);
+        let mut args = vec!["run".into()];
+        if use_standalone {
+            args.push("--standalone".into());
+        }
+        args.push("--format".into());
+        args.push("json".into());
         if let Some(session_id) = resume_session_id.filter(|s| !s.trim().is_empty()) {
             args.push("--session".into());
             args.push(session_id.trim().to_string());
@@ -261,12 +398,13 @@ impl ProviderDriver for OpenCodeDriver {
             args.push("--auto".into());
         }
         args.extend(instance.launch_args.iter().cloned());
+        args.push("--".into());
         args.push(prompt.to_string());
 
         Ok(CliInvocation {
             executable,
             args,
-            env_vars: resolved_env.to_vec(),
+            env_vars: effective_env,
             env_removals: Vec::new(),
             stdin_prompt: None,
             cwd: cwd.to_path_buf(),
@@ -284,12 +422,17 @@ impl ProviderDriver for OpenCodeDriver {
     ) -> Result<DriverAuthCommand, String> {
         let executable = resolve_binary(Some("opencode"), &instance.binary_path)
             .ok_or_else(|| "OpenCode CLI (`opencode`) was not found on PATH.".to_string())?;
-        let args = vec!["auth".into(), "login".into()];
-        let display_command = format!("{} auth login", executable.display());
+        let (effective_env, use_standalone) =
+            resolve_opencode_runtime(resolved_env, &instance.launch_args);
+        let mut args = vec!["auth".into(), "login".into()];
+        if use_standalone {
+            args.push("--standalone".into());
+        }
+        let display_command = format!("{} {}", executable.display(), args.join(" "));
         Ok(DriverAuthCommand {
             executable,
             args,
-            env_vars: resolved_env.to_vec(),
+            env_vars: effective_env,
             env_removals: Vec::new(),
             display_command,
             requires_tty: true,
@@ -307,12 +450,17 @@ impl ProviderDriver for OpenCodeDriver {
         Some((|| {
             let executable = resolve_binary(Some("opencode"), &instance.binary_path)
                 .ok_or_else(|| "OpenCode CLI (`opencode`) was not found on PATH.".to_string())?;
-            let args = vec!["auth".into(), "logout".into()];
-            let display_command = format!("{} auth logout", executable.display());
+            let (effective_env, use_standalone) =
+                resolve_opencode_runtime(resolved_env, &instance.launch_args);
+            let mut args = vec!["auth".into(), "logout".into()];
+            if use_standalone {
+                args.push("--standalone".into());
+            }
+            let display_command = format!("{} {}", executable.display(), args.join(" "));
             Ok(DriverAuthCommand {
                 executable,
                 args,
-                env_vars: resolved_env.to_vec(),
+                env_vars: effective_env,
                 env_removals: Vec::new(),
                 display_command,
                 requires_tty: false,
@@ -336,5 +484,91 @@ mod tests {
         assert_eq!(models[0].id, "google/gemini-3.8-flash");
         assert!(models[0].is_default);
         assert_eq!(models[1].id, "opencode/beam-free");
+    }
+
+    #[test]
+    fn detects_desktop_xdg_data_home_when_cli_auth_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let desktop_auth = tmp.path().join("opencode-desktop/opencode/auth.json");
+        std::fs::create_dir_all(desktop_auth.parent().unwrap()).unwrap();
+        std::fs::write(&desktop_auth, r#"{"tokenrouter2":{"type":"api"}}"#).unwrap();
+
+        let (env, standalone) = resolve_opencode_runtime_with_base(&[], &[], Some(tmp.path()));
+        assert!(standalone);
+        assert_eq!(
+            env,
+            vec![(
+                "XDG_DATA_HOME".to_string(),
+                tmp.path().join("opencode-desktop").to_string_lossy().into_owned(),
+            )]
+        );
+    }
+
+    #[test]
+    fn ignores_empty_desktop_auth_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let desktop_auth = tmp.path().join("opencode-desktop/opencode/auth.json");
+        std::fs::create_dir_all(desktop_auth.parent().unwrap()).unwrap();
+        std::fs::write(&desktop_auth, "{}").unwrap();
+
+        let (env, standalone) = resolve_opencode_runtime_with_base(&[], &[], Some(tmp.path()));
+        assert!(!standalone);
+        assert!(env.is_empty());
+    }
+
+    #[test]
+    fn respects_explicit_xdg_data_home_and_server_flags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let desktop_auth = tmp.path().join("opencode-desktop/opencode/auth.json");
+        std::fs::create_dir_all(desktop_auth.parent().unwrap()).unwrap();
+        std::fs::write(&desktop_auth, r#"{"tokenrouter2":{"type":"api"}}"#).unwrap();
+
+        let custom_env = vec![("XDG_DATA_HOME".to_string(), "/custom/xdg".to_string())];
+        let (env, standalone) =
+            resolve_opencode_runtime_with_base(&custom_env, &[], Some(tmp.path()));
+        assert!(!standalone);
+        assert_eq!(env, custom_env);
+
+        let server_args = vec!["--server".to_string(), "http://127.0.0.1:4096".to_string()];
+        let (env, standalone) =
+            resolve_opencode_runtime_with_base(&[], &server_args, Some(tmp.path()));
+        assert!(!standalone);
+        assert!(env.is_empty());
+
+        let standalone_args = vec!["--standalone".to_string()];
+        let (env, standalone) =
+            resolve_opencode_runtime_with_base(&[], &standalone_args, Some(tmp.path()));
+        assert!(!standalone);
+        assert_eq!(env.len(), 1);
+    }
+
+    #[test]
+    fn prefers_newer_auth_file_when_both_cli_and_desktop_exist() {
+        let tmp = tempfile::tempdir().unwrap();
+        let desktop_auth = tmp.path().join("opencode-desktop/opencode/auth.json");
+        let cli_auth = tmp.path().join("opencode/auth.json");
+        std::fs::create_dir_all(desktop_auth.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(cli_auth.parent().unwrap()).unwrap();
+
+        // Desktop older than CLI -> keep CLI default.
+        std::fs::write(&desktop_auth, r#"{"tokenrouter2":{"type":"api"}}"#).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&cli_auth, r#"{"xai":{"type":"oauth"}}"#).unwrap();
+
+        let (env, standalone) = resolve_opencode_runtime_with_base(&[], &[], Some(tmp.path()));
+        assert!(!standalone);
+        assert!(env.is_empty());
+
+        // Update Desktop auth so it's newer than CLI -> switch to Desktop.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(
+            &desktop_auth,
+            r#"{"tokenrouter2":{"type":"api"},"newprov":{"type":"api"}}"#,
+        )
+        .unwrap();
+
+        let (env, standalone) = resolve_opencode_runtime_with_base(&[], &[], Some(tmp.path()));
+        assert!(standalone);
+        assert_eq!(env.len(), 1);
     }
 }

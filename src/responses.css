@@ -188,18 +188,54 @@
 
 .assistant-work .file-change-list {
   display: block;
-  margin: 10px 0 24px;
+  margin: 12px 0 8px;
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: var(--radius-md);
   background: var(--surface);
   overflow: hidden;
 }
-.file-changes-header { display: flex; align-items: center; gap: 10px; padding: 12px 14px; }
-.file-changes-icon { display: grid; place-items: center; width: 28px; height: 28px; flex-shrink: 0; border-radius: var(--radius-sm); background: transparent; color: var(--secondary); }
-.file-changes-title { display: flex; flex: 1; min-width: 0; flex-direction: row; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; font-size: 14px; color: var(--text); }
+.file-changes-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px 7px 14px;
+}
+.file-changes-summary-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+  color: var(--secondary);
+  font: 400 13px/1.45 var(--font-sans);
+  text-align: start;
+  cursor: pointer;
+}
+.file-changes-summary-btn:hover { color: var(--text); }
+.file-changes-chevron {
+  flex-shrink: 0;
+  color: var(--muted);
+  transition: transform var(--dur) var(--ease);
+}
+.file-changes-chevron.is-open { transform: rotate(90deg); }
+.file-changes-title { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; font-size: 13px; color: inherit; }
 .assistant-work .file-change-counts { display: inline-flex; flex-shrink: 0; gap: 5px; font-family: var(--font-sans); font-size: 12px; font-variant-numeric: tabular-nums; }
 .assistant-work .file-change-counts .diff-added { color: var(--diff-add-fg); }
 .assistant-work .file-change-counts .diff-removed { color: var(--diff-del-fg); }
+.file-changes-view {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 12px;
+  border-radius: var(--radius-sm);
+  flex-shrink: 0;
+}
 .file-changes-body { border-top: 1px solid var(--border); }
 .assistant-work .file-change-list .file-change-card { border: 0; border-radius: 0; background: transparent; overflow: visible; }
 .assistant-work .file-change-review > summary.file-change-heading {
@@ -214,13 +250,30 @@
   font-size: 13px;
   color: var(--text);
 }
+.file-change-path-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.file-change-open-btn {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--file-link);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.file-change-open-btn:hover { color: var(--file-link-hover); text-decoration: underline; text-underline-offset: 2px; }
+.file-change-open-btn > span { opacity: 0.78; }
+.file-change-open-btn strong { font-weight: 500; }
 .assistant-work .file-change-heading strong { font-size: inherit; font-weight: 400; }
 .file-change-path { min-width: 0; overflow-wrap: anywhere; }
 .file-change-path > span { color: var(--secondary); }
 .assistant-work .file-change-review > summary:hover { background: var(--hover); }
-.file-changes-toggle { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 8px 14px; border: 0; background: transparent; color: var(--secondary); font: 12px/1.5 var(--font-sans); cursor: pointer; }
-.file-changes-toggle:hover { background: var(--hover); }
-.file-changes-toggle .is-open { transform: rotate(180deg); }
 .activity-feed summary:focus-visible,
 .assistant-work :is(summary, button):focus-visible { outline: 2px solid var(--focus-border); outline-offset: -2px; }
 @media (max-width: 600px) {
@@ -298,16 +351,6 @@
 .diff-context-control button { min-height: 28px; border: 0; background: transparent; color: var(--secondary); font: 12px/1.5 var(--font-sans); cursor: pointer; }
 .diff-context-control button:hover { color: var(--text); text-decoration: underline; text-underline-offset: .2em; }
 .diff-context-control button:focus-visible { outline: 2px solid var(--focus-border); outline-offset: 2px; }
-.response-streaming-indicator {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin-block-start: 8px;
-  color: var(--secondary);
-  font-size: 13px;
-  line-height: 1.5;
-  user-select: none;
-}
 
 .activity-feed details.trace-thought-details > summary.trace-thought-pill {
   width: fit-content;
@@ -343,16 +386,14 @@
 .message-assistant .message-state-error { color: var(--error); }
 .message-assistant .message-state-interrupted { color: var(--warn); }
 .desktop-app .message-assistant .copy-message {
-  width: auto;
-  height: 32px;
-  min-width: 32px;
-  padding: 0 8px;
-  gap: 6px;
-  margin: 8px 0 0 -8px;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0;
+  margin: 0;
   opacity: 1;
-  color: var(--secondary);
-  font-size: 12px;
-  border-radius: var(--radius-sm);
+  color: var(--muted);
+  border-radius: var(--radius-xs);
 }
 .desktop-app .message-assistant .copy-message:hover { color: var(--text); background: var(--hover); }
 .desktop-app .message-assistant .copy-message:focus-visible { outline: 2px solid var(--focus-border); outline-offset: 2px; }
@@ -361,16 +402,15 @@
    expanded evidence is a bounded inset, with no extra frame around prose. */
 .desktop-app .conversation-turn { min-width: 0; margin-block-end: 36px; }
 .desktop-app .activity-feed > .message-assistant:not(.message-commentary) {
-  padding-block: 10px 4px;
+  padding-block: 6px 4px;
 }
 .desktop-app .activity-feed > .message-assistant:not(.message-commentary, :first-child) {
-  border-block-start: 1px solid var(--border);
-  margin-block-start: 8px;
-  padding-block-start: 14px;
+  margin-block-start: 4px;
+  padding-block-start: 6px;
 }
 .desktop-app .activity-feed .message-commentary { padding-block: 6px; margin: 0; }
 .desktop-app .activity-feed .message-commentary .markdown { color: var(--text); font-size: var(--chat-font-size, 16px); line-height: 1.65; }
-.desktop-app .message-commentary :is(.message-byline, .commentary-label) { display: none; }
+.desktop-app .message-commentary .commentary-label { display: none; }
 .desktop-app .activity-feed .message-tool { padding: 0; margin: 0; min-width: 0; }
 .desktop-app .activity-feed .command-run-card > summary.card-header {
   display: grid;
@@ -474,9 +514,9 @@
 .task-outcome details, .task-outcome button { margin-top: 8px; }
 .task-outcome li + li { margin-top: 4px; }
 .earlier-activity { margin-block: 8px 16px; }
-.desktop-app .assistant-work .file-change-list { margin-top: 20px; border-radius: var(--radius-sm); box-shadow: none; }
-.desktop-app .file-changes-header { padding: 11px 13px; background: var(--surface); }
-.desktop-app .file-changes-view { min-height: 30px; padding: 4px 9px; font-size: 12px; }
+.desktop-app .assistant-work .file-change-list { margin-top: 14px; border-radius: var(--radius-md); box-shadow: none; }
+.desktop-app .file-changes-header { padding: 7px 10px 7px 14px; background: var(--surface); }
+.desktop-app .file-changes-view { min-height: 28px; padding: 4px 10px; font-size: 12px; }
 .desktop-app .file-changes-title { font-size: 13px; }
 .desktop-app .answer-sources { margin-block: 22px 8px; padding-block: 15px 0; border-top: 1px solid var(--border); }
 .desktop-app .answer-sources h3 { margin: 0 0 10px; font-size: 12px; font-weight: 500; color: var(--secondary); }

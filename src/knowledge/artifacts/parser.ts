@@ -11,6 +11,7 @@ import {
   SimulationArtifactSchema,
   SketchArtifactSchema,
   TemplateArtifactSchema,
+  VisualArtifactSchema,
   type KnowledgeArtifactSpec,
 } from './schema';
 import {
@@ -24,6 +25,7 @@ export type KnowledgeFenceKind = KnowledgeArtifactSpec['kind'];
 
 const LANGUAGE_TO_KIND: Record<string, KnowledgeFenceKind> = {
   mermaid: 'mermaid',
+  'lm-visual': 'visual',
   'locallm-diagram': 'mermaid',
   'locallm-chart': 'chart',
   'locallm-flow': 'flow',
@@ -35,7 +37,13 @@ const LANGUAGE_TO_KIND: Record<string, KnowledgeFenceKind> = {
 };
 
 export function knowledgeKindForLanguage(language: string): KnowledgeFenceKind | null {
-  return LANGUAGE_TO_KIND[language.trim().toLowerCase()] ?? null;
+  const name = language.trim().toLowerCase();
+  const key = name === 'lm-visual' ? name : name.replace(/^lm-/, 'locallm-');
+  return Object.prototype.hasOwnProperty.call(LANGUAGE_TO_KIND, key) ? LANGUAGE_TO_KIND[key] : null;
+}
+
+export function visualTitle(code: string, fallback?: string) {
+  return (code.trimStart().match(/^\/\/[ \t]*([^\n]+)/)?.[1].trim() || fallback || 'Interactive visual').slice(0, 240);
 }
 
 export function isKnowledgeFence(language: string): boolean {
@@ -61,6 +69,16 @@ export function parseKnowledgeFence(
   }
   if (!code.trim()) {
     return { ok: false, error: 'Artifact source is empty.', kind };
+  }
+
+  if (kind === 'visual') {
+    const title = visualTitle(code, fallbackTitle);
+    const checked = VisualArtifactSchema.safeParse({
+      kind, schemaVersion: 1, title, id: slugify(title, 'visual'), source: code,
+    });
+    return checked.success
+      ? { ok: true, artifact: checked.data, repaired: false, kind }
+      : { ok: false, error: checked.error.issues[0].message, kind };
   }
 
   if (kind === 'mermaid') {

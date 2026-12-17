@@ -219,7 +219,6 @@ impl Clone for AgentTool {
         let backend = match &self.backend {
             ToolBackend::System => ToolBackend::System,
             ToolBackend::Harness { name } => ToolBackend::Harness { name: name.clone() },
-            ToolBackend::Daytona(executor) => ToolBackend::Daytona(executor.clone()),
             ToolBackend::Skills(reader) => ToolBackend::Skills(reader.clone()),
             ToolBackend::Execution(execution) => ToolBackend::Execution(execution.clone()),
             ToolBackend::Workspace(workspace) => ToolBackend::Workspace(workspace.clone()),
@@ -288,7 +287,6 @@ enum ToolBackend {
     Harness {
         name: String,
     },
-    Daytona(Arc<crate::daytona_execution::Executor>),
     Skills(Arc<crate::skills::SkillReader>),
     Execution(Arc<crate::execution::LocalExecution>),
     Mcp {
@@ -376,15 +374,8 @@ impl AgentTool {
             _ => args.clone(),
         }
     }
-    pub fn daytona(executor: crate::daytona_execution::Executor) -> Self {
-        Self {connector:"Daytona".into(),alias:tool_alias("Daytona","run_code"),backend:ToolBackend::Daytona(Arc::new(executor)),tool:ToolView{
-            name:"run_code".into(),description:"Execute code in a temporary Daytona cloud sandbox, then delete it. Code and results leave this device. No local workspace files are uploaded. Cloud usage may incur charges.".into(),
-            input_schema:serde_json::json!({"type":"object","properties":{"language":{"type":"string","enum":["python","javascript","typescript"]},"code":{"type":"string","maxLength":32768},"timeout_seconds":{"type":"integer","minimum":1,"maximum":90}},"required":["language","code","timeout_seconds"],"additionalProperties":false})}}
-    }
     pub fn timeout(&self) -> Duration {
-        Duration::from_secs(if matches!(self.backend, ToolBackend::Daytona(_)) {
-            300
-        } else if matches!(self.backend, ToolBackend::Harness { .. }) {
+        Duration::from_secs(if matches!(self.backend, ToolBackend::Harness { .. }) {
             // Orchestration tools (workflows, Ralph, parallel children) settle durably.
             600
         } else if matches!(self.backend, ToolBackend::Execution(_)) {
@@ -450,7 +441,6 @@ impl AgentTool {
                 crate::tool_envelope::Family::Automation
             }
             ToolBackend::Harness { .. } => crate::tool_envelope::Family::Harness,
-            ToolBackend::Daytona(_) => crate::tool_envelope::Family::Cloud,
             ToolBackend::Skills(_) => crate::tool_envelope::Family::Skills,
             ToolBackend::Execution(_) => crate::tool_envelope::Family::Execution,
             ToolBackend::Mcp { .. } | ToolBackend::DetachedMcp { .. } => {
@@ -464,7 +454,7 @@ impl AgentTool {
     pub fn verification_name(&self) -> String {
         match &self.backend {
             ToolBackend::Workspace(_) => format!("workspace_{}", self.tool.name),
-            ToolBackend::Execution(_) | ToolBackend::Daytona(_) => format!("local_{}", self.tool.name),
+            ToolBackend::Execution(_) => format!("local_{}", self.tool.name),
             ToolBackend::Harness { name } => name.clone(),
             _ => self.alias.clone(),
         }
@@ -498,7 +488,6 @@ impl AgentTool {
     pub fn concurrent_read(&self) -> bool {
         self.trusted_read()
             && !crate::git_tools::owns(&self.alias)
-            && !crate::lsp_tools::owns(&self.alias)
             && !matches!(self.alias.as_str(), "finish" | "update_context")
     }
     pub fn requires_approval(&self, arguments: &Value) -> bool {
@@ -614,7 +603,6 @@ impl AgentTool {
             ToolBackend::Harness { name } => {
                 Err(format!("Harness tool '{name}' runs through the agent dispatcher, not direct calls."))
             }
-            ToolBackend::Daytona(executor) => return executor.call(arguments).await,
             ToolBackend::Skills(reader) => {
                 let reader = reader.clone();
                 tokio::task::spawn_blocking(move || reader.call(arguments))
@@ -1442,6 +1430,12 @@ pub async fn connect_connector(
     // The handshake runs without the hub lock; only the bookkeeping that
     // records the finished session needs it.
     let vault = { state.connectors.lock().await.vault.clone() };
+    let is_local = crate::local_mcp_config::load(&vault)?
+        .iter()
+        .any(|server| server.id == id);
+    if !is_local && state.database()?.setting::<bool>("offline_mode")? {
+        return Err("Offline mode is enabled. Turn off Offline mode in Security settings to connect remote connectors.".into());
+    }
     let (connected, connection) = McpHub::establish(vault, &id).await?;
     let mut hub = state.connectors.lock().await;
     if let Some(old) = hub.connections.remove(&id) {
@@ -1477,6 +1471,9 @@ pub async fn sign_in_connector(
         .oauth_operation
         .try_lock()
         .map_err(|_| "Another account sign-in is in progress.")?;
+    if state.database()?.setting::<bool>("offline_mode")? {
+        return Err("Offline mode is enabled. Turn off Offline mode in Security settings to sign in to remote connectors.".into());
+    }
     let item = preset(&id)?;
     if item.auth_type != "oauth" {
         return Err("This connector does not use account sign-in.".into());

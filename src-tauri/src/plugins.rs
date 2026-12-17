@@ -1,7 +1,7 @@
 //! User-authored, command-backed tools.
 //!
 //! OpenCode V2 lets a user add a tool in-process; Claude Code and Command
-//! Code ship an in-process "mod" layer. localLM had no path for a user to
+//! Code ship an in-process "mod" layer. LM Code had no path for a user to
 //! add a tool at all: the tool set was compiled in, and the only extension
 //! point was writing a full MCP server.
 //!
@@ -695,19 +695,26 @@ pub fn save_plugin(
     Ok(PluginView::of(&parsed))
 }
 
-/// Delete one plugin file.
+/// Delete one plugin file (including malformed `.json` files by filename stem).
 #[tauri::command]
 pub fn remove_plugin(state: tauri::State<'_, crate::AppState>, name: String) -> Result<(), String> {
     let _operation = state
         .operation
         .try_lock()
         .map_err(|_| "Wait for the current model operation to finish.")?;
-    let name = name.trim();
-    if !valid_name(name) {
+    let trimmed = name.trim();
+    let stem = trimmed.strip_suffix(".json").unwrap_or(trimmed);
+    let safe_stem = !stem.is_empty()
+        && stem.len() <= 128
+        && !stem.contains('/')
+        && !stem.contains('\\')
+        && !stem.contains("..")
+        && !stem.chars().any(|c| c.is_control());
+    if !valid_name(stem) && !safe_stem {
         return Err("Unknown plugin.".into());
     }
     let root = plugin_root(&state.data_dir);
-    let path = root.join(format!("{name}.json"));
+    let path = root.join(format!("{stem}.json"));
     if !path.is_file() {
         return Err("Unknown plugin.".into());
     }

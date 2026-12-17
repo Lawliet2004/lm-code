@@ -1,39 +1,61 @@
 import { changedFiles } from '../lib/toolActivity';
+import { computeWorkMeta } from '../lib/workSummary';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ChevronDown, FileDiff } from 'lucide-react';
+import { ChevronRight, FileDiff } from 'lucide-react';
 import { DiffLines, diffCounts } from './DiffView';
-import type { Message, RunRecord, SessionEvent, TaskOutcome } from '../lib/types';
+import { UndoEdits } from './UndoEdits';
+import type { Message, RunRecord, SessionEvent } from '../lib/types';
 import { activityTools } from './ActivityTimeline';
 
-export function WorkSummary({ messages, events = [], run, children, showActivity = true, onResume }: { messages: Message[]; events?: SessionEvent[]; run?: RunRecord | null; children: ReactNode; showActivity?: boolean; onResume?: (taskId?: string) => void }) {
+export function WorkSummary({
+  messages,
+  events = [],
+  run,
+  children,
+  showActivity = true,
+  hideWorkLine = false,
+  onResume,
+  onOpenFile,
+  onOpenReview,
+  undoRoot,
+}: {
+  messages: Message[];
+  events?: SessionEvent[];
+  run?: RunRecord | null;
+  children: ReactNode;
+  showActivity?: boolean;
+  hideWorkLine?: boolean;
+  onResume?: (taskId?: string) => void;
+  onOpenFile?: (path: string) => void;
+  onOpenReview?: () => void;
+  undoRoot?: string;
+}) {
   const [filesOpen, setFilesOpen] = useState(true);
+  const [allFiles, setAllFiles] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
-  const { tools, files } = useMemo(() => {
+  const { tools, changes, files } = useMemo(() => {
     const tools = showActivity ? activityTools(events, messages) : [];
-    const edits = new Map<string, { path: string; kinds: Set<string>; diffs: { id: string; diff: string }[]; added: number; removed: number }>();
-    for (const message of tools) for (const change of changedFiles(message)) {
+    const edits = new Map<string, { path: string; openPath: string; kinds: Set<string>; diffs: { id: string; diff: string }[]; added: number; removed: number }>();
+    const changes = tools.flatMap(changedFiles);
+    for (const change of changes) {
       const path = change.destination ? `${change.path} → ${change.destination}` : change.path;
-      const edit = edits.get(path) ?? { path, kinds: new Set<string>(), diffs: [], added: 0, removed: 0 };
+      const openPath = change.destination || change.path;
+      const edit = edits.get(path) ?? { path, openPath, kinds: new Set<string>(), diffs: [], added: 0, removed: 0 };
       edit.kinds.add(change.kind);
       if (change.diff) {
         const counts = diffCounts(change.diff);
-        edit.diffs.push({ id: `${message.id}-${edit.diffs.length}`, diff: change.diff });
+        edit.diffs.push({ id: String(edit.diffs.length), diff: change.diff });
         edit.added += counts.added; edit.removed += counts.removed;
       }
       edits.set(path, edit);
     }
-    return { tools, files: [...edits.values()] };
+    return { tools, changes, files: [...edits.values()] };
   }, [messages, events, showActivity]);
+  const extraFiles = files.length - 3;
+  const visibleFiles = allFiles ? files : files.slice(0, 3);
   const hasDiffs = files.some(file => file.diffs.length > 0);
   const totals = files.reduce((sum, file) => ({ added: sum.added + file.added, removed: sum.removed + file.removed }), { added: 0, removed: 0 });
-  const end = [...events].reverse().find(event => event.eventType === 'turn_end');
-  const start = events.find(event => event.eventType === 'turn_start' && event.runId === end?.runId);
-  // Paused runs are not timed: their updatedAt - createdAt span includes idle time.
-  const elapsed = run ? ['completed', 'failed', 'cancelled', 'outcome_unknown'].includes(run.status) ? run.updatedAt - run.createdAt : null : start && end ? end.createdAt - start.createdAt : null;
-  const seconds = elapsed === null ? null : Math.max(0, Math.round(elapsed / 1000));
-  const duration = seconds === null ? null : seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`;
-  const outcome = end?.payload as TaskOutcome | undefined;
-  const status = run?.status ?? outcome?.status;
+  const { duration, outcome, label } = computeWorkMeta(tools.length, events, run);
   const verification = outcome?.verification?.status;
   const remaining = (outcome?.unfinishedTodos?.length ?? 0) + (outcome?.unfinishedTasks?.length ?? 0);
   const pending = outcome?.pendingWork ?? [];
@@ -44,12 +66,9 @@ export function WorkSummary({ messages, events = [], run, children, showActivity
     : outcome?.stopReason === 'restart' ? 'Recovered after an interruption'
     : outcome?.stopReason === 'failed' ? 'Response failed before the task finished' : null;
   const delivered = outcome?.delivered === true;
-  const statusVerbs: Record<string, string> = { running: 'Working', paused: 'Paused', failed: 'Failed', cancelled: 'Stopped', stopped: 'Stopped', outcome_unknown: 'Outcome unknown' };
-  const verb = status && !['completed', 'complete'].includes(status) ? statusVerbs[status] ?? 'Stopped' : 'Worked';
-  const label = duration ? `${verb} for ${duration}` : status && !['completed', 'complete'].includes(status) ? verb : 'Work details';
   return <div className="assistant-work">
     {children}
-    {showActivity && (tools.length > 0 || duration || label !== 'Work details') && <div className="work-summary" aria-label="Recorded work summary">
+    {showActivity && !hideWorkLine && (tools.length > 0 || duration || label !== 'Work details') && <div className="work-summary" aria-label="Recorded work summary">
       <span>{label}</span>
       {tools.length > 0 && <span> · {tools.length} {tools.length === 1 ? 'action' : 'actions'}</span>}
       {files.length > 0 && <span> · {files.length} {files.length === 1 ? 'file' : 'files'} changed{hasDiffs && <> <span className="diff-added">+{totals.added}</span> <span className="diff-removed">−{totals.removed}</span></>}</span>}
@@ -73,27 +92,72 @@ export function WorkSummary({ messages, events = [], run, children, showActivity
     </div>}
     {files.length > 0 && <div className="file-change-stage"><section className="file-change-list" aria-label="File changes">
       <div className="file-changes-header">
-        <span className="file-changes-icon" aria-hidden="true"><FileDiff size={22} /></span>
-        <div className="file-changes-title">
-          <span>Changed {files.length} {files.length === 1 ? 'file' : 'files'}</span>
-          {hasDiffs && <span className="file-change-counts" title="Recorded additions and deletions across these edits">
-            <span className="diff-added">+{totals.added}</span> <span className="diff-removed">−{totals.removed}</span>
-          </span>}
-        </div>
-        {hasDiffs && <button type="button" className="secondary file-changes-view" aria-expanded={reviewOpen && filesOpen} onClick={() => {
-          setReviewOpen(!reviewOpen || !filesOpen);
-          setFilesOpen(true);
-        }}>{reviewOpen && filesOpen ? 'Hide diffs' : 'View diffs'}</button>}
+        <button
+          type="button"
+          className="file-changes-summary-btn"
+          aria-expanded={filesOpen}
+          onClick={() => setFilesOpen(open => !open)}
+        >
+          <span className="file-changes-icon"><FileDiff size={20} strokeWidth={1.65} aria-hidden="true" /></span>
+          <span className="file-changes-title">
+            <span>Edited {files.length} {files.length === 1 ? 'file' : 'files'}</span>
+            {hasDiffs && <span className="file-change-counts" title="Recorded additions and deletions across these edits">
+              <span className="diff-added">+{totals.added}</span> <span className="diff-removed">−{totals.removed}</span>
+            </span>}
+          </span>
+          <ChevronRight size={14} className={`file-changes-chevron${filesOpen ? ' is-open' : ''}`} aria-hidden="true" />
+        </button>
+        {undoRoot && <UndoEdits root={undoRoot} conversationId={tools[0].conversationId} changes={changes} />}
+        {(onOpenReview || hasDiffs) && <button
+          type="button"
+          className="secondary file-changes-view"
+          aria-expanded={onOpenReview ? undefined : reviewOpen && filesOpen}
+          onClick={() => {
+            if (onOpenReview) {
+              onOpenReview();
+            } else {
+              setReviewOpen(!reviewOpen || !filesOpen);
+              setFilesOpen(true);
+              setAllFiles(true);
+            }
+          }}
+        >
+          {reviewOpen && filesOpen ? 'Hide changes' : 'View changes'}
+        </button>}
       </div>
-      {filesOpen && <div className="file-changes-body">{files.map(edit => {
+      {filesOpen && <div className="file-changes-body">{visibleFiles.map(edit => {
         const split = Math.max(edit.path.lastIndexOf('/'), edit.path.lastIndexOf('\\')) + 1;
         return <div className="file-change-card" key={edit.path}>
           <FileReview open={reviewOpen} path={edit.path} diffs={edit.diffs}>
-            <summary className="file-change-heading"><span className="file-change-path" title={edit.path}><span>{edit.path.slice(0, split)}</span><strong>{edit.path.slice(split)}</strong></span><span className="file-change-counts">{edit.diffs.length ? <><span className="diff-added">+{edit.added}</span> <span className="diff-removed">−{edit.removed}</span></> : <span>{[...edit.kinds].join(', ')}</span>}</span></summary>
+            <summary className="file-change-heading">
+              <span className="file-change-path-group">
+                {onOpenFile ? (
+                  <button
+                    type="button"
+                    className="file-change-open-btn"
+                    title={`Open ${edit.openPath}`}
+                    onClick={event => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      onOpenFile(edit.openPath);
+                    }}
+                  >
+                    <span>{edit.path.slice(0, split)}</span><strong>{edit.path.slice(split)}</strong>
+                  </button>
+                ) : (
+                  <span className="file-change-path" title={edit.path}><span>{edit.path.slice(0, split)}</span><strong>{edit.path.slice(split)}</strong></span>
+                )}
+              </span>
+              <span className="file-change-counts">{edit.diffs.length ? <><span className="diff-added">+{edit.added}</span> <span className="diff-removed">−{edit.removed}</span></> : <span>{[...edit.kinds].join(', ')}</span>}</span>
+            </summary>
           </FileReview>
         </div>;
-      })}</div>}
-      <button type="button" className="file-changes-toggle" aria-expanded={filesOpen} onClick={() => setFilesOpen(!filesOpen)}>{filesOpen ? 'Collapse files' : 'Expand files'}<ChevronDown size={16} className={filesOpen ? 'is-open' : ''} aria-hidden="true" /></button>
+      })}
+        {extraFiles > 0 && <button type="button" className="file-changes-more" aria-expanded={allFiles} onClick={() => setAllFiles(value => !value)}>
+          {allFiles ? 'Show fewer files' : `Show ${extraFiles} more ${extraFiles === 1 ? 'file' : 'files'}`}
+          <ChevronRight size={15} aria-hidden="true" />
+        </button>}
+      </div>}
     </section></div>}
   </div>;
 }

@@ -1,0 +1,34 @@
+.thinking-indicator {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 1em;
+  height: 1em;
+  font-size: 21px;
+  vertical-align: middle;
+  color: var(--accent);
+}
+.thinking-indicator svg {
+  width: 100%;
+  overflow: hidden;
+  animation-play-state: inherit;
+}
+.thinking-indicator circle,
+:root[data-thinking=pulse] .thinking-indicator g { display: none; }
+:root[data-thinking=pulse] .thinking-indicator circle { display: block; }
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root:not([data-motion=reduced]) .thinking-indicator g {
+    animation: thinking-flow calc(2.8s * var(--motion-scale)) linear infinite;
+    animation-play-state: inherit;
+  }
+  :root:not([data-motion=reduced]) .thinking-indicator circle {
+    transform-origin: center;
+    animation: activity-pulse calc(1.6s * var(--motion-scale)) ease-in-out infinite;
+    animation-play-state: inherit;
+  }
+}
+/* Two full waves make a seamless loop without timers or React updates. */
+@keyframes thinking-flow {
+  to { transform: translateX(-32px); }
+}

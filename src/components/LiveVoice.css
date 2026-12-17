@@ -1,0 +1,250 @@
+.live-voice {
+  container-type: inline-size;
+  position: relative;
+  color: var(--text);
+  background: color-mix(in srgb, var(--surface) 70%, var(--active));
+  border: 1px solid color-mix(in srgb, var(--border) 76%, var(--accent));
+  border-bottom: 0;
+  border-radius: 18px 18px 0 0;
+  font: 13px/1.45 var(--font-ui);
+  animation: voice-in calc(0.16s * var(--motion-scale)) var(--ease);
+}
+.desktop-app .codex-composer-wrapper:has(.live-voice) .codex-composer-body {
+  border-top-left-radius: 0 !important;
+  border-top-right-radius: 0 !important;
+}
+.live-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px 6px 16px;
+  min-height: 44px;
+}
+.live-strip strong {
+  white-space: nowrap;
+  font-weight: 600;
+  margin-right: 3px;
+}
+.live-strip time {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--secondary);
+}
+.live-voice p {
+  margin: 0;
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+}
+.live-voice > p {
+  padding: 0 16px 10px;
+  font-size: 12px;
+}
+.live-voice [role='alert'] {
+  color: var(--error);
+}
+.live-orb {
+  --tone: var(--accent);
+  --energy: 0;
+  flex: 0 0 auto;
+  height: 13px;
+  width: 13px;
+  border-radius: 50%;
+  margin-right: 5px;
+  background:
+    radial-gradient(circle at 30% 20%, var(--glass-rim), transparent 50%),
+    linear-gradient(145deg, var(--cat-web), var(--tone) 68%);
+  box-shadow: 0 0 0 calc(3px + 4px * var(--energy)) color-mix(in srgb, var(--tone) 12%, transparent);
+  transform: scale(calc(1 + 0.28 * var(--energy)));
+  transition:
+    transform 95ms linear,
+    box-shadow 120ms linear;
+}
+.live-voice[data-phase='Speaking'] .live-orb {
+  --tone: var(--cat-reasoning);
+}
+.live-voice[data-phase='Muted'] .live-orb {
+  background: var(--muted);
+  --tone: var(--muted);
+}
+.live-voice[data-phase='Error'] .live-orb {
+  background: var(--error);
+  --tone: var(--error);
+}
+.live-voice:is([data-phase='Listening'], [data-phase='Connecting'], [data-phase='Thinking']) .live-orb {
+  animation: voice-breathe calc(1.3s * var(--motion-scale)) ease-in-out infinite alternate;
+}
+.live-voice[data-phase='Thinking'] .live-orb {
+  animation-duration: 0.55s;
+  --tone: var(--cat-reasoning);
+}
+.live-caption {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--secondary);
+  padding-left: 9px;
+  mask-image: linear-gradient(to right, transparent, currentColor 9px);
+}
+.live-voice :is(button, select) {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  background: transparent;
+  color: var(--secondary);
+  border: 0;
+  border-radius: var(--radius-sm);
+  font: 500 13px var(--font-ui);
+  cursor: pointer;
+  min-height: 30px;
+  min-width: 30px;
+  padding: 0 6px;
+  white-space: nowrap;
+}
+.live-voice select {
+  flex-shrink: 1;
+  max-width: 32%;
+  padding: 0 4px;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+.live-voice option {
+  background: var(--surface);
+  color: var(--text);
+}
+.live-voice :is(button, select):enabled:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.live-voice button:is([aria-expanded='true'], [aria-pressed='true']) {
+  background: var(--active);
+  color: var(--accent);
+}
+.live-voice :is(button, select):focus-visible {
+  outline: 2px solid var(--focus-border);
+  outline-offset: 1px;
+}
+.live-voice :disabled {
+  cursor: default;
+  opacity: 0.58;
+}
+.live-voice .live-primary {
+  padding: 0 12px;
+  background: var(--button-bg);
+  color: var(--button-text);
+}
+.live-strip select + .live-primary {
+  margin-left: auto;
+}
+.live-voice .live-primary:enabled:hover {
+  background: var(--accent-strong);
+  color: var(--button-text);
+}
+.live-voice .live-end {
+  background: var(--error-bg);
+  color: var(--error);
+  border-radius: 50%;
+}
+.live-voice .live-end:enabled:hover {
+  background: var(--error);
+  color: var(--error-bg);
+}
+.live-log,
+.live-console,
+.live-approval {
+  border-radius: 17px 17px 0 0;
+  background: var(--background);
+  border-bottom: 1px solid var(--border);
+  padding: 12px 16px;
+}
+.live-log {
+  max-height: min(24vh, 188px);
+  overflow: auto;
+}
+.live-log p {
+  white-space: pre-wrap;
+  color: var(--text);
+  line-height: 1.55;
+}
+.live-log p + p {
+  margin-top: 9px;
+}
+.live-log b {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--secondary);
+}
+.live-console:not([hidden]) {
+  display: flex;
+  height: clamp(180px, 34vh, 360px);
+  overflow: hidden;
+  padding: 8px;
+}
+.live-console .terminal-shell {
+  min-width: 0;
+}
+.live-approval pre {
+  max-height: 20vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: 12px/1.5 var(--font-mono);
+}
+.live-approval button {
+  margin-right: 6px;
+}
+@container (max-width:480px) {
+  .live-strip {
+    gap: 3px;
+    padding-inline: 10px 6px;
+  }
+  .live-strip:has(select) strong,
+  .live-strip time,
+  .live-primary svg {
+    display: none;
+  }
+  .live-strip select {
+    max-width: 30%;
+    font-size: 12px;
+  }
+  .live-strip .live-primary {
+    padding: 0 7px;
+  }
+}
+@keyframes voice-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+}
+@keyframes voice-breathe {
+  from {
+    opacity: 0.52;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-voice,
+  .live-voice .live-orb {
+    animation: none !important;
+    transform: none;
+    transition: none;
+  }
+}
+.live-voice .live-mic-option {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--secondary);
+  font-size: 12px;
+  padding: 0 16px 6px;
+}
+.live-mic-option input {
+  accent-color: var(--accent);
+  margin: 0;
+}

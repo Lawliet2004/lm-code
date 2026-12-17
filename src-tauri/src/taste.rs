@@ -3,7 +3,7 @@
 //! `memory_teach` / `memory_recall` carry the preferences the user states
 //! out loud. This module carries the preferences the user *shows*: every
 //! approval decision (accepted, rejected, edited-then-accepted) is a signal
-//! about how the user wants work proposed. localLM already produces that
+//! about how the user wants work proposed. LM Code already produces that
 //! signal — the approval modal, the tool audit row and the run events all
 //! record it — and then throws it away.
 //!

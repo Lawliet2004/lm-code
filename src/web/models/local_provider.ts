@@ -127,7 +127,7 @@ export class LocalOpenAICompatibleProvider implements LLMProvider {
       });
 
       if (!res.ok) {
-        throw new Error(`Local LLM server returned HTTP ${res.status}: ${res.statusText}`);
+        throw new Error(`Local model server returned HTTP ${res.status}: ${res.statusText}`);
       }
 
       const data = await res.json();
@@ -143,7 +143,7 @@ export class LocalOpenAICompatibleProvider implements LLMProvider {
     } catch (err: any) {
       clearTimeout(timer);
       if (err.name === 'AbortError') {
-        throw new Error(`Local LLM generation timed out after ${this.timeoutMs}ms`);
+        throw new Error(`Local model generation timed out after ${this.timeoutMs}ms`);
       }
       throw err;
     }

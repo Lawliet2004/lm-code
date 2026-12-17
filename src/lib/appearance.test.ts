@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { APPEARANCE_STORAGE_KEY, applyAppearance, contrastRatio, defaultAppearance, loadAppearance, normalizeAppearance } from './appearance';
+import { APPEARANCE_STORAGE_KEY, accentColors, applyAppearance, contrastRatio, defaultAppearance, loadAppearance, normalizeAppearance } from './appearance';
 import { useAppearance } from './useAppearance';
 
 beforeEach(() => { localStorage.clear(); });
@@ -38,6 +38,9 @@ describe('appearance preferences', () => {
       expect(style.getPropertyValue('--surface')).not.toBe(roseSurface);
       expect(style.getPropertyValue('--sidebar')).not.toBe(roseSidebar);
       expect(contrastRatio(style.getPropertyValue('--secondary'), style.getPropertyValue('--surface'))).toBeGreaterThan(4.5);
+      applyAppearance({ ...defaultAppearance, accent: 'onyx' }, theme);
+      expect(contrastRatio(style.getPropertyValue('--secondary'), style.getPropertyValue('--surface'))).toBeGreaterThan(4.5);
+      expect(contrastRatio(style.getPropertyValue('--button-text'), style.getPropertyValue('--button-bg'))).toBeGreaterThan(4.5);
     }
     applyAppearance({ ...defaultAppearance });
     expect(style.getPropertyValue('--surface')).toBe('');
@@ -97,4 +100,25 @@ describe('appearance preferences', () => {
     expect(result.current.theme).toBe('dark');
     expect(result.current.preferences.chatFontSize).toBe(18);
   });
+});
+
+it('uses safe fallback values for corrupt appearance settings', () => {
+  expect(normalizeAppearance({ accent: 'lime', finish: 'glass', tint: 'none', thinking: 'bounce',
+    syntax: 'unknown', codeFont: 'bad', boldKeywords: 'true', italicComments: 0 }))
+    .toEqual({ ...defaultAppearance, accent: 'lime' });
+});
+
+it('keeps readable labels, text and code with every accent at the richest tint', () => {
+  const accents = Object.keys(accentColors) as (keyof typeof accentColors)[];
+  const color = (token: string) => document.documentElement.style.getPropertyValue(token);
+  for (const theme of ['light', 'dark'] as const) {
+    for (const accent of accents) {
+      applyAppearance({ ...defaultAppearance, accent, palette: 'indigo', tint: 'rich' }, theme);
+      expect(contrastRatio(accentColors[accent][theme], color('--surface'))).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(color('--secondary'), color('--sidebar'))).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(color('--code-fg'), color('--code-bg'))).toBeGreaterThanOrEqual(4.5);
+      if (accent !== 'cobalt') expect(contrastRatio(color('--button-text'), color('--button-bg'))).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+  applyAppearance({ ...defaultAppearance });
 });

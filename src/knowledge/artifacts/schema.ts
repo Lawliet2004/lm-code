@@ -1,6 +1,4 @@
-// Versioned, strictly validated discriminated artifact schemas for LocalLM's
-// Generative Knowledge Workspace. Models describe artifacts declaratively;
-// trusted React components render them with zero arbitrary JS/HTML execution.
+// Versioned inline artifacts. Only the isolated QuickJS worker interprets visual source.
 
 import { z } from 'zod/v4';
 
@@ -307,9 +305,20 @@ export const SketchArtifactSchema = z.object({
   appState: z.record(z.string(), z.unknown()).optional(),
 });
 
+export const VisualArtifactSchema = z.object({
+  schemaVersion: z.literal(1),
+  kind: z.literal('visual'),
+  id: safeId,
+  title: titleStr,
+  source: z.string().min(1).max(65_536),
+});
+
+export type VisualArtifact = z.infer<typeof VisualArtifactSchema>;
+
 // ── Discriminated Artifact Union ────────────────────────────────────────────
 
 export const KnowledgeArtifactSchema = z.discriminatedUnion('kind', [
+  VisualArtifactSchema,
   MermaidArtifactSchema,
   ChartArtifactSchema,
   FlowArtifactSchema,

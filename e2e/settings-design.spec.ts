@@ -12,7 +12,7 @@ test('native tool settings fit desktop and narrow windows in both themes', async
     await page.getByRole('combobox', { name: 'Theme', exact: true }).selectOption(theme);
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 900 });
-      for (const [destination, heading] of [['Bash', 'Bash & shell'], ['Python', 'Python'], ['Web Search', 'Web Search'], ['Weather', 'Weather'], ['Security', 'Security'], ['Git', 'Git']]) {
+      for (const [destination, heading] of [['Bash', 'Bash & shell'], ['Python', 'Python'], ['Web Search', 'Web Search'], ['Security', 'Security'], ['Git', 'Git']]) {
         await page.getByRole('button', { name: `Settings: ${destination}`, exact: true }).click();
         await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -35,8 +35,8 @@ test('settings search, appearance, and navigation preserve the conversation draf
   await page.keyboard.press('Control+,');
   await expect(page.getByRole('heading', { name: 'General', exact: true })).toBeVisible();
   const search = page.getByRole('searchbox', { name: 'Search settings' });
-  await search.fill('gpu');
-  await expect(page.getByRole('button', { name: 'Settings: Local models' })).toBeVisible();
+  await search.fill('presentation');
+  await expect(page.getByRole('button', { name: 'Settings: Chat' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Settings: General' })).toHaveCount(0);
   await search.fill('no matching category');
   await expect(page.getByRole('status')).toContainText('No settings found');
@@ -65,10 +65,10 @@ test('all settings destinations work and the rail always returns to chat', async
   await page.getByRole('navigation', { name: 'Settings navigation' }).getByRole('button', { name: 'Tools & permissions', exact: true }).click();
   await page.getByRole('navigation', { name: 'Settings navigation' }).getByRole('button', { name: 'Connectors & skills', exact: true }).click();
   for (const [name, heading] of [
-    ['Local models', 'Local models'], ['Tools', 'Tools'], ['Execution', 'Execution'],
-    ['Browser Use', 'Browser Use'], ['Computer Use', 'Computer Use'],
-    ['Bash', 'Bash & shell'], ['Python', 'Python'], ['Weather', 'Weather'], ['Web Search', 'Web Search'],
-    ['Inference', 'Inference'], ['Diagnostics', 'Diagnostics'], ['Security', 'Security'], ['Git', 'Git'],
+    ['Connected agents', 'Connected agents'], ['API providers', 'API providers'], ['Chat', 'Chat'],
+    ['Tools', 'Tools'], ['Execution', 'Execution'], ['Browser Use', 'Browser Use'],
+    ['Bash', 'Bash & shell'], ['Python', 'Python'], ['Web Search', 'Web Search'],
+    ['Diagnostics', 'Diagnostics'], ['Security', 'Security'], ['Git', 'Git'],
     ['Connectors', 'Connectors'], ['Skills', 'Skills'], ['Appearance', 'Appearance'], ['General', 'General'],
   ]) {
     const button = page.getByRole('button', { name: `Settings: ${name}`, exact: true });
@@ -122,7 +122,7 @@ test('small windows keep settings controls inside the canvas and restore the cha
   await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeVisible();
   for (const width of [320, 390, 768]) {
     await page.setViewportSize({ width, height: 840 });
-    for (const name of ['Local models', 'Execution', 'Connectors', 'Skills', 'Tools']) {
+    for (const name of ['Connected agents', 'Execution', 'Connectors', 'Skills', 'Tools']) {
       await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name, exact: true }).click();
       expect(await page.locator('.settings-page').evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
     }

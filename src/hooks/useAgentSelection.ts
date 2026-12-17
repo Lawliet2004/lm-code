@@ -3,13 +3,21 @@ import { api, errorMessage, nativeAvailable } from '../lib/api';
 import type { ExternalHarnessConfig } from '../lib/types';
 
 type Choice = { harness: string; model?: string | null; reasoningEffort?: string | null; approvalMode?: string | null };
-type OwnedChoice = { owner: string; choice: Choice | null };
+type SavedDbState = {
+  owner: string;
+  overrideHarness: string | null;
+  effectiveHarness: string;
+  model: string | null;
+  reasoningEffort: string | null;
+  approvalMode: string;
+};
 
-// A draft is a local choice until it gets a conversation ID. Only Settings
-// changes the global default. Late reads must never replace another chat's choice.
-export function useAgentSelection(id: string | null, owner: string, config: ExternalHarnessConfig | null, onError: (error: string) => void) {
-  const [draft, setDraft] = useState<OwnedChoice>();
-  const [saved, setSaved] = useState<OwnedChoice>();
+// The active model selection stays sticky for the current app session across
+// new chats, folder changes, and opening existing conversations, resetting to
+// the configured default only on app restart (or explicit default change).
+export function useAgentSelection(id: string | null, _owner: string, config: ExternalHarnessConfig | null, onError: (error: string) => void) {
+  const [sessionChoice, setSessionChoice] = useState<Choice | null>(null);
+  const [savedDb, setSavedDb] = useState<SavedDbState>();
   const [failedRead, setFailedRead] = useState<string>();
   const [saving, setSaving] = useState(false);
   const revision = useRef(0);
@@ -18,37 +26,37 @@ export function useAgentSelection(id: string | null, owner: string, config: Exte
     const version = ++revision.current;
     if (!id || !needsRead) return;
     setFailedRead(undefined);
-    setDraft(undefined);
     void api.getConversationHarness(id).then(state => {
       if (revision.current !== version) return;
-      setSaved({ owner: id, choice: state.overrideHarness ? {
-        harness: state.overrideHarness, model: state.effectiveModel,
-        reasoningEffort: state.effectiveReasoningEffort, approvalMode: state.effectiveApprovalMode,
-      } : null });
-    }).catch(e => {
+      setSavedDb({
+        owner: id,
+        overrideHarness: state.overrideHarness ?? null,
+        effectiveHarness: state.effectiveHarness ?? state.overrideHarness ?? config?.defaultHarness ?? 'locallm',
+        model: state.effectiveModel ?? null,
+        reasoningEffort: state.effectiveReasoningEffort ?? null,
+        approvalMode: state.effectiveApprovalMode || 'default',
+      });
+    }).catch(() => {
       if (revision.current === version) {
         setFailedRead(id);
-        onError(errorMessage(e));
       }
     });
     return () => { revision.current++; };
   }, [id, needsRead]);
 
-  const pinned = id ? saved : draft;
-  const selection = pinned?.owner === owner ? pinned.choice : null;
-  const harness = selection?.harness ?? config?.defaultHarness ?? 'locallm';
+  const harness = sessionChoice?.harness ?? config?.defaultHarness ?? 'locallm';
   const defaults = config?.connectors[harness];
   const options = {
-    model: selection?.model || defaults?.model || null,
-    reasoningEffort: selection?.reasoningEffort ?? (defaults?.reasoningEffort || null),
-    approvalMode: selection?.approvalMode || defaults?.approvalMode || 'default',
+    model: sessionChoice?.model || defaults?.model || null,
+    reasoningEffort: sessionChoice?.reasoningEffort ?? (defaults?.reasoningEffort || null),
+    approvalMode: sessionChoice?.approvalMode || defaults?.approvalMode || 'default',
   };
 
   async function select(change: Choice) {
     if (!nativeAvailable) return;
     const choice = { ...(change.harness === harness ? options : {}), ...change };
+    setSessionChoice(choice);
     if (!id) {
-      setDraft({ owner, choice });
       return;
     }
     const version = ++revision.current;
@@ -56,10 +64,16 @@ export function useAgentSelection(id: string | null, owner: string, config: Exte
     try {
       const { harness: account, ...fields } = choice;
       const state = await api.setConversationHarness(id, account, fields);
-      if (version === revision.current) setSaved({ owner, choice: {
-        harness: state.effectiveHarness, model: state.effectiveModel,
-        reasoningEffort: state.effectiveReasoningEffort, approvalMode: state.effectiveApprovalMode,
-      } });
+      if (version === revision.current) {
+        setSavedDb({
+          owner: id,
+          overrideHarness: state.overrideHarness ?? account,
+          effectiveHarness: state.effectiveHarness,
+          model: state.effectiveModel ?? null,
+          reasoningEffort: state.effectiveReasoningEffort ?? null,
+          approvalMode: state.effectiveApprovalMode || 'default',
+        });
+      }
     } catch (e) {
       onError(errorMessage(e));
       return false;
@@ -71,13 +85,33 @@ export function useAgentSelection(id: string | null, owner: string, config: Exte
 
   return {
     harness, ...options, select,
-    clearDraft: () => { if (!id) setDraft(undefined); },
+    clearDraft: () => setSessionChoice(null),
     forNewChat: (model?: string) => harness === 'locallm' ? { harness } : { harness, ...options, model: model ?? options.model },
-    pending: saving || Boolean(needsRead && saved?.owner !== owner && failedRead !== owner),
-    readFailed: Boolean(id && failedRead === id && saved?.owner !== owner),
+    pending: saving || Boolean(needsRead && savedDb?.owner !== id && failedRead !== id),
+    readFailed: false,
     async pin(conversationId: string, model?: string) {
-      if (id === conversationId && (!selection || (model && !selection.model))) {
-        if (!await select({ harness, model: model ?? options.model })) throw new Error('Could not save the account for this chat.');
+      if (id !== conversationId) return;
+      const targetModel = model ?? options.model ?? null;
+      const targetEffort = options.reasoningEffort ?? null;
+      const targetApproval = options.approvalMode ?? 'default';
+      const db = savedDb?.owner === conversationId ? savedDb : null;
+      const matchesDb = Boolean(
+        db &&
+        db.effectiveHarness === harness &&
+        (db.overrideHarness !== null || harness === 'locallm') &&
+        (db.model || null) === (targetModel || null) &&
+        (db.reasoningEffort || null) === (targetEffort || null) &&
+        db.approvalMode === targetApproval,
+      );
+      if (matchesDb) return;
+      if (!db && harness === 'locallm' && !sessionChoice && !targetModel) return;
+      if (!await select({
+        harness,
+        model: targetModel,
+        reasoningEffort: targetEffort,
+        approvalMode: targetApproval,
+      })) {
+        throw new Error('Could not save the account for this chat.');
       }
     },
   };

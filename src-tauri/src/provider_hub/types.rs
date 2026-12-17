@@ -1,4 +1,4 @@
-//! Shared types, schema descriptors, and validation for LocalLM's modular Provider Hub.
+//! Shared types, schema descriptors, and validation for LM Code's modular Provider Hub.
 //!
 //! Designed after T3 Code's multi-instance provider architecture:
 //! - Drivers are self-describing (`DriverDescriptor`) so the UI renders runtime
@@ -24,7 +24,7 @@ pub const MAX_FAVORITES: usize = 64;
 
 /// Built-in provider driver identifiers.
 ///
-/// `Native` represents LocalLM's built-in llama.cpp + direct HTTP provider runtime.
+/// `Native` represents LM Code's built-in llama.cpp + direct HTTP provider runtime.
 /// All other variants correspond to pluggable CLI/protocol driver modules under
 /// `provider_hub::drivers`.
 #[derive(
@@ -203,7 +203,7 @@ pub struct CustomModelEntry {
 }
 
 /// Per-instance environment variable. When `sensitive` is true, the plaintext
-/// secret is persisted exclusively in LocalLM's encrypted `Vault`; SQLite only
+/// secret is persisted exclusively in LM Code's encrypted `Vault`; SQLite only
 /// retains metadata (`sensitive: true, has_value: true, value: ""`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

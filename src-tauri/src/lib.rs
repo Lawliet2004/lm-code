@@ -1,7 +1,6 @@
 pub mod agent_run;
 pub mod session_runs;
 pub mod turn_items;
-mod api_tools;
 pub mod approval;
 mod arex;
 pub mod artifacts;
@@ -16,62 +15,40 @@ mod claude_adapter;
 mod clipboard_image;
 mod commands;
 pub mod compaction;
-mod computer_use;
 mod connectors;
 mod context;
 pub mod continuation;
-mod database_rehearsal;
-mod database_tools;
-pub mod daytona;
-pub mod daytona_cleanup;
-pub mod daytona_execution;
-pub mod daytona_journal;
-mod daytona_settings;
-mod debug_tools;
-pub mod desktop_actions;
-mod development_credentials;
 mod development_tools;
 mod document_index;
-pub mod download;
 mod editor;
 pub mod error;
 mod edit_match;
 mod execution;
 mod export;
+mod external_editors;
 pub mod external_harnesses;
 pub mod provider_hub;
 mod formatter;
-pub mod gguf;
 mod findings;
 mod git_tools;
-mod hardware;
 pub mod harness;
 mod history;
 mod hooks;
 mod http_client;
 mod instructions;
-mod impact_tools;
 mod inference;
 mod inference_retry;
 mod inspector_browser;
 mod install_recovery;
-mod latency_diagnostics;
 pub mod local_mcp_config;
 pub mod local_mcp_process;
 pub mod local_only;
-mod lsp_client;
-mod lsp_tools;
 mod mcp_http;
 mod mcp_input;
 mod mcp_protocol;
 pub mod memory;
-mod model_catalog;
-mod model_install;
-mod model_library;
 mod oauth;
-mod openapi_tools;
 mod permission_rules;
-mod performance_tools;
 mod permissions;
 pub mod plans;
 mod plugins;
@@ -80,7 +57,6 @@ mod process_tools;
 #[cfg(target_os = "linux")]
 mod process_guardian;
 mod workspace_preview;
-mod profile_tools;
 mod prompt;
 mod presentation;
 mod presentation_store;
@@ -88,23 +64,12 @@ pub mod knowledge;
 mod knowledge_store;
 mod provider_capabilities;
 mod providers;
-mod ptc;
-#[cfg(test)]
-mod ptc_contract_regressions;
-mod remote_database;
 mod research_tasks;
 mod task_goal;
 mod responses_adapter;
 mod runtime;
-pub mod runtime_archive;
 mod runtime_config;
-pub mod runtime_install;
-mod runtime_install_commands;
-mod runtime_inventory;
-mod runtime_log;
 pub mod sandbox;
-mod semantic_edits;
-mod semantic_impact;
 pub mod sessions;
 pub mod skills;
 pub mod session_tools;
@@ -121,7 +86,6 @@ mod test_support;
 pub mod tasks;
 pub mod taste;
 mod tool_calls;
-pub mod tool_compat;
 #[cfg(test)]
 mod tool_contract_regressions;
 mod tool_discovery;
@@ -132,8 +96,8 @@ pub mod tray;
 mod vault;
 mod verification_observer;
 mod verification_tools;
+mod live_voice;
 pub mod voice_agent;
-pub mod weather;
 pub mod web_search;
 mod workspace;
 mod workspace_ui;
@@ -247,13 +211,7 @@ impl TurnLocks {
 
 pub struct AppState {
     automation: std::sync::Arc<automation::Manager>,
-    installation_operation: tokio::sync::Mutex<()>,
-    runtime_installer: model_install::Installer,
-    model_installer: model_install::Installer,
     pub vault: std::sync::Arc<vault::Vault>,
-    daytona_vault: std::sync::Arc<vault::Vault>,
-    daytona_operation: std::sync::Arc<tokio::sync::Mutex<()>>,
-    daytona_journal: std::sync::Arc<Mutex<daytona_journal::Journal>>,
     skills: tokio::sync::Mutex<skills::Skills>,
     approvals: approval::Approvals,
     pub ask_user: approval::ChoiceApprovals,
@@ -276,10 +234,7 @@ pub struct AppState {
     pub terminals: tokio::sync::Mutex<sandbox::TerminalRegistry>,
     pub processes: process_tools::ProcessRegistry,
     pub previews: workspace_preview::Manager,
-    pub debuggers: debug_tools::Manager,
-    pub http_sessions: api_tools::Manager,
     pub verification_observers: verification_observer::Registry,
-    pub language_servers: lsp_client::Manager,
     /// Interactive PTY shells for the inspector terminal panel.
     pub pty_sessions: terminal_ui::PtyRegistry,
     /// Per-run web_search cache: (conversation_id, run_id, normalized question, mode) -> compact result.
@@ -300,7 +255,6 @@ pub struct AppState {
         >,
     >,
     pub provider_auth: std::sync::Arc<provider_hub::auth::ProviderAuthManager>,
-    pub voice_agent: std::sync::Arc<voice_agent::VoiceAgentManager>,
     pub tray_ready: std::sync::atomic::AtomicBool,
     pub quitting: std::sync::atomic::AtomicBool,
     pub db_path: std::path::PathBuf,
@@ -341,7 +295,7 @@ fn crash_log_path() -> Option<std::path::PathBuf> {
             std::path::PathBuf::from(home)
                 .join("Library")
                 .join("Logs")
-                .join("LocalLM")
+                .join("LM Code")
                 .join("panic.log"),
         );
     }
@@ -398,14 +352,7 @@ pub fn run() {
         }
     }));
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            if let Some(voice_cmd) = voice_agent::parse_cli_voice_command(&args) {
-                let app_clone = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = voice_agent::handle_trigger_command(&app_clone, &voice_cmd).await;
-                });
-                return;
-            }
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
                 let _ = window.unminimize();
@@ -413,17 +360,18 @@ pub fn run() {
             }
         }))
         .on_window_event(|window, event| {
+            if window.label() == voice_agent::pill::PILL_LABEL {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                return;
+            }
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    let state = window.state::<AppState>();
-                    let keep_in_bg = !state.quitting.load(std::sync::atomic::Ordering::SeqCst)
-                        && state.tray_ready.load(std::sync::atomic::Ordering::SeqCst)
-                        && state
-                            .database()
-                            .ok()
-                            .and_then(|store| voice_agent::load_config(&store).ok())
-                            .is_some_and(|cfg| cfg.enabled && cfg.keep_running_in_background);
-                    if keep_in_bg {
+                    window.state::<live_voice::Calls>().disconnect();
+                    let _ = tauri::Emitter::emit_to(window, "main", "live-voice-disconnect", ());
+                    if voice_agent::should_hide_to_tray(window.app_handle()) {
                         api.prevent_close();
                         let _ = window.hide();
                     }
@@ -432,6 +380,7 @@ pub fn run() {
         })
         .plugin(
             tauri_plugin_window_state::Builder::default()
+                .with_denylist(&[voice_agent::pill::PILL_LABEL])
                 .with_state_flags(
                     tauri_plugin_window_state::StateFlags::SIZE
                         | tauri_plugin_window_state::StateFlags::POSITION
@@ -442,6 +391,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            app.manage(live_voice::Calls::default());
+            app.manage(voice_agent::VoiceAgentManager::default());
+            #[cfg(target_os = "linux")]
+            live_voice::enable_microphone(app)?;
             sessions::initialize_activity_events(app.handle().clone());
             let data = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data)?;
@@ -450,16 +403,7 @@ pub fn run() {
             let vault = std::sync::Arc::new(vault::Vault::new(data.join("credentials")));
             app.manage(AppState {
                 automation: std::sync::Arc::new(automation::Manager::default()),
-                installation_operation: tokio::sync::Mutex::new(()),
-                runtime_installer: model_install::Installer::default(),
-                model_installer: model_install::Installer::default(),
                 vault: vault.clone(),
-                daytona_vault: vault.clone(),
-                daytona_operation: std::sync::Arc::new(tokio::sync::Mutex::new(())),
-                daytona_journal: std::sync::Arc::new(Mutex::new(
-                    daytona_journal::Journal::open(&data.join("daytona.sqlite"))
-                        .map_err(std::io::Error::other)?,
-                )),
                 skills: tokio::sync::Mutex::new(skills::Skills::new(data.join("skills"))),
                 approvals: approval::Approvals::default(),
                 ask_user: approval::ChoiceApprovals::default(),
@@ -478,16 +422,12 @@ pub fn run() {
                 terminals: tokio::sync::Mutex::new(sandbox::TerminalRegistry::new()),
                 processes: process_tools::ProcessRegistry::default(),
                 previews: workspace_preview::Manager::default(),
-                debuggers: debug_tools::Manager::default(),
-                http_sessions: api_tools::Manager::default(),
                 verification_observers: verification_observer::Registry::default(),
-                language_servers: lsp_client::Manager::default(),
                 pty_sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
                 web_search_cache: Mutex::new(harness::WebSearchCache::default()),
                 turn_budgets: Mutex::new(std::collections::HashMap::new()),
                 turn_blocked: Mutex::new(std::collections::HashMap::new()),
                 provider_auth: provider_hub::auth::ProviderAuthManager::new(),
-                voice_agent: std::sync::Arc::new(voice_agent::VoiceAgentManager::default()),
                 tray_ready: std::sync::atomic::AtomicBool::new(false),
                 quitting: std::sync::atomic::AtomicBool::new(false),
                 db_path: data.join("locallm.sqlite"),
@@ -503,10 +443,8 @@ pub fn run() {
                     eprintln!("Could not initialize system tray: {error}");
                 }
             }
-            voice_agent::start_trigger_listener(
-                app.handle().clone(),
-                voice_agent::voice_socket_path(&data),
-            );
+            app.state::<voice_agent::VoiceAgentManager>()
+                .initialize(app.handle());
             match app.state::<AppState>().database() {
                 Ok(store) => {
                     // Crash recovery runs exactly once, here, on the authoritative
@@ -518,6 +456,9 @@ pub fn run() {
                     }
                     if let Err(error) = research_tasks::recover_interrupted(&store) {
                         eprintln!("Could not recover interrupted research tasks: {error}");
+                    }
+                    if let Err(error) = workspace_ui::sweep_ephemeral_side_chats(&store) {
+                        eprintln!("Could not sweep ephemeral side chats: {error}");
                     }
                 }
                 Err(error) => {
@@ -533,9 +474,7 @@ pub fn run() {
             });
             for (folder, runtime) in [("models", false), ("runtimes", true)] {
                 if let Err(error) = install_recovery::clean(&data.join(folder), runtime) {
-                    let state = app.state::<AppState>();
-                    let installer = if runtime { &state.runtime_installer } else { &state.model_installer };
-                    if let Ok(mut inner) = installer.inner.lock() { inner.0.error = Some(format!("Interrupted installation cleanup needs attention: {error}")); };
+                    eprintln!("Interrupted installation cleanup needs attention: {error}");
                 }
             }
             // Browser session scratch directories are Chromium user-data
@@ -544,11 +483,6 @@ pub fn run() {
             if let Err(error) = automation::sweep_browser_sessions(&data) {
                 eprintln!("Could not sweep stale browser sessions: {error}");
             }
-            tauri::async_runtime::spawn(async move {
-                if daytona_settings::recover_at_startup(&handle.state::<AppState>()).await.is_err() {
-                    eprintln!("Startup cloud cleanup could not access its journal; pending ownership is retained.");
-                }
-            });
             Ok(())
         })
         .invoke_handler({
@@ -558,33 +492,11 @@ pub fn run() {
             automation::automation_diagnostics,
             automation::reset_automation,
             automation::install_browser_engine,
-            daytona_settings::has_daytona_key,
-            daytona_settings::save_daytona_key,
-            daytona_settings::forget_daytona_key,
-            daytona_settings::retry_daytona_cleanup,
-            daytona_journal::pending_daytona_operations,
             commands::bootstrap,
             clipboard_image::read_clipboard_image,
-            hardware::hardware_status,
             execution::get_execution_config,
             process_tools::get_owned_process,
             process_tools::stop_owned_process,
-            profile_tools::get_profile_config,
-            profile_tools::save_profile_config,
-            remote_database::list_database_profiles,
-            remote_database::save_database_profile,
-            remote_database::delete_database_profile,
-            remote_database::test_database_profile,
-            development_credentials::list_http_credentials,
-            development_credentials::save_http_credential,
-            development_credentials::delete_http_credential,
-            development_credentials::get_reference_origins,
-            development_credentials::save_reference_origins,
-            debug_tools::get_debugger_policy,
-            debug_tools::save_debugger_policy,
-            lsp_tools::get_lsp_config,
-            lsp_tools::save_lsp_config,
-            lsp_tools::test_lsp_server,
             artifacts::preview_execution_artifact,
             artifacts::save_artifact_copy,
             compaction::compact_conversation_cmd,
@@ -592,6 +504,7 @@ pub fn run() {
             permission_rules::list_permission_rules,
             permission_rules::save_permission_rules,
             snapshots::list_snapshots,
+            snapshots::get_staged_revert,
             snapshots::stage_revert,
             snapshots::discard_revert,
             snapshots::commit_revert,
@@ -599,12 +512,12 @@ pub fn run() {
             plugins::list_plugins,
             plugins::save_plugin,
             plugins::remove_plugin,
-            weather::get_weather_config,
-            weather::save_weather_config,
             execution::save_execution_config,
             execution::detect_interpreters,
             execution::test_interpreter,
-            api_tools::open_workspace_path,
+            workspace_ui::open_workspace_path,
+            external_editors::detect_editors,
+            external_editors::open_in_editor,
             workspace::get_workspace,
             workspace::set_workspace,
             workspace_ui::set_task_workspace,
@@ -616,6 +529,7 @@ pub fn run() {
             skills::skill_update_status,
             skills::skill_dependencies,
             commands::create_conversation,
+            commands::fork_conversation,
             commands::rename_conversation,
             commands::delete_conversation,
             commands::get_messages,
@@ -641,41 +555,29 @@ pub fn run() {
             commands::unload_model,
             commands::runtime_status,
             commands::test_provider_inference,
-            commands::detect_subscription_cli,
-            commands::import_subscription_cli,
-            commands::get_subscription_status,
-            commands::save_manual_subscription_token,
-            commands::disconnect_subscription,
-            commands::start_subscription_sign_in,
-            commands::cancel_subscription_sign_in,
             commands::get_run,
             commands::get_conversation_run,
             commands::get_pending_turn,
             commands::discard_pending_turn,
             commands::list_active_runs,
             commands::get_run_events,
-            commands::get_conversation_runs,
             capabilities::list_capabilities,
             capabilities::set_capability_enabled,
-            capabilities::dump_config,
             presets::list_presets,
             presets::get_preset,
             presets::set_preset,
             sessions::get_session_events,
-            sessions::fork_session,
-            sessions::replay_session,
             sessions::search_sessions,
             plans::get_todos,
             plans::get_goal,
             plans::clear_todos,
             subagents::list_subagent_runs,
             subagents::interrupt_subagent,
-            subagents::list_subagent_models,
             memory::list_facts,
             memory::teach_fact_cmd,
             memory::forget_fact,
-            memory::ingest_repo,
             workspace_ui::workspace_index,
+            workspace_ui::project_repositories,
             workspace_ui::save_project,
             workspace_ui::remove_project,
             workspace_ui::save_task_meta,
@@ -700,46 +602,19 @@ pub fn run() {
             inspector_browser::browser_go_back,
             inspector_browser::browser_go_forward,
             inspector_browser::browser_url,
-            sandbox::sandbox_status,
-            sandbox::set_sandbox_provider,
             web_search::web_search_health,
             web_search::get_web_search_config,
             web_search::clear_web_cache,
             local_only::get_offline_mode,
-            tool_compat::retest_tool_calling,
             local_only::set_offline_mode,
             web_search::save_web_search_config,
-            web_search::web_search,
-            web_search::list_research_sessions,
-            web_search::get_research_session,
-            web_search::delete_research_session,
             commands::get_artifact,
-            runtime_log::read_runtime_log,
-            model_catalog::model_download_info,
-            model_library::search_hugging_face,
-            model_library::hugging_face_files,
-            model_library::download_hugging_face_model,
-            model_library::list_installed_models,
-            model_library::delete_installed_model,
-            model_library::use_installed_model,
-            gguf::read_model_metadata,
-            runtime_install_commands::runtime_download_info,
-            runtime_inventory::list_installed_runtimes,
-            runtime_install_commands::runtime_install_status,
-            runtime_install_commands::install_runtime,
-            runtime_install_commands::cancel_runtime_install,
-            model_install::model_install_status,
-            model_install::install_model,
-            model_install::cancel_model_install,
             chat::send_message,
             presentation::get_presentation_mode, presentation::set_presentation_mode,
             presentation::get_presentations, presentation::save_visual_state, presentation::reject_presentation,
-            knowledge::get_work_mode, knowledge::set_work_mode,
             knowledge::list_knowledge_artifacts, knowledge::save_knowledge_artifact, knowledge::delete_knowledge_artifact,
             knowledge::get_learning_progress, knowledge::save_learning_progress,
             knowledge::list_custom_templates, knowledge::save_custom_template, knowledge::delete_custom_template,
-            chat::local_reasoning_capability,
-            latency_diagnostics::run_latency_diagnostic,
             document_index::document_index_status,
             document_index::save_document_index,
             document_index::search_document_index,
@@ -791,29 +666,45 @@ pub fn run() {
             provider_hub::cancel_provider_auth,
             provider_hub::get_provider_auth_state,
             provider_hub::logout_provider_instance,
-            voice_agent::get_voice_agent_config,
-            voice_agent::save_voice_agent_config,
-            voice_agent::get_voice_agent_state,
-            voice_agent::voice_agent_diagnostics,
-            voice_agent::voice_agent_toggle,
-            voice_agent::voice_agent_start,
-            voice_agent::voice_agent_stop,
-            voice_agent::voice_agent_submit_text,
-            voice_agent::voice_agent_submit_audio,
-            voice_agent::install_voice_shortcut,
-            voice_agent::list_audio_inputs,
-            voice_agent::test_microphone,
-            voice_agent::reset_voice_conversation,
+            live_voice::live_voice_options,
+            live_voice::live_voice_save,
+            live_voice::live_voice_start,
+            live_voice::live_voice_audio,
+            live_voice::live_voice_control,
+            live_voice::live_voice_text,
+            live_voice::live_voice_stop,
+            voice_agent::voice_agent_get_config,
+            voice_agent::voice_agent_save_config,
+            voice_agent::voice_agent_get_state,
+            voice_agent::voice_agent_auth_status,
+            voice_agent::voice_agent_start_auth,
+            voice_agent::voice_agent_disconnect_auth,
+            voice_agent::voice_agent_list_microphones,
+            voice_agent::voice_agent_test_microphone,
+            voice_agent::voice_agent_set_shortcut_capture,
+            voice_agent::voice_agent_trigger,
+            voice_agent::voice_agent_cancel,
+            voice_agent::voice_agent_clear_last_session,
+            voice_agent::voice_agent_pill_ready,
+            voice_agent::voice_agent_pill_action,
             tray::quit_app,
           ];
           move |invoke| {
             // Inspector pages are untrusted browsing surfaces. They must not
             // invoke application commands, regardless of their URL or scripts.
-            if invoke.message.webview_ref().label() != "main" {
+            let label = invoke.message.webview_ref().label();
+            if label == "main" {
+              handler(invoke)
+            } else if label == voice_agent::pill::PILL_LABEL
+              && matches!(
+                invoke.message.command(),
+                "voice_agent_pill_ready" | "voice_agent_pill_action"
+              )
+            {
+              handler(invoke)
+            } else {
               invoke.resolver.reject("Web pages cannot use LM Code native commands.");
               true
-            } else {
-              handler(invoke)
             }
           }
         })
@@ -823,8 +714,8 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 let state = app.state::<AppState>();
                 state.provider_auth.cancel_all();
-                state.voice_agent.stop_all(None);
-                let _ = std::fs::remove_file(voice_agent::voice_socket_path(&state.data_dir));
+                app.state::<live_voice::Calls>().disconnect();
+                app.state::<voice_agent::VoiceAgentManager>().shutdown(app);
                 state.cancel.send_replace(true);
                 state.session_runs.cancel_all();
                 if let Ok(mut sessions) = state.pty_sessions.lock() {
@@ -845,8 +736,6 @@ pub fn run() {
                         eprintln!("Could not stop runtime on exit: {error}");
                     }
                     state.terminals.lock().await.close_all().await;
-                    state.debuggers.stop_all().await;
-                    state.language_servers.shutdown().await;
                     state.connectors.lock().await.disconnect_all().await;
                 });
             }

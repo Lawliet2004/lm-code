@@ -71,7 +71,7 @@ fn send_pending(output: &mut OutputState) {
     let mut data: String = output.queued.drain(..end).collect();
     if output.skipped > 0 {
         data = format!(
-            "\r\n[LocalLM skipped {} output bytes while the terminal was busy]\r\n{data}",
+            "\r\n[LM Code skipped {} output bytes while the terminal was busy]\r\n{data}",
             output.skipped
         );
         output.skipped = 0;
@@ -169,15 +169,6 @@ fn spawn_session(
     rows: u16,
     configured_shell: Option<&str>,
 ) -> Result<Arc<PtySession>, String> {
-    let pair = native_pty_system()
-        .openpty(PtySize {
-            rows: rows.clamp(1, 500),
-            cols: cols.clamp(1, 500),
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .map_err(|error| format!("Could not allocate a terminal: {error}"))?;
-
     #[cfg(windows)]
     let shell = "powershell.exe";
     #[cfg(not(windows))]
@@ -200,6 +191,30 @@ fn spawn_session(
     if !cwd.is_empty() {
         command.cwd(cwd);
     }
+    spawn_command(command, cols, rows)
+}
+
+/// Launch a provider directly, never interpolating account settings into a shell.
+pub(crate) fn open_agent(state: &crate::AppState, command: CommandBuilder) -> Result<String, String> {
+    let session = spawn_command(command, 96, 20)?;
+    insert_session(&mut *lock(&state.pty_sessions)?, session)
+}
+
+pub(crate) fn agent_exited(state: &crate::AppState, id: &str) -> bool {
+    state.pty_sessions.lock().ok().and_then(|sessions| sessions.get(id).cloned())
+        .is_none_or(|s| s.exit_code.lock().map_or(true, |code| code.is_some()))
+}
+
+fn spawn_command(command: CommandBuilder, cols: u16, rows: u16) -> Result<Arc<PtySession>, String> {
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: rows.clamp(1, 500),
+            cols: cols.clamp(1, 500),
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|error| format!("Could not allocate a terminal: {error}"))?;
+
     let child = pair
         .slave
         .spawn_command(command)
@@ -423,9 +438,13 @@ pub fn terminal_resize(
 
 #[tauri::command]
 pub fn terminal_close(state: tauri::State<'_, crate::AppState>, id: String) -> Result<(), String> {
+    close_agent(&state, &id)
+}
+
+pub(crate) fn close_agent(state: &crate::AppState, id: &str) -> Result<(), String> {
     // Drop the registry guard before killing: a wedged registry would block
     // every other terminal command, and kill must never run under it.
-    let session = lock(&state.pty_sessions)?.remove(&id);
+    let session = lock(&state.pty_sessions)?.remove(id);
     if let Some(session) = session {
         session.kill();
     }
@@ -547,6 +566,7 @@ mod tests {
                 path: project_b.to_string_lossy().into_owned(),
             }],
             tasks: Default::default(),
+            ..Default::default()
         };
         let saved_a = project_a.to_string_lossy().into_owned();
         let bind = |requested: &str| {

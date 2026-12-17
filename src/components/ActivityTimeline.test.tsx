@@ -239,7 +239,7 @@ it('folds only adjacent successes around errors and approvals and keeps their or
   expect(screen.getByText('bad')).toBeVisible();
   expect(screen.getByText('pending')).toBeVisible();
   const groups = screen.getAllByRole('button');
-  expect(groups.map(group => group.textContent)).toEqual(['Read 2 files', 'Read 1 file, made 1 edit', 'Read 2 files']);
+  expect(groups.map(group => group.textContent)).toEqual(['Read 2 files', 'Read 2 files']);
   for (const group of groups) {
     expect(group).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(group);
@@ -323,7 +323,7 @@ it('keeps the last successful steps in place while the next command is prepared'
   const calls = [...events, event(6, 'item.completed', { itemId: 'next', status: 'completed' }), event(7, 'tool_call', { name: 'shell_run' }, 'cmd')];
   view.rerender(<ActivityTimeline {...props} messages={[]} events={calls} generating />);
   expect(screen.getAllByText('read_file')[0]).toBe(first);
-  expect(screen.queryByRole('button')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Read 2 files' })).toHaveAttribute('aria-expanded', 'false');
   view.rerender(<ActivityTimeline {...props} messages={[]} events={[...calls, event(8, 'tool_result', { result: { exitCode: 0 } }, 'cmd')]} />);
-  expect(screen.getByRole('button', { name: 'Read 2 files, ran 1 command' })).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.getByRole('button', { name: 'Read 2 files' })).toHaveAttribute('aria-expanded', 'false');
 });

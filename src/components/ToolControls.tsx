@@ -1,16 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
-  Check,
-  ChevronDown,
   ChevronRight,
   Compass,
   Eye,
-  FileCheck2,
+  Lock,
+  PenLine,
   Shield,
   ShieldCheck,
-  Sparkles,
-  X,
+  ShieldOff,
   Zap,
 } from 'lucide-react';
 import { CodeBlock } from './CodeBlock';
@@ -22,7 +19,6 @@ import {
   type AgentModeOption,
   type ModeTone,
 } from '../lib/agentModes';
-import { ProviderIcon } from '../settings/providers/ProviderIcon';
 import type {
   AccessMode,
   ConnectorView,
@@ -30,6 +26,7 @@ import type {
   HarnessDetectionStatus,
   HarnessKind,
   ProviderConnection,
+  ProviderDriverKind,
   ToolApproval,
   ToolSelection,
 } from '../lib/types';
@@ -39,23 +36,32 @@ const connectorName = (item: ConnectorView) => (item.authType === 'local' ? item
 const workspaceName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path;
 const WORKSPACE_TOOL_COUNT = 28;
 
-function modeOptionIcon(option: AgentModeOption, isNative: boolean) {
+function modeOptionIcon(
+  option: AgentModeOption,
+  isNative: boolean,
+  driver: ProviderDriverKind | null,
+) {
   if (isNative) {
     if (option.id === 'autoApprove') return Eye;
-    if (option.id === 'fullAccess') return AlertCircle;
-    return ShieldCheck;
+    if (option.id === 'fullAccess') return ShieldOff;
+    return Lock;
+  }
+  if (driver === 'antigravity') {
+    if (option.id === 'auto') return Shield;
+    if (option.tone === 'danger') return Zap;
+    return Lock;
   }
   switch (option.tone) {
     case 'plan':
       return Compass;
     case 'edits':
-      return FileCheck2;
+      return PenLine;
     case 'auto':
-      return option.id === 'dontAsk' ? Zap : Sparkles;
+      return option.id === 'dontAsk' ? Zap : ShieldCheck;
     case 'danger':
-      return AlertCircle;
+      return ShieldOff;
     default:
-      return ShieldCheck;
+      return Lock;
   }
 }
 
@@ -64,6 +70,7 @@ function toneClass(tone: ModeTone): string {
 }
 
 export function PermissionSelector({
+  iconOnly = false,
   accessMode = 'ask',
   onAccessModeChange,
   activeHarness = 'locallm',
@@ -75,6 +82,7 @@ export function PermissionSelector({
   nativeAvailable: isNativeAvailable = true,
   onOpen,
 }: {
+  iconOnly?: boolean;
   accessMode?: AccessMode;
   onAccessModeChange?: (mode: AccessMode) => void;
   activeHarness?: HarnessKind;
@@ -87,6 +95,7 @@ export function PermissionSelector({
   onOpen?: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [previewId, setPreviewId] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -105,14 +114,19 @@ export function PermissionSelector({
 
   const currentOption =
     context.options.find(opt => opt.id === context.activeId) ?? context.options[0];
-  const CurrentIcon = modeOptionIcon(currentOption, context.isNativeAccessMode);
+  const displayedOption =
+    (previewId ? context.options.find(opt => opt.id === previewId) : null) ?? currentOption;
+  const CurrentIcon = modeOptionIcon(currentOption, context.isNativeAccessMode, context.driver);
   const hasHandler = context.isNativeAccessMode
     ? Boolean(onAccessModeChange)
     : Boolean(onApprovalModeChange);
   const disabled = !isNativeAvailable || busy || !hasHandler;
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setPreviewId(null);
+      return;
+    }
     const list = listRef.current;
     if (list) {
       const selected = list.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
@@ -155,10 +169,10 @@ export function PermissionSelector({
       event.stopPropagation();
       setOpen(false);
       triggerRef.current?.focus();
-    } else if (event.key === 'ArrowDown') {
+    } else if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
       event.preventDefault();
       buttons[(index + 1) % buttons.length]?.focus();
-    } else if (event.key === 'ArrowUp') {
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
       event.preventDefault();
       buttons[(index - 1 + buttons.length) % buttons.length]?.focus();
     } else if (event.key === 'Home') {
@@ -177,11 +191,6 @@ export function PermissionSelector({
       ? 'Workspace reads run automatically. Other actions ask.'
       : 'Every tool action asks first.'
     : `${context.title}: ${currentOption.label}. ${currentOption.desc}`;
-
-  const showDriverMark =
-    !context.isNativeAccessMode &&
-    context.driver &&
-    context.driver !== 'locallm';
 
   return (
     <div
@@ -234,16 +243,11 @@ export function PermissionSelector({
         title={`${context.title} · ${currentOption.label}`}
       >
         <CurrentIcon
-          size={13.5}
+          size={iconOnly ? 17 : 14}
           className={`permission-mode-icon icon-${context.activeId} ${toneClass(currentOption.tone)}`}
           aria-hidden="true"
         />
-        <span className="permission-trigger-label">{currentOption.shortLabel}</span>
-        <ChevronDown
-          size={12}
-          className={`permission-chevron ${open ? 'open' : ''}`}
-          aria-hidden="true"
-        />
+        {!iconOnly && <span className="permission-trigger-label">{currentOption.shortLabel}</span>}
       </button>
 
       {open && (
@@ -252,83 +256,40 @@ export function PermissionSelector({
           role="dialog"
           aria-label="Select permission mode"
         >
-          <div className="permission-popover-header">
-            <div className="permission-popover-heading">
-              <span
-                className={`permission-popover-mark ${toneClass(currentOption.tone)}`}
-                aria-hidden="true"
-              >
-                {showDriverMark && context.driver ? (
-                  <ProviderIcon driver={context.driver} size={14} />
-                ) : (
-                  <Shield size={14} />
-                )}
-              </span>
-              <div className="permission-popover-copy">
-                <div className="permission-popover-title-row">
-                  <span className="permission-popover-title">{context.title}</span>
-                  <span className="permission-popover-count">
-                    {context.options.length} {context.options.length === 1 ? 'mode' : 'modes'}
-                  </span>
-                </div>
-                <span className="permission-popover-subtitle">{context.subtitle}</span>
-              </div>
-            </div>
-            <button
-              type="button"
-              className="icon-button permission-close"
-              aria-label="Close permission menu"
-              onClick={() => {
-                setOpen(false);
-                triggerRef.current?.focus();
-              }}
-            >
-              <X size={14} />
-            </button>
-          </div>
+          <div className="permission-popover-label">Permissions</div>
 
           <div
             ref={listRef}
-            className="permission-modes-list"
+            className="permission-segmented"
             role="group"
             aria-label="Permission options"
+            onMouseLeave={() => setPreviewId(null)}
           >
             {context.options.map((opt, index) => {
               const isSelected = opt.id === context.activeId;
-              const OptIcon = modeOptionIcon(opt, context.isNativeAccessMode);
+              const OptIcon = modeOptionIcon(opt, context.isNativeAccessMode, context.driver);
               return (
                 <button
                   key={opt.id}
                   type="button"
                   aria-label={opt.label}
                   aria-pressed={isSelected}
+                  title={opt.label}
                   className={`permission-option option-${opt.id} ${toneClass(opt.tone)} ${isSelected ? 'selected' : ''}`}
                   onClick={() => handleSelect(opt.id)}
+                  onMouseEnter={() => setPreviewId(opt.id)}
+                  onFocus={() => setPreviewId(opt.id)}
                   onKeyDown={event => handleOptionKeyDown(event, index)}
                 >
-                  <span className="permission-option-icon" aria-hidden="true">
-                    <OptIcon size={14.5} />
-                  </span>
-                  <span className="permission-option-copy">
-                    <span className="permission-option-top">
-                      <strong>{opt.label}</strong>
-                      <span className="permission-option-badge">{opt.badge}</span>
-                    </span>
-                    <small>{opt.desc}</small>
-                  </span>
-                  {isSelected && (
-                    <span className="permission-option-check" aria-hidden="true">
-                      <Check size={11.5} />
-                    </span>
-                  )}
+                  <OptIcon size={16} aria-hidden="true" />
+                  <span>{opt.label}</span>
                 </button>
               );
             })}
           </div>
 
-          <div className="permission-popover-footer">
-            <ShieldCheck size={13} aria-hidden="true" />
-            <span>{context.footer}</span>
+          <div className="permission-mode-details">
+            <p className="permission-mode-desc">{displayedOption.desc}</p>
           </div>
         </div>
       )}
@@ -343,7 +304,7 @@ interface ToolsSettingsProps {
   preset?: string; onPresetChange?: (preset: string) => void;
   busy: boolean; loading?: boolean; saving?: boolean;
   scopeLabel?: string; onBack?: () => void;
-  onNavigate?: (page: 'connectors' | 'execution' | 'skills' | 'browser-use' | 'computer-use') => void;
+  onNavigate?: (page: 'connectors' | 'execution' | 'skills' | 'browser-use') => void;
   onChooseWorkspace?: (path: string) => Promise<string>;
 }
 
@@ -351,7 +312,6 @@ export function ToolsSettings({ scopeLabel, onBack, selected, onChange, selected
   const [items, setItems] = useState<ConnectorView[]>([]);
   const [activeSkills, setActiveSkills] = useState<string[]>([]);
   const [workspace, setWorkspace] = useState('');
-  const [hasDaytona, setHasDaytona] = useState(false);
   const [automation, setAutomation] = useState({ browserEnabled: false, computerEnabled: false });
   const [choosing, setChoosing] = useState(false);
   const [error, setError] = useState('');
@@ -359,26 +319,24 @@ export function ToolsSettings({ scopeLabel, onBack, selected, onChange, selected
   useEffect(() => {
     if (!nativeAvailable) { setPending(false); return; }
     let disposed = false;
-    let remaining = 4;
+    let remaining = 3;
     const settle = () => { remaining -= 1; if (remaining === 0 && !disposed) setPending(false); };
     const fail = (e: unknown) => { if (!disposed) setError(current => current || errorMessage(e)); };
     if (api.getAutomationConfig) api.getAutomationConfig().then(value => { if (!disposed) setAutomation(value); }).catch(fail);
-    api.hasDaytonaKey().then(value => { if (!disposed) setHasDaytona(value); }).catch(fail).finally(settle);
     api.listConnectors().then(value => { if (!disposed) setItems(value); }).catch(fail).finally(settle);
     api.listSkills().then(value => { if (!disposed) setActiveSkills(value.filter(item => item.active).map(item => item.id)); }).catch(fail).finally(settle);
     api.getWorkspace().then(value => { if (!disposed) setWorkspace(value.path); }).catch(fail).finally(settle);
     return () => { disposed = true; };
   }, []);
   const connectedItems = items.filter(item => item.connected);
-  const toolCount = (selected.includes('__browser') ? 11 : 0) + (selected.includes('__computer') ? 7 : 0) + selectedTools.length + (selected.includes('__workspace') ? WORKSPACE_TOOL_COUNT : 0) + (selected.includes('__execution') ? 1 : 0) + (selected.includes('__daytona') ? 1 : 0) + (activeSkills.length ? 1 : 0);
+  const toolCount = (selected.includes('__browser') ? 11 : 0) + selectedTools.length + (selected.includes('__workspace') ? WORKSPACE_TOOL_COUNT : 0) + (selected.includes('__execution') ? 1 : 0) + (selected.includes('__daytona') ? 1 : 0) + (activeSkills.length ? 1 : 0);
   const workspaceMissing = !pending && !workspace;
-  const daytonaMissing = !pending && !hasDaytona;
   const toolUnavailable = (tool: ToolSelection) => !pending && !connectedItems.some(item => item.id === tool.connectorId && item.tools.some(available => available.name === tool.toolName));
   const unavailableCount = (selected.includes('__workspace') && workspaceMissing ? 1 : 0)
     + (selected.includes('__execution') && workspaceMissing ? 1 : 0)
-    + (selected.includes('__daytona') && daytonaMissing ? 1 : 0)
+    + (selected.includes('__daytona') ? 1 : 0)
+    + (selected.includes('__computer') ? 1 : 0)
     + (selected.includes('__browser') && !automation.browserEnabled ? 1 : 0)
-    + (selected.includes('__computer') && !automation.computerEnabled ? 1 : 0)
     + selectedTools.filter(toolUnavailable).length;
   const selectionSummary = [
     selected.length ? `${selected.length} ${selected.length === 1 ? 'source' : 'sources'}` : '',
@@ -421,29 +379,35 @@ export function ToolsSettings({ scopeLabel, onBack, selected, onChange, selected
           <input type="checkbox" className="switch" aria-label="Local code" checked={selected.includes('__execution')} disabled={busy || pending || (!selected.includes('__execution') && (!workspace || toolCount >= 64))} onChange={event => onChange(event.target.checked ? [...selected, '__execution'] : selected.filter(id => id !== '__execution'))} />
         </div>
         {selected.includes('__execution') && workspaceMissing && <div className="settings-note"><p className="tool-unavailable" role="status">Selected but unavailable: choose a workspace folder above.</p></div>}
-        <div className="preference-row preference-toggle">
-          <div className="preference-copy"><span className="preference-title">Daytona cloud code</span><span className="preference-desc">Unavailable. A saved key is left in place; this does not start a sandbox.</span></div>
-          <input type="checkbox" className="switch" aria-label="Daytona cloud code" checked={selected.includes('__daytona')} disabled={busy || pending || !selected.includes('__daytona')} onChange={event => { if (!event.target.checked) onChange(selected.filter(id => id !== '__daytona')); }} />
-        </div>
-        {selected.includes('__daytona') && <div className="settings-note"><p className="tool-unavailable">This chat still has cloud execution selected. Uncheck it. Historical records stay readable, and no new sandbox is created.</p></div>}
+        {selected.includes('__daytona') && (
+          <>
+            <div className="preference-row preference-toggle">
+              <div className="preference-copy"><span className="preference-title">Daytona cloud code</span><span className="preference-desc">Unavailable in this build. Uncheck to remove from this chat.</span></div>
+              <input type="checkbox" className="switch" aria-label="Daytona cloud code" checked onChange={() => onChange(selected.filter(id => id !== '__daytona'))} disabled={busy || pending} />
+            </div>
+            <div className="settings-note"><p className="tool-unavailable">This chat still has cloud execution selected. Uncheck it; historical records stay readable.</p></div>
+          </>
+        )}
       </div>
     </section>
     <section className="preference-section" aria-labelledby="tools-automation-heading">
-      <div className="preference-section-heading"><h2 id="tools-automation-heading">Browser &amp; computer</h2><p>Automation actions and screenshots ask for approval unless Full access is selected.</p></div>
+      <div className="preference-section-heading"><h2 id="tools-automation-heading">Browser automation</h2><p>Browser actions and screenshots ask for approval unless Full access is selected.</p></div>
       <div className="preference-group">
-        {([['__browser', 'Browser use', automation.browserEnabled, 11], ['__computer', 'Computer use', automation.computerEnabled, 7]] as const).map(([id, label, enabled, count]) => <div className="preference-row preference-toggle" key={id}>
-          <div className="preference-copy"><span className="preference-title">{label}</span><span className="preference-desc">{enabled ? `${count} tools` : `Set up in ${label} settings`}</span></div>
-          <input type="checkbox" className="switch" aria-label={label} checked={selected.includes(id)} disabled={busy || pending || (!selected.includes(id) && (!enabled || ['chat', 'minimal'].includes(preset) || toolCount + count > 64))} onChange={event => onChange(event.target.checked ? [...selected, id] : selected.filter(source => source !== id))} />
-        </div>)}
+        <div className="preference-row preference-toggle">
+          <div className="preference-copy"><span className="preference-title">Browser use</span><span className="preference-desc">{automation.browserEnabled ? '11 tools' : 'Set up in Browser settings'}</span></div>
+          <input type="checkbox" className="switch" aria-label="Browser use" checked={selected.includes('__browser')} disabled={busy || pending || (!selected.includes('__browser') && (!automation.browserEnabled || ['chat', 'minimal'].includes(preset) || toolCount + 11 > 64))} onChange={event => onChange(event.target.checked ? [...selected, '__browser'] : selected.filter(source => source !== '__browser'))} />
+        </div>
+        {selected.includes('__computer') && (
+          <div className="preference-row preference-toggle">
+            <div className="preference-copy"><span className="preference-title">Computer use</span><span className="preference-desc">Not enabled in this build. Uncheck to remove from this chat.</span></div>
+            <input type="checkbox" className="switch" aria-label="Computer use" checked disabled={busy || pending} onChange={() => onChange(selected.filter(source => source !== '__computer'))} />
+          </div>
+        )}
         <button type="button" className="preference-row preference-nav" aria-labelledby="tools-browser-nav" onClick={() => onNavigate?.('browser-use')} disabled={busy}>
           <span className="preference-copy"><span className="preference-title" id="tools-browser-nav">Configure browser use</span></span>
           <ChevronRight size={17} className="preference-nav-chevron" />
         </button>
-        <button type="button" className="preference-row preference-nav" aria-labelledby="tools-computer-nav" onClick={() => onNavigate?.('computer-use')} disabled={busy}>
-          <span className="preference-copy"><span className="preference-title" id="tools-computer-nav">Configure computer use</span></span>
-          <ChevronRight size={17} className="preference-nav-chevron" />
-        </button>
-        {['chat', 'minimal'].includes(preset) && <div className="settings-note"><p>Choose Standard, Research, or Coding to use automation.</p></div>}
+        {['chat', 'minimal'].includes(preset) && <div className="settings-note"><p>Choose Standard, Research, or Coding to use browser automation.</p></div>}
       </div>
     </section>
     <section className="preference-section" aria-labelledby="tools-preset-heading">
@@ -453,10 +417,9 @@ export function ToolsSettings({ scopeLabel, onBack, selected, onChange, selected
           { id: 'standard', name: 'Standard', desc: 'Lean local toolset for general assistance' },
           { id: 'chat', name: 'Chat', desc: 'Conversational assistant with minimal tool surface' },
           { id: 'research', name: 'Research', desc: 'Live search and fetch tools' },
-          { id: 'coding', name: 'Coding', desc: 'Code editing, execution, and programmatic tools' },
-          { id: 'code', name: 'Code (PTC)', desc: 'Group approved tool calls in a bounded batch' },
-          { id: 'minimal', name: 'Minimal', desc: 'Persistent shell and file editing for benchmarking' },
-          { id: 'creator', name: 'Creator', desc: 'Workflows, subagents, and runtime authoring tools' },
+          { id: 'coding', name: 'Coding', desc: 'Code editing, shell execution, and verification tools' },
+          { id: 'minimal', name: 'Minimal', desc: 'Persistent shell and file editing for lightweight runs' },
+          { id: 'creator', name: 'Creator', desc: 'Workflows, subagents, and plugin authoring tools' },
         ].map(p => (
           <label key={p.id} className="preference-row preference-radio">
             <input

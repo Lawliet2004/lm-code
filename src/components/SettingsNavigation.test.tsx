@@ -4,17 +4,24 @@ import { expect, it, vi } from 'vitest';
 import { SettingsNavigation } from './SettingsNavigation';
 import { SETTINGS_REGISTRY } from '../settings/registry';
 
-it('keeps everyday settings visible and makes every destination reachable through search', async () => {
+it('renders all grouped settings flat without accordions and filters by search', async () => {
   const user = userEvent.setup();
   const onPage = vi.fn();
   render(<SettingsNavigation page="general" onPage={onPage} />);
-  expect(screen.getByRole('button', { name: 'Settings: Knowledge Work' })).toBeVisible();
-  expect(screen.queryByRole('button', { name: 'Settings: Bash' })).toBeNull();
+
+  // All destinations are immediately visible in the flat polished sidebar.
+  expect(screen.getAllByRole('button', { name: /^Settings: / })).toHaveLength(SETTINGS_REGISTRY.length);
+  expect(screen.getByRole('button', { name: 'Settings: General' })).toHaveAttribute('aria-current', 'page');
+  expect(screen.getByRole('button', { name: 'Settings: Source control & Git' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Settings: Worktrees' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Settings: SnapShots' })).toBeVisible();
+
   const search = screen.getByRole('searchbox');
   await user.type(search, 'terminal bash');
+  expect(screen.getAllByRole('button', { name: /^Settings: / })).toHaveLength(1);
   await user.click(screen.getByRole('button', { name: 'Settings: Bash' }));
   expect(onPage).toHaveBeenCalledWith('bash');
+
   await user.clear(search);
-  for (const group of screen.getAllByRole('button', { expanded: false })) await user.click(group);
   expect(screen.getAllByRole('button', { name: /^Settings: / })).toHaveLength(SETTINGS_REGISTRY.length);
 });

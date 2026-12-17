@@ -40,8 +40,8 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  padding: 14px 10px 10px;
-  background: color-mix(in srgb, var(--sidebar) 84%, var(--background));
+  padding: 12px 10px 12px;
+  background: color-mix(in srgb, var(--sidebar) 92%, var(--background));
   border-right: 1px solid var(--settings-line);
 }
 
@@ -49,19 +49,25 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 34px;
-  min-height: 34px;
+  height: 36px;
+  min-height: 36px;
   padding: 0 8px 0 10px;
-  background: var(--input);
+  background: transparent;
   color: var(--secondary);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid transparent;
+  border-radius: 9px;
   flex-shrink: 0;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.settings-modal .settings-search:hover {
+  background: color-mix(in srgb, var(--hover) 65%, transparent);
 }
 
 .settings-modal .settings-search:focus-within {
-  border-color: var(--accent);
-  box-shadow: none;
+  background: var(--surface);
+  border-color: var(--border);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
 }
 
 .settings-modal .settings-search svg {
@@ -133,30 +139,24 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px 0 8px;
+  padding: 8px 0 10px;
+  scrollbar-width: thin;
 }
 
 .settings-modal .settings-navigation-group + .settings-navigation-group {
-  margin-top: 4px;
+  margin-top: 16px;
 }
 
-.settings-modal .settings-navigation-group:first-child {
-  margin-bottom: 12px;
+.settings-modal .settings-navigation-group.settings-navigation-group-system {
+  margin-top: 18px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--settings-line) 70%, transparent);
 }
 
-.settings-modal .settings-navigation-group > .settings-group-toggle {
-  font-weight: 550;
-  color: var(--text);
-  min-height: 36px;
-}
-
-.settings-modal .settings-group-toggle[aria-expanded="true"] svg {
-  transform: rotate(90deg);
-}
-
-.settings-modal .settings-navigation-group > p {
+.settings-modal .settings-navigation-group > p,
+.settings-modal .settings-navigation-group > .settings-group-heading {
   padding: 0 10px;
-  margin: 0 0 5px;
+  margin: 0 0 6px;
   font-size: 11.5px;
   font-weight: 500;
   color: var(--muted);
@@ -167,20 +167,21 @@
   display: flex;
   width: 100%;
   align-items: center;
-  gap: 9px;
-  min-height: 32px;
-  padding: 5px 10px;
-  margin-bottom: 1px;
+  gap: 10px;
+  min-height: 34px;
+  padding: 6px 10px;
+  margin-bottom: 2px;
   text-align: left;
-  border-radius: 8px;
+  border-radius: 9px;
   color: var(--secondary);
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 450;
   line-height: 1.35;
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
 
 .settings-modal .settings-navigation-group > button:hover {
-  background: var(--hover);
+  background: color-mix(in srgb, var(--hover) 72%, transparent);
   color: var(--text);
 }
 
@@ -188,8 +189,14 @@
   width: 16px;
   height: 16px;
   stroke-width: 1.65;
-  opacity: 0.82;
+  color: var(--muted);
+  opacity: 0.9;
   flex-shrink: 0;
+  transition: color 120ms ease;
+}
+
+.settings-modal .settings-navigation-group > button:hover svg {
+  color: var(--text);
 }
 
 .settings-modal .settings-no-results {
@@ -204,24 +211,6 @@
   padding: 8px 0 0;
   font-weight: 500;
   color: var(--accent);
-}
-
-.settings-sidebar-footer {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin-top: 6px;
-  padding: 10px 10px 2px;
-  border-top: 1px solid var(--border);
-  color: var(--muted);
-  font-size: 11.5px;
-  flex-shrink: 0;
-}
-
-.settings-sidebar-footer-version {
-  margin-left: auto;
-  font-variant-numeric: tabular-nums;
-  font-size: 11px;
 }
 
 /* Right Content Pane & Sticky Top Header */
@@ -578,9 +567,8 @@
   box-shadow: var(--ring);
 }
 
-/* Unified Segmented Controls (ApprovalSegmented & WorkModeToggle) */
-.settings-page .segmented,
-.settings-page .kw-mode-segmented {
+/* Approval controls */
+.settings-page .segmented {
   display: inline-flex;
   flex: 0 0 auto;
   padding: 3px;
@@ -593,28 +581,6 @@
 .settings-page .segmented {
   width: 290px;
   max-width: 100%;
-}
-
-.settings-page .kw-mode-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 11px;
-  border-radius: 6px;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--secondary);
-  white-space: nowrap;
-}
-
-.settings-page .kw-mode-btn:hover:not(:disabled) {
-  color: var(--text);
-}
-
-.settings-page .kw-mode-btn[aria-pressed='true'] {
-  background: var(--elevated);
-  color: var(--text);
-  box-shadow: var(--shadow-sm);
 }
 
 /* Buttons & Badges inside Settings */
@@ -641,8 +607,7 @@
   margin: 6px 0 0;
 }
 
-.settings-page .settings-status,
-.settings-page .settings-inline-notice {
+.settings-page .settings-status {
   margin: 10px 0 0;
   font-size: 12.5px;
   color: var(--secondary);
@@ -830,7 +795,6 @@
 
 .settings-modal .settings-navigation-group[data-group="General"] { --settings-tone: var(--accent); }
 
-.settings-modal .settings-navigation-group > button[data-page] svg,
 .settings-modal .preference-section-heading h2 > svg {
   color: var(--settings-tone);
   opacity: 1;
@@ -839,19 +803,14 @@
 
 .settings-modal .settings-navigation-group > button.selected {
   color: var(--text);
-  background: color-mix(in srgb, var(--settings-tone) 13%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--settings-tone) 34%, transparent);
-  font-weight: 600;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 0 0 1px color-mix(in srgb, var(--border) 68%, transparent);
+  font-weight: 550;
 }
 
-.settings-modal .settings-group-toggle[aria-expanded] {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--settings-caption);
-}
-
-.settings-modal .settings-navigation-group > .settings-group-toggle ~ button {
-  padding-inline-start: 26px;
+.settings-modal .settings-navigation-group > button.selected svg {
+  color: var(--text);
+  opacity: 1;
 }
 
 .settings-modal .settings-page .preference-group .preference-row-block {
@@ -884,16 +843,6 @@
 .settings-modal .studio-search-field > span:focus-within { border-color: var(--focus-border); }
 .settings-modal .studio-search-field input:focus-visible { outline: none; }
 
-.settings-modal .appearance-theme-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.settings-modal .appearance-theme-heading select { width: auto; }
-
 .settings-modal .settings-page .secondary {
   border: 1px solid var(--settings-control-line);
   background: var(--surface);
@@ -918,7 +867,7 @@
 .settings-modal .settings-page .preference-nav:focus-visible { outline-offset: -3px; }
 .settings-modal .settings-page :is(input, select, textarea):disabled { cursor: not-allowed; }
 
-.settings-modal :is(.segmented, .kw-mode-segmented, .studio-switch) {
+.settings-modal :is(.segmented, .studio-switch) {
   border-color: var(--settings-control-line);
   background: var(--overlay);
 }
@@ -927,7 +876,6 @@
 .settings-modal .segment input[value="fullAccess"] + span { --choice: var(--permission-full); }
 .settings-modal .segment > span { padding: 6px 4px; }
 .settings-modal .segment input:checked + span,
-.settings-modal .kw-mode-btn[aria-pressed="true"],
 .settings-modal .studio-switch [aria-selected="true"] {
   color: var(--choice, var(--accent));
   font-weight: 600;
@@ -1021,7 +969,7 @@
 
 .settings-modal .settings-page :is(.studio-pane, .model-status, .runtime-card, .runtime-advanced,
   .provider-card, .provider-editor, .ph-master-detail, .ph-detail-section-body,
-  .appearance-reading-preview, .appearance-studio-preview, .appearance-palette-controls, .appearance-motion-preview) {
+  .appearance-reading-preview, .appearance-motion-preview) {
   border: 1px solid var(--settings-line);
   box-shadow: none;
   border-radius: 12px;
@@ -1057,24 +1005,8 @@
   font-weight: 600;
 }
 
-.settings-modal .appearance-settings .theme-option.is-selected .theme-option-label {
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.settings-modal .appearance-settings .appearance-accent[aria-pressed="true"] {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.settings-modal .appearance-settings .appearance-accent {
-  font-size: 11.5px;
-  padding: 8px;
-}
-
 @media (max-width: 940px) {
   .settings-mode-options { grid-template-columns: minmax(0, 1fr); }
-  .settings-modal .settings-page .appearance-accent-row { flex-direction: column; align-items: stretch; }
 }
 
 @media (forced-colors: active) {
@@ -1196,16 +1128,6 @@
   .settings-page .preference-row > select {
     max-width: 100%;
     width: 100%;
-  }
-
-  .settings-page .kw-mode-segmented {
-    max-width: 100%;
-    flex-wrap: wrap;
-  }
-
-  .settings-page .kw-mode-btn {
-    flex: 1 1 auto;
-    white-space: normal;
   }
 
   .settings-page .segmented {

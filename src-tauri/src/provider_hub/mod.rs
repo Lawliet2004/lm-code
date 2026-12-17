@@ -22,7 +22,7 @@ use crate::{
         process::user_home_dir,
         types::{
             is_provider_connected, visible_models_for, CreateProviderInstanceInput,
-            DriverDescriptor, ProviderAuthFlowState, ProviderAuthStatus, ProviderDriverKind,
+            DriverDescriptor, ProviderAuthFlowState, ProviderAuthStatus,
             ProviderHubConfig, ProviderHubSnapshot, ProviderInstanceConfig, ProviderInstanceStatus,
             ProviderInstanceTestResult, ProviderModelInfo,
         },
@@ -174,15 +174,7 @@ async fn probe_with_updates(
     .await
 }
 
-fn sync_voice_harness_from_default(app: &AppHandle, state: &AppState, config: &ProviderHubConfig) {
-    let kind = config
-        .instance(&config.default_instance_id)
-        .map(|i| i.driver)
-        .unwrap_or(ProviderDriverKind::Native);
-    state.voice_agent.update_state(Some(app), |s| {
-        s.active_harness = kind;
-    });
-}
+fn sync_voice_harness_from_default(_app: &AppHandle, _state: &AppState, _config: &ProviderHubConfig) {}
 
 #[tauri::command]
 pub fn list_provider_drivers() -> Vec<DriverDescriptor> {

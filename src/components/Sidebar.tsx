@@ -1,22 +1,34 @@
-import { useState, useEffect, useRef } from 'react';
+import { ChatMark } from './ChatMark';
+import { ProjectViewMenu, useProjectView } from './ProjectViewMenu';
+import { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import { SessionRunIndicator } from './SessionRunIndicator';
+import './Sidebar.css';
 import {
   Archive,
+  Check,
   ChevronDown,
   Folder,
+  FolderOpen,
+  FolderPlus,
+  CircleAlert,
+  Clock3,
   MessageCircle,
   MoreHorizontal,
+  Pencil,
   PenSquare,
   Pin,
   Plus,
   Search,
   Trash2,
+  X,
 } from 'lucide-react';
 import { confirm, open } from '@tauri-apps/plugin-dialog';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 import { allProjects, conversationProjectId, groupByProject } from '../lib/projects';
-import type { Conversation, Hit, Project, WorkspaceIndex } from '../lib/types';
+import { formatDriverLabel } from '../lib/providerHub';
+import type { Conversation, Hit, Project, ProviderHubSnapshot, WorkspaceIndex } from '../lib/types';
 
-export type Page = 'chat' | 'general' | 'knowledge' | 'voice-agent' | 'appearance' | 'models' | 'api-providers' | 'harnesses' | 'connectors' | 'skills' | 'execution' | 'bash' | 'python' | 'development-tools' | 'language-servers' | 'weather' | 'web-search' | 'inference' | 'diagnostics' | 'security' | 'git' | 'browser-use' | 'computer-use' | 'tools' | 'hooks' | 'permission-rules' | 'plugins';
+export type Page = 'chat' | 'general' | 'knowledge' | 'appearance' | 'api-providers' | 'harnesses' | 'voice-agent' | 'connectors' | 'skills' | 'execution' | 'bash' | 'python' | 'web-search' | 'inference' | 'diagnostics' | 'security' | 'git' | 'browser-use' | 'tools' | 'hooks' | 'permission-rules' | 'plugins' | 'snapshots' | 'keybindings' | 'projects' | 'worktrees' | 'maintenance' | 'about' | 'archive';
 
 interface Props {
   page: Page;
@@ -27,6 +39,9 @@ interface Props {
   onNew: (projectId?: string | null) => void;
   busy: boolean;
   navigationBusy?: boolean;
+  onMarkAllRead?: () => void;
+  providers?: readonly { id: string; name: string }[];
+  providerHub?: ProviderHubSnapshot | null;
   sessionRuns?: Record<string, import('../hooks/useSessionRuns').SessionRun>;
   pendingConversationIds?: readonly string[];
   search: string;
@@ -36,16 +51,19 @@ interface Props {
   workspace?: WorkspaceIndex;
   onWorkspace?: (index: WorkspaceIndex) => void;
   onProject?: (id: string | null) => void;
-  onDeleteConversations?: (ids: string[]) => void;
+  onDeleteConversations?: (ids: string[]) => Promise<void> | void;
+  onRenameConversation?: (id: string, title: string) => Promise<void> | void;
   projectId?: string | null;
+  lastProjectId?: string | null;
   onHit?: (id: string, messageId: string) => void;
 }
 
-function formatRelativeTime(timestamp: number, fallback = '2d'): string {
-  if (!timestamp || timestamp <= 0) return fallback;
-  const diff = Math.max(0, Date.now() - timestamp);
+function formatRelativeTime(timestamp: number, now: number): string {
+  if (timestamp <= 0 || !Number.isFinite(new Date(timestamp).getTime())) return '';
+  const diff = Math.max(0, now - timestamp);
   const minutes = Math.floor(diff / 60000);
-  if (minutes < 60) return `${Math.max(1, minutes)}m`;
+  if (minutes < 1) return 'now';
+  if (minutes < 60) return `${minutes}m`;
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `${hours}h`;
   const days = Math.floor(hours / 24);
@@ -54,11 +72,49 @@ function formatRelativeTime(timestamp: number, fallback = '2d'): string {
   return `${months}mo`;
 }
 
+function readCollapsedFolders(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem('locallm-collapsed-folders');
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return Object.fromEntries(
+      Object.entries(parsed as Record<string, unknown>).filter(([, v]) => typeof v === 'boolean'),
+    ) as Record<string, boolean>;
+  } catch {
+    return {};
+  }
+}
+
+const MRU_STORAGE_KEY = 'locallm-project-mru-v1';
+
+function readProjectMru(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(MRU_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return Object.fromEntries(
+      Object.entries(parsed as Record<string, unknown>).filter(([, v]) => typeof v === 'number' && Number.isFinite(v)),
+    ) as Record<string, number>;
+  } catch {
+    return {};
+  }
+}
+
+const SIDEBAR_MIN_WIDTH = 220;
+const SIDEBAR_MAX_WIDTH = 440;
+const SIDEBAR_DEFAULT_WIDTH = 260;
+
+function clampSidebarWidth(value: number): number {
+  return Math.round(Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, value)));
+}
+
 function readSidebarWidth(): number {
   try {
-    return Math.max(220, Math.min(440, Number(localStorage.getItem('locallm-sidebar-width')) || 260));
+    return clampSidebarWidth(Number(localStorage.getItem('locallm-sidebar-width')) || SIDEBAR_DEFAULT_WIDTH);
   } catch {
-    return 260;
+    return SIDEBAR_DEFAULT_WIDTH;
   }
 }
 
@@ -73,9 +129,29 @@ function newProjectId(): string {
   return `project-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
+// Older conversations can have the first few bytes of an attachment message as their title.
+function historyTitle(title: string) {
+  if (!title.startsWith('{"kind":"locallm-attachments-v1"')) return title;
+  const text = /^\{"kind":"locallm-attachments-v1","text":"((?:[^"\\]|\\.)*)/.exec(title)?.[1];
+  if (!text) return 'Attached files';
+  try {
+    return JSON.parse(`"${text}"`).trim() || 'Attached files';
+  } catch {
+    return 'Attached files';
+  }
+}
+
 export function Sidebar(props: Props) {
   const [width, setWidth] = useState(readSidebarWidth);
+  const resizeHandleRef = useRef<HTMLDivElement>(null);
+  const resizePointerId = useRef<number | null>(null);
+  const resizeOriginLeft = useRef(0);
+  const liveWidthRef = useRef(width);
+  const pendingWidthRef = useRef<number | null>(null);
+  const resizeRafRef = useRef<number | null>(null);
+
   useEffect(() => {
+    liveWidthRef.current = width;
     document.documentElement.style.setProperty('--sidebar-width', `${width}px`);
     try {
       localStorage.setItem('locallm-sidebar-width', String(width));
@@ -84,7 +160,32 @@ export function Sidebar(props: Props) {
     }
   }, [width]);
 
+  const finishResize = (commit: boolean) => {
+    if (resizeRafRef.current !== null) {
+      cancelAnimationFrame(resizeRafRef.current);
+      resizeRafRef.current = null;
+    }
+    if (pendingWidthRef.current !== null) {
+      const applied = pendingWidthRef.current;
+      pendingWidthRef.current = null;
+      if (commit) {
+        liveWidthRef.current = applied;
+        document.documentElement.style.setProperty('--sidebar-width', `${applied}px`);
+        resizeHandleRef.current?.setAttribute('aria-valuenow', String(applied));
+      }
+    }
+    const wasResizing = resizePointerId.current !== null;
+    resizePointerId.current = null;
+    document.documentElement.classList.remove('sidebar-resizing');
+    if (commit && wasResizing) {
+      setWidth(liveWidthRef.current);
+    }
+  };
+
+  useEffect(() => () => finishResize(false), []);
+
   const [searchOpen, setSearchOpen] = useState(false);
+  const showSearchField = searchOpen || !!props.search.trim();
   useEffect(() => {
     const showSearch = () => {
       setSearchOpen(true);
@@ -94,13 +195,61 @@ export function Sidebar(props: Props) {
     return () => window.removeEventListener('locallm-search', showSearch);
   }, []);
 
-  const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
+  const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>(readCollapsedFolders);
+  useEffect(() => {
+    try {
+      localStorage.setItem('locallm-collapsed-folders', JSON.stringify(collapsedFolders));
+    } catch {
+      // Ignore storage quota or private-mode errors.
+    }
+  }, [collapsedFolders]);
+  const [archivedExpanded, setArchivedExpanded] = useState(false);
+  const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const [projectMru, setProjectMru] = useState<Record<string, number>>(readProjectMru);
+  useEffect(() => {
+    try {
+      localStorage.setItem(MRU_STORAGE_KEY, JSON.stringify(projectMru));
+    } catch {
+      // Ignore storage quota or private-mode errors.
+    }
+  }, [projectMru]);
+  const [renamingRow, setRenamingRow] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
   const [unfiledExpanded, setUnfiledExpanded] = useState(false);
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [projectMenuOpenId, setProjectMenuOpenId] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const projectMenuRef = useRef<HTMLDivElement>(null);
+
+  // Both lists scroll independently. Keep menus outside their clipping bounds.
+  useLayoutEffect(() => {
+    const menu = menuRef.current ?? projectMenuRef.current;
+    if (!menu) return;
+    const row = menu.closest('.codex-chat-item, .codex-folder-header');
+    if (!row) return;
+    const rect = row.getBoundingClientRect();
+    menu.style.left = Math.max(8, rect.right - menu.offsetWidth) + 'px';
+    const below = rect.bottom + 3;
+    const above = rect.top - menu.offsetHeight - 3;
+    menu.style.top = Math.max(8, below + menu.offsetHeight <= window.innerHeight - 8 ? below : above) + 'px';
+    function dismiss(event: Event) {
+      if (event.type === 'scroll' && !(event.target instanceof Element && event.target.matches('.sidebar-scroll'))) return;
+      setMenuOpenId(null);
+      setProjectMenuOpenId(null);
+    }
+    window.addEventListener('scroll', dismiss, true);
+    window.addEventListener('resize', dismiss);
+    return () => {
+      window.removeEventListener('scroll', dismiss, true);
+      window.removeEventListener('resize', dismiss);
+    };
+  }, [menuOpenId, projectMenuOpenId]);
 
   useEffect(() => {
     function handlePointerDown(e: MouseEvent) {
@@ -128,6 +277,40 @@ export function Sidebar(props: Props) {
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const workspace = props.workspace ?? { projects: [], tasks: {} };
+  const touchProjectMru = (id: string | null | undefined) => {
+    if (!id) return;
+    setProjectMru(prev => {
+      const maxExisting = Math.max(
+        0,
+        ...Object.values(prev),
+        ...Object.values(workspace.projectUsedAt ?? {}),
+        ...props.conversations.map(c => c.updatedAt),
+      );
+      const nextTime = Math.max(Date.now(), maxExisting + 1);
+      if ((prev[id] ?? 0) >= nextTime) return prev;
+      return { ...prev, [id]: nextTime };
+    });
+  };
+  const seenProjectsRef = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    const currentIds = workspace.projects.map(p => p.id);
+    if (seenProjectsRef.current === null) {
+      seenProjectsRef.current = new Set(currentIds);
+      return;
+    }
+    const added = currentIds.filter(id => !seenProjectsRef.current!.has(id));
+    for (const id of currentIds) seenProjectsRef.current.add(id);
+    for (const id of added) {
+      if (!(workspace.projectUsedAt?.[id])) touchProjectMru(id);
+    }
+  }, [workspace.projects]);
+  const prevProjectIdRef = useRef<string | null | undefined>(props.projectId);
+  useEffect(() => {
+    if (props.projectId && props.projectId !== prevProjectIdRef.current) {
+      touchProjectMru(props.projectId);
+    }
+    prevProjectIdRef.current = props.projectId;
+  }, [props.projectId]);
 
   async function change(action: () => Promise<WorkspaceIndex>): Promise<WorkspaceIndex | null> {
     setSaving(true);
@@ -157,6 +340,7 @@ export function Sidebar(props: Props) {
       const next = await change(() => api.saveProject({ id, name, path: selected }));
       if (!next) return null;
       const saved = next.projects.find(p => p.id === id) ?? next.projects.find(p => p.path === selected);
+      if (saved?.id) touchProjectMru(saved.id);
       return saved?.id ?? null;
     } catch (e) {
       setError(errorMessage(e));
@@ -178,7 +362,7 @@ export function Sidebar(props: Props) {
     if (workspace.projects.some(rp => rp.id === project.id)) {
       await change(async () => {
         const updated = await api.removeProject(project.id);
-        props.onDeleteConversations?.(chatIds);
+        await props.onDeleteConversations?.(chatIds);
         if (props.projectId === project.id) {
           props.onProject?.(null);
         }
@@ -188,10 +372,6 @@ export function Sidebar(props: Props) {
       props.onProject?.(null);
     }
   }
-
-  const toggleFolder = (projectId: string) => {
-    setCollapsedFolders(prev => ({ ...prev, [projectId]: !prev[projectId] }));
-  };
 
   const [hits, setHits] = useState<Hit[]>([]);
   const [searching, setSearching] = useState(false);
@@ -227,33 +407,207 @@ export function Sidebar(props: Props) {
     };
   }, [props.search, searchAttempt]);
 
-  const queryLower = props.search.toLowerCase();
-  const matchingTitleConversations = props.conversations.filter(item =>
-    item.title.toLowerCase().includes(queryLower)
-  ).sort((a, b) =>
-    Number(workspace.tasks[b.id]?.pinned ?? false) - Number(workspace.tasks[a.id]?.pinned ?? false) || b.updatedAt - a.updatedAt
-  );
+  const [view, changeView] = useProjectView();
+  const grouping = view['Group By'];
+  const sort = view['Sort By'];
+  const [repos, setRepos] = useState<Record<string, string>>({});
+  const [repoLoading, setRepoLoading] = useState(false);
+  const projectPaths = JSON.stringify(workspace.projects.map(p => [p.id, p.path]));
+  useEffect(() => {
+    if (grouping !== 'Repo' || !nativeAvailable) return;
+    let stale = false;
+    setRepoLoading(true);
+    api.projectRepositories().then(result => {
+      if (!stale) setRepos(result);
+    }).catch(reason => {
+      if (!stale) { setRepos({}); setError(errorMessage(reason)); }
+    }).finally(() => { if (!stale) setRepoLoading(false); });
+    return () => { stale = true; };
+  }, [grouping, projectPaths]);
 
+  function status(id: string) {
+    const run = props.sessionRuns?.[id];
+    if (run?.approvals.length) return 'Input needed';
+    if (run?.generating) return run.activity?.state === 'queued' ? 'Waiting for a slot' : 'Working';
+    if (props.pendingConversationIds?.includes(id)) return 'Unsent request';
+    if (run?.unread) return 'New response';
+    return 'Idle';
+  }
+  function autoPinned(id: string) {
+    const run = props.sessionRuns?.[id];
+    return view.autoPin && !!(run?.generating || run?.approvals.length);
+  }
+  function pinned(id: string) {
+    return !!workspace.tasks[id]?.pinned || autoPinned(id);
+  }
+  function matches(id: string) {
+    if (workspace.tasks[id]?.sideChat) return false;
+    if (view.archived && !workspace.tasks[id]?.archived) return false;
+    switch (view.Filters) {
+      case 'Unread': return !!props.sessionRuns?.[id]?.unread;
+      case 'Pinned': return pinned(id);
+      case 'Working': return !!props.sessionRuns?.[id]?.generating;
+      case 'Input needed': return !!props.sessionRuns?.[id]?.approvals.length;
+      default: return true;
+    }
+  }
+  const visibleHits = hits.filter(hit => matches(hit.conversationId));
+  const queryLower = props.search.trim().toLowerCase();
+  const matchingTitleConversations = props.conversations.map(item =>
+    item.title.startsWith('{"kind":') ? { ...item, title: historyTitle(item.title) } : item
+  ).filter(item =>
+    matches(item.id) && item.title.toLowerCase().includes(queryLower)
+  ).sort((a, b) => Number(pinned(b.id)) - Number(pinned(a.id)) ||
+    (sort === 'Title' ? a.title.localeCompare(b.title) : b.updatedAt - a.updatedAt));
+
+  const activeConversations = matchingTitleConversations.filter(
+    item => Boolean(workspace.tasks[item.id]?.archived) === view.archived,
+  );
+  const archivedConversations = view.archived ? [] : matchingTitleConversations.filter(
+    item => Boolean(workspace.tasks[item.id]?.archived),
+  );
   const effectiveProjects = allProjects(workspace);
-  const conversationsByProject = groupByProject(workspace, matchingTitleConversations);
-  const unfiledConversations = conversationsByProject.get(null) ?? [];
-  const newChatTarget = props.projectId && effectiveProjects.some(p => p.id === props.projectId)
-    ? props.projectId
-    : effectiveProjects[0]?.id ?? null;
+  const conversationsByProject = grouping === 'Project'
+    ? groupByProject(workspace, activeConversations)
+    : new Map<string | null, Conversation[]>();
+  const projects = new Map(effectiveProjects.map(p => [p.id, p]));
+  const ranks = new Map(view.order.map((id, i) => [id, i]));
+  const projectOrderIndex = new Map(effectiveProjects.map((p, i) => [p.id, i]));
+  function latest(id: string) {
+    return (conversationsByProject.get(id) ?? []).reduce((time, c) => Math.max(time, c.updatedAt), 0);
+  }
+  function recentlyUsedScore(id: string) {
+    return Math.max(
+      projectMru[id] ?? 0,
+      workspace.projectUsedAt?.[id] ?? 0,
+      latest(id),
+    );
+  }
+  const ordered = (grouping === 'Project' ? [...effectiveProjects] : []).sort((a, b) => {
+    if (sort === 'Title') return a.name.localeCompare(b.name);
+    if (sort === 'Manual Order') return (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity);
+    if (sort === 'Last Updated') {
+      return (latest(b.id) - latest(a.id)) || ((projectOrderIndex.get(b.id) ?? 0) - (projectOrderIndex.get(a.id) ?? 0));
+    }
+    return (recentlyUsedScore(b.id) - recentlyUsedScore(a.id))
+      || ((projectOrderIndex.get(b.id) ?? 0) - (projectOrderIndex.get(a.id) ?? 0));
+  });
+  function moveProject(id: string, delta: number) {
+    const order = ordered.map(p => p.id);
+    const i = order.indexOf(id);
+    if (i < 0) return;
+    order.splice(i, 1);
+    order.splice(Math.max(0, Math.min(order.length, i + delta)), 0, id);
+    changeView({ order });
+    setProjectMenuOpenId(null);
+  }
+  const hubInstances = new Map((props.providerHub?.config.instances ?? []).map(inst => [inst.id, inst]));
+  const resolveConversationEnvironment = (c: Conversation): { key: string; label: string } => {
+    if (c.providerId) {
+      return {
+        key: `api:${c.providerId}`,
+        label: props.providers?.find(p => p.id === c.providerId)?.name ?? 'API provider',
+      };
+    }
+    const instanceId = props.providerHub?.config.defaultInstanceId;
+    if (instanceId && instanceId !== 'locallm') {
+      const inst = hubInstances.get(instanceId);
+      const label = inst?.displayName.trim() || (inst ? formatDriverLabel(inst.driver) : formatDriverLabel(instanceId));
+      return { key: `agent:${instanceId}`, label };
+    }
+    return { key: 'builtin', label: 'Built-in' };
+  };
+  const resolveConversationModel = (c: Conversation): string => {
+    if (c.modelId) return c.modelId;
+    const instanceId = props.providerHub?.config.defaultInstanceId;
+    if (instanceId && instanceId !== 'locallm') {
+      const inst = hubInstances.get(instanceId);
+      if (inst?.model) return inst.model;
+      const statusItem = props.providerHub?.statuses.find(s => s.instanceId === instanceId);
+      const def = statusItem?.models.find(m => m.isDefault) ?? statusItem?.models[0];
+      if (def?.name) return def.name;
+      return inst?.displayName.trim() || formatDriverLabel(inst?.driver ?? instanceId);
+    }
+    return 'No model selected';
+  };
+  const filtering = view.archived || view.Filters !== 'All';
+  const groups = grouping === 'Project' ? ordered.filter(p => !filtering || conversationsByProject.get(p.id)?.length) : [];
+  const unfiledConversations = grouping === 'None' ? activeConversations :
+    grouping === 'Project' ? conversationsByProject.get(null) ?? [] : [];
+  if (grouping !== 'Project' && grouping !== 'None') {
+    for (const c of activeConversations) {
+      const projectId = workspace.tasks[c.id]?.projectId;
+      const path = grouping === 'Repo' && projectId && projects.has(projectId) ? repos[projectId] : undefined;
+      const env = grouping === 'Environment' ? resolveConversationEnvironment(c) : null;
+      const name = grouping === 'Status' ? status(c.id)
+        : env ? env.label
+        : path?.split(/[\\/]/).pop() || (repoLoading ? 'Checking repositories…' : 'No repository');
+      const id = JSON.stringify([grouping, grouping === 'Repo' ? path : env ? env.key : name]);
+      let list = conversationsByProject.get(id);
+      if (!list) {
+        groups.push({ id, name, path: grouping === 'Repo' ? path ?? '' : '' });
+        list = [];
+        conversationsByProject.set(id, list);
+      }
+      list.push(c);
+    }
+    if (sort === 'Title') groups.sort((a, b) => a.name.localeCompare(b.name));
+    if (sort === 'Last Updated' || sort === 'Recently Used') groups.sort((a, b) => latest(b.id) - latest(a.id));
+    if (grouping === 'Status' && view.autoPin) {
+      const rank = (name: string) => (name === 'Input needed' ? 0 : name === 'Working' ? 1 : 2);
+      groups.sort((a, b) => rank(a.name) - rank(b.name));
+    }
+  }
+  const pinnedConversations = view.archived ? [] : activeConversations.filter(c => pinned(c.id));
+  const pinPriority = (id: string) => !autoPinned(id) ? 2 : props.sessionRuns?.[id]?.approvals.length ? 0 : 1;
+  pinnedConversations.sort((a, b) => pinPriority(a.id) - pinPriority(b.id));
+
+  // Reveal new work without overwriting the user's saved folder disclosures.
+  const [foldedRuns, setFoldedRuns] = useState(new Set<string>());
+  const previousPins = useRef(new Set<string>());
+  useEffect(() => {
+    const ids = Object.keys(props.sessionRuns ?? {}).filter(autoPinned);
+    const started = ids.some(id => !previousPins.current.has(id));
+    if (!started && ids.length === previousPins.current.size) return;
+    if (started) setPinnedCollapsed(false);
+    const current = new Set(ids);
+    previousPins.current = current;
+    setFoldedRuns(prev => new Set([...prev].filter(id => current.has(id))));
+  }, [props.sessionRuns, view.autoPin]);
+
+  function toggleFolder(id: string, running: Conversation[], collapsed: boolean) {
+    if (running.length) {
+      setFoldedRuns(prev => {
+        const next = new Set(prev);
+        for (const row of running) {
+          if (collapsed) next.delete(row.id);
+          else next.add(row.id);
+        }
+        return next;
+      });
+    }
+    if (!running.length || !collapsedFolders[id]) {
+      setCollapsedFolders(prev => ({ ...prev, [id]: !collapsed }));
+    }
+  }
+
+  function previewRows(rows: Conversation[]) {
+    return rows.filter((c, i) => i < 6 || autoPinned(c.id));
+  }
+  const unfiledPreview = previewRows(unfiledConversations);
+
+  const newChatTarget = [props.projectId, props.lastProjectId, workspace.lastProjectId]
+    .find(id => id && effectiveProjects.some(p => p.id === id))
+    ?? ordered[0]?.id
+    ?? effectiveProjects[0]?.id
+    ?? null;
   const newChatTargetName = effectiveProjects.find(p => p.id === newChatTarget)?.name;
 
   const navBusy = props.navigationBusy ?? props.busy;
 
   function handleNewChat() {
-    if (newChatTarget) {
-      props.onNew(newChatTarget);
-      return;
-    }
-    if (!nativeAvailable) {
-      props.onNew(null);
-      return;
-    }
-    void addProject().then(id => { if (id) props.onNew(id); });
+    if (newChatTarget) touchProjectMru(newChatTarget);
+    props.onNew(newChatTarget);
   }
 
   const isChatActive = (id: string) => {
@@ -261,47 +615,144 @@ export function Sidebar(props: Props) {
     return props.activeId === id;
   };
 
-  function renderChatItem(c: Conversation) {
+  async function commitRename(id: string) {
+    const nextTitle = renameDraft.trim();
+    setRenamingRow(null);
+    if (!nextTitle) return;
+    if (props.onRenameConversation) {
+      await props.onRenameConversation(id, nextTitle);
+    } else if (nativeAvailable) {
+      try {
+        await api.renameConversation(id, nextTitle);
+      } catch (e) {
+        setError(errorMessage(e));
+      }
+    }
+  }
+
+  async function handleDeleteChat(c: Conversation) {
+    const message = `Delete "${c.title}"? This cannot be undone.`;
+    const confirmed = nativeAvailable
+      ? await confirm(message, { title: 'Delete task?', kind: 'warning' })
+      : window.confirm(message);
+    if (!confirmed) return;
+    props.onDeleteConversations?.([c.id]);
+  }
+
+  function renderChatItem(c: Conversation, inPinned = false) {
+    const rowKey = `${inPinned ? 'pin' : 'chat'}:${c.id}`;
     const meta = workspace.tasks[c.id] ?? { projectId: null, archived: false, pinned: false };
     const active = isChatActive(c.id);
-    const time = formatRelativeTime(c.updatedAt, '2d');
-    const itemBusy = navBusy || Boolean(props.sessionRuns?.[c.id]?.generating);
+    const state = status(c.id);
+    const isRunning = !!props.sessionRuns?.[c.id]?.generating;
+    const needsAttention = state === 'Input needed';
+    const projectName = projects.get(meta.projectId ?? '')?.name ?? 'Unfiled';
+    const subtitle = view.Subtitle === 'Project' ? projectName
+      : view.Subtitle === 'Model' ? resolveConversationModel(c)
+      : view.Subtitle === 'Status' ? state : inPinned ? projectName : '';
+    const showTime = view.Decorations === 'Time and pins' || view.Decorations === 'Time';
+    const showPins = view.Decorations === 'Time and pins' || view.Decorations === 'Pins';
+    const time = showTime ? formatRelativeTime(c.updatedAt, now) : '';
+    const itemBusy = navBusy || isRunning;
+    const detail = view.Subtitle !== 'Status' && (needsAttention || state === 'Waiting for a slot' || state === 'Unsent request')
+      ? state : subtitle;
+    const indicator = needsAttention || state === 'Unsent request' ? <CircleAlert size={15} className="chat-attention" />
+      : state === 'Waiting for a slot' ? <Clock3 size={14} />
+      : isRunning && view['Running Indicator'] !== 'Off' ? <SessionRunIndicator style={view['Running Indicator']} />
+      : state === 'New response' ? <span className="chat-unread" />
+      : showPins && meta.pinned ? <Pin size={13} className="chat-pin-icon" /> : null;
+
+    if (renamingRow === rowKey) {
+      return (
+        <form
+          key={rowKey}
+          className="sidebar-task codex-chat-item sidebar-inline-rename"
+          onSubmit={e => {
+            e.preventDefault();
+            void commitRename(c.id);
+          }}
+        >
+          <input
+            autoFocus
+            aria-label={`Rename ${c.title}`}
+            maxLength={160}
+            value={renameDraft}
+            onChange={e => setRenameDraft(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                setRenamingRow(null);
+              }
+            }}
+          />
+          <button type="submit" className="icon-button" aria-label="Save title">
+            <Check size={13} />
+          </button>
+          <button type="button" className="icon-button" aria-label="Cancel rename" onClick={() => setRenamingRow(null)}>
+            <X size={13} />
+          </button>
+        </form>
+      );
+    }
 
     return (
       <div
-        key={c.id}
-        className={`sidebar-task codex-chat-item ${active ? 'active-conversation active-pill' : ''} ${menuOpenId === c.id ? 'menu-open' : ''}`}
+        key={rowKey}
+        className={`sidebar-task codex-chat-item ${active ? 'active-conversation' : ''} ${isRunning ? 'is-running' : ''} ${needsAttention ? 'is-attention' : ''} ${menuOpenId === rowKey ? 'menu-open' : ''}`}
       >
         <button
           className="codex-chat-btn"
           aria-label={c.title}
+          aria-current={active ? 'page' : undefined}
+          aria-description={[inPinned ? projectName : '', state === 'Idle' ? '' : state].filter(Boolean).join(', ') || undefined}
           disabled={navBusy}
-          onClick={() => props.onSelect(c.id)}
-          title={c.title}
+          onClick={() => {
+            const pid = conversationProjectId(workspace, c.id);
+            if (pid) touchProjectMru(pid);
+            props.onSelect(c.id);
+          }}
+          title={state === 'Idle' ? c.title : `${c.title} · ${state}`}
         >
-          <span className="codex-chat-title">
-            {meta.pinned && <Pin size={10} className="chat-pin-icon" aria-hidden="true" />}
-            {c.title}
+          {indicator && <span className="chat-marker" aria-hidden="true">{indicator}</span>}
+          <span className="codex-chat-copy">
+            <span className="codex-chat-title">{c.title}</span>
+            {detail && <small className={needsAttention ? 'chat-attention' : ''}>{detail}</small>}
           </span>
         </button>
         <div className="codex-chat-trailing">
-          <span className={`codex-chat-time ${props.sessionRuns?.[c.id]?.generating ? 'session-status' : ''}`}>{props.sessionRuns?.[c.id]?.approvals.length ? 'Input needed' : props.sessionRuns?.[c.id]?.generating && props.sessionRuns?.[c.id]?.activity?.state === 'queued' ? 'Waiting for a slot' : props.sessionRuns?.[c.id]?.generating ? 'Working' : props.pendingConversationIds?.includes(c.id) ? 'Unsent request' : props.sessionRuns?.[c.id]?.unread ? 'New response' : time}</span>
+          {time && <time className="codex-chat-time" dateTime={new Date(c.updatedAt).toISOString()}>{time}</time>}
           <button
             className="icon-button codex-chat-more-btn"
             aria-label={`Options for ${c.title}`}
             title="Options"
+            aria-expanded={menuOpenId === rowKey}
+            aria-haspopup="menu"
             disabled={itemBusy}
             onClick={e => {
               e.stopPropagation();
-              setMenuOpenId(menuOpenId === c.id ? null : c.id);
+              setMenuOpenId(menuOpenId === rowKey ? null : rowKey);
             }}
           >
             <MoreHorizontal size={14} />
           </button>
         </div>
-        {menuOpenId === c.id && (
+        {menuOpenId === rowKey && (
           <div className="task-dropdown-menu" role="menu" ref={menuRef}>
             <button
+              role="menuitem"
+              aria-label={`Rename ${c.title}`}
+              disabled={saving || itemBusy || !nativeAvailable}
+              onClick={() => {
+                setMenuOpenId(null);
+                setRenameDraft(c.title);
+                setRenamingRow(rowKey);
+              }}
+            >
+              <Pencil size={13} />
+              <span>Rename task</span>
+            </button>
+            <button
+              role="menuitem"
               aria-label={`${meta.pinned ? 'Unpin' : 'Pin'} ${c.title}`}
               disabled={saving || itemBusy || !nativeAvailable}
               onClick={() => {
@@ -313,6 +764,7 @@ export function Sidebar(props: Props) {
               <span>{meta.pinned ? 'Unpin task' : 'Pin task'}</span>
             </button>
             <button
+              role="menuitem"
               aria-label={`${meta.archived ? 'Restore' : 'Archive'} ${c.title}`}
               disabled={saving || itemBusy || !nativeAvailable}
               onClick={() => {
@@ -323,6 +775,21 @@ export function Sidebar(props: Props) {
               <Archive size={13} />
               <span>{meta.archived ? 'Restore task' : 'Archive task'}</span>
             </button>
+            {props.onDeleteConversations && (
+              <button
+                role="menuitem"
+                className="menu-item-danger"
+                aria-label={`Delete ${c.title}`}
+                disabled={saving || itemBusy}
+                onClick={() => {
+                  setMenuOpenId(null);
+                  void handleDeleteChat(c);
+                }}
+              >
+                <Trash2 size={13} />
+                <span>Delete task</span>
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -330,77 +797,95 @@ export function Sidebar(props: Props) {
   }
 
   return (
-    <aside className="sidebar codex-sidebar">
+    <aside className="sidebar codex-sidebar" aria-label="Conversations">
       <div
+        ref={resizeHandleRef}
         className="sidebar-resize"
         role="separator"
         aria-label="Resize sidebar"
         aria-orientation="vertical"
         aria-valuenow={width}
-        aria-valuemin={220}
-        aria-valuemax={440}
+        aria-valuemin={SIDEBAR_MIN_WIDTH}
+        aria-valuemax={SIDEBAR_MAX_WIDTH}
         tabIndex={0}
-        onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
-        onPointerMove={e => {
-          if (e.currentTarget.hasPointerCapture(e.pointerId)) setWidth(Math.max(220, Math.min(440, e.clientX - (e.currentTarget.parentElement?.getBoundingClientRect().left ?? 0))));
+        onDoubleClick={() => setWidth(SIDEBAR_DEFAULT_WIDTH)}
+        onPointerDown={e => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          window.getSelection()?.removeAllRanges();
+          resizePointerId.current = e.pointerId;
+          resizeOriginLeft.current = e.currentTarget.parentElement?.getBoundingClientRect().left ?? 0;
+          document.documentElement.classList.add('sidebar-resizing');
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // Ignore synthetic pointer events without an active pointer.
+          }
         }}
-        onPointerUp={e => e.currentTarget.releasePointerCapture(e.pointerId)}
+        onPointerMove={e => {
+          if (resizePointerId.current !== e.pointerId) return;
+          const next = clampSidebarWidth(e.clientX - resizeOriginLeft.current);
+          if (next === liveWidthRef.current && pendingWidthRef.current === null) return;
+          pendingWidthRef.current = next;
+          if (resizeRafRef.current === null) {
+            resizeRafRef.current = requestAnimationFrame(() => {
+              resizeRafRef.current = null;
+              if (pendingWidthRef.current === null) return;
+              const applied = pendingWidthRef.current;
+              pendingWidthRef.current = null;
+              liveWidthRef.current = applied;
+              document.documentElement.style.setProperty('--sidebar-width', `${applied}px`);
+              resizeHandleRef.current?.setAttribute('aria-valuenow', String(applied));
+            });
+          }
+        }}
+        onPointerUp={e => {
+          if (resizePointerId.current !== e.pointerId) return;
+          if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+          finishResize(true);
+        }}
+        onPointerCancel={() => finishResize(true)}
+        onLostPointerCapture={() => finishResize(true)}
         onKeyDown={e => {
           if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
             e.preventDefault();
-            setWidth(w => Math.max(220, Math.min(440, w + (e.key === 'ArrowLeft' ? -10 : 10))));
+            setWidth(w => clampSidebarWidth(w + (e.key === 'ArrowLeft' ? -10 : 10)));
           }
         }}
       />
 
       {/* Home navigation & top actions */}
       <div className="sidebar-top-bar">
-        <div className="sidebar-brand-wrapper">
-          <button
-            className="sidebar-brand-btn"
-            aria-label="LM Code home"
-            title="Home"
-            disabled={navBusy}
-            onClick={() => props.onPage('chat')}
-          >
-            <div className="sidebar-brand-mark" aria-hidden="true">
-              <svg viewBox="0 0 512 512" width="14" height="14">
-                <rect width="512" height="512" rx="112" fill="var(--text)" />
-                <path d="M154 126h64v230h146v58H154z" fill="var(--surface)" />
-                <circle cx="339" cy="155" r="42" fill="var(--accent)" />
-              </svg>
-            </div>
-            <span className="sidebar-brand-title">LM Code</span>
-          </button>
-        </div>
+        <button
+          className="sidebar-brand-btn"
+          aria-label="LM Code home"
+          title="Home"
+          disabled={navBusy}
+          onClick={() => props.onPage('chat')}
+        >
+          <ChatMark />
+          <span>LM Code</span>
+        </button>
         <div className="sidebar-top-actions">
           <button
             className="icon-button"
-            aria-label="Search conversations"
-            title="Search (Ctrl+K)"
-            onClick={() => setSearchOpen(s => !s)}
+            aria-label={showSearchField ? 'Close search' : 'Search conversations'}
+            title={showSearchField ? 'Close search' : 'Search (Ctrl+K)'}
+            aria-expanded={showSearchField}
+            onClick={() => {
+              if (showSearchField) props.onSearch('');
+              setSearchOpen(!showSearchField);
+            }}
           >
-            <Search size={15} />
+            {showSearchField ? <X size={16} /> : <Search size={16} />}
           </button>
+          <ProjectViewMenu view={view} change={changeView}
+            markRead={Object.values(props.sessionRuns ?? {}).some(run => run.unread) ? props.onMarkAllRead : undefined} />
         </div>
       </div>
 
-      {/* Search Input field */}
-      {(searchOpen || props.search.trim()) && (
-        <label className="search-field sidebar-search">
-          <Search size={14} />
-          <input
-            type="search"
-            autoFocus
-            aria-label="Search conversations"
-            placeholder="Find a conversation or message…"
-            value={props.search}
-            onChange={e => props.onSearch(e.target.value)}
-          />
-        </label>
-      )}
-
-      {/* New chat action */}
       <button
         className="sidebar-action-item new-chat"
         aria-label="New conversation"
@@ -408,55 +893,101 @@ export function Sidebar(props: Props) {
         disabled={navBusy}
         onClick={handleNewChat}
       >
-        <PenSquare size={15} className="new-chat-icon" />
+        <PenSquare size={16} />
         <span>New chat</span>
-        <span className="new-chat-plus" aria-hidden>Ctrl N</span>
+        <kbd aria-hidden="true">Ctrl N</kbd>
       </button>
 
+      {showSearchField && (
+        <label className="search-field sidebar-search">
+          <Search size={14} />
+          <input
+            type="search"
+            autoFocus
+            aria-label="Search conversations"
+            placeholder="Search chats and messages"
+            value={props.search}
+            onChange={e => props.onSearch(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                props.onSearch('');
+                setSearchOpen(false);
+              }
+            }}
+          />
+        </label>
+      )}
 
+      {!queryLower && pinnedConversations.length > 0 && (
+        <section className="sidebar-pinned" aria-label="Pinned">
+          <button
+            type="button"
+            className="sidebar-section-header sidebar-pinned-toggle"
+            aria-expanded={!pinnedCollapsed}
+            onClick={() => setPinnedCollapsed(v => !v)}
+          >
+            <Pin size={13} aria-hidden="true" />
+            Pinned
+            <span className="codex-folder-count" aria-hidden="true">{pinnedConversations.length}</span>
+            <ChevronDown size={13} className={`codex-folder-chevron ${pinnedCollapsed ? 'collapsed' : ''}`} aria-hidden="true" />
+          </button>
+          {!pinnedCollapsed && (
+            <div className="sidebar-scroll sidebar-pinned-list">
+              {pinnedConversations.map(c => renderChatItem(c, true))}
+            </div>
+          )}
+        </section>
+      )}
 
-      {/* Projects section heading with add project button */}
-      <div className="sidebar-section-header">
-        <span>Projects</span>
-        <button
-          className="add-project-btn"
-          aria-label="Add project"
-          title="Add project folder"
-          disabled={navBusy || saving || !nativeAvailable}
-          onClick={() => void addProject()}
-        >
-          <Plus size={13} />
-        </button>
-      </div>
+      {!queryLower && (
+        <div className="sidebar-section-header">
+          <span>{view.archived ? 'Archived' : grouping === 'Project' ? 'Projects' : 'Conversations'}</span>
+          {view.Filters !== 'All' && (
+            <button className="sidebar-filter" aria-label={`Clear filter ${view.Filters}`} title="Clear filter" onClick={() => changeView({ Filters: 'All' })}>
+              {view.Filters}<X size={12} />
+            </button>
+          )}
+          <button
+            className="add-project-btn"
+            aria-label="Add project"
+            title="Add project folder"
+            disabled={navBusy || saving || !nativeAvailable}
+            onClick={() => void addProject()}
+          >
+            <FolderPlus size={16} />
+          </button>
+        </div>
+      )}
 
       {error && <p role="alert" className="sidebar-error">{error}</p>}
 
       {/* Project list & nested chats */}
-      <div className="conversation-list codex-project-list">
-        {!props.search.trim() && !effectiveProjects.length && !unfiledConversations.length && <p className="sidebar-project-empty">Add a folder to start a project.</p>}
+      <div className="conversation-list sidebar-scroll codex-project-list">
+        {!props.search.trim() && !filtering && !effectiveProjects.length && !activeConversations.length && <p className="sidebar-project-empty">Add a folder to start a project.</p>}
         {props.search.trim() ? (
           <>
             <div className="history-heading" role="status" aria-live="polite" aria-atomic="true">
               <span>{searching ? 'Searching conversations…' : 'Search results'}</span>
-              <span>{matchingTitleConversations.length + hits.length}</span>
+              <span>{matchingTitleConversations.length + visibleHits.length}</span>
             </div>
             {matchingTitleConversations.map(c => renderChatItem(c))}
-            {hits.length > 0 && (
+            {visibleHits.length > 0 && (
               <div className="search-hits-group">
                 <div className="search-hits-heading">
                   <small>Matching messages</small>
                 </div>
-                {hits.map(hit => (
+                {visibleHits.map(hit => (
                   <button
                     key={`${hit.conversationId}-${hit.messageId}`}
                     className={`search-hit-item ${props.activeId === hit.conversationId && props.page === 'chat' ? 'active-conversation' : ''}`}
                     disabled={navBusy}
                     onClick={() => props.onHit ? props.onHit(hit.conversationId, hit.messageId) : props.onSelect(hit.conversationId)}
-                    title={`${hit.conversationTitle}: ${hit.excerpt}`}
+                    title={`${historyTitle(hit.conversationTitle)}: ${hit.excerpt}`}
                   >
                     <div className="hit-title">
                       <MessageCircle size={12} />
-                      <strong>{hit.conversationTitle}</strong>
+                      <strong>{historyTitle(hit.conversationTitle)}</strong>
                     </div>
                     <div className="hit-excerpt">{hit.excerpt}</div>
                   </button>
@@ -464,21 +995,23 @@ export function Sidebar(props: Props) {
               </div>
             )}
             {searchError && <p className="error" role="alert">{searchError}<button onClick={() => setSearchAttempt(attempt => attempt + 1)}>Retry search</button></p>}
-            {!searchError && !matchingTitleConversations.length && !hits.length && !searching && (
+            {!searchError && !matchingTitleConversations.length && !visibleHits.length && !searching && (
               <p className="history-empty">No matching conversations found.</p>
             )}
           </>
         ) : (
           <>
-            {effectiveProjects.map(project => {
+            {filtering && !matchingTitleConversations.length && <p className="sidebar-project-empty">No conversations match this view.</p>}
+            {groups.map(project => {
               const projectConversations = conversationsByProject.get(project.id) ?? [];
 
-              const isCollapsed = Boolean(collapsedFolders[project.id]);
-              const isExpanded = Boolean(expandedProjects[project.id]);
-              const displayLimit = isExpanded ? projectConversations.length : 6;
-              const displayConversations = projectConversations.slice(0, displayLimit);
+              const running = projectConversations.filter(c => autoPinned(c.id));
+              const isCollapsed = !!collapsedFolders[project.id] && running.every(c => foldedRuns.has(c.id));
+              const isExpanded = !!expandedProjects[project.id];
+              const preview = previewRows(projectConversations);
               const totalCount = projectConversations.length;
-              const hasMore = projectConversations.length > 6;
+              const hasMore = preview.length < totalCount;
+              const FolderIcon = isCollapsed ? Folder : FolderOpen;
 
               return (
                 <div className="codex-project-group" key={project.id}>
@@ -486,7 +1019,7 @@ export function Sidebar(props: Props) {
                     className={`codex-folder-header ${props.projectId === project.id ? 'active-folder' : ''} ${projectMenuOpenId === project.id ? 'menu-open' : ''}`}
                     onContextMenu={e => {
                       e.preventDefault();
-                      setProjectMenuOpenId(project.id);
+                      if (grouping === 'Project') setProjectMenuOpenId(project.id);
                     }}
                   >
                     <button
@@ -494,13 +1027,13 @@ export function Sidebar(props: Props) {
                       className="codex-folder-label"
                       aria-expanded={!isCollapsed}
                       title={project.path ? `${project.name} (${project.path})` : project.name}
-                      onClick={() => toggleFolder(project.id)}
+                      onClick={() => toggleFolder(project.id, running, isCollapsed)}
                     >
                       <ChevronDown
                         size={13}
                         className={`codex-folder-chevron ${isCollapsed ? 'collapsed' : ''}`}
                       />
-                      <Folder size={14} className="codex-folder-icon" />
+                      <FolderIcon size={16} className="codex-folder-icon" />
                       <span className="codex-folder-name">{project.name}</span>
                     </button>
 
@@ -508,7 +1041,7 @@ export function Sidebar(props: Props) {
                       <span className="codex-folder-count" aria-hidden="true">{totalCount}</span>
                     )}
 
-                    <div className="codex-folder-actions" onClick={e => e.stopPropagation()}>
+                    {grouping === 'Project' && <div className="codex-folder-actions" onClick={e => e.stopPropagation()}>
                       <button
                         className="codex-folder-action-btn"
                         aria-label={`New chat in ${project.name}`}
@@ -517,6 +1050,7 @@ export function Sidebar(props: Props) {
                         onClick={e => {
                           e.stopPropagation();
                           setCollapsedFolders(prev => ({ ...prev, [project.id]: false }));
+                          touchProjectMru(project.id);
                           props.onNew(project.id);
                         }}
                       >
@@ -556,6 +1090,10 @@ export function Sidebar(props: Props) {
                           ref={projectMenuRef}
                           onClick={e => e.stopPropagation()}
                         >
+                          {sort === 'Manual Order' && ordered.length > 1 && <>
+                            <button role="menuitem" disabled={ordered[0].id === project.id} onClick={() => moveProject(project.id, -1)}>Move up</button>
+                            <button role="menuitem" disabled={ordered[ordered.length - 1].id === project.id} onClick={() => moveProject(project.id, 1)}>Move down</button>
+                          </>}
                           <button
                             role="menuitem"
                             aria-label={`New chat in ${project.name}`}
@@ -563,6 +1101,7 @@ export function Sidebar(props: Props) {
                             onClick={() => {
                               setProjectMenuOpenId(null);
                               setCollapsedFolders(prev => ({ ...prev, [project.id]: false }));
+                              touchProjectMru(project.id);
                               props.onNew(project.id);
                             }}
                           >
@@ -584,7 +1123,7 @@ export function Sidebar(props: Props) {
                           </button>
                         </div>
                       )}
-                    </div>
+                    </div>}
                   </div>
 
                   {!isCollapsed && (
@@ -593,7 +1132,7 @@ export function Sidebar(props: Props) {
                         <p className="codex-folder-empty">No chats yet</p>
                       )}
 
-                      {displayConversations.map(c => renderChatItem(c))}
+                      {(isExpanded ? projectConversations : preview).map(c => renderChatItem(c))}
 
                       {hasMore && (
                         <button
@@ -611,14 +1150,40 @@ export function Sidebar(props: Props) {
 
             {unfiledConversations.length > 0 && (
               <div className="codex-project-group">
-                {(unfiledExpanded ? unfiledConversations : unfiledConversations.slice(0, 6)).map(c => renderChatItem(c))}
-                {unfiledConversations.length > 6 && (
+                {(unfiledExpanded ? unfiledConversations : unfiledPreview).map(c => renderChatItem(c))}
+                {unfiledConversations.length > unfiledPreview.length && (
                   <button
                     className="codex-see-all-btn"
                     onClick={() => setUnfiledExpanded(v => !v)}
                   >
                     {unfiledExpanded ? 'Show less' : `See all (${unfiledConversations.length})`}
                   </button>
+                )}
+              </div>
+            )}
+
+            {archivedConversations.length > 0 && (
+              <div className="codex-project-group sidebar-archived-group">
+                <div className="codex-folder-header">
+                  <button
+                    type="button"
+                    className="codex-folder-label"
+                    aria-expanded={archivedExpanded}
+                    onClick={() => setArchivedExpanded(v => !v)}
+                  >
+                    <ChevronDown
+                      size={13}
+                      className={`codex-folder-chevron ${archivedExpanded ? '' : 'collapsed'}`}
+                    />
+                    <Archive size={13} className="codex-folder-icon" />
+                    <span className="codex-folder-name">Archived</span>
+                  </button>
+                  <span className="codex-folder-count" aria-hidden="true">{archivedConversations.length}</span>
+                </div>
+                {archivedExpanded && (
+                  <div className="codex-nested-tasks">
+                    {archivedConversations.map(c => renderChatItem(c))}
+                  </div>
                 )}
               </div>
             )}

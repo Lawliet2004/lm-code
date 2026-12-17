@@ -73,7 +73,7 @@ fn validate_request(question: &str, mode: &str) -> Result<(), String> {
 
 /// Read the Google Programmable Search credential from the protected vault.
 fn stored_google_key(state: &AppState) -> Result<String, String> {
-    match state.daytona_vault.load(GOOGLE_KEY_ID)? {
+    match state.vault.load(GOOGLE_KEY_ID)? {
         Some(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
         None => Ok(String::new()),
     }
@@ -121,20 +121,7 @@ async fn run_worker_with_settings(
         input["weatherCachePath"] = json!(state.data_dir.join("weather-cache.sqlite"));
     }
     if weather {
-        let config: crate::weather::WeatherConfig = state.database()?.setting("weather_config")?;
-        if !config.enabled {
-            return Err("Weather is disabled in Settings.".into());
-        }
-        if input["temperatureUnit"].is_null() {
-            input["temperatureUnit"] = json!(config.temperature_unit);
-        }
-        if input["location"]
-            .as_str()
-            .is_none_or(|s| s.trim().is_empty())
-        {
-            input["location"] = json!(config.location);
-        }
-        input["weatherCachePath"] = json!(state.data_dir.join("weather-cache.sqlite"));
+        return Err("Weather is disabled in this build.".into());
     }
     let (execution, searxng, disabled, provider, google_key, google_cx, fallback_enabled) = {
         let store = state.database()?;
@@ -378,7 +365,7 @@ pub fn get_web_search_config(state: tauri::State<'_, AppState>) -> Result<Value,
     let fallback_enabled: bool = store.setting("search_fallback_enabled").unwrap_or(true);
     // The credential itself never leaves the vault. The UI only learns
     // whether one is stored.
-    let has_google_api_key = state.daytona_vault.contains(GOOGLE_KEY_ID)?;
+    let has_google_api_key = state.vault.contains(GOOGLE_KEY_ID)?;
     Ok(json!({
         "provider": if provider.is_empty() { "searxng".to_string() } else { provider },
         "searxngBaseUrl": if searxng.is_empty() { "http://127.0.0.1:8080".to_string() } else { searxng },
@@ -412,17 +399,17 @@ pub fn save_web_search_config(
     // table keeps only the presence flag.
     if !google_api_key.is_empty() {
         state
-            .daytona_vault
+            .vault
             .save(GOOGLE_KEY_ID, google_api_key.as_bytes())?;
         store.save_setting(GOOGLE_KEY_PRESENT, &true)?;
     } else if clear_google_api_key == Some(true) {
-        state.daytona_vault.clear(GOOGLE_KEY_ID)?;
+        state.vault.clear(GOOGLE_KEY_ID)?;
         store.save_setting(GOOGLE_KEY_PRESENT, &false)?;
     } else {
         // An empty field keeps the stored credential.
         store.save_setting(
             GOOGLE_KEY_PRESENT,
-            &state.daytona_vault.contains(GOOGLE_KEY_ID)?,
+            &state.vault.contains(GOOGLE_KEY_ID)?,
         )?;
     }
     store.save_setting("web_search_provider", &provider)?;
@@ -536,7 +523,7 @@ mod tests {
         let state = crate::test_support::app_state(directory.path());
         let secret = "fixture-google-key";
         state
-            .daytona_vault
+            .vault
             .save(GOOGLE_KEY_ID, secret.as_bytes())
             .unwrap();
         state
@@ -567,7 +554,7 @@ mod tests {
         );
         // The vault serves the credential and reports only its presence.
         assert_eq!(stored_google_key(&state).unwrap(), secret);
-        assert!(state.daytona_vault.contains(GOOGLE_KEY_ID).unwrap());
+        assert!(state.vault.contains(GOOGLE_KEY_ID).unwrap());
     }
     #[test]
     fn worker_prerequisites_distinguish_native_and_worker_tools() {

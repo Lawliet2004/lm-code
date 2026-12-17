@@ -9,8 +9,8 @@ vi.mock('../lib/api', () => ({ api: mocks, errorMessage: (e: unknown) => e insta
 vi.mock('@tauri-apps/plugin-opener', () => ({ openPath: mocks.openPath }));
 // Exercise document lifecycle without depending on jsdom's range geometry.
 // The real CodeMirror engine is exercised by the browser acceptance suite.
-vi.mock('./CodeEditor', () => ({ CodeEditor: ({ initialContent, path, onChange, onSave }: { initialContent: string; path: string; onChange: (value: string) => void; onSave: () => void }) =>
-  <textarea aria-label={`Edit ${path}`} defaultValue={initialContent} onChange={event => onChange(event.target.value)} onKeyDown={event => { if (event.ctrlKey && event.key === 's') { event.preventDefault(); onSave(); } }} />,
+vi.mock('./CodeEditor', () => ({ CodeEditor: ({ initialContent, path, focusLine, onChange, onSave }: { initialContent: string; path: string; focusLine?: { line: number; seq: number } | null; onChange: (value: string) => void; onSave: () => void }) =>
+  <textarea aria-label={`Edit ${path}`} data-focus-line={focusLine?.line ?? ''} defaultValue={initialContent} onChange={event => onChange(event.target.value)} onKeyDown={event => { if (event.ctrlKey && event.key === 's') { event.preventDefault(); onSave(); } }} />,
 }));
 
 describe('FileEditor', () => {
@@ -84,5 +84,16 @@ describe('FileEditor', () => {
     rerender(<FileEditor {...callbacks} path="binary" />);
     expect(await screen.findByRole('alert')).toHaveTextContent('Not UTF-8 text');
     expect(screen.getByRole('button', { name: 'Reload file' })).toBeEnabled();
+  });
+
+  it('renders segmented breadcrumbs with the matching file-type logo and forwards focusLine', async () => {
+    const callbacks = props();
+    const { container } = render(<FileEditor {...callbacks} root="/lm-code" path="src/components/Chat.test.tsx" focusLine={{ line: 12, seq: 1 }} />);
+    const editor = await screen.findByLabelText('Edit src/components/Chat.test.tsx');
+    expect(editor).toHaveAttribute('data-focus-line', '12');
+    const breadcrumb = container.querySelector('.file-breadcrumb');
+    expect(breadcrumb).not.toBeNull();
+    expect(breadcrumb).toHaveTextContent('lm-codesrccomponentsChat.test.tsx');
+    expect(breadcrumb?.querySelector('[data-file-icon="react-test"]')).not.toBeNull();
   });
 });

@@ -1,59 +1,65 @@
-# Generative Knowledge Workspace
+# Inline visuals in LM Code
 
-LocalLM provides two switchable work modes configured in Settings (`General` and the dedicated `Knowledge Work` section), without adding response-mode controls back to the homepage composer:
+Coding, research and study use the same chat. Ask for a plot in words or use
+`/plot`, `/visual`, `/simulate`, `/diagram`, `/flow`, `/chart`, `/quiz`,
+`/flashcards`, `/mindmap` or `/sketch`. For example, try “Animate projectile
+motion with sliders for speed, angle and gravity.” Follow with “Add air
+resistance.” The model can return a new version, with the same title, in chat.
+Requests to build a website still use the selected agent’s project workflow.
 
-- **Software Engineering**: Preserves all existing coding, workspace editing, Git, LSP, terminal, debugger, profiler, and verification capabilities unchanged.
-- **Knowledge Work**: Tailors system instructions, filters out engineering-only harness tools while keeping research, document reading, Python data work, memory, and artifacts, and enables inline generative visual artifacts directly inside chat messages.
+## Generation
 
-## Domain Profiles
+`src-tauri/src/knowledge.rs` selects a short format hint from the request text
+and, for follow-ups, the last assistant reply. Connected CLI agents receive it
+through the existing provider runner. API providers receive it in the current
+turn’s instructions. LM Code keeps the original user message and attachment
+structure. The hint grants no permissions and changes no project tools.
 
-Knowledge Work includes six domain profiles selectable in Settings → Knowledge Work:
+Settings → Chat controls presentation. Text skips the hint. A supported inline
+block bypasses the separate OpenUI formatter, including when Visual is selected.
+Ordinary Auto requests skip that formatter. Providers can still respond with
+plain text. There is no separate work mode or template gallery.
 
-1. **General Knowledge**: Balanced explanations with diagrams, charts, and study tools as needed.
-2. **Research & Learning**: Concept maps, literature matrices, simulations, flashcards, and quizzes.
-3. **Human Resources (HR)**: Built-in templates for job descriptions, interview question banks, candidate assessment scorecards, 30-60-90 onboarding plans, training matrices, and performance reviews.
-4. **Business & Management**: SWOT matrices, business plans, proposals, KPI charts, and executive briefs.
-5. **Data Analysis**: Interactive Apache ECharts visualizations, data tables, CSV exports, and strict separation between grounded and synthetic demonstration data.
-6. **Productivity & Planning**: Daily/weekly planners, task checklists, Kanban boards, project roadmaps, and decision/risk matrices.
+## Rendering and editing
 
-## Inline Artifact Architecture
+The shared Markdown renderer recognizes assistant fences in chat and Canvas.
+Mermaid diagrams, `lm-flow` graphs, `lm-chart` data charts, `lm-quiz` quizzes,
+`lm-flashcards` decks and `lm-sketch` boards use their existing native renderers.
+Older `locallm-*` blocks, including documents and simulations, remain readable.
 
-Assistant responses in Knowledge Work mode compose declarative, schema-validated artifact blocks inline alongside normal Markdown prose. Models never execute arbitrary JavaScript or raw HTML inside chat:
+The `lm-visual` fence contains synchronous JavaScript for one frame. The first
+comment names the drawing. For example, this graph uses an adjustable amplitude
+and a moving phase.
 
-```text
-Local / OpenAI-compatible Model (LM Studio, llama.cpp, API)
-  -> Markdown + Fenced Artifact Blocks (single pass)
-  -> Bounded Local Syntax Repair (src/knowledge/artifacts/repair.ts)
-  -> Zod v4 Discriminated Schema Validation (src/knowledge/artifacts/schema.ts)
-  -> Lazy-Loaded Native React Renderer wrapped in ArtifactCard & ErrorBoundary
+```lm-visual
+// Traveling wave
+const amplitude = slider("Amplitude", 0, 2, 0.1, 1);
+animate(2 * Math.PI);
+axes(-6, 6, -2, 2);
+plot(x => amplitude * Math.sin(x - t), accent);
+metric("Phase", t.toFixed(2) + " rad");
 ```
 
-Supported fenced block languages:
+- `ctx` supports paths, shapes, text, styling and transforms in 640 × 360 logical pixels. `ink`, `muted` and `accent` follow the theme.
+- `axes(xMin, xMax, yMin, yMax, xLabel?, yLabel?)` sets the bounds for `plot(fn, color)`, `X(x)` and `Y(y)`.
+- `slider(label, min, max, step, initial)` returns its current number. Matching controls retain adjustments in the open app across revisions with the same title in a chat.
+- `animate(seconds)` enables local playback and scrubbing. The current time is `t` in seconds. Reduced motion starts paused.
+- `metric(label, value)` shows a readout under the drawing.
 
-- `mermaid` — Flowcharts, sequence, UML/class, ER/database, state machines, mind maps, timelines, Gantt, git graphs, and Sankey diagrams (`mermaid`, `securityLevel: 'strict'`, `htmlLabels: false` for WebKit-safe PNG export).
-- `locallm-chart` — Modular `echarts/core` interactive charts (`bar`, `line`, `area`, `pie`, `doughnut`, `scatter`, `bubble`, `histogram`, `heatmap`, `radar`, `treemap`, `boxplot`) with data inspector table, CSV/PNG export, and explicit `grounded` vs `synthetic_demo` badges.
-- `locallm-flow` — Interactive zoomable, draggable, editable node-edge graphs (`@xyflow/react` + `@dagrejs/dagre`).
-- `locallm-flashcards` — Interactive flip-card decks with shuffle, known / needs-revision tracking, mastery bar, and SQLite persistence.
-- `locallm-quiz` — Interactive scored quizzes supporting `mcq`, `true_false`, `fill_blank`, `multi_select`, and `matching` with explanations, retake, and SQLite persistence.
-- `locallm-template` — Editable structured documents, weighted HR scorecards, checklists, Kanban boards, comparison matrices, roadmaps, Cornell notes, and SWOT grids with Markdown/JSON export.
-- `locallm-simulation` — Deterministic educational simulations (`tcp-congestion`, `sorting`, `binary-search`, `bfs`, `dfs`, `lru`, `cpu-scheduling`, `memory-allocation`, `normal-distribution`, `math-function`, `step-solution`).
-- `locallm-sketch` — Lazy-loaded offline `@excalidraw/excalidraw` freeform whiteboard using self-hosted fonts in `public/excalidraw-assets/fonts/`.
-- `openui` / `openui-lang` — Fully preserved legacy & post-agent OpenUI catalog (`locallm.openui/2`).
+Inspect or edit the source from the visual toolbar. Save keeps the program
+under Settings → Saved visuals. The Progress tab shows quiz and flashcard
+history. The equations are generated by the model and should be checked for
+research use.
 
-Optional chat slash shortcuts (`/diagram`, `/chart`, `/flow`, `/mindmap`, `/quiz`, `/flashcards`, `/template`, `/simulate`, `/summary`) provide quick intent hints without requiring rigid syntax.
+## Execution boundary
 
-## Selected Open-Source Dependencies
+The worker in `src/knowledge/visual` runs the drawing in a fresh QuickJS
+WebAssembly context per frame. It provides no browser, network, filesystem,
+native commands or module loader to the program. The host validates the
+returned frame and replays only allowed canvas operations. Ordinary JavaScript,
+HTML and SVG fences never enter this runtime.
 
-| Package | Version | License | Role & Bundle Strategy |
-| --- | --- | --- | --- |
-| `mermaid` | 12.4.0 | MIT | Text-generated diagrams; lazy dynamic import + SVG LRU cache |
-| `echarts` | 6.1.0 | Apache-2.0 | Data visualizations via modular `echarts/core` lazy chunk |
-| `@xyflow/react` | 13.0.3 | MIT | Interactive architecture/concept graphs; lazy chunk |
-| `@dagrejs/dagre` | 3.1.4 | MIT | Lightweight hierarchical auto-layout for React Flow graphs |
-| `@excalidraw/excalidraw` | 0.18.1 | MIT | Freeform sketch whiteboard; lazy chunk + offline fonts in `public/excalidraw-assets/` |
-
-## LM Studio & Local-First Compatibility
-
-- `src-tauri/src/providers.rs` probes LM Studio's native `GET /api/v0/models` endpoint on loopback connections (falling back cleanly to `/v1/models`) to auto-discover `loaded_context_length` / `max_context_length`, vision support, and `structured_output: supported`.
-- `src-tauri/src/presentation.rs` computes a safe fallback response reserve when `max_tokens` is unset on OpenAI-compatible providers so LM Studio models never silently lose visual formatting, and skips redundant second-pass OpenUI formatting when an assistant message already includes inline Knowledge Work artifacts.
-- All mode settings, saved artifacts with revision numbers, custom templates, and learning progress persist locally in additive SQLite tables (`conversation_work_modes`, `knowledge_artifacts`, `knowledge_learning_progress`, `knowledge_templates`) in `src-tauri/src/knowledge_store.rs`.
+Each frame has an 8 MiB guest heap limit, a 256 KiB stack limit, an 80 ms
+interrupt deadline and a 6,000-operation cap. The host also terminates a stalled
+worker. Hidden drawings release their workers. Failed drawings retain the source
+editor and allow a manual repair request.

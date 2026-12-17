@@ -2,7 +2,7 @@
 //!
 //! The model mutates these only through the `todo_write` / `goal_set` /
 //! `goal_clear` harness tools (approval + audit apply). Reads are plain IPC
-//! for the Trajectory and composer UI.
+//! for the composer UI.
 
 use serde::{Deserialize, Serialize};
 
@@ -169,7 +169,7 @@ pub fn parse_todo_write(arguments: &serde_json::Value) -> Result<Vec<Todo>, Stri
     Ok(todos)
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 fn make_todo(text: &str) -> Result<Todo, String> {
     if text.trim().is_empty() || text.len() > 500 {
         return Err("Each todo needs 1-500 characters of text.".into());

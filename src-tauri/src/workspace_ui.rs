@@ -16,15 +16,49 @@ pub struct TaskMeta {
     pub project_id: Option<String>,
     pub archived: bool,
     pub pinned: bool,
+    #[serde(default)]
+    pub side_chat: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_path: Option<String>,
 }
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceIndex {
     pub projects: Vec<Project>,
     pub tasks: BTreeMap<String, TaskMeta>,
+    #[serde(default)]
+    pub last_project_id: Option<String>,
+    #[serde(default)]
+    pub project_used_at: BTreeMap<String, i64>,
+}
+
+fn touch_project(data: &mut WorkspaceIndex, project_id: &str) {
+    let next = crate::store::now()
+        .max(data.project_used_at.values().copied().max().unwrap_or(0) + 1);
+    data.project_used_at.insert(project_id.to_string(), next);
+}
+
+pub(crate) fn touch_conversation_project(
+    store: &crate::store::Store,
+    conversation_id: &str,
+) -> Result<(), String> {
+    let mut data = index(store)?;
+    let project_id = data
+        .tasks
+        .get(conversation_id)
+        .and_then(|t| t.project_id.as_deref())
+        .filter(|pid| data.projects.iter().any(|p| p.id == *pid))
+        .map(str::to_string);
+    if let Some(pid) = project_id {
+        touch_project(&mut data, &pid);
+        data.last_project_id = Some(pid);
+        store.save_setting("workspace_index_v1", &data)?;
+    }
+    Ok(())
 }
 
 const WORKTREE_REMOVALS: &str = "workspace_worktree_removals_v1";
+static WORKSPACE_INDEX_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn removal_reservations(store: &crate::store::Store) -> Result<BTreeMap<String, String>, String> {
     store.setting(WORKTREE_REMOVALS)
@@ -61,7 +95,10 @@ pub(crate) fn ensure_project_available(store: &crate::store::Store, project_id: 
     Ok(())
 }
 
-fn index(store: &crate::store::Store) -> Result<WorkspaceIndex, String> {
+pub(crate) fn index(store: &crate::store::Store) -> Result<WorkspaceIndex, String> {
+    let _guard = WORKSPACE_INDEX_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let mut data: WorkspaceIndex = store.setting("workspace_index_v1")?;
     // Chats always file under a folder: a conversation whose task meta is
     // missing or points at a deleted project is healed into the first project
@@ -82,15 +119,36 @@ fn index(store: &crate::store::Store) -> Result<WorkspaceIndex, String> {
             }
         }
         if healed {
-            // ponytail: this write doesn't take the operation lock (index is
-            // read during generation, so it can't). A save_task_meta landing
-            // mid-heal could be clobbered; that chat self-heals into the first
-            // project on the next read. Upgrade: a tasks table instead of one
-            // JSON blob.
             store.save_setting("workspace_index_v1", &data)?;
         }
     }
     Ok(data)
+}
+
+/// Remove unpromoted ephemeral side-chat conversations left behind when the
+/// application closed or crashed before the side-chat panel could clean them up.
+pub fn sweep_ephemeral_side_chats(store: &crate::store::Store) -> Result<usize, String> {
+    let _guard = WORKSPACE_INDEX_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut data: WorkspaceIndex = store.setting("workspace_index_v1")?;
+    let stale_ids: Vec<String> = data
+        .tasks
+        .iter()
+        .filter(|(_, meta)| meta.side_chat)
+        .map(|(id, _)| id.clone())
+        .collect();
+    if stale_ids.is_empty() {
+        return Ok(0);
+    }
+    let mut removed = 0usize;
+    for id in &stale_ids {
+        let _ = store.delete_conversation(id);
+        data.tasks.remove(id);
+        removed += 1;
+    }
+    store.save_setting("workspace_index_v1", &data)?;
+    Ok(removed)
 }
 
 /// File a conversation under `preferred` when it is still a project, otherwise
@@ -107,11 +165,23 @@ pub fn file_task(
     let reservations = removal_reservations(store)?;
     let project = preferred
         .filter(|pid| data.projects.iter().any(|p| &p.id == pid))
+        .or_else(|| {
+            if preferred.is_some() {
+                return None;
+            }
+            data.last_project_id.as_deref().filter(|pid| {
+                data.projects
+                    .iter()
+                    .any(|p| p.id == *pid && !path_is_reserved(std::path::Path::new(&p.path), &reservations))
+            })
+        })
         .or_else(|| data.projects.iter().find(|p| !path_is_reserved(std::path::Path::new(&p.path), &reservations)).map(|p| p.id.as_str()));
     if let Some(project) = project {
         if let Some(folder) = data.projects.iter().find(|p| p.id == project) { ensure_workspace_available(store, &folder.path)?; }
         let project = project.to_string();
-        data.tasks.entry(id.to_string()).or_default().project_id = Some(project);
+        data.tasks.entry(id.to_string()).or_default().project_id = Some(project.clone());
+        touch_project(&mut data, &project);
+        data.last_project_id = Some(project);
         store.save_setting("workspace_index_v1", &data)?;
     }
     Ok(())
@@ -125,6 +195,8 @@ pub fn inherit_task_meta(
 ) -> Result<(), String> {
     let mut data = index(store)?;
     let mut meta = data.tasks.get(source_id).cloned().unwrap_or_default();
+    meta.archived = false;
+    meta.side_chat = false;
     let valid = meta
         .project_id
         .as_ref()
@@ -133,19 +205,103 @@ pub fn inherit_task_meta(
         let reservations = removal_reservations(store)?;
         meta.project_id = data.projects.iter().find(|p| !path_is_reserved(std::path::Path::new(&p.path), &reservations)).map(|p| p.id.clone());
     }
-    if let Some(project) = data.projects.iter().find(|p| Some(&p.id) == meta.project_id.as_ref()) { ensure_workspace_available(store, &project.path)?; }
+    if let Some(project) = data.projects.iter().find(|p| Some(&p.id) == meta.project_id.as_ref()) {
+        ensure_workspace_available(store, &project.path)?;
+    }
+    if let Some(project_id) = meta.project_id.clone() {
+        touch_project(&mut data, &project_id);
+        data.last_project_id = Some(project_id);
+    }
     data.tasks.insert(new_id.to_string(), meta);
     store.save_setting("workspace_index_v1", &data)
 }
 
 pub fn task_workspace(store: &crate::store::Store, id: &str) -> Result<Option<String>, String> {
     let data = index(store)?;
+    if let Some(explicit) = data
+        .tasks
+        .get(id)
+        .and_then(|t| t.workspace_path.as_deref())
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    {
+        return Ok(Some(explicit.to_string()));
+    }
     let project = data.tasks.get(id).and_then(|t| t.project_id.as_ref());
     Ok(data
         .projects
         .iter()
         .find(|p| Some(&p.id) == project)
         .map(|p| p.path.clone()))
+}
+
+/// Bind a background/voice conversation to either a registered project or an
+/// explicit workspace path without modifying `last_project_id` or the global
+/// active workspace of the main window.
+///
+/// When an explicit directory path is supplied that is not yet registered in
+/// `projects`, it is automatically registered as a project so the conversation
+/// files under that folder instead of being healed into the first project.
+pub(crate) fn bind_background_task_workspace(
+    store: &crate::store::Store,
+    conversation_id: &str,
+    project_id: Option<&str>,
+    workspace_path: Option<&str>,
+) -> Result<(), String> {
+    if !store.conversation_exists(conversation_id)? {
+        return Ok(());
+    }
+    let _guard = WORKSPACE_INDEX_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut data: WorkspaceIndex = store.setting("workspace_index_v1")?;
+    if let Some(pid) = project_id.filter(|pid| data.projects.iter().any(|p| p.id == *pid)) {
+        let entry = data.tasks.entry(conversation_id.to_string()).or_default();
+        entry.project_id = Some(pid.to_string());
+        entry.workspace_path = None;
+    } else if let Some(path) = workspace_path.map(str::trim).filter(|p| !p.is_empty()) {
+        if let Ok(canonical) = std::fs::canonicalize(path) {
+            let canonical_str = canonical.to_string_lossy().into_owned();
+            if ensure_workspace_available(store, &canonical_str).is_ok()
+                && crate::workspace::Workspace::open(&canonical_str).is_ok()
+            {
+                let pid = if let Some(existing) = data.projects.iter().find(|p| {
+                    p.path == canonical_str
+                        || resolve_workspace_path(std::path::Path::new(&p.path)) == canonical
+                }) {
+                    existing.id.clone()
+                } else {
+                    let project = Project {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        name: canonical
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or_else(|| "Workspace".into()),
+                        path: canonical_str,
+                    };
+                    let id = project.id.clone();
+                    data.projects.push(project);
+                    id
+                };
+                let entry = data.tasks.entry(conversation_id.to_string()).or_default();
+                entry.project_id = Some(pid);
+                entry.workspace_path = None;
+            } else {
+                let entry = data.tasks.entry(conversation_id.to_string()).or_default();
+                entry.workspace_path = Some(path.to_string());
+            }
+        } else {
+            let entry = data.tasks.entry(conversation_id.to_string()).or_default();
+            entry.workspace_path = Some(path.to_string());
+        }
+    }
+    store.save_setting("workspace_index_v1", &data)
+}
+
+/// Snapshot registered projects without mutating the workspace index.
+pub(crate) fn registered_projects(store: &crate::store::Store) -> Result<Vec<Project>, String> {
+    Ok(index(store)?.projects)
 }
 
 pub(crate) fn project_workspace(store: &crate::store::Store, id: Option<&str>) -> Result<Option<String>, String> {
@@ -225,6 +381,24 @@ pub fn workspace_index(state: tauri::State<'_, crate::AppState>) -> Result<Works
     index(&*state.database()?)
 }
 
+/// Resolve only registered folders, without loading diffs or changing branches.
+#[tauri::command]
+pub async fn project_repositories(
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    let projects = index(&*state.database()?)?.projects;
+    let mut roots = std::collections::HashMap::new();
+    for project in projects {
+        if project.path.is_empty() {
+            continue;
+        }
+        if let Ok(root) = git(&project.path, &["rev-parse", "--show-toplevel"]).await {
+            roots.insert(project.id, root.trim_end().to_owned());
+        }
+    }
+    Ok(roots)
+}
+
 #[tauri::command]
 pub async fn save_project(
     state: tauri::State<'_, crate::AppState>,
@@ -270,6 +444,8 @@ fn save_project_record(
     }
     data.projects.retain(|p| p.id != project.id);
     data.projects.push(project.clone());
+    touch_project(&mut data, &project.id);
+    data.last_project_id = Some(project.id.clone());
     store.save_setting("workspace_index_v1", &data)?;
     Ok(data)
 }
@@ -331,6 +507,8 @@ pub(crate) fn select_task_workspace(
     if let Some(id) = conversation_id {
         data.tasks.entry(id.to_string()).or_default().project_id = Some(project.id.clone());
     }
+    touch_project(&mut data, &project.id);
+    data.last_project_id = Some(project.id.clone());
     store.save_setting("workspace_index_v1", &data)?;
     store.save_workspace_path(&path)?;
     Ok(WorkspaceSelection {
@@ -359,6 +537,10 @@ pub async fn remove_project(
         crate::document_index::forget_project(&store, &project.path)?;
     }
     data.projects.retain(|p| p.id != id);
+    data.project_used_at.remove(&id);
+    if data.last_project_id.as_deref() == Some(&id) {
+        data.last_project_id = None;
+    }
     for task in data.tasks.values_mut() {
         if task.project_id.as_deref() == Some(&id) {
             task.project_id = None;
@@ -396,13 +578,46 @@ pub async fn save_task_meta(
         let folder = data.projects.iter().find(|p| &p.id == project).ok_or("Project no longer exists.")?;
         ensure_workspace_available(&store, &folder.path)?;
     }
+    let previous_project = data.tasks.get(&id).and_then(|t| t.project_id.clone());
+    let next_project = meta.project_id.clone();
     data.tasks.insert(id, meta);
+    if let Some(project) = next_project.filter(|pid| previous_project.as_deref() != Some(pid.as_str())) {
+        touch_project(&mut data, &project);
+        data.last_project_id = Some(project);
+    }
     store.save_setting("workspace_index_v1", &data)?;
     Ok(data)
 }
 
 fn normalize_root(path: &str) -> String {
     path.trim().trim_end_matches(['/', '\\']).replace('\\', "/")
+}
+
+pub(crate) fn record_last_project_for_path(
+    store: &crate::store::Store,
+    path: &str,
+) -> Result<(), String> {
+    if path.trim().is_empty() {
+        return Ok(());
+    }
+    let mut data = index(store)?;
+    let resolved = resolve_workspace_path(std::path::Path::new(path));
+    let normalized = normalize_root(path);
+    let matched_id = data.projects.iter().find(|p| {
+        p.path == path
+            || normalize_root(&p.path) == normalized
+            || resolve_workspace_path(std::path::Path::new(&p.path)) == resolved
+    }).map(|p| p.id.clone());
+    if let Some(project_id) = matched_id {
+        let changed = data.last_project_id.as_deref() != Some(&project_id)
+            || !data.project_used_at.contains_key(&project_id);
+        if changed {
+            touch_project(&mut data, &project_id);
+            data.last_project_id = Some(project_id);
+            store.save_setting("workspace_index_v1", &data)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn bound_root(state: &crate::AppState, requested: &str) -> Result<String, String> {
@@ -592,7 +807,19 @@ pub enum GitAction {
     Unstage {
         paths: Vec<String>,
     },
+    StageAll,
+    UnstageAll,
+    Discard {
+        paths: Vec<String>,
+        confirmed: bool,
+    },
     Commit {
+        message: String,
+        #[serde(rename = "expectedTree")]
+        expected_tree: String,
+        confirmed: bool,
+    },
+    CommitAmend {
         message: String,
         #[serde(rename = "expectedTree")]
         expected_tree: String,
@@ -601,7 +828,225 @@ pub enum GitAction {
     CreateBranch {
         name: String,
     },
+    CreateAndSwitchBranch {
+        name: String,
+    },
+    DeleteBranch {
+        name: String,
+        confirmed: bool,
+    },
     History,
+    CommitDiff {
+        id: String,
+    },
+    StashPush {
+        #[serde(default)]
+        message: Option<String>,
+        #[serde(default, rename = "includeUntracked")]
+        include_untracked: bool,
+    },
+    StashApply {
+        index: usize,
+    },
+    StashPop {
+        index: usize,
+    },
+    StashDrop {
+        index: usize,
+        confirmed: bool,
+    },
+    Fetch {
+        #[serde(default)]
+        remote: Option<String>,
+    },
+    Pull {
+        #[serde(default)]
+        remote: Option<String>,
+        #[serde(default)]
+        branch: Option<String>,
+    },
+    Push {
+        #[serde(default)]
+        remote: Option<String>,
+        #[serde(default)]
+        branch: Option<String>,
+        #[serde(default, rename = "setUpstream")]
+        set_upstream: bool,
+    },
+    SetIdentity {
+        name: String,
+        email: String,
+    },
+    WorktreeAdd {
+        path: String,
+        branch: String,
+        #[serde(default, rename = "createBranch")]
+        create_branch: bool,
+    },
+    WorktreeRemove {
+        path: String,
+        confirmed: bool,
+    },
+    WorktreePrune,
+    GhPullRequests,
+    Init,
+}
+
+fn validate_branch_name(name: &str) -> Result<(), String> {
+    if name.len() > 240 || name.starts_with('-') || name.trim().is_empty() || name.contains('\0') {
+        return Err("Invalid branch name.".into());
+    }
+    Ok(())
+}
+
+fn validate_remote_name(remote: &str) -> Result<(), String> {
+    if remote.is_empty()
+        || remote.len() > 120
+        || remote.starts_with('-')
+        || !remote
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+    {
+        return Err("Invalid remote name.".into());
+    }
+    Ok(())
+}
+
+fn validate_commit_id(id: &str) -> Result<(), String> {
+    if id.len() < 4 || id.len() > 64 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("Invalid commit identifier.".into());
+    }
+    Ok(())
+}
+
+fn gh_available() -> bool {
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .any(|p| {
+            crate::execution::executable(
+                &p.join(if cfg!(windows) { "gh.exe" } else { "gh" })
+                    .to_string_lossy(),
+            )
+        })
+}
+
+async fn run_gh(root: &str, args: &[&str]) -> Result<String, String> {
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+    if !gh_available() {
+        return Err("GitHub CLI (gh) is not installed or not on PATH.".into());
+    }
+    let mut cmd = tokio::process::Command::new("gh");
+    cmd.current_dir(root)
+        .args(args)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    let operation = async {
+        let mut child =
+            crate::execution::managed_spawn(cmd).map_err(|e| format!("Cannot run gh: {e}"))?;
+        let mut stdout = child.stdout().take().ok_or("Cannot read gh output.")?;
+        let mut stderr = child.stderr().take().ok_or("Cannot read gh errors.")?;
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let (r1, r2) = tokio::join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err));
+        r1.map_err(|e| e.to_string())?;
+        r2.map_err(|e| e.to_string())?;
+        let status = child.wait().await.map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err(String::from_utf8_lossy(&err)
+                .chars()
+                .take(2000)
+                .collect());
+        }
+        Ok(String::from_utf8_lossy(&out)
+            .chars()
+            .take(200_000)
+            .collect())
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(15), operation)
+        .await
+        .map_err(|_| "GitHub CLI timed out.")?
+}
+
+fn parse_worktrees(output: &str) -> Vec<Value> {
+    let mut result = Vec::new();
+    for (idx, block) in output.split("\n\n").enumerate() {
+        let block = block.trim();
+        if block.is_empty() {
+            continue;
+        }
+        let mut path = String::new();
+        let mut head = String::new();
+        let mut branch = String::new();
+        let mut bare = false;
+        let mut detached = false;
+        for line in block.lines() {
+            if let Some(p) = line.strip_prefix("worktree ") {
+                path = p.trim().to_string();
+            } else if let Some(h) = line.strip_prefix("HEAD ") {
+                head = h.trim().to_string();
+            } else if let Some(b) = line.strip_prefix("branch ") {
+                let raw = b.trim();
+                branch = raw.strip_prefix("refs/heads/").unwrap_or(raw).to_string();
+            } else if line == "bare" {
+                bare = true;
+            } else if line == "detached" {
+                detached = true;
+            }
+        }
+        if !path.is_empty() {
+            result.push(json!({
+                "path": path,
+                "head": head,
+                "branch": branch,
+                "bare": bare,
+                "detached": detached,
+                "main": idx == 0,
+            }));
+        }
+    }
+    result
+}
+
+fn parse_remotes(output: &str) -> Vec<Value> {
+    let mut seen = std::collections::BTreeMap::<String, String>::new();
+    for line in output.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() >= 2 {
+            seen.entry(parts[0].to_string())
+                .or_insert_with(|| parts[1].to_string());
+        }
+    }
+    seen.into_iter()
+        .map(|(name, url)| json!({ "name": name, "url": url }))
+        .collect()
+}
+
+fn parse_stashes(output: &str) -> Vec<Value> {
+    output
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let mut parts = line.splitn(2, '\0');
+            let ref_name = parts.next()?.trim();
+            let message = parts.next()?.trim();
+            if ref_name.is_empty() {
+                return None;
+            }
+            Some(json!({
+                "index": index,
+                "refName": ref_name,
+                "message": message,
+            }))
+        })
+        .collect()
 }
 
 pub(crate) fn git_paths(paths: &[String]) -> Result<(), String> {
@@ -642,6 +1087,7 @@ pub async fn workspace_git_action(
 
 pub(crate) async fn perform_git_action(root: &str, request: GitAction) -> Result<Value, String> {
     let stage = matches!(&request, GitAction::Stage { .. });
+    let amend = matches!(&request, GitAction::CommitAmend { .. });
     match request {
         GitAction::Stage { paths } | GitAction::Unstage { paths } => {
             git_paths(&paths)?;
@@ -658,7 +1104,32 @@ pub(crate) async fn perform_git_action(root: &str, request: GitAction) -> Result
             args.extend(paths.iter().map(String::as_str));
             git(root, &args).await?;
         }
+        GitAction::StageAll => {
+            git(root, &["add", "-A", "--", "."]).await?;
+        }
+        GitAction::UnstageAll => {
+            let has_head = git(root, &["rev-parse", "--verify", "HEAD"]).await.is_ok();
+            if has_head {
+                git(root, &["restore", "--staged", "--", "."]).await?;
+            } else {
+                git(root, &["rm", "-r", "--cached", "--ignore-unmatch", "--", "."]).await?;
+            }
+        }
+        GitAction::Discard { paths, confirmed } => {
+            if !confirmed {
+                return Err("Confirm discarding working-tree changes first.".into());
+            }
+            git_paths(&paths)?;
+            let mut args = vec!["restore", "--worktree", "--"];
+            args.extend(paths.iter().map(String::as_str));
+            git(root, &args).await?;
+        }
         GitAction::Commit {
+            message,
+            expected_tree,
+            confirmed,
+        }
+        | GitAction::CommitAmend {
             message,
             expected_tree,
             confirmed,
@@ -684,14 +1155,32 @@ pub(crate) async fn perform_git_action(root: &str, request: GitAction) -> Result
                     "Staged changes changed since review. Refresh and confirm again.".into(),
                 );
             }
-            git(root, &["commit", "-m", message.trim()]).await?;
+            if amend {
+                if git(root, &["rev-parse", "--verify", "HEAD"]).await.is_err() {
+                    return Err("Cannot amend before creating an initial commit.".into());
+                }
+                git(root, &["commit", "--amend", "-m", message.trim()]).await?;
+            } else {
+                git(root, &["commit", "-m", message.trim()]).await?;
+            }
         }
         GitAction::CreateBranch { name } => {
-            if name.len() > 240 || name.starts_with('-') || name.trim().is_empty() {
-                return Err("Invalid branch name.".into());
-            }
+            validate_branch_name(&name)?;
             git(root, &["check-ref-format", "--branch", &name]).await?;
             git(root, &["branch", &name]).await?;
+        }
+        GitAction::CreateAndSwitchBranch { name } => {
+            validate_branch_name(&name)?;
+            git(root, &["check-ref-format", "--branch", &name]).await?;
+            git(root, &["switch", "-c", &name]).await?;
+        }
+        GitAction::DeleteBranch { name, confirmed } => {
+            if !confirmed {
+                return Err("Confirm branch deletion first.".into());
+            }
+            validate_branch_name(&name)?;
+            git(root, &["check-ref-format", "--branch", &name]).await?;
+            git(root, &["branch", "-d", &name]).await?;
         }
         GitAction::History => {
             if git(root, &["rev-parse", "--verify", "HEAD"]).await.is_err() {
@@ -707,6 +1196,208 @@ pub(crate) async fn perform_git_action(root: &str, request: GitAction) -> Result
                 (fields.len() == 5).then(|| json!({"id":fields[0], "shortId":fields[1], "author":fields[2], "date":fields[3], "subject":fields[4]}))
             }).collect::<Vec<_>>();
             return Ok(json!({"entries":entries}));
+        }
+        GitAction::CommitDiff { id } => {
+            validate_commit_id(&id)?;
+            let meta = git(
+                root,
+                &["show", "-s", "--format=%H%x00%h%x00%an%x00%aI%x00%s", &id],
+            )
+            .await?;
+            let fields: Vec<_> = meta.trim_end_matches('\n').splitn(5, '\0').collect();
+            let diff = git(
+                root,
+                &[
+                    "show",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-color",
+                    "--format=",
+                    "--stat",
+                    "-p",
+                    &id,
+                ],
+            )
+            .await?;
+            return Ok(json!({
+                "id": fields.first().copied().unwrap_or(&id),
+                "shortId": fields.get(1).copied().unwrap_or(&id),
+                "author": fields.get(2).copied().unwrap_or(""),
+                "date": fields.get(3).copied().unwrap_or(""),
+                "subject": fields.get(4).copied().unwrap_or(""),
+                "truncated": diff.chars().count() >= 200_000,
+                "diff": diff.chars().take(200_000).collect::<String>(),
+            }));
+        }
+        GitAction::StashPush {
+            message,
+            include_untracked,
+        } => {
+            let mut args = vec!["stash", "push"];
+            if include_untracked {
+                args.push("-u");
+            }
+            let trimmed = message
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(msg) = trimmed {
+                if msg.len() > 240 || msg.contains('\0') {
+                    return Err("Stash message must be 1–240 characters.".into());
+                }
+                args.push("-m");
+                args.push(msg);
+            }
+            git(root, &args).await?;
+        }
+        GitAction::StashApply { index } => {
+            let ref_name = format!("stash@{{{index}}}");
+            git(root, &["stash", "apply", &ref_name]).await?;
+        }
+        GitAction::StashPop { index } => {
+            let ref_name = format!("stash@{{{index}}}");
+            git(root, &["stash", "pop", &ref_name]).await?;
+        }
+        GitAction::StashDrop { index, confirmed } => {
+            if !confirmed {
+                return Err("Confirm dropping the stash entry first.".into());
+            }
+            let ref_name = format!("stash@{{{index}}}");
+            git(root, &["stash", "drop", &ref_name]).await?;
+        }
+        GitAction::Fetch { remote } => {
+            if let Some(ref r) = remote {
+                validate_remote_name(r)?;
+                git(root, &["fetch", "--prune", r]).await?;
+            } else {
+                git(root, &["fetch", "--prune", "--all"]).await?;
+            }
+        }
+        GitAction::Pull { remote, branch } => {
+            let mut args = vec!["pull", "--ff-only"];
+            if let Some(ref r) = remote {
+                validate_remote_name(r)?;
+                args.push(r);
+                if let Some(ref b) = branch {
+                    validate_branch_name(b)?;
+                    args.push(b);
+                }
+            }
+            git(root, &args).await?;
+        }
+        GitAction::Push {
+            remote,
+            branch,
+            set_upstream,
+        } => {
+            let mut args = vec!["push"];
+            if set_upstream {
+                args.push("-u");
+            }
+            if let Some(ref r) = remote {
+                validate_remote_name(r)?;
+                args.push(r);
+                if let Some(ref b) = branch {
+                    validate_branch_name(b)?;
+                    args.push(b);
+                }
+            }
+            git(root, &args).await?;
+        }
+        GitAction::SetIdentity { name, email } => {
+            let name = name.trim();
+            let email = email.trim();
+            if name.is_empty()
+                || name.len() > 200
+                || name.contains('\0')
+                || name.contains('\n')
+                || email.is_empty()
+                || email.len() > 200
+                || email.contains('\0')
+                || email.contains('\n')
+            {
+                return Err("Provide a valid Git user name and email.".into());
+            }
+            git(root, &["config", "--local", "user.name", name]).await?;
+            git(root, &["config", "--local", "user.email", email]).await?;
+        }
+        GitAction::WorktreeAdd {
+            path,
+            branch,
+            create_branch,
+        } => {
+            let trimmed_path = path.trim();
+            if trimmed_path.is_empty()
+                || trimmed_path.len() > 1024
+                || trimmed_path.starts_with('-')
+                || trimmed_path.contains('\0')
+            {
+                return Err("Invalid worktree path.".into());
+            }
+            validate_branch_name(&branch)?;
+            git(root, &["check-ref-format", "--branch", &branch]).await?;
+            if create_branch {
+                git(root, &["worktree", "add", "-b", &branch, trimmed_path]).await?;
+            } else {
+                git(root, &["worktree", "add", trimmed_path, &branch]).await?;
+            }
+        }
+        GitAction::WorktreeRemove { path, confirmed } => {
+            if !confirmed {
+                return Err("Confirm worktree removal first.".into());
+            }
+            let trimmed_path = path.trim();
+            if trimmed_path.is_empty() || trimmed_path.starts_with('-') || trimmed_path.contains('\0') {
+                return Err("Invalid worktree path.".into());
+            }
+            let existing = parse_worktrees(
+                &git(root, &["worktree", "list", "--porcelain"]).await?,
+            );
+            let target_canon = std::fs::canonicalize(trimmed_path).ok();
+            let matched = existing.iter().find(|entry| {
+                let p = entry["path"].as_str().unwrap_or("");
+                p == trimmed_path
+                    || target_canon
+                        .as_ref()
+                        .zip(std::fs::canonicalize(p).ok().as_ref())
+                        .is_some_and(|(a, b)| a == b)
+            });
+            let Some(entry) = matched else {
+                return Err("Worktree path is not registered with this repository.".into());
+            };
+            if entry["main"].as_bool() == Some(true) {
+                return Err("Cannot remove the main repository worktree.".into());
+            }
+            git(root, &["worktree", "remove", trimmed_path]).await?;
+        }
+        GitAction::WorktreePrune => {
+            git(root, &["worktree", "prune"]).await?;
+        }
+        GitAction::GhPullRequests => {
+            let output = run_gh(
+                root,
+                &[
+                    "pr",
+                    "list",
+                    "--limit",
+                    "20",
+                    "--json",
+                    "number,title,state,url,headRefName,author",
+                ],
+            )
+            .await?;
+            let prs: Value = serde_json::from_str(&output)
+                .map_err(|e| format!("Could not parse GitHub CLI output: {e}"))?;
+            return Ok(json!({ "pullRequests": prs }));
+        }
+        GitAction::Init => {
+            if git(root, &["rev-parse", "--is-inside-work-tree"])
+                .await
+                .ok()
+                .is_none_or(|value| value.trim() != "true")
+            {
+                git(root, &["init"]).await?;
+            }
         }
     }
     inspect_git(root, None).await
@@ -766,12 +1457,12 @@ pub(crate) async fn inspect_git(root: &str, branch: Option<&str>) -> Result<Valu
         Ok(value) if value.trim() == "true" => (),
         Ok(_) => {
             return Ok(
-                json!({"repository":false,"branch":"","branches":[],"status":"","diff":"","files":[]}),
+                json!({"repository":false,"branch":"","branches":[],"upstream":null,"status":"","diff":"","files":[]}),
             )
         }
         Err(error) if error.contains("not a git repository") => {
             return Ok(
-                json!({"repository":false,"branch":"","branches":[],"status":"","diff":"","files":[]}),
+                json!({"repository":false,"branch":"","branches":[],"upstream":null,"status":"","diff":"","files":[]}),
             )
         }
         Err(error) => return Err(error),
@@ -878,11 +1569,117 @@ pub(crate) async fn inspect_git(root: &str, branch: Option<&str>) -> Result<Valu
     if !branch.is_empty() && !branches.contains(&branch) {
         branches.push(branch.clone());
     }
-    Ok(json!({"repository":true,"branch":branch,
-        "stagedTree":git(root, &["write-tree"]).await.ok().map(|v| v.trim().to_string()),
-        "branches":branches,
-        "status":git(root, &["status","--short", "--untracked-files=all", "--", "."]).await?,
-        "files":files,"truncated":diff.chars().count() >= 200_000,"diff":diff.chars().take(200_000).collect::<String>()}))
+    let upstream = git(
+        root,
+        &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+    )
+    .await
+    .ok()
+    .map(|value| value.trim().to_string())
+    .filter(|value| !value.is_empty());
+    let (ahead, behind) = if upstream.is_some() {
+        git(root, &["rev-list", "--left-right", "--count", "HEAD...@{u}"])
+            .await
+            .ok()
+            .and_then(|out| {
+                let mut parts = out.split_whitespace();
+                let a = parts.next()?.parse::<u32>().ok()?;
+                let b = parts.next()?.parse::<u32>().ok()?;
+                Some((a, b))
+            })
+            .unwrap_or((0, 0))
+    } else {
+        (0, 0)
+    };
+    let remotes = git(root, &["remote", "-v"])
+        .await
+        .ok()
+        .map(|out| parse_remotes(&out))
+        .unwrap_or_default();
+    let stashes = git(root, &["stash", "list", "--format=%gd%x00%gs"])
+        .await
+        .ok()
+        .map(|out| parse_stashes(&out))
+        .unwrap_or_default();
+    let worktrees = git(root, &["worktree", "list", "--porcelain"])
+        .await
+        .ok()
+        .map(|out| parse_worktrees(&out))
+        .unwrap_or_default();
+    let user_name = git(root, &["config", "--get", "user.name"])
+        .await
+        .ok()
+        .map(|v| v.trim().to_string())
+        .unwrap_or_default();
+    let user_email = git(root, &["config", "--get", "user.email"])
+        .await
+        .ok()
+        .map(|v| v.trim().to_string())
+        .unwrap_or_default();
+    let repo_root = git(root, &["rev-parse", "--show-toplevel"])
+        .await
+        .ok()
+        .map(|v| v.trim().to_string())
+        .unwrap_or_else(|| root.to_string());
+    Ok(json!({
+        "repository": true,
+        "repoRoot": repo_root,
+        "branch": branch,
+        "upstream": upstream,
+        "ahead": ahead,
+        "behind": behind,
+        "remotes": remotes,
+        "stashes": stashes,
+        "worktrees": worktrees,
+        "identity": { "name": user_name, "email": user_email },
+        "ghAvailable": gh_available(),
+        "stagedTree": git(root, &["write-tree"]).await.ok().map(|v| v.trim().to_string()),
+        "branches": branches,
+        "status": git(root, &["status", "--short", "--untracked-files=all", "--", "."]).await?,
+        "files": files,
+        "truncated": diff.chars().count() >= 200_000,
+        "diff": diff.chars().take(200_000).collect::<String>(),
+    }))
+}
+
+pub fn resolve_bound_workspace_target(
+    state: &crate::AppState,
+    path: &str,
+    root: Option<&str>,
+) -> Result<std::path::PathBuf, String> {
+    let bound = match root.filter(|r| !r.is_empty()) {
+        Some(r) => bound_root(state, r)?,
+        None => state.database()?.workspace_path()?,
+    };
+    let requested = std::path::Path::new(path);
+    let absolute = if requested.is_absolute() {
+        requested.to_path_buf()
+    } else {
+        crate::editor::validate_path(path)?;
+        std::path::Path::new(&bound).join(requested)
+    };
+    let canonical_root = std::fs::canonicalize(&bound)
+        .map_err(|e| format!("Could not resolve the workspace folder: {e}"))?;
+    let canonical = std::fs::canonicalize(&absolute)
+        .map_err(|_| "That file is no longer available.".to_string())?;
+    if !canonical.starts_with(&canonical_root) {
+        return Err("Only files inside the selected workspace can be opened.".into());
+    }
+    Ok(canonical)
+}
+
+#[tauri::command]
+pub fn open_workspace_path(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    path: String,
+    root: Option<String>,
+) -> Result<(), String> {
+    let canonical = resolve_bound_workspace_target(&state, &path, root.as_deref())?;
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_path(canonical.to_string_lossy().into_owned(), None::<String>)
+        .map_err(|e| format!("Could not open that file: {e}"))
 }
 
 #[cfg(test)]
@@ -893,7 +1690,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_str().unwrap();
         git(root, &["init", "-b", "main"]).await.unwrap();
-        git(root, &["config", "user.name", "LocalLM fixture"])
+        git(root, &["config", "user.name", "LM Code fixture"])
             .await
             .unwrap();
         git(root, &["config", "user.email", "fixture@example.invalid"])
@@ -1154,6 +1951,8 @@ mod tests {
                     project_id: Some("p".into()),
                     archived: true,
                     pinned: true,
+                    side_chat: false,
+                    workspace_path: None,
                 },
             );
             store.save_setting("workspace_index_v1", &data).unwrap();
@@ -1190,6 +1989,8 @@ mod tests {
                 project_id: Some("q".into()),
                 archived: true,
                 pinned: true,
+                side_chat: false,
+                workspace_path: None,
             },
         );
         data.tasks.insert(
@@ -1198,6 +1999,8 @@ mod tests {
                 project_id: Some("gone".into()),
                 archived: true,
                 pinned: false,
+                side_chat: false,
+                workspace_path: None,
             },
         );
         store.save_setting("workspace_index_v1", &data).unwrap();
@@ -1258,5 +2061,456 @@ mod tests {
         let _active_turn = gate.try_shared().expect("active turn holds shared lease");
         assert!(gate.try_shared().is_ok(), "save_project uses shared lease so it succeeds alongside an active turn");
         assert!(gate.try_lock().is_err(), "destructive operations still wait for active turns");
+    }
+
+    #[tokio::test]
+    async fn git_init_action_initializes_repository() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_str().unwrap();
+        let before = inspect_git(root, None).await.unwrap();
+        assert_eq!(before["repository"], json!(false));
+
+        let after = perform_git_action(root, GitAction::Init).await.unwrap();
+        assert_eq!(after["repository"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn git_stage_all_unstage_all_discard_and_amend_workflow() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_str().unwrap();
+        git(root, &["init", "-b", "main"]).await.unwrap();
+        perform_git_action(
+            root,
+            GitAction::SetIdentity {
+                name: "Test User".into(),
+                email: "test@example.invalid".into(),
+            },
+        )
+        .await
+        .unwrap();
+        std::fs::write(temp.path().join("a.txt"), "hello\n").unwrap();
+        std::fs::write(temp.path().join("b.txt"), "world\n").unwrap();
+
+        let staged = perform_git_action(root, GitAction::StageAll).await.unwrap();
+        assert_eq!(staged["identity"]["name"], json!("Test User"));
+        assert_eq!(staged["identity"]["email"], json!("test@example.invalid"));
+        assert_eq!(staged["files"].as_array().unwrap().len(), 2);
+        assert!(staged["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["status"] == "A "));
+
+        let unstaged = perform_git_action(root, GitAction::UnstageAll).await.unwrap();
+        assert!(unstaged["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["status"] == "??"));
+
+        let staged = perform_git_action(root, GitAction::StageAll).await.unwrap();
+        let tree = staged["stagedTree"].as_str().unwrap().to_string();
+        perform_git_action(
+            root,
+            GitAction::Commit {
+                message: "initial commit".into(),
+                expected_tree: tree,
+                confirmed: true,
+            },
+        )
+        .await
+        .unwrap();
+
+        // Modify a.txt, reject unconfirmed discard, then confirm discard.
+        std::fs::write(temp.path().join("a.txt"), "dirty\n").unwrap();
+        assert!(perform_git_action(
+            root,
+            GitAction::Discard {
+                paths: vec!["a.txt".into()],
+                confirmed: false,
+            }
+        )
+        .await
+        .is_err());
+        perform_git_action(
+            root,
+            GitAction::Discard {
+                paths: vec!["a.txt".into()],
+                confirmed: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("a.txt")).unwrap(),
+            "hello\n"
+        );
+
+        // Amend last commit and inspect commit diff.
+        std::fs::write(temp.path().join("a.txt"), "amended\n").unwrap();
+        let staged = perform_git_action(root, GitAction::StageAll).await.unwrap();
+        let tree = staged["stagedTree"].as_str().unwrap().to_string();
+        perform_git_action(
+            root,
+            GitAction::CommitAmend {
+                message: "amended initial".into(),
+                expected_tree: tree,
+                confirmed: true,
+            },
+        )
+        .await
+        .unwrap();
+        let history = perform_git_action(root, GitAction::History).await.unwrap();
+        let entries = history["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["subject"], json!("amended initial"));
+
+        let commit_id = entries[0]["id"].as_str().unwrap().to_string();
+        let detail = perform_git_action(root, GitAction::CommitDiff { id: commit_id })
+            .await
+            .unwrap();
+        assert!(detail["diff"].as_str().unwrap().contains("amended"));
+        assert!(perform_git_action(
+            root,
+            GitAction::CommitDiff {
+                id: "--flag".into()
+            }
+        )
+        .await
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn git_branches_stash_worktrees_and_remote_sync() {
+        let base = tempfile::tempdir().unwrap();
+        let bare = base.path().join("remote.git");
+        let work = base.path().join("repo");
+        let wt_dir = base.path().join("repo-wt");
+        std::fs::create_dir_all(&bare).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let bare_str = bare.to_str().unwrap();
+        let work_str = work.to_str().unwrap();
+        let wt_str = wt_dir.to_str().unwrap();
+
+        git(bare_str, &["init", "--bare", "-b", "main"]).await.unwrap();
+        git(work_str, &["init", "-b", "main"]).await.unwrap();
+        git(work_str, &["config", "user.name", "Tester"]).await.unwrap();
+        git(work_str, &["config", "user.email", "tester@example.invalid"])
+            .await
+            .unwrap();
+        git(work_str, &["remote", "add", "origin", bare_str])
+            .await
+            .unwrap();
+        std::fs::write(work.join("README.md"), "init\n").unwrap();
+        let staged = perform_git_action(work_str, GitAction::StageAll)
+            .await
+            .unwrap();
+        let tree = staged["stagedTree"].as_str().unwrap().to_string();
+        perform_git_action(
+            work_str,
+            GitAction::Commit {
+                message: "init".into(),
+                expected_tree: tree,
+                confirmed: true,
+            },
+        )
+        .await
+        .unwrap();
+
+        // Push with upstream, then check ahead/behind and fetch/pull.
+        let pushed = perform_git_action(
+            work_str,
+            GitAction::Push {
+                remote: Some("origin".into()),
+                branch: Some("main".into()),
+                set_upstream: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(pushed["upstream"], json!("origin/main"));
+        assert_eq!(pushed["ahead"], json!(0));
+        assert_eq!(pushed["behind"], json!(0));
+        assert_eq!(pushed["remotes"].as_array().unwrap().len(), 1);
+
+        perform_git_action(work_str, GitAction::Fetch { remote: None })
+            .await
+            .unwrap();
+        perform_git_action(
+            work_str,
+            GitAction::Pull {
+                remote: None,
+                branch: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        // Create and switch branch, then switch back and delete safely.
+        let switched = perform_git_action(
+            work_str,
+            GitAction::CreateAndSwitchBranch {
+                name: "feature/demo".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(switched["branch"], json!("feature/demo"));
+        inspect_git(work_str, Some("main")).await.unwrap();
+        assert!(perform_git_action(
+            work_str,
+            GitAction::DeleteBranch {
+                name: "feature/demo".into(),
+                confirmed: false,
+            }
+        )
+        .await
+        .is_err());
+        let deleted = perform_git_action(
+            work_str,
+            GitAction::DeleteBranch {
+                name: "feature/demo".into(),
+                confirmed: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!deleted["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b == "feature/demo"));
+
+        // Stash push, list, apply, drop.
+        std::fs::write(work.join("README.md"), "stashed edit\n").unwrap();
+        let stashed = perform_git_action(
+            work_str,
+            GitAction::StashPush {
+                message: Some("wip".into()),
+                include_untracked: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(stashed["stashes"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(work.join("README.md")).unwrap(),
+            "init\n"
+        );
+        perform_git_action(work_str, GitAction::StashApply { index: 0 })
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(work.join("README.md")).unwrap(),
+            "stashed edit\n"
+        );
+        let dropped = perform_git_action(
+            work_str,
+            GitAction::StashDrop {
+                index: 0,
+                confirmed: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(dropped["stashes"].as_array().unwrap().len(), 0);
+        perform_git_action(
+            work_str,
+            GitAction::Discard {
+                paths: vec!["README.md".into()],
+                confirmed: true,
+            },
+        )
+        .await
+        .unwrap();
+
+        // Worktree add, refuse removing main worktree, remove linked worktree, prune.
+        let added_wt = perform_git_action(
+            work_str,
+            GitAction::WorktreeAdd {
+                path: wt_str.into(),
+                branch: "wt-branch".into(),
+                create_branch: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(added_wt["worktrees"].as_array().unwrap().len(), 2);
+        assert!(perform_git_action(
+            work_str,
+            GitAction::WorktreeRemove {
+                path: work_str.into(),
+                confirmed: true,
+            }
+        )
+        .await
+        .is_err());
+        let removed_wt = perform_git_action(
+            work_str,
+            GitAction::WorktreeRemove {
+                path: wt_str.into(),
+                confirmed: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(removed_wt["worktrees"].as_array().unwrap().len(), 1);
+        perform_git_action(work_str, GitAction::WorktreePrune)
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn tracks_last_used_project_across_workspace_selection_and_task_filing() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(&temp.path().join("last-project.sqlite")).unwrap();
+        let first_dir = temp.path().join("agent-test");
+        let second_dir = temp.path().join("lm-code");
+        std::fs::create_dir(&first_dir).unwrap();
+        std::fs::create_dir(&second_dir).unwrap();
+
+        let first = select_task_workspace(&store, first_dir.to_str().unwrap(), None).unwrap();
+        assert_eq!(first.workspace.last_project_id.as_deref(), Some(first.project.id.as_str()));
+
+        let second = select_task_workspace(&store, second_dir.to_str().unwrap(), None).unwrap();
+        assert_eq!(second.workspace.last_project_id.as_deref(), Some(second.project.id.as_str()));
+
+        // Selecting an unfiled/empty path does not erase the last used project,
+        // while selecting a registered project path updates it.
+        record_last_project_for_path(&store, "").unwrap();
+        assert_eq!(index(&store).unwrap().last_project_id.as_deref(), Some(second.project.id.as_str()));
+
+        record_last_project_for_path(&store, &first.project.path).unwrap();
+        assert_eq!(index(&store).unwrap().last_project_id.as_deref(), Some(first.project.id.as_str()));
+
+        record_last_project_for_path(&store, &second.project.path).unwrap();
+        let unpreferred_chat = store.create_conversation().unwrap().id;
+        file_task(&store, &unpreferred_chat, None).unwrap();
+        assert_eq!(
+            task_workspace(&store, &unpreferred_chat).unwrap(),
+            Some(second.project.path.clone())
+        );
+    }
+
+    #[test]
+    fn sweeps_ephemeral_side_chats_without_touching_regular_conversations() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(&temp.path().join("sidechat-sweep.sqlite")).unwrap();
+        let regular = store.create_conversation().unwrap().id;
+        let side = store.create_conversation().unwrap().id;
+        let mut idx = index(&store).unwrap();
+        idx.tasks.insert(
+            regular.clone(),
+            TaskMeta {
+                project_id: None,
+                archived: false,
+                pinned: false,
+                side_chat: false,
+                workspace_path: None,
+            },
+        );
+        idx.tasks.insert(
+            side.clone(),
+            TaskMeta {
+                project_id: None,
+                archived: false,
+                pinned: false,
+                side_chat: true,
+                workspace_path: None,
+            },
+        );
+        store.save_setting("workspace_index_v1", &idx).unwrap();
+
+        let removed = sweep_ephemeral_side_chats(&store).unwrap();
+        assert_eq!(removed, 1);
+        assert!(store.conversation_exists(&regular).unwrap());
+        assert!(!store.conversation_exists(&side).unwrap());
+        let after = index(&store).unwrap();
+        assert!(after.tasks.contains_key(&regular));
+        assert!(!after.tasks.contains_key(&side));
+    }
+
+    #[test]
+    fn tracks_project_used_at_on_save_and_conversation_activity() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(&temp.path().join("mru-project.sqlite")).unwrap();
+        let dir_a = temp.path().join("proj-a");
+        let dir_b = temp.path().join("proj-b");
+        std::fs::create_dir(&dir_a).unwrap();
+        std::fs::create_dir(&dir_b).unwrap();
+
+        let mut a = Project { id: String::new(), name: "A".into(), path: dir_a.to_string_lossy().into_owned() };
+        let mut b = Project { id: String::new(), name: "B".into(), path: dir_b.to_string_lossy().into_owned() };
+        save_project_record(&store, &mut a).unwrap();
+        let idx_after_b = save_project_record(&store, &mut b).unwrap();
+        assert!(idx_after_b.project_used_at.get(&b.id).unwrap() > idx_after_b.project_used_at.get(&a.id).unwrap());
+
+        let chat_a = store.create_conversation().unwrap().id;
+        file_task(&store, &chat_a, Some(&a.id)).unwrap();
+        // Re-touching B puts B back on top, then activity in A puts A on top.
+        record_last_project_for_path(&store, &b.path).unwrap();
+        touch_conversation_project(&store, &chat_a).unwrap();
+        let idx = index(&store).unwrap();
+        assert!(idx.project_used_at.get(&a.id).unwrap() > idx.project_used_at.get(&b.id).unwrap());
+        assert_eq!(idx.last_project_id.as_deref(), Some(a.id.as_str()));
+    }
+
+    #[test]
+    fn bind_background_task_auto_registers_unlisted_workspace_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(&temp.path().join("voice-bg-ws.sqlite")).unwrap();
+        let existing_dir = temp.path().join("agent test");
+        let default_dir = temp.path().join("Documents");
+        std::fs::create_dir(&existing_dir).unwrap();
+        std::fs::create_dir(&default_dir).unwrap();
+
+        let existing = select_task_workspace(&store, existing_dir.to_str().unwrap(), None).unwrap();
+        let conv1 = store.create_conversation().unwrap().id;
+        bind_background_task_workspace(
+            &store,
+            &conv1,
+            None,
+            Some(default_dir.to_str().unwrap()),
+        )
+        .unwrap();
+
+        let canonical_default = std::fs::canonicalize(&default_dir)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let idx = index(&store).unwrap();
+        let docs_proj = idx
+            .projects
+            .iter()
+            .find(|p| p.path == canonical_default)
+            .expect("Documents folder should be auto-registered as a project");
+        assert_eq!(docs_proj.name, "Documents");
+        // Filed under Documents, NOT healed into `agent test`.
+        assert_eq!(
+            idx.tasks.get(&conv1).and_then(|t| t.project_id.as_deref()),
+            Some(docs_proj.id.as_str())
+        );
+        assert_eq!(
+            task_workspace(&store, &conv1).unwrap().as_deref(),
+            Some(canonical_default.as_str())
+        );
+        // Main window's active project stays untouched.
+        assert_eq!(idx.last_project_id.as_deref(), Some(existing.project.id.as_str()));
+
+        // A second background task in the same folder reuses the registered project.
+        let conv2 = store.create_conversation().unwrap().id;
+        bind_background_task_workspace(
+            &store,
+            &conv2,
+            None,
+            Some(default_dir.to_str().unwrap()),
+        )
+        .unwrap();
+        let idx2 = index(&store).unwrap();
+        assert_eq!(idx2.projects.len(), 2);
+        assert_eq!(
+            idx2.tasks.get(&conv2).and_then(|t| t.project_id.as_deref()),
+            Some(docs_proj.id.as_str())
+        );
     }
 }

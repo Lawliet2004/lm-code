@@ -522,7 +522,7 @@ pub async fn run_provider_turn(
     }
 
     let started = Instant::now();
-    let (config, conv_override, resume_session_id, workspace_path, work_mode) = {
+    let (config, conv_override, resume_session_id, workspace_path, inline_hint) = {
         let store = state.database()?;
         let config = load_config(&store, Some(&state.vault))?;
         let conv_override = conversation_override(&store, conversation_id)?;
@@ -538,13 +538,10 @@ pub async fn run_provider_turn(
                     .into(),
             );
         }
-        (config, conv_override, session, ws, store.work_mode(Some(conversation_id))?)
+        let hint = crate::knowledge::inline_guidance(&store, conversation_id, content);
+        (config, conv_override, session, ws, hint)
     };
-    let prompt = crate::knowledge::provider_prompt(
-        content,
-        work_mode.effective_mode,
-        work_mode.effective_profile,
-    );
+    let prompt = crate::knowledge::provider_prompt(content, inline_hint.as_deref());
 
     let mut instance = config.instance(instance_id).cloned().ok_or_else(|| {
         format!("Provider instance '{instance_id}' is not configured. Open Settings → Connected agents.")

@@ -158,7 +158,7 @@ async fn assert_rejects_write_round(format: &str, wire: String, expected_error: 
         provider.api_format = format.into();
         if format == crate::providers::CLAUDE_MESSAGES {
             provider.has_api_key = true;
-            state.daytona_vault.save(&crate::providers::credential_id(&provider.id), b"fixture-only").unwrap();
+            state.vault.save(&crate::providers::credential_id(&provider.id), b"fixture-only").unwrap();
         }
         store.save_provider(&provider).unwrap();
     }

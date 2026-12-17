@@ -1,0 +1,90 @@
+.sidebar-top-actions .pv-trigger[aria-expanded=true] { background: var(--hover); color: var(--text); }
+
+.pv-panel {
+  --pv-ease: cubic-bezier(.16, 1, .3, 1);
+  position: fixed;
+  z-index: 150;
+  width: min(290px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  padding: 6px;
+  background: var(--elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  color: var(--secondary);
+  font: 400 13px/1.35 var(--font-ui);
+  box-shadow: var(--shadow-lg);
+  transform-origin: top left;
+  animation: pv-open calc(160ms * var(--motion-scale)) var(--pv-ease);
+}
+.pv-panel.pv-sub {
+  z-index: 151;
+  width: min(185px, calc(100vw - 16px));
+  animation: pv-slide calc(140ms * var(--motion-scale)) var(--pv-ease);
+}
+.pv-panel button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 33px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  text-align: left;
+  transition: background-color calc(90ms * var(--motion-scale)) ease, color calc(90ms * var(--motion-scale)) ease;
+}
+.pv-panel button:is(:hover, :focus-visible):enabled {
+  background: var(--hover);
+  color: var(--text);
+  outline-offset: -2px;
+}
+.pv-panel button[aria-expanded=true], .pv-panel button[aria-checked=true] { color: var(--text); }
+.pv-panel button > svg, .pv-value { color: var(--muted); }
+.pv-title { padding: 6px 9px 9px; color: var(--text); font-weight: 600; }
+.pv-panel .pv-check { color: var(--accent); margin-left: auto; }
+.pv-panel button > .session-run-indicator { color: var(--accent); }
+.pv-sub button[aria-checked=true] { background: var(--accent-soft); }
+.pv-value { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.pv-panel button small { display: block; max-width: 25ch; margin-top: 3px; font-size: 12px; line-height: 1.4; }
+.pv-panel button[role=switch] { padding-block: 7px; }
+.pv-panel button:disabled { opacity: .6; }
+.pv-panel .pv-advanced {
+  margin-top: 5px;
+  font-weight: 500;
+  min-height: 39px;
+  border-block: 1px solid var(--border);
+  border-radius: 0;
+}
+.pv-advanced svg { margin-left: auto; transition: transform calc(200ms * var(--motion-scale)) var(--pv-ease); }
+.pv-advanced[aria-expanded=true] svg { transform: rotate(180deg); }
+.pv-details { display: grid; grid-template-rows: 1fr; transition: grid-template-rows calc(200ms * var(--motion-scale)) var(--pv-ease), opacity calc(140ms * var(--motion-scale)) ease; }
+.pv-details[aria-hidden=true] { grid-template-rows: 0fr; opacity: 0; }
+.pv-details > div { overflow: hidden; }
+.pv-details button:first-child { margin-top: 4px; }
+.pv-track {
+  flex: none;
+  width: 30px;
+  height: 17px;
+  padding: 2px;
+  margin-left: auto;
+  border-radius: 10px;
+  background: var(--border-strong);
+  transition: background calc(150ms * var(--motion-scale)) ease;
+}
+.pv-track::before {
+  content: '';
+  display: block;
+  width: 13px;
+  height: 13px;
+  background: var(--pv-thumb);
+  border-radius: 50%;
+  box-shadow: var(--shadow-sm);
+  transition: transform calc(180ms * var(--motion-scale)) var(--pv-ease);
+}
+[aria-checked=true] .pv-track { background: var(--pv-on); }
+[aria-checked=true] .pv-track::before { transform: translateX(13px); }
+@keyframes pv-open { from { opacity: 0; transform: translateY(-4px) scale(.975); } }
+@keyframes pv-slide { from { opacity: 0; transform: translateX(-5px) scale(.985); } }
+@media (prefers-reduced-motion: reduce) {
+  .pv-panel, .pv-panel *, .pv-panel *::before { animation: none; transition: none; }
+}

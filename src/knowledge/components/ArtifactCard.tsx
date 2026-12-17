@@ -1,5 +1,5 @@
 // Unified inline ArtifactCard chrome + ErrorBoundary + Fullscreen modal
-// + inline source editor + Modify-with-AI revision bar for all Knowledge Work artifacts.
+// + inline source editor + Modify-with-AI revision bar for all inline visuals.
 
 import {
   Component,
@@ -55,6 +55,7 @@ export class ArtifactErrorBoundary extends Component<
 }
 
 const KIND_LABELS: Record<KnowledgeArtifactSpec['kind'], string> = {
+  visual: 'Visual',
   mermaid: 'Diagram',
   chart: 'Chart',
   flow: 'Interactive graph',
@@ -163,7 +164,7 @@ export function ArtifactCard({
     setSaveNote('');
     try {
       await onSaveWorkspace();
-      setSaveNote('Saved to Knowledge Work workspace.');
+      setSaveNote('Visual saved.');
     } catch {
       setSaveNote('Could not save artifact.');
     } finally {
@@ -236,11 +237,11 @@ export function ArtifactCard({
               <button
                 type="button"
                 className="kw-icon-btn"
-                aria-label={saved ? 'Saved to workspace' : 'Save to Knowledge Work workspace'}
+                aria-label={saved ? 'Visual saved' : 'Save visual'}
                 aria-pressed={saved}
                 disabled={saving}
                 onClick={() => void handleSave()}
-                title={saved ? 'Saved to workspace' : 'Save to Knowledge Work workspace'}
+                title={saved ? 'Visual saved' : 'Save visual'}
               >
                 {saved ? <BookmarkCheck size={14} /> : <Bookmark size={14} />}
               </button>

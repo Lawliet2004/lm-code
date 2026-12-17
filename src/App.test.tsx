@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
@@ -12,7 +12,8 @@ const mocks = vi.hoisted(() => ({
   save: vi.fn(), exportConversation: vi.fn(), bootstrap: vi.fn(),
   saveRememberedTools: vi.fn(), saveConversationTools: vi.fn(), conversationTools: vi.fn(),
   setWorkspace: vi.fn(), workspaceIndex: vi.fn(), removeProject: vi.fn(), confirm: vi.fn(),
-  saveTaskMeta: vi.fn(), deleteConversation: vi.fn(), createConversation: vi.fn(),
+  saveTaskMeta: vi.fn(), deleteConversation: vi.fn(), createConversation: vi.fn(), forkConversation: vi.fn(),
+  editorRead: vi.fn(), workspaceSearch: vi.fn(),
   getPreset: vi.fn(), setPreset: vi.fn(),
   cancelGeneration: vi.fn(), resolveToolApproval: vi.fn(),
   getPendingTurn: vi.fn(), discardPendingTurn: vi.fn(),
@@ -22,9 +23,14 @@ const mocks = vi.hoisted(() => ({
   getProviderHubSnapshot: vi.fn(),
   saveProviderHubConfig: vi.fn(),
   savePreferredModel: vi.fn(),
+  saveConversationModel: vi.fn(),
+  getWorkspace: vi.fn(),
   getConversationHarness: vi.fn(),
   setConversationHarness: vi.fn(),
   saveExternalHarnessConfig: vi.fn(),
+  detectEditors: vi.fn(),
+  openInEditor: vi.fn(),
+  openWorkspacePath: vi.fn(),
 }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ save: mocks.save, open: vi.fn(), confirm: mocks.confirm }));
 vi.mock('./lib/api', () => ({ nativeAvailable: true, errorMessage: (e: unknown) => e instanceof Error ? e.message : String(e), api: {
@@ -32,22 +38,27 @@ vi.mock('./lib/api', () => ({ nativeAvailable: true, errorMessage: (e: unknown) 
   compactionStatus: async () => ({ keepLast: 10, checkpoint: null }),
   saveRememberedTools: mocks.saveRememberedTools, saveConversationTools: mocks.saveConversationTools, conversationTools: mocks.conversationTools,
   setWorkspace: mocks.setWorkspace, workspaceIndex: mocks.workspaceIndex, removeProject: mocks.removeProject,
-  saveTaskMeta: mocks.saveTaskMeta, deleteConversation: mocks.deleteConversation, createConversation: mocks.createConversation,
+  saveTaskMeta: mocks.saveTaskMeta, deleteConversation: mocks.deleteConversation, createConversation: mocks.createConversation, forkConversation: mocks.forkConversation,
+  editorRead: mocks.editorRead, workspaceSearch: mocks.workspaceSearch,
   getPreset: mocks.getPreset, setPreset: mocks.setPreset,
   cancelGeneration: mocks.cancelGeneration, resolveToolApproval: mocks.resolveToolApproval,
   getPendingTurn: mocks.getPendingTurn, discardPendingTurn: mocks.discardPendingTurn,
   listActiveRuns: mocks.listActiveRuns,
   getSessionEvents: mocks.getSessionEvents,
   listConnectors: async () => [{ id: 'example', description: 'Example service', url: '', authType: 'apiKey', connected: true, hasCredential: true, tools: [{ name: 'kept_tool', description: 'Kept for new chats', inputSchema: {} }] }],
-  listSkills: async () => [], listInstalledModels: async () => [], getWorkspace: async () => ({ path: 'C:/workspace' }), hasDaytonaKey: async () => false,
+  listSkills: async () => [], listInstalledModels: async () => [], getWorkspace: mocks.getWorkspace, hasDaytonaKey: async () => false,
   messages: mocks.messages, sendMessage: mocks.sendMessage,
   contextPreflight: mocks.contextPreflight,
   getProviderHubSnapshot: mocks.getProviderHubSnapshot,
   saveProviderHubConfig: mocks.saveProviderHubConfig,
   savePreferredModel: mocks.savePreferredModel,
+  saveConversationModel: mocks.saveConversationModel,
   getConversationHarness: mocks.getConversationHarness,
   setConversationHarness: mocks.setConversationHarness,
   saveExternalHarnessConfig: mocks.saveExternalHarnessConfig,
+  detectEditors: mocks.detectEditors,
+  openInEditor: mocks.openInEditor,
+  openWorkspacePath: mocks.openWorkspacePath,
 } }));
 const baseBootstrap = { conversations: [{ id: 'chat', title: 'Saved chat', updatedAt: 0 }], config: defaultRuntimeConfig,
   preferences: { runtimePath: '', modelPath: '', projectorPath: '', temperature: 1, topP: 0.95, maxTokens: 100, systemPrompt: '' }, runtime: { phase: 'stopped', message: '', modelPath: null },
@@ -57,6 +68,15 @@ beforeEach(() => {
   mocks.messages.mockResolvedValue([{ id: 'message', conversationId: 'chat', role: 'user', content: 'Export this message', reasoning: '', status: 'complete', createdAt: 0 }]);
   localStorage.removeItem('locallm-appearance');
   localStorage.removeItem('locallm-open-sessions');
+  localStorage.removeItem('locallm-zoom');
+  localStorage.removeItem('locallm-project-mru-v1');
+  localStorage.removeItem('locallm-project-view-v2');
+  localStorage.removeItem('locallm.preferredEditor.v1');
+  mocks.detectEditors.mockResolvedValue([]);
+  mocks.openInEditor.mockResolvedValue(undefined);
+  mocks.openWorkspacePath.mockResolvedValue(undefined);
+  mocks.editorRead.mockResolvedValue({ content: 'export const ok = true;\n', sha256: 'sha-1' });
+  mocks.workspaceSearch.mockResolvedValue({ results: [], truncated: false });
   mocks.cancelGeneration.mockResolvedValue(undefined);
   mocks.resolveToolApproval.mockResolvedValue(undefined);
   mocks.getPendingTurn.mockResolvedValue(null);
@@ -67,6 +87,7 @@ beforeEach(() => {
   mocks.discardPendingTurn.mockResolvedValue(undefined);
   mocks.confirm.mockResolvedValue(true);
   mocks.workspaceIndex.mockResolvedValue({ projects: [], tasks: {} });
+  mocks.getWorkspace.mockResolvedValue({ path: 'C:/workspace' });
   mocks.setWorkspace.mockResolvedValue(undefined);
   mocks.removeProject.mockResolvedValue({ projects: [], tasks: {} });
   mocks.saveTaskMeta.mockImplementation(async (id: string, meta: unknown) => {
@@ -81,6 +102,7 @@ beforeEach(() => {
   mocks.getPreset.mockResolvedValue({ id: 'standard' });
   mocks.setPreset.mockResolvedValue(undefined);
   mocks.savePreferredModel.mockResolvedValue(undefined);
+  mocks.saveConversationModel.mockResolvedValue(undefined);
   mocks.saveProviderHubConfig.mockImplementation(async cfg => cfg);
   mocks.getProviderHubSnapshot.mockResolvedValue({
     checkedAt: 0,
@@ -274,8 +296,9 @@ describe('conversation permission modes', () => {
     expect(mode).toHaveValue('fullAccess');
     expect(screen.getByText('Selected tools run automatically unless their settings require approval.')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: /New conversation/ }));
-    expect(mode).toHaveValue('fullAccess');
-    await userEvent.selectOptions(mode, 'autoApprove');
+    const nextMode = await screen.findByRole('combobox', { name: 'Permission mode' });
+    expect(nextMode).toHaveValue('fullAccess');
+    await userEvent.selectOptions(nextMode, 'autoApprove');
     expect(screen.getByText('Workspace reads run automatically. Other actions ask.')).toBeInTheDocument();
   });
   it.each(['ask', 'autoApprove', 'fullAccess'])('restores saved %s permission mode after restarting', async accessMode => {
@@ -288,16 +311,17 @@ describe('conversation permission modes', () => {
   it('persists permission-only changes and an explicit return to asking', async () => {
     render(<App />);
     await screen.findByRole('button', { name: 'Saved chat' });
-    const mode = screen.getByRole('combobox', { name: 'Permission mode' });
     for (const accessMode of ['fullAccess', 'autoApprove', 'ask']) {
-      await userEvent.selectOptions(mode, accessMode);
+      const currentMode = await screen.findByRole('combobox', { name: 'Permission mode' });
+      await userEvent.selectOptions(currentMode, accessMode);
       await waitFor(() => expect(mocks.saveRememberedTools).toHaveBeenLastCalledWith({ sources: [], tools: [], accessMode }));
       await userEvent.click(screen.getByRole('button', { name: /New conversation/ }));
-      expect(mode).toHaveValue(accessMode);
+      expect(await screen.findByRole('combobox', { name: 'Permission mode' })).toHaveValue(accessMode);
     }
   });
   it('adapts composer permission modes to the active coding agent (Antigravity 4 modes) and preserves model/effort overrides', async () => {
     mocks.savePreferredModel.mockResolvedValue(undefined);
+  mocks.saveConversationModel.mockResolvedValue(undefined);
   mocks.saveProviderHubConfig.mockImplementation(async cfg => cfg);
   mocks.getProviderHubSnapshot.mockResolvedValue({
       checkedAt: Date.now(),
@@ -374,34 +398,35 @@ describe('conversation permission modes', () => {
       effectiveHarness: 'antigravity',
       effectiveModel: 'gemini-4-hydrogen',
       effectiveReasoningEffort: 'xhigh',
-      effectiveApprovalMode: 'accept-edits',
+      effectiveApprovalMode: 'turbo',
       overrideModel: 'gemini-4-hydrogen',
       overrideReasoningEffort: 'xhigh',
       externalSessionId: null,
     });
 
     await openChat();
-    const trigger = await screen.findByRole('button', { name: 'Permission mode: Default' });
+    const trigger = await screen.findByRole('button', { name: 'Permission mode: Request Review' });
     await userEvent.click(trigger);
 
-    expect(screen.getByText('4 modes')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Plan' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Request Review' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Auto' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Turbo' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Plan' })).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Accept edits' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Turbo' }));
     await waitFor(() =>
       expect(mocks.setConversationHarness).toHaveBeenCalledWith('chat', 'antigravity', {
         model: 'gemini-4-hydrogen',
         reasoningEffort: 'xhigh',
-        approvalMode: 'accept-edits',
+        approvalMode: 'turbo',
       }),
     );
-    expect(await screen.findByRole('button', { name: 'Permission mode: Accept edits' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Permission mode: Turbo' })).toBeInTheDocument();
   });
 });
 
 describe('remembered tool selection', () => {
-  it.each([['code', /^Code \(PTC\)/], ['minimal', /^Minimal/], ['creator', /^Creator/]] as const)('saves the advanced %s profile for a conversation and restores it after remount', async (id, name) => {
+  it.each([['minimal', /^Minimal/], ['creator', /^Creator/]] as const)('saves the advanced %s profile for a conversation and restores it after remount', async (id, name) => {
     const first = render(<App />);
     await userEvent.click(await screen.findByRole('button', { name: 'Saved chat' }));
     await screen.findByText('Export this message');
@@ -634,8 +659,8 @@ describe('reference-style settings', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Open settings' }));
     expect(screen.getByRole('heading', { name: 'General' })).toBeVisible();
     const search = screen.getByRole('searchbox', { name: 'Search settings' });
-    await userEvent.type(search, 'gpu');
-    expect(screen.getByRole('button', { name: 'Settings: Local models' })).toBeVisible();
+    await userEvent.type(search, 'presentation');
+    expect(screen.getByRole('button', { name: 'Settings: Chat' })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Settings: General' })).not.toBeInTheDocument();
     await userEvent.clear(search);
     await userEvent.type(search, 'unmatched-setting');
@@ -672,21 +697,21 @@ describe('reference-style settings', () => {
     const app = render(<App />);
     await userEvent.click(screen.getByRole('button', { name: 'Open settings' }));
     await userEvent.click(screen.getByRole('button', { name: 'Settings: Appearance' }));
-    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Theme' }), 'dark');
+    await userEvent.click(screen.getByRole('button', { name: 'Use dark appearance' }));
     expect(document.documentElement).toHaveAttribute('data-theme', 'dark');
     expect(localStorage.getItem('locallm-theme')).toBe('dark');
     app.unmount();
     render(<App />);
     await userEvent.click(screen.getByRole('button', { name: 'Open settings' }));
     await userEvent.click(screen.getByRole('button', { name: 'Settings: Appearance' }));
-    expect(screen.getByRole('combobox', { name: 'Theme' })).toHaveValue('dark');
-    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Theme' }), 'light');
+    expect(screen.getByRole('button', { name: 'Use dark appearance' })).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(screen.getByRole('button', { name: 'Use light appearance' }));
   });
 
   it('finds Appearance by its controls and applies preferences to the saved conversation', async () => {
     await openChat();
     await userEvent.click(screen.getByRole('button', { name: 'Open settings' }));
-    expect(screen.queryByRole('combobox', { name: 'Theme' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Use dark appearance' })).not.toBeInTheDocument();
     await userEvent.type(screen.getByRole('searchbox', { name: 'Search settings' }), 'font');
     await userEvent.click(screen.getByRole('button', { name: 'Settings: Appearance' }));
     await userEvent.click(screen.getByRole('button', { name: 'Ocean app color' }));
@@ -1394,4 +1419,441 @@ it('lets the user switch default provider and model away from OpenCode to ChatGP
   await waitFor(() => {
     expect(screen.getByRole('button', { name: /ChatGPT · GPT-5\.4 Mini/ })).toBeInTheDocument();
   });
+});
+
+it('controls view zoom with Ctrl+Plus, Ctrl+Minus, Ctrl+0, Ctrl+Wheel, and the View menu', async () => {
+  render(<App />);
+  await screen.findByRole('textbox', { name: 'Message' });
+
+  expect(screen.queryByRole('button', { name: /Zoom .*, reset to 100%/ })).not.toBeInTheDocument();
+
+  fireEvent.keyDown(window, { key: '=', ctrlKey: true });
+  expect(screen.getByRole('button', { name: 'Zoom 110%, reset to 100%' })).toBeInTheDocument();
+
+  fireEvent.wheel(window, { deltaY: -120, ctrlKey: true });
+  expect(screen.getByRole('button', { name: 'Zoom 125%, reset to 100%' })).toBeInTheDocument();
+
+  fireEvent.wheel(window, { deltaY: 120, ctrlKey: true });
+  expect(screen.getByRole('button', { name: 'Zoom 110%, reset to 100%' })).toBeInTheDocument();
+
+  fireEvent.keyDown(window, { key: '-', ctrlKey: true });
+  expect(screen.queryByRole('button', { name: /Zoom .*, reset to 100%/ })).not.toBeInTheDocument();
+
+  await userEvent.click(screen.getByText('View', { selector: 'summary' }));
+  await userEvent.click(screen.getByRole('button', { name: /Zoom in/ }));
+  const badge = screen.getByRole('button', { name: 'Zoom 110%, reset to 100%' });
+  await userEvent.click(badge);
+  expect(screen.queryByRole('button', { name: /Zoom .*, reset to 100%/ })).not.toBeInTheDocument();
+});
+
+it('does not render a Trajectory viewer for active conversations', async () => {
+  await openChat();
+  expect(document.querySelector('.trajectory')).toBeNull();
+  expect(screen.queryByText(/Trajectory/)).toBeNull();
+});
+
+it('restores the last used project folder on startup and keeps using it for new chats instead of the first folder', async () => {
+  const index = {
+    projects: [
+      { id: 'agent-test', name: 'agent test', path: 'C:/agent-test' },
+      { id: 'lm-code', name: 'lm-code', path: 'C:/lm-code' },
+    ],
+    tasks: {
+      unfiled: { projectId: null, archived: false, pinned: false },
+    },
+    lastProjectId: 'lm-code',
+  };
+  mocks.bootstrap.mockResolvedValue({
+    ...baseBootstrap,
+    conversations: [{ id: 'unfiled', title: 'Unfiled chat', updatedAt: 1 }],
+    rememberedTools: { sources: [], tools: [] },
+  });
+  mocks.workspaceIndex.mockResolvedValue(index);
+  mocks.getWorkspace.mockResolvedValue({ path: 'C:/lm-code' });
+  mocks.messages.mockResolvedValue([{ id: 'm1', conversationId: 'unfiled', role: 'user', content: 'Hello', reasoning: '', status: 'complete', createdAt: 1 }]);
+
+  render(<App />);
+  // Restores last used folder on startup instead of defaulting to 'agent test'
+  expect(await screen.findByRole('button', { name: 'lm-code', expanded: false })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'agent test', expanded: false })).not.toBeInTheDocument();
+
+  // Even after temporarily selecting No Project, creating a new chat uses the last used folder
+  await userEvent.click(screen.getByRole('button', { name: 'lm-code', expanded: false }));
+  await userEvent.click(await screen.findByRole('button', { name: 'No Project' }));
+  expect(screen.getByRole('button', { name: 'No Project', expanded: false })).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole('button', { name: 'New conversation' }));
+  expect(await screen.findByRole('button', { name: 'lm-code', expanded: false })).toBeInTheDocument();
+  expect(mocks.setWorkspace).toHaveBeenLastCalledWith('C:/lm-code');
+
+  // Even after opening an unfiled chat, Ctrl+N uses the last used folder
+  await userEvent.click(screen.getByRole('button', { name: 'Unfiled chat' }));
+  await screen.findByText('Hello');
+  fireEvent.keyDown(window, { key: 'n', ctrlKey: true });
+  expect(await screen.findByRole('button', { name: 'lm-code', expanded: false })).toBeInTheDocument();
+});
+
+it('falls back to matching getWorkspace path on startup when lastProjectId is absent', async () => {
+  mocks.workspaceIndex.mockResolvedValue({
+    projects: [
+      { id: 'agent-test', name: 'agent test', path: 'C:/agent-test' },
+      { id: 'lm-code', name: 'lm-code', path: 'C:/lm-code' },
+    ],
+    tasks: {},
+  });
+  mocks.getWorkspace.mockResolvedValue({ path: 'C:/lm-code' });
+
+  render(<App />);
+  expect(await screen.findByRole('button', { name: 'lm-code', expanded: false })).toBeInTheDocument();
+});
+
+it('keeps the selected model across new chats, project switches, and other chats, resetting to default only on restart', async () => {
+  const hubSnapshot = {
+    checkedAt: Date.now(),
+    drivers: [],
+    config: {
+      defaultInstanceId: 'opencode',
+      projectOverrides: {},
+      favorites: [],
+      instances: [
+        {
+          id: 'opencode',
+          driver: 'opencode',
+          displayName: 'OpenCode',
+          enabled: true,
+          binaryPath: 'opencode',
+          homePath: '',
+          shadowHomePath: '',
+          launchArgs: [],
+          env: [],
+          model: 'opencode/beam-free',
+          reasoningEffort: '',
+          approvalMode: 'default',
+          customModels: [],
+          hiddenModels: [],
+        },
+        {
+          id: 'codex',
+          driver: 'codex',
+          displayName: 'ChatGPT',
+          enabled: true,
+          binaryPath: 'codex',
+          homePath: '',
+          shadowHomePath: '',
+          launchArgs: [],
+          env: [],
+          model: 'gpt-5.4',
+          reasoningEffort: '',
+          approvalMode: 'default',
+          customModels: [],
+          hiddenModels: [],
+        },
+      ],
+    },
+    statuses: [
+      {
+        instanceId: 'opencode',
+        driver: 'opencode',
+        displayName: 'OpenCode',
+        enabled: true,
+        isDefault: true,
+        installed: true,
+        resolvedPath: '/usr/bin/opencode',
+        version: '2.2.6',
+        protocol: 'CLI JSON',
+        safetyNote: '',
+        auth: { status: 'authenticated', email: null, planLabel: 'OpenCode', method: 'opencode', hint: '' },
+        models: [
+          {
+            id: 'opencode/beam-free',
+            name: 'beam-free (opencode)',
+            description: '',
+            isDefault: true,
+            isCustom: false,
+            hidden: false,
+            supportedEfforts: [],
+            defaultEffort: null,
+          },
+        ],
+        supportedModes: ['default'],
+        checkedAt: Date.now(),
+        error: null,
+        connected: true,
+      },
+      {
+        instanceId: 'codex',
+        driver: 'codex',
+        displayName: 'ChatGPT',
+        enabled: true,
+        isDefault: false,
+        installed: true,
+        resolvedPath: '/usr/bin/codex',
+        version: '0.174.0',
+        protocol: 'App Server',
+        safetyNote: '',
+        auth: { status: 'authenticated', email: 'me@example.com', planLabel: 'ChatGPT', method: 'oauth', hint: '' },
+        models: [
+          {
+            id: 'gpt-5.4',
+            name: 'GPT-5.4',
+            description: '',
+            isDefault: true,
+            isCustom: false,
+            hidden: false,
+            supportedEfforts: [],
+            defaultEffort: null,
+          },
+          {
+            id: 'gpt-5.4-mini',
+            name: 'GPT-5.4 Mini',
+            description: '',
+            isDefault: false,
+            isCustom: false,
+            hidden: false,
+            supportedEfforts: [],
+            defaultEffort: null,
+          },
+        ],
+        supportedModes: ['default'],
+        checkedAt: Date.now(),
+        error: null,
+        connected: true,
+      },
+    ],
+  };
+
+  mocks.getProviderHubSnapshot.mockResolvedValue(hubSnapshot);
+  mocks.workspaceIndex.mockResolvedValue({
+    projects: [
+      { id: 'proj-a', name: 'Project A', path: 'C:/proj-a' },
+      { id: 'proj-b', name: 'Project B', path: 'C:/proj-b' },
+    ],
+    tasks: {
+      chat: { projectId: 'proj-b', archived: false, pinned: false },
+    },
+    lastProjectId: 'proj-a',
+  });
+  mocks.getConversationHarness.mockResolvedValue({
+    defaultHarness: 'opencode',
+    overrideHarness: 'opencode',
+    effectiveHarness: 'opencode',
+    effectiveModel: 'opencode/beam-free',
+    effectiveReasoningEffort: null,
+    effectiveApprovalMode: 'default',
+    overrideModel: 'opencode/beam-free',
+    overrideReasoningEffort: null,
+    externalSessionId: null,
+  });
+  mocks.setConversationHarness.mockResolvedValue({
+    defaultHarness: 'opencode',
+    overrideHarness: 'codex',
+    effectiveHarness: 'codex',
+    effectiveModel: 'gpt-5.4-mini',
+    effectiveReasoningEffort: null,
+    effectiveApprovalMode: 'default',
+    overrideModel: 'gpt-5.4-mini',
+    overrideReasoningEffort: null,
+    externalSessionId: null,
+  });
+  mocks.sendMessage.mockResolvedValue(undefined);
+
+  const firstRun = render(<App />);
+  await screen.findByRole('button', { name: /OpenCode · beam-free/ });
+
+  // Switch active model to ChatGPT · GPT-5.4 Mini
+  await userEvent.click(screen.getByRole('button', { name: /OpenCode · beam-free/ }));
+  await userEvent.click(screen.getByRole('button', { name: /^ChatGPT/ }));
+  await userEvent.click(screen.getByRole('button', { name: /^GPT-5\.4 Mini/ }));
+  expect(screen.getByRole('button', { name: /ChatGPT · GPT-5\.4 Mini/ })).toBeInTheDocument();
+  expect(mocks.saveProviderHubConfig).not.toHaveBeenCalled();
+
+  // Creating a new chat keeps GPT-5.4 Mini
+  await userEvent.click(screen.getByRole('button', { name: 'New conversation' }));
+  expect(screen.getByRole('button', { name: /ChatGPT · GPT-5\.4 Mini/ })).toBeInTheDocument();
+
+  // Switching project folder keeps GPT-5.4 Mini
+  await userEvent.click(screen.getByRole('button', { name: 'Project A', expanded: false }));
+  await userEvent.click(within(await screen.findByRole('dialog', { name: 'Select project' })).getByRole('option', { name: 'Project B' }));
+  expect(screen.getByRole('button', { name: /ChatGPT · GPT-5\.4 Mini/ })).toBeInTheDocument();
+
+  // Opening another project's existing chat keeps GPT-5.4 Mini (does not revert to its old opencode model)
+  await userEvent.click(screen.getByRole('button', { name: 'Saved chat' }));
+  await screen.findByText('Export this message');
+  expect(screen.getByRole('button', { name: /ChatGPT · GPT-5\.4 Mini/ })).toBeInTheDocument();
+
+  // Sending in that existing chat persists GPT-5.4 Mini onto that conversation before sendMessage
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Run with current model' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+  await waitFor(() => expect(mocks.setConversationHarness).toHaveBeenCalledWith('chat', 'codex', {
+    model: 'gpt-5.4-mini',
+    reasoningEffort: '',
+    approvalMode: 'default',
+  }));
+  await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalled());
+
+  // Turning off and turning on the application returns to the configured default model
+  firstRun.unmount();
+  render(<App />);
+  expect(await screen.findByRole('button', { name: /OpenCode · beam-free/ })).toBeInTheDocument();
+});
+
+it('keeps a selected built-in API model across new chats and existing chats without overwriting startup default', async () => {
+  mocks.bootstrap.mockResolvedValue({
+    ...baseBootstrap,
+    providers: [
+      {
+        id: 'openai-api',
+        name: 'OpenAI',
+        apiFormat: 'openai-responses',
+        baseUrl: 'https://api.openai.com/v1',
+        hasApiKey: true,
+        verified: true,
+        lastTestedAt: 1,
+        models: [{ id: 'gpt-4o', contextLength: 128000, maxOutputTokens: 16384, toolSupport: 'supported' }],
+      },
+    ],
+    preferredModel: { providerId: null, modelId: '' },
+    runtime: { phase: 'ready', message: '', modelPath: 'local.gguf' },
+    rememberedTools: { sources: [], tools: [] },
+  });
+
+  const firstRun = render(<App />);
+  await screen.findByRole('button', { name: /Local · local\.gguf/ });
+
+  // Switch to OpenAI · gpt-4o in composer picker
+  await userEvent.click(screen.getByRole('button', { name: /Local · local\.gguf/ }));
+  await userEvent.click(screen.getByRole('button', { name: /^OpenAI/ }));
+  await userEvent.click(screen.getByRole('button', { name: /^gpt-4o/ }));
+  expect(await screen.findByRole('button', { name: /OpenAI · gpt-4o/ })).toBeInTheDocument();
+  expect(mocks.savePreferredModel).not.toHaveBeenCalled();
+
+  // New chat keeps gpt-4o
+  await userEvent.click(screen.getByRole('button', { name: 'New conversation' }));
+  expect(screen.getByRole('button', { name: /OpenAI · gpt-4o/ })).toBeInTheDocument();
+
+  // Opening an existing chat keeps gpt-4o
+  await userEvent.click(screen.getByRole('button', { name: 'Saved chat' }));
+  await screen.findByText('Export this message');
+  expect(screen.getByRole('button', { name: /OpenAI · gpt-4o/ })).toBeInTheDocument();
+
+  // Restart goes back to default Local model
+  firstRun.unmount();
+  render(<App />);
+  expect(await screen.findByRole('button', { name: /Local · local\.gguf/ })).toBeInTheDocument();
+});
+
+it('moves a bottom project folder to the top immediately when opening a chat and sending a prompt, and shows the running animation', async () => {
+  const folderNames = () => Array.from(
+    document.querySelectorAll('.codex-project-group:not(.sidebar-archived-group):not(.sidebar-running-group) .codex-folder-name'),
+    el => el.textContent,
+  );
+  mocks.bootstrap.mockResolvedValue({
+    ...baseBootstrap,
+    runtime: { phase: 'ready', message: '', modelPath: 'fixture.gguf' },
+    conversations: [
+      { id: 'chat-a', title: 'Alpha chat', updatedAt: 2000 },
+      { id: 'chat-b', title: 'Beta chat', updatedAt: 1000 },
+    ],
+    rememberedTools: { sources: [], tools: [] },
+  });
+  mocks.workspaceIndex.mockResolvedValue({
+    projects: [
+      { id: 'proj-a', name: 'Project A', path: 'C:/proj-a' },
+      { id: 'proj-b', name: 'Project B', path: 'C:/proj-b' },
+    ],
+    tasks: {
+      'chat-a': { projectId: 'proj-a', archived: false, pinned: false },
+      'chat-b': { projectId: 'proj-b', archived: false, pinned: false },
+    },
+    lastProjectId: 'proj-a',
+    projectUsedAt: { 'proj-a': 2000, 'proj-b': 1000 },
+  });
+  mocks.messages.mockImplementation(async (id: string) => [
+    { id: `msg-${id}`, conversationId: id, role: 'user', content: `Context for ${id}`, reasoning: '', status: 'complete', createdAt: 1 },
+  ]);
+  let releaseSend!: () => void;
+  mocks.sendMessage.mockImplementation(() => new Promise<void>(resolve => { releaseSend = resolve; }));
+
+  render(<App />);
+  await screen.findByRole('button', { name: 'Alpha chat' });
+  expect(folderNames()).toEqual(['Project A', 'Project B']);
+
+  // Open chat in bottom folder Project B and send a prompt.
+  await userEvent.click(screen.getByRole('button', { name: 'Beta chat' }));
+  await screen.findByText('Context for chat-b');
+  expect(folderNames()).toEqual(['Project B', 'Project A']);
+
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Run task in B' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+  await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalled());
+  expect(folderNames()).toEqual(['Project B', 'Project A']);
+  expect(document.querySelector('.codex-chat-btn [data-running-indicator="orbit"]')).toBeInTheDocument();
+
+  await act(async () => { releaseSend(); });
+  await waitFor(() => expect(document.querySelector('[data-running-indicator]')).toBeNull());
+});
+
+it('opens the active workspace in the preferred detected editor on Ctrl+O', async () => {
+  localStorage.setItem('locallm.preferredEditor.v1', 'zed');
+  mocks.detectEditors.mockResolvedValue([
+    { id: 'vscode', name: 'VS Code', iconId: 'vscode' },
+    { id: 'zed', name: 'Zed', iconId: 'zed' },
+  ]);
+  mocks.workspaceIndex.mockResolvedValue({
+    projects: [{ id: 'proj-a', name: 'Project A', path: 'C:/proj-a' }],
+    tasks: { chat: { projectId: 'proj-a', archived: false, pinned: false } },
+    lastProjectId: 'proj-a',
+  });
+
+  render(<App />);
+  await screen.findByRole('button', { name: 'Saved chat' });
+
+  fireEvent.keyDown(window, { key: 'o', ctrlKey: true });
+  await waitFor(() => expect(mocks.openInEditor).toHaveBeenCalledWith('zed', 'C:/proj-a', 'C:/proj-a'));
+});
+
+it('opens mentioned files in the right-side panel and forks a conversation from a finished assistant message', async () => {
+  mocks.workspaceIndex.mockResolvedValue({
+    projects: [{ id: 'proj-a', name: 'Project A', path: '/repo' }],
+    tasks: { chat: { projectId: 'proj-a', archived: false, pinned: false } },
+    lastProjectId: 'proj-a',
+  });
+  mocks.messages.mockImplementation(async (id: string) => {
+    if (id === 'fork-1') {
+      return [
+        { id: 'f-u1', conversationId: 'fork-1', role: 'user', content: 'Inspect Chat.test.tsx', reasoning: '', status: 'complete', createdAt: 1 },
+        { id: 'f-a1', conversationId: 'fork-1', role: 'assistant', content: 'Forked answer ready.', reasoning: '', status: 'complete', createdAt: 2 },
+      ];
+    }
+    return [
+      { id: 'u1', conversationId: 'chat', role: 'user', content: 'Inspect Chat.test.tsx', reasoning: '', status: 'complete', createdAt: 1 },
+      { id: 'a1', conversationId: 'chat', role: 'assistant', content: 'Checked [Chat.test.tsx](file:///repo/src/components/Chat.test.tsx#L7).', reasoning: '', status: 'complete', createdAt: 2 },
+    ];
+  });
+  mocks.forkConversation.mockResolvedValue({
+    conversation: { id: 'fork-1', title: 'Fork of Saved chat', updatedAt: 10 },
+    workspace: {
+      projects: [{ id: 'proj-a', name: 'Project A', path: '/repo' }],
+      tasks: {
+        chat: { projectId: 'proj-a', archived: false, pinned: false },
+        'fork-1': { projectId: 'proj-a', archived: false, pinned: false },
+      },
+      lastProjectId: 'proj-a',
+    },
+  });
+
+  render(<App />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Saved chat' }));
+  const fileLink = await screen.findByRole('button', { name: 'Chat.test.tsx' });
+  expect(fileLink.querySelector('[data-file-icon="react-test"]')).not.toBeNull();
+  await userEvent.click(fileLink);
+
+  const fileTab = await screen.findByRole('tab', { name: /Chat\.test\.tsx/ });
+  expect(fileTab.querySelector('[data-file-icon="react-test"]')).not.toBeNull();
+  await waitFor(() => expect(mocks.editorRead).toHaveBeenCalledWith('/repo', 'src/components/Chat.test.tsx'));
+
+  await userEvent.click(screen.getByRole('button', { name: 'Fork conversation from here' }));
+  await waitFor(() => expect(mocks.forkConversation).toHaveBeenCalledWith('chat', 'a1'));
+  expect(await screen.findByText('Forked answer ready.')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Fork of Saved chat' })).toBeInTheDocument();
 });

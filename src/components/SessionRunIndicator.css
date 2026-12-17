@@ -1,0 +1,76 @@
+.session-run-indicator {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--accent);
+}
+.session-run-chat { display: grid; place-items: center; width: 16px; height: 16px; }
+.session-run-chat .thinking-indicator { font-size: 16px; }
+.session-run-orbit {
+  /* Reference loop: 304 frames at 60 fps, played at 1.25x. */
+  --orbit-duration: calc(304s / 60 / 1.25 * var(--motion-scale));
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+.orbit-satellites {
+  transform-origin: 8px 8px;
+  transform: rotate(45deg);
+}
+.orbit-satellites circle { transform: translateX(5.5px); }
+@media (prefers-reduced-motion: no-preference) {
+  .session-run-orbit { animation: orbit-opacity var(--orbit-duration) linear infinite; }
+  .orbit-satellites { animation: orbit-turn var(--orbit-duration) linear infinite; }
+  .orbit-satellites circle { animation: orbit-spread var(--orbit-duration) linear infinite; }
+}
+/* Rotation reverses just after the dots begin to move inward. */
+@keyframes orbit-turn {
+  0%, 100% { transform: rotate(-15deg); }
+  31% { transform: rotate(67deg); }
+  70% { transform: rotate(-90deg); }
+}
+@keyframes orbit-spread {
+  0%, 100% { transform: translateX(3.9px); }
+  19% { transform: translateX(6.5px); }
+  66%, 72% { transform: translateX(0); }
+}
+/* Fade the composite so the four overlapping dots merge into one soft dot. */
+@keyframes orbit-opacity {
+  0%, 100% { opacity: .84; }
+  19% { opacity: 1; }
+  66%, 72% { opacity: .63; }
+}
+.session-run-spinner {
+  display: block;
+  animation: session-spin calc(1s * var(--motion-scale)) linear infinite;
+}
+.session-run-spinner circle:last-child {
+  animation: session-arc calc(1.6s * var(--motion-scale)) ease-in-out infinite;
+}
+@keyframes session-spin { to { transform: rotate(1turn); } }
+@keyframes session-arc {
+  0%, 100% { stroke-dasharray: 7 31; }
+  50% { stroke-dasharray: 23 15; }
+}
+.session-run-dots {
+  display: grid;
+  grid-template: repeat(2, 4px) / repeat(2, 4px);
+  gap: 2px;
+  place-content: center;
+}
+.session-run-dots i {
+  background: currentColor;
+  border-radius: 50%;
+  animation: session-dot calc(1.2s * var(--motion-scale)) ease-in-out infinite;
+}
+/* Clockwise, already in phase on the first frame. */
+.session-run-dots i:nth-child(2) { animation-delay: calc(-.9s * var(--motion-scale)); }
+.session-run-dots i:nth-child(4) { animation-delay: calc(-.6s * var(--motion-scale)); }
+.session-run-dots i:nth-child(3) { animation-delay: calc(-.3s * var(--motion-scale)); }
+@keyframes session-dot {
+  0%, 100% { opacity: 1; transform: scale(1.1); }
+  55%, 75% { opacity: .32; transform: scale(.78); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .session-run-indicator, .session-run-spinner circle:last-child, .session-run-dots i { animation: none; }
+}

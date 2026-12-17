@@ -49,7 +49,7 @@ pub struct DriverAuthCommand {
     /// Optional UI prompt label shown above the authorization code input box.
     pub input_prompt: Option<String>,
     /// True to prevent the CLI from silently auto-opening the default browser while
-    /// LocalLM displays explicit "Copy sign-in link" and "Open browser" controls.
+    /// LM Code displays explicit "Copy sign-in link" and "Open browser" controls.
     pub suppress_auto_browser: bool,
 }
 

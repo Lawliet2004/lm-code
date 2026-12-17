@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "voice-pill",
+  "description": "Minimal capability for the floating Voice Agent pill overlay",
+  "webviews": ["voice-pill"],
+  "permissions": [
+    "core:default"
+  ]
+}

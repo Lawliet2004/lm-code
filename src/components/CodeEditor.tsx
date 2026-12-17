@@ -28,10 +28,10 @@ function language(path: string) {
 }
 
 const highlighting = HighlightStyle.define([
-  { tag: [tags.keyword, tags.operator], color: 'var(--syn-keyword)' },
+  { tag: [tags.keyword, tags.operator], color: 'var(--syn-keyword)', fontWeight: 'var(--keyword-weight, inherit)' },
   { tag: [tags.string, tags.regexp], color: 'var(--syn-string)' },
   { tag: [tags.number, tags.bool, tags.null], color: 'var(--syn-number)' },
-  { tag: tags.comment, color: 'var(--syn-comment)', fontStyle: 'italic' },
+  { tag: tags.comment, color: 'var(--syn-comment)', fontStyle: 'var(--comment-style, italic)' },
   { tag: tags.function(tags.variableName), color: 'var(--syn-function)' },
   { tag: tags.typeName, color: 'var(--syn-type)' },
   { tag: [tags.attributeName, tags.propertyName], color: 'var(--syn-attr)' },
@@ -39,11 +39,13 @@ const highlighting = HighlightStyle.define([
   { tag: [tags.link, tags.url], color: 'var(--syn-link)' },
 ]);
 
-export function CodeEditor({ initialContent, path, onChange, onSave, onCursor }: {
-  initialContent: string; path: string; onChange: (content: string) => void;
+export function CodeEditor({ initialContent, path, focusLine, onChange, onSave, onCursor }: {
+  initialContent: string; path: string; focusLine?: { line: number; seq: number } | null; onChange: (content: string) => void;
   onSave: () => void; onCursor: (line: number, column: number) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  const initialFocusLine = useRef(focusLine?.line ?? null);
   const callbacks = useRef({ onChange, onSave, onCursor });
   callbacks.current = { onChange, onSave, onCursor };
   useEffect(() => {
@@ -70,15 +72,39 @@ export function CodeEditor({ initialContent, path, onChange, onSave, onCursor }:
           '.cm-gutters': { backgroundColor: 'var(--code-header-bg)', color: 'var(--code-gutter)', borderColor: 'var(--code-border)' },
           '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: 'var(--hover)' },
           '.cm-cursor': { borderLeftColor: 'var(--code-fg)' },
-          '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection': { backgroundColor: 'var(--editor-selection, #596c994a)' },
+          '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection': { backgroundColor: 'var(--editor-selection)' },
           '.cm-panels, .cm-tooltip': { backgroundColor: 'var(--elevated)', color: 'var(--text)', borderColor: 'var(--border)' },
-          '.cm-searchMatch': { backgroundColor: '#f1b45440' },
+          '.cm-searchMatch': { backgroundColor: 'var(--editor-search-match)' },
         }),
       ] }),
     });
-    return () => view.destroy();
+    viewRef.current = view;
+    if (initialFocusLine.current && initialFocusLine.current > 0) {
+      const clamped = Math.max(1, Math.min(initialFocusLine.current, view.state.doc.lines));
+      const target = view.state.doc.line(clamped);
+      view.dispatch({
+        selection: { anchor: target.from },
+        effects: EditorView.scrollIntoView(target.from, { y: 'center' }),
+      });
+    }
+    return () => {
+      viewRef.current = null;
+      view.destroy();
+    };
     // The caller remounts only on explicit reload. Edits never recreate a view.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !focusLine || focusLine.line <= 0) return;
+    const clamped = Math.max(1, Math.min(focusLine.line, view.state.doc.lines));
+    const target = view.state.doc.line(clamped);
+    view.dispatch({
+      selection: { anchor: target.from },
+      effects: EditorView.scrollIntoView(target.from, { y: 'center' }),
+    });
+  }, [focusLine?.line, focusLine?.seq]);
+
   return <div className="code-editor" ref={host} />;
 }

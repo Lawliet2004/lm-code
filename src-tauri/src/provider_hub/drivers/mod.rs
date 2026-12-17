@@ -4,7 +4,7 @@ pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod grok;
-mod native;
+pub(crate) mod native;
 pub mod opencode;
 
 use crate::provider_hub::registry::DriverRegistry;

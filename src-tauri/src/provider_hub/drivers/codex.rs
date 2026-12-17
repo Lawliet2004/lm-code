@@ -312,11 +312,18 @@ async fn probe_codex_app_server(
     result.map_err(|_| "ChatGPT account check timed out.".to_string())?
 }
 
-async fn run_codex_app_server_turn(
-    ctx: NativeTurnContext<'_>,
-) -> Result<ProtocolTurnResult, String> {
-    let input = input(&ctx)?;
-    let mut rpc = Rpc::launch(&ctx)?;
+pub(crate) fn thread_policy(mode: &str) -> (&'static str, &'static str) {
+    match mode {
+        "plan" | "read-only" => ("never", "read-only"),
+        "full-auto" | "danger-full-access" | "bypassPermissions" => ("never", "danger-full-access"),
+        "auto-edit" | "workspace-write" | "accept-edits" | "acceptEdits" | "auto" => {
+            ("never", "workspace-write")
+        }
+        _ => ("on-request", "workspace-write"),
+    }
+}
+
+pub(crate) async fn initialize(rpc: &mut Rpc) -> Result<(), String> {
     rpc.call(
         "initialize",
         json!({
@@ -327,6 +334,15 @@ async fn run_codex_app_server_turn(
     .await?;
     rpc.send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}))
         .await?;
+    Ok(())
+}
+
+async fn run_codex_app_server_turn(
+    ctx: NativeTurnContext<'_>,
+) -> Result<ProtocolTurnResult, String> {
+    let input = input(&ctx)?;
+    let mut rpc = Rpc::launch(&ctx)?;
+    initialize(&mut rpc).await?;
 
     if let Some(model) = ctx.model {
         let account = rpc.call("account/read", json!({})).await?;
@@ -338,14 +354,7 @@ async fn run_codex_app_server_turn(
             .map_err(|_| "ChatGPT model discovery timed out.".to_string())??;
         require_model(model, &models, &ctx.instance.hidden_models)?;
     }
-    let (approval, sandbox) = match ctx.approval_mode {
-        "plan" | "read-only" => ("never", "read-only"),
-        "full-auto" | "danger-full-access" | "bypassPermissions" => ("never", "danger-full-access"),
-        "auto-edit" | "workspace-write" | "accept-edits" | "acceptEdits" | "auto" => {
-            ("never", "workspace-write")
-        }
-        _ => ("on-request", "workspace-write"),
-    };
+    let (approval, sandbox) = thread_policy(ctx.approval_mode);
     let mut params = json!({"cwd":ctx.cwd,"approvalPolicy":approval,"approvalsReviewer":"user","sandbox":sandbox,"model":ctx.model});
     let thread = if let Some(saved) = ctx.resume_session_id {
         params["threadId"] = json!(saved);

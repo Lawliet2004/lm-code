@@ -3,6 +3,51 @@ import { Plus, Trash2 } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 import type { PluginView } from '../lib/types';
 
+function parseArgv(input: string): string[] {
+  const args: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  let escaping = false;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (escaping) {
+      current += ch;
+      escaping = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      escaping = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      else current += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (current.length > 0) {
+        args.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (escaping) current += '\\';
+  if (current.length > 0) args.push(current);
+  return args;
+}
+
+function pluginDeleteTarget(plugin: PluginView): string {
+  if (plugin.name.trim()) return plugin.name.trim();
+  const base = plugin.path.split(/[\\/]/).pop() ?? '';
+  return base.replace(/\.json$/i, '');
+}
+
 const BLANK = (): PluginView => ({
   name: '',
   description: '',
@@ -54,7 +99,7 @@ export function PluginSettings() {
     };
   }, []);
 
-  const parsedCommand = commandText.trim() ? commandText.trim().split(/\s+/) : [];
+  const parsedCommand = parseArgv(commandText);
 
   const save = async () => {
     if (!nativeAvailable) return;
@@ -79,15 +124,16 @@ export function PluginSettings() {
     }
   };
 
-  const remove = async (name: string) => {
-    if (!nativeAvailable) return;
+  const remove = async (plugin: PluginView) => {
+    const target = pluginDeleteTarget(plugin);
+    if (!nativeAvailable || !target) return;
     setBusy(true);
     setStatus('');
     setError('');
     try {
-      await api.removePlugin(name);
-      setPlugins(current => current.filter(plugin => plugin.name !== name));
-      setStatus(`Removed ${name}.`);
+      await api.removePlugin(target);
+      setPlugins(current => current.filter(item => pluginDeleteTarget(item) !== target && item.path !== plugin.path));
+      setStatus(`Removed ${target}.`);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -143,13 +189,13 @@ export function PluginSettings() {
                       <code className="plugin-command">{plugin.command.join(' ')}</code>
                     )}
                   </div>
-                  {plugin.status === 'ok' && (
+                  {pluginDeleteTarget(plugin) && (
                     <button
                       type="button"
                       className="icon-button"
-                      aria-label={`Remove plugin ${plugin.name}`}
+                      aria-label={`Remove plugin ${pluginDeleteTarget(plugin)}`}
                       disabled={!nativeAvailable || busy}
-                      onClick={() => void remove(plugin.name)}
+                      onClick={() => void remove(plugin)}
                     >
                       <Trash2 size={15} />
                     </button>
@@ -200,7 +246,7 @@ export function PluginSettings() {
               <div className="preference-row preference-row-block">
                 <div className="preference-copy">
                   <label htmlFor="plugin-command">Command (argument list)</label>
-                  <p>Space-separated executable and fixed arguments.</p>
+                  <p>Space-separated executable and fixed arguments. Quote paths containing spaces.</p>
                 </div>
                 <input
                   id="plugin-command"

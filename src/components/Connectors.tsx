@@ -20,6 +20,7 @@ export function Connectors() {
   const [tokens, setTokens] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
   const [editing, setEditing] = useState<LocalServerConfig>();
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   async function editLocal(item: ConnectorView) {
     setPending(item.id); setError('');
     try { setEditing(await api.readLocalConnector(item.id)); }
@@ -49,7 +50,7 @@ export function Connectors() {
     finally { setPending(''); }
   }
   async function removeLocal(item: ConnectorView) {
-    setPending(item.id); setError('');
+    setPending(item.id); setError(''); setConfirmRemoveId(null);
     try { await api.disconnectConnector(item.id, false); await api.removeLocalConnector(item.id); setItems(await api.listConnectors()); }
     catch (e) { setError(errorMessage(e)); }
     finally { setPending(''); }
@@ -71,7 +72,12 @@ export function Connectors() {
             {item.authType === 'local' && !item.connected && <button type="button" className="secondary" disabled={!nativeAvailable || !!pending} onClick={() => void editLocal(item)}>Edit configuration</button>}
             {!item.connected && <button className="primary" disabled={!nativeAvailable || !!pending || (item.authType === 'apiKey' && !item.hasCredential && !tokens[item.id])}>{pending === item.id ? signingIn ? 'Waiting for sign-in…' : 'Connecting…' : item.authType === 'oauth' && !item.hasCredential ? 'Sign in' : 'Connect'}</button>}
             {(item.connected || item.connectionError) && <button type="button" className="secondary" disabled={!nativeAvailable || !!pending} onClick={() => void disconnect(item, false)}>Disconnect</button>}
-            {item.authType === 'local' && !item.connected && <><button type="button" className="secondary" disabled={!nativeAvailable || !!pending} onClick={() => void disconnect(item, false)}>Stop session</button><button type="button" className="secondary" disabled={!nativeAvailable || !!pending} onClick={() => void removeLocal(item)}>Remove server</button></>}
+            {item.authType === 'local' && !item.connected && <><button type="button" className="secondary" disabled={!nativeAvailable || !!pending} onClick={() => void disconnect(item, false)}>Stop session</button>{confirmRemoveId === item.id
+              ? <span className="provider-confirm">Remove this local server?
+                <button type="button" className="secondary" disabled={!nativeAvailable || !!pending} onClick={() => void removeLocal(item)}>Confirm remove</button>
+                <button type="button" className="secondary" disabled={!nativeAvailable || !!pending} onClick={() => setConfirmRemoveId(null)}>Cancel</button>
+              </span>
+              : <button type="button" className="secondary" disabled={!nativeAvailable || !!pending} onClick={() => setConfirmRemoveId(item.id)}>Remove server</button>}</>}
             {item.hasCredential && <button type="button" className="secondary" disabled={!nativeAvailable || !!pending} onClick={() => void disconnect(item, true)}>Forget credentials</button>}
             {item.authType === 'oauth' && item.hasCredential && <button type="button" className="secondary" disabled={!nativeAvailable || !!pending} onClick={() => void connect(item, true)}>Sign in again</button>}
             {pending === item.id && signingIn && <button type="button" className="secondary" onClick={() => void api.cancelConnectorSignIn().catch(e => setError(errorMessage(e)))}>Cancel sign-in</button>}

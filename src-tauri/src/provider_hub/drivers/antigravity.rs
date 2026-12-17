@@ -10,10 +10,7 @@
 
 use super::native::{input, require_model, Rpc, Turn};
 use crate::provider_hub::{
-    process::{
-        expand_tilde, non_empty_str, probe_cli_version, resolve_binary, user_home_dir,
-        DEFAULT_PROBE_TIMEOUT,
-    },
+    process::{expand_tilde, non_empty_str, probe_cli_version, resolve_binary, user_home_dir},
     registry::{
         BoxFuture, DriverAuthCommand, DriverProbeOutput, NativeTurnContext, ProtocolTurnResult,
         ProviderDriver,
@@ -34,6 +31,9 @@ use tokio::process::Command;
 pub struct AntigravityDriver;
 
 const AUTH_ENV: &[&str] = &["GEMINI_API_KEY", "AGY_ADC_AUTH"];
+/// Antigravity ACP cold start can include a Google OAuth token refresh over slow links;
+/// killing the process at 15s cancels the refresh mid-flight and can look like a sign-out.
+const ANTIGRAVITY_PROBE_TIMEOUT: Duration = Duration::from_secs(45);
 
 fn resolved_profile_dir(instance: &ProviderInstanceConfig) -> Option<PathBuf> {
     let trimmed = instance.home_path.trim();
@@ -67,6 +67,22 @@ fn is_isolated_profile(profile_dir: Option<&Path>) -> bool {
     true
 }
 
+fn default_keyring_unavailable() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(home) = user_home_dir() {
+            let gemini = home.join(".gemini");
+            return gemini
+                .join("antigravity-cli/cache/antigravity-keyring-unavailable")
+                .is_file()
+                || gemini
+                    .join("cache/antigravity-keyring-unavailable")
+                    .is_file();
+        }
+    }
+    false
+}
+
 /// The ACP data path alone does not isolate the Linux Secret Service. Each
 /// profile also needs its own credential scope and no shared session bus.
 fn antigravity_profile_env(
@@ -78,6 +94,7 @@ fn antigravity_profile_env(
     let mut env = resolved_env.to_vec();
     if let Some(dir) = profile.as_ref().filter(|_| isolated) {
         for (key, value) in [
+            ("HOME", dir.join("cli-home").to_string_lossy().into_owned()),
             (
                 "XDG_CONFIG_HOME",
                 dir.join("xdg-config").to_string_lossy().into_owned(),
@@ -92,8 +109,38 @@ fn antigravity_profile_env(
             env.retain(|(name, _)| name != key);
             env.push((key.into(), value));
         }
+    } else if default_keyring_unavailable()
+        && !env.iter().any(|(name, _)| name == "AGY_ACP_FORCE_FILE_STORAGE")
+    {
+        // Avoid hourly keyring-vs-file flip-flops on Linux hosts where the OS keyring
+        // has already timed out, without disabling standard D-Bus access for `~/.gemini`.
+        env.push(("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into()));
     }
     (profile, env, isolated)
+}
+
+// Interactive agy has no --gemini-dir, and recent ACP versions also look
+// under HOME during silent sign-in. Both clients must resolve the same CLI
+// directory, without copying credentials or exposing the default profile.
+#[cfg(target_os = "linux")]
+fn prepare_cli_home(profile: &Path) -> Result<(), String> {
+    let home = profile.join("cli-home");
+    let root = home.join(".gemini");
+    let target = profile.join("antigravity-cli");
+    for path in [&home, &root, &target] {
+        if path.is_symlink() {
+            return Err("Antigravity profile directories cannot be symlinks.".into());
+        }
+        crate::provider_hub::process::prepare_account_dir(path)?;
+    }
+    let link = root.join("antigravity-cli");
+    if let Err(error) = std::os::unix::fs::symlink(&target, &link) {
+        if error.kind() != std::io::ErrorKind::AlreadyExists || !link.is_symlink()
+            || !paths_match(&link, &target) {
+            return Err(format!("Cannot isolate the Antigravity CLI profile: {error}"));
+        }
+    }
+    Ok(())
 }
 
 /// Parse ACP `session/new` response into live models (with thinking levels) and modes.
@@ -224,6 +271,33 @@ fn verification_challenge(log: &str) -> Option<AccountVerification> {
     Some(AccountVerification { url })
 }
 
+fn read_probe_log(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(512 * 1024)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Detect when `agy` failed an OAuth token refresh due to a transient network/cancellation
+/// error rather than a revoked or missing login, so LM Code does not mark the account signed out.
+fn is_transient_refresh_log(log: &str) -> bool {
+    let lower = log.to_ascii_lowercase();
+    lower.contains("token refresh failed due to network error")
+        || lower.contains("token validation failed due to network error")
+        || (lower.contains("token refresh failed")
+            && (lower.contains("context canceled")
+                || lower.contains("context deadline exceeded")
+                || lower.contains("dial tcp")
+                || lower.contains("server misbehaving")
+                || lower.contains("no such host")
+                || lower.contains("i/o timeout")
+                || lower.contains("tls handshake timeout")))
+}
+
 /// Probe and sign-out share exactly the same profile and ACP initialization.
 async fn account_request(
     executable: &Path,
@@ -278,28 +352,36 @@ async fn account_request(
         } else {
             rpc.call("logout", json!({})).await?
         };
-        Ok((version, result))
+        Ok::<_, String>((version, result))
     };
-    let result = tokio::time::timeout(DEFAULT_PROBE_TIMEOUT, run).await;
+    let result = tokio::time::timeout(ANTIGRAVITY_PROBE_TIMEOUT, run).await;
     rpc.stop().await;
-    let (version, session) = result
-        .map_err(|_| "Antigravity account request timed out.".to_string())?
-        .map_err(account_error)?;
-    let verification = log.and_then(|path| {
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        std::fs::File::open(path).ok()?.take(512 * 1024).read_to_end(&mut bytes).ok()?;
-        verification_challenge(&String::from_utf8_lossy(&bytes))
-    });
+    let probe_log = log.as_deref().and_then(read_probe_log);
+    let (version, session) = match result {
+        Err(_) => return Err("Antigravity account request timed out.".to_string()),
+        Ok(Err(err)) => {
+            if err.to_ascii_lowercase().contains("authentication required")
+                && probe_log.as_deref().is_some_and(is_transient_refresh_log)
+            {
+                return Err(
+                    "Antigravity could not refresh your Google session over the network. Retry when your connection stabilizes."
+                        .to_string(),
+                );
+            }
+            return Err(account_error(err));
+        }
+        Ok(Ok(pair)) => pair,
+    };
+    let verification = probe_log.as_deref().and_then(verification_challenge);
     Ok((version, session, verification))
 }
 
-fn acp_mode(mode: &str) -> &str {
+pub(crate) fn acp_mode(mode: &str) -> &str {
     match mode {
         "plan" | "read-only" => "plan",
         "auto-edit" | "accept-edits" | "acceptEdits" => "accept-edits",
-        "default" | "ask" | "" => "default",
-        "auto" | "full-auto" | "bypassPermissions" | "bypass-permissions" | "dontAsk" => "auto",
+        "default" | "request-review" | "ask" | "" => "default",
+        "auto" | "turbo" | "full-auto" | "bypassPermissions" | "bypass-permissions" | "dontAsk" => "auto",
         other => other,
     }
 }
@@ -614,6 +696,8 @@ impl ProviderDriver for AntigravityDriver {
             for path in [dir.clone(), dir.join("xdg-config"), dir.join("xdg-data")] {
                 crate::provider_hub::process::prepare_account_dir(&path)?;
             }
+            #[cfg(target_os = "linux")]
+            prepare_cli_home(dir)?;
         } else if instance.id != self.kind().id() {
             return Err("Choose a private Antigravity directory for this account.".into());
         }
@@ -643,9 +727,8 @@ impl ProviderDriver for AntigravityDriver {
             let mut out = DriverProbeOutput {
                 supported_modes: vec![
                     "default".into(),
-                    "plan".into(),
-                    "accept-edits".into(),
                     "auto".into(),
+                    "turbo".into(),
                 ],
                 ..Default::default()
             };
@@ -703,11 +786,8 @@ impl ProviderDriver for AntigravityDriver {
                         out.error = Some("This account is signed in. Complete Google verification before using models, then retry.".into());
                         return out;
                     }
-                    let (models, modes) = parse_acp_session_setup(&session);
+                    let (models, _modes) = parse_acp_session_setup(&session);
                     out.models = models;
-                    if !modes.is_empty() {
-                        out.supported_modes = modes;
-                    }
                 }
                 Err(error) if error.to_lowercase().contains("authentication required") => {
                     out.auth.status = "unauthenticated".into();
@@ -759,7 +839,7 @@ impl ProviderDriver for AntigravityDriver {
         }
         if matches!(
             instance.approval_mode.as_str(),
-            "full-auto" | "bypassPermissions" | "bypass-permissions"
+            "turbo" | "full-auto" | "bypassPermissions" | "bypass-permissions"
         ) {
             args.push("--dangerously-skip-permissions".into());
         }
@@ -844,6 +924,19 @@ mod tests {
     }
 
     #[test]
+    fn transient_network_refresh_log_is_not_treated_as_sign_out() {
+        assert!(is_transient_refresh_log(
+            r#"W1215 11:14:58 browser.go:403] token refresh failed due to network error: Post "https://oauth2.googleapis.com/token": dial tcp: lookup oauth2.googleapis.com: server misbehaving"#
+        ));
+        assert!(is_transient_refresh_log(
+            r#"W1204 21:36:03 browser.go:258] token refresh failed: context canceled"#
+        ));
+        assert!(!is_transient_refresh_log(
+            r#"W1215 11:14:58 browser.go:403] token refresh failed: oauth2: "invalid_grant""#
+        ));
+    }
+
+    #[test]
     fn verification_is_distinct_from_sign_in_failure() {
         for message in ["VALIDATION_REQUIRED", "403: Verify your account to continue."] {
             let error = account_error(message.into());
@@ -904,6 +997,8 @@ mod tests {
         inst.home_path = profile_dir.to_string_lossy().into_owned();
 
         let cmd = driver.build_login_command(&inst, &[]).unwrap();
+        assert!(paths_match(&profile_dir.join("cli-home/.gemini/antigravity-cli"), &profile_dir.join("antigravity-cli")));
+        assert!(cmd.env_vars.iter().any(|(key,value)| key=="HOME" && Path::new(value)==profile_dir.join("cli-home")));
         assert_eq!(
             cmd.args,
             vec![
@@ -993,6 +1088,10 @@ fi
         );
         assert_eq!(probed.models.len(), 1);
         assert_eq!(probed.models[0].id, "gemini-4-neon");
+        assert_eq!(
+            probed.supported_modes,
+            vec!["default".to_string(), "auto".to_string(), "turbo".to_string()]
+        );
 
         let blocked = driver.probe(&inst, &[("CHECK_BLOCKED".into(), "1".into())], temp.path()).await;
         assert!(blocked.auth.is_authenticated());
@@ -1009,6 +1108,52 @@ fi
             logout_marker.exists(),
             "ACP logout RPC must have been called"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn antigravity_probe_does_not_mark_network_refresh_failure_as_unauthenticated() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let fake_bin = temp.path().join("agy-net-err");
+        std::fs::write(
+            &fake_bin,
+            r#"#!/bin/sh
+if [ "$1" = "acp" ] && [ "$2" = "--stdio" ]; then
+  if [ "$5" = "--log-file" ]; then
+    echo 'W1215 11:14:58 browser.go:403] token refresh failed due to network error: dial tcp: server misbehaving' > "$6"
+  fi
+  while IFS= read -r line; do
+    case "$line" in
+      *'"method":"initialize"'*)
+        echo '{"jsonrpc":"2.0","id":1,"result":{"agentInfo":{"version":"1.5.31"}}}'
+        ;;
+      *'"method":"session/new"'*)
+        echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}'
+        ;;
+    esac
+  done
+fi
+"#,
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&fake_bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_bin, perms).unwrap();
+
+        let profile_dir = temp.path().join("isolated-net-err");
+        let driver = AntigravityDriver;
+        let mut inst = ProviderInstanceConfig::default_for(ProviderDriverKind::Antigravity, true);
+        inst.id = "antigravity-3".into();
+        inst.binary_path = fake_bin.to_string_lossy().into_owned();
+        inst.home_path = profile_dir.to_string_lossy().into_owned();
+
+        let probed = driver.probe(&inst, &[], temp.path()).await;
+        assert_ne!(probed.auth.status, "unauthenticated");
+        assert!(probed
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("over the network")));
     }
 
     #[cfg(unix)]
@@ -1039,7 +1184,7 @@ fi
     }
 
     #[test]
-    fn parses_antigravity_four_acp_modes_and_maps_cli_flags() {
+    fn maps_antigravity_modes_and_cli_flags() {
         let setup = json!({
             "configOptions": [{
                 "id": "mode",
@@ -1064,7 +1209,7 @@ fi
         std::fs::set_permissions(&fake_bin, perms).unwrap();
 
         let driver = AntigravityDriver;
-        for mode in ["plan", "accept-edits", "auto-edit", "auto", "full-auto"] {
+        for mode in ["default", "auto", "turbo", "full-auto"] {
             let mut inst =
                 ProviderInstanceConfig::default_for(ProviderDriverKind::Antigravity, true);
             inst.binary_path = fake_bin.to_string_lossy().into_owned();
@@ -1078,13 +1223,12 @@ fi
                 inv.args
                     .iter()
                     .any(|arg| arg == "--dangerously-skip-permissions"),
-                mode == "full-auto"
+                matches!(mode, "turbo" | "full-auto")
             );
             assert_eq!(
                 acp_mode(mode),
                 match mode {
-                    "auto-edit" => "accept-edits",
-                    "full-auto" => "auto",
+                    "turbo" | "full-auto" => "auto",
                     _ => mode,
                 }
             );

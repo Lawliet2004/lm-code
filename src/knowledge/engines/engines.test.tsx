@@ -7,8 +7,6 @@ import { SimulationEngine } from './SimulationEngine';
 import { TemplateArtifactView } from './TemplateArtifact';
 import { KnowledgeArtifactBlock } from '../components/KnowledgeArtifactBlock';
 import { extractArtifacts } from '../../lib/canvas';
-import { SMART_TEMPLATES } from '../templates/catalog';
-import { parseKnowledgeFence } from '../artifacts/parser';
 import { TemplateArtifactSchema } from '../artifacts/schema';
 import type {
   FlashcardsArtifact,
@@ -17,7 +15,7 @@ import type {
   TemplateArtifact,
 } from '../artifacts/schema';
 
-describe('Interactive Knowledge Work engines', () => {
+describe('Inline visual engines', () => {
   it('flips flashcards, tracks known/revision status, shuffles, and updates progress', async () => {
     localStorage.clear();
     const user = userEvent.setup();
@@ -174,7 +172,7 @@ describe('Interactive Knowledge Work engines', () => {
     );
     expect(screen.getByText(/Could not validate this quiz block/i)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Repair with AI' }));
-    expect(onFollowUp).toHaveBeenCalledWith(expect.stringContaining('Fix the syntax error'));
+    expect(onFollowUp).toHaveBeenCalledWith(expect.stringContaining('Fix the error'));
 
     // Valid artifact -> Modify with AI preserves id and title for revision tracking
     rerender(
@@ -230,25 +228,12 @@ describe('Interactive Knowledge Work engines', () => {
     expect(artifacts[2].version).toBe(2);
   });
 
-  it('validates, renders, and edits all 34 built-in templates across every template kind', async () => {
+  it('keeps previously generated Kanban and matrix blocks editable', async () => {
     const user = userEvent.setup();
-    expect(SMART_TEMPLATES.length).toBe(34);
-
-    // 1. Every built-in template passes strict Zod validation, fence parsing, and renders cleanly
-    for (const def of SMART_TEMPLATES) {
-      const schemaRes = TemplateArtifactSchema.safeParse(def.artifact);
-      expect(schemaRes.success, `Schema failed for ${def.id}`).toBe(true);
-
-      const fenceRes = parseKnowledgeFence('locallm-template', JSON.stringify(def.artifact), def.title);
-      expect(fenceRes.ok, `Fence parse failed for ${def.id}`).toBe(true);
-
-      const { unmount } = render(<TemplateArtifactView artifact={def.artifact} />);
-      expect(screen.getByLabelText(`Editable template: ${def.title}`)).toBeInTheDocument();
-      unmount();
-    }
-
-    // 2. Interactive Kanban status transitions
-    const kanban = SMART_TEMPLATES.find((t) => t.artifact.templateKind === 'kanban')!;
+    const kanban = { artifact: TemplateArtifactSchema.parse({
+      kind: 'template', id: 'legacy', title: 'Tasks', templateKind: 'kanban',
+      items: [{ id: 'a', text: 'Read' }],
+    }) };
     const onKanbanUpdate = vi.fn();
     const { unmount: unmountKanban } = render(
       <TemplateArtifactView artifact={kanban.artifact} onUpdateArtifact={onKanbanUpdate} />,
@@ -263,7 +248,10 @@ describe('Interactive Knowledge Work engines', () => {
     unmountKanban();
 
     // 3. Interactive Matrix cell editing
-    const matrix = SMART_TEMPLATES.find((t) => t.artifact.rows && t.artifact.rows.length > 0)!;
+    const matrix = { artifact: TemplateArtifactSchema.parse({
+      kind: 'template', id: 'legacy', title: 'Comparison', templateKind: 'matrix',
+      columns: ['Name', 'Score'], rows: [['A', '1']],
+    }) };
     const onMatrixUpdate = vi.fn();
     const { unmount: unmountMatrix } = render(
       <TemplateArtifactView artifact={matrix.artifact} onUpdateArtifact={onMatrixUpdate} />,

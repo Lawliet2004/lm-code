@@ -847,7 +847,7 @@ describe('ProviderSettingsPanel', () => {
     expect(await screen.findByText('Gemini 4 Neon')).toBeInTheDocument();
   });
 
-  it('adapts ProviderRuntimeForm approval options per driver (Antigravity 4 modes vs Grok 6 modes)', async () => {
+  it('adapts ProviderRuntimeForm approval options per driver (Antigravity 3 modes vs Grok 6 modes)', async () => {
     const snap = makeInitialSnapshot();
     snap.statuses.find(s => s.instanceId === 'antigravity')!.supportedModes = [
       'default',
@@ -870,9 +870,11 @@ describe('ProviderSettingsPanel', () => {
 
     await userEvent.click(screen.getAllByRole('button', { name: /^Antigravity/ })[0]);
     const agySelect = await screen.findByLabelText('Antigravity approval mode');
-    expect(agySelect.querySelectorAll('option')).toHaveLength(4);
-    expect(agySelect.querySelector('option[value="accept-edits"]')).not.toBeNull();
+    expect(agySelect.querySelectorAll('option')).toHaveLength(3);
+    expect(agySelect.querySelector('option[value="default"]')).not.toBeNull();
     expect(agySelect.querySelector('option[value="auto"]')).not.toBeNull();
+    expect(agySelect.querySelector('option[value="turbo"]')).not.toBeNull();
+    expect(agySelect.querySelector('option[value="plan"]')).toBeNull();
 
     await userEvent.click(screen.getByRole('button', { name: /^Grok/ }));
     const grokSelect = await screen.findByLabelText('Grok approval mode');

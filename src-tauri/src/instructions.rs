@@ -39,13 +39,13 @@ pub const MAX_CHAIN_BYTES: usize = 256 * 1024;
 const READ_BYTES: usize = 1024 * 1024;
 
 /// Marker appended to a file that was clipped at the per-file bound.
-const FILE_MARKER: &str = "\n[localLM: instruction file truncated at 64 KiB.]\n";
+const FILE_MARKER: &str = "\n[LM Code: instruction file truncated at 64 KiB.]\n";
 
 /// Marker appended to the last file of a chain clipped at the chain bound.
-const CHAIN_MARKER: &str = "\n[localLM: instruction file and chain truncated; later instruction files are omitted.]\n";
+const CHAIN_MARKER: &str = "\n[LM Code: instruction file and chain truncated; later instruction files are omitted.]\n";
 
 /// Marker used when the remaining budget cannot hold the long markers.
-const SHORT_MARKER: &str = "\n[localLM: instruction truncated.]\n";
+const SHORT_MARKER: &str = "\n[LM Code: instruction truncated.]\n";
 
 /// One instruction file in the chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,7 +53,7 @@ pub struct InstructionFile {
     /// Absolute path on disk.
     pub path: PathBuf,
     /// The file's content. A file clipped at a size bound carries a
-    /// trailing `[localLM: instruction ...]` marker that says so.
+    /// trailing `[LM Code: instruction ...]` marker that says so.
     pub content: String,
     /// sha256 of the file's text, used to detect changes between turns.
     pub fingerprint: String,
@@ -703,7 +703,7 @@ mod tests {
         let chain = chain(temp.path());
         let found = file_in(&chain, &file).expect("workspace file");
         assert!(found.content.len() <= MAX_FILE_BYTES);
-        assert!(found.content.contains("[localLM: instruction file truncated"));
+        assert!(found.content.contains("[LM Code: instruction file truncated"));
         assert!(chain.render().contains("truncated"));
     }
 

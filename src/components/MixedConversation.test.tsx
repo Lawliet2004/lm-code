@@ -100,15 +100,20 @@ describe('mixed conversation fixture', () => {
     expect(codeBlocks.length).toBeGreaterThan(0);
     expect(codeBlocks[0].querySelector('.hljs-keyword')).toHaveTextContent('export');
 
-    // One stable reasoning disclosure for the turn.
+    // Finished turn collapses reasoning and tool calls behind one inline toggle above the answer.
+    const workToggle = screen.getByRole('button', { name: 'Worked · 7 steps' });
+    expect(workToggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(workToggle);
+    expect(workToggle).toHaveAttribute('aria-expanded', 'true');
+
+    // One stable reasoning disclosure for the turn inside the expanded work log.
     const reasoning = screen.getAllByTestId('turn-reasoning');
     expect(reasoning).toHaveLength(1);
     expect(reasoning[0]).not.toHaveTextContent('constant');
     fireEvent.click(reasoning[0].querySelector('summary')!);
     expect(reasoning[0]).toHaveTextContent('constant');
 
-    // Open the recorded steps without expanding every inspector.
-    fireEvent.click(screen.getByRole('button', { name: 'Used 1 web tool, read 1 file, ran 1 command' }));
+    // Every tool call is immediately listed without nested batch toggles.
     expect(screen.getByText('Searched the web')).toBeInTheDocument();
     const links = screen.getAllByRole('link', { name: 'Vitest docs' });
     expect(links[0]).toHaveAttribute('href', 'https://vitest.dev/guide/');
@@ -129,7 +134,7 @@ describe('mixed conversation fixture', () => {
   it('surfaces file reads, diffs, artifacts and unknown tools deterministically', () => {
     render(<Chat {...props} messages={fixture} />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Used 1 web tool, read 1 file, ran 1 command' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Worked · 7 steps' }));
     // File read renders through the dedicated path card.
     expect(document.querySelector('.file-result > summary')).toHaveAccessibleName('Read file src/timer.ts (lines 1–3)');
     expect(screen.getByText('lines 1–3')).toBeInTheDocument();
@@ -156,6 +161,7 @@ describe('mixed conversation fixture', () => {
       { ...base, id: 'a1', role: 'assistant', content: 'Stopped.', createdAt: 3 },
     ];
     render(<Chat {...props} messages={messages} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Worked · 1 step' }));
     expect(screen.getByTestId('status-interrupted')).toBeInTheDocument();
   });
 
@@ -179,6 +185,7 @@ describe('mixed conversation fixture', () => {
       { ...base, id: 'a1', role: 'assistant', content: 'Done.', createdAt: 4 },
     ];
     render(<Chat {...props} messages={messages} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Worked · 2 steps' }));
     expect(screen.getAllByTestId('command-run-card').length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('Done.')).toBeInTheDocument();
   });

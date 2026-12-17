@@ -103,9 +103,10 @@ export function PermissionRulesSettings() {
       <div className="page-heading">
         <h1>Permission rules</h1>
         <p>
-          Rules are checked before the access mode. The last matching rule wins. A rule can only
-          narrow what the access mode would allow on its own when it says <strong>allow</strong>;
-          the model can never write a rule.
+          Rules are evaluated before the access mode and the last matching rule wins. A matching{' '}
+          <strong>deny</strong> always blocks the call, <strong>ask</strong> always prompts even in
+          Full access, and <strong>allow</strong> lets the call run without prompting. The model can
+          never write or modify permission rules.
         </p>
       </div>
 
@@ -118,7 +119,7 @@ export function PermissionRulesSettings() {
       <section className="preference-section" aria-labelledby="permission-rules-heading">
         <div className="preference-section-heading">
           <h2 id="permission-rules-heading">Rules</h2>
-          <p>{HINTS[rules[0]?.action ?? 'command']}</p>
+          <p>Match by tool alias, shell command prefix, file path glob, or web host.</p>
         </div>
         <div className="preference-group">
           {!loaded ? (
@@ -151,7 +152,7 @@ export function PermissionRulesSettings() {
                     aria-label={`Rule ${index + 1} resource`}
                     disabled={!nativeAvailable || busy}
                     value={rule.resource}
-                    placeholder="pattern"
+                    placeholder={HINTS[rule.action]}
                     title={HINTS[rule.action]}
                     onChange={event => update(index, { resource: event.target.value })}
                   />

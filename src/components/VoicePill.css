@@ -1,0 +1,390 @@
+/* Floating Voice Agent pill overlay & settings preview.
+   All colors come exclusively from semantic variables in tokens.css. */
+
+html.voice-pill-window,
+html.voice-pill-window body,
+html.voice-pill-window #root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent !important;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.voice-pill-root {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  box-sizing: border-box;
+  background: transparent;
+}
+
+.voice-pill-hud {
+  --vp-bg: var(--pill-charcoal-bg);
+  --vp-fg: var(--pill-charcoal-fg);
+  --vp-muted: var(--pill-charcoal-muted);
+  --vp-border: var(--pill-charcoal-border);
+  --vp-dot: var(--pill-mode-new);
+
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 6px 10px 6px 12px;
+  border-radius: var(--radius-pill);
+  background: var(--vp-bg);
+  color: var(--vp-fg);
+  border: 1px solid var(--vp-border);
+  box-shadow: var(--pill-shadow);
+  font-family: var(--font-ui);
+  box-sizing: border-box;
+  transition:
+    border-radius 160ms var(--ease),
+    background 160ms var(--ease),
+    border-color 160ms var(--ease),
+    opacity 160ms var(--ease);
+}
+
+.voice-pill-hud[data-expanded='true'] {
+  border-radius: var(--radius-xl);
+  padding: 8px 12px 9px;
+}
+
+.voice-pill-hud[data-size='regular'] {
+  min-height: 42px;
+  padding: 7px 12px 7px 14px;
+}
+
+.voice-pill-hud[data-size='large'] {
+  min-height: 50px;
+  padding: 9px 14px 9px 16px;
+}
+
+.voice-pill-hud[data-expanded='true'][data-size='large'] {
+  padding: 10px 14px 11px;
+  gap: 7px;
+}
+
+/* Small pill (Revoice-style compact wave bar) */
+.voice-pill-hud[data-style='minimal'] {
+  min-height: 30px;
+  padding: 4px 6px 4px 12px;
+}
+
+.voice-pill-hud[data-style='minimal'][data-size='regular'] {
+  min-height: 36px;
+  padding: 5px 7px 5px 14px;
+}
+
+.voice-pill-hud[data-style='minimal'][data-size='large'] {
+  min-height: 42px;
+  padding: 6px 8px 6px 16px;
+}
+
+.voice-pill-hud[data-style='minimal'] .voice-pill-row {
+  gap: 7px;
+  justify-content: center;
+}
+
+.voice-pill-hud[data-style='minimal'] .voice-pill-motion {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 52px;
+  height: 18px;
+}
+
+.voice-pill-hud[data-style='minimal'][data-size='regular'] .voice-pill-motion {
+  height: 22px;
+}
+
+.voice-pill-hud[data-style='minimal'][data-size='large'] .voice-pill-motion {
+  height: 26px;
+}
+
+.voice-pill-hud[data-style='minimal'] .voice-pill-close {
+  width: 20px;
+  height: 20px;
+  background: transparent;
+}
+
+.voice-pill-hud[data-style='minimal'] .voice-pill-close:hover {
+  background: color-mix(in srgb, var(--vp-fg) 14%, transparent);
+}
+
+.voice-pill-mode-dot {
+  width: 6px;
+  height: 6px;
+}
+
+.voice-pill-hud[data-surface='slate'] {
+  --vp-bg: var(--pill-slate-bg);
+  --vp-fg: var(--pill-slate-fg);
+  --vp-muted: var(--pill-slate-muted);
+  --vp-border: var(--pill-slate-border);
+}
+
+/* The accent dot would vanish on a cobalt body, so new tasks use the foreground. */
+.voice-pill-hud[data-surface='cobalt'] {
+  --vp-bg: var(--pill-cobalt-bg);
+  --vp-fg: var(--pill-cobalt-fg);
+  --vp-muted: var(--pill-cobalt-muted);
+  --vp-border: var(--pill-cobalt-border);
+  --vp-dot: var(--pill-cobalt-fg);
+}
+
+.voice-pill-hud[data-surface='obsidian'] {
+  --vp-bg: var(--pill-obsidian-bg);
+  --vp-fg: var(--pill-obsidian-fg);
+  --vp-muted: var(--pill-obsidian-muted);
+  --vp-border: var(--pill-obsidian-border);
+}
+
+.voice-pill-hud[data-surface='paper'] {
+  --vp-bg: var(--pill-paper-bg);
+  --vp-fg: var(--pill-paper-fg);
+  --vp-muted: var(--pill-paper-muted);
+  --vp-border: var(--pill-paper-border);
+}
+
+.voice-pill-hud[data-surface='frosted'] {
+  --vp-bg: var(--pill-frosted-bg);
+  --vp-fg: var(--pill-frosted-fg);
+  --vp-muted: var(--pill-frosted-muted);
+  --vp-border: var(--pill-frosted-border);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+}
+
+.voice-pill-hud[data-surface='theme'] {
+  --vp-bg: var(--elevated);
+  --vp-fg: var(--text);
+  --vp-muted: var(--secondary);
+  --vp-border: var(--border-strong);
+}
+
+.voice-pill-hud[data-action='followUp'] {
+  --vp-dot: var(--pill-mode-followup);
+}
+
+.voice-pill-hud[data-hands-free='true'] {
+  --vp-dot: var(--pill-mode-handsfree);
+}
+
+.voice-pill-hud[data-phase='sent'] {
+  --vp-dot: var(--pill-mode-sent);
+}
+
+.voice-pill-hud[data-phase='error'] {
+  --vp-dot: var(--pill-mode-error);
+  border-color: color-mix(in srgb, var(--pill-mode-error) 55%, var(--vp-border));
+}
+
+.voice-pill-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  width: 100%;
+}
+
+.voice-pill-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.voice-pill-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--vp-dot);
+  flex-shrink: 0;
+}
+
+.voice-pill-hud[data-phase='listening'] .voice-pill-dot {
+  animation: vp-pulse 1.5s ease-in-out infinite;
+}
+
+.voice-pill-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--vp-dot);
+  flex-shrink: 0;
+}
+
+.voice-pill-label {
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: var(--vp-fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.voice-pill-hud[data-size='large'] .voice-pill-label {
+  font-size: 13px;
+}
+
+.voice-pill-hf-tag {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--vp-dot) 22%, transparent);
+  color: var(--vp-fg);
+  flex-shrink: 0;
+}
+
+.voice-pill-motion {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 66px;
+  height: 22px;
+  flex-shrink: 0;
+  color: var(--vp-fg);
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: default;
+}
+
+.voice-pill-motion.clickable {
+  cursor: pointer;
+}
+
+.voice-pill-hud[data-size='regular'] .voice-pill-motion {
+  width: 76px;
+  height: 26px;
+}
+
+.voice-pill-hud[data-size='large'] .voice-pill-motion {
+  width: 88px;
+  height: 30px;
+}
+
+.vp-bars {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 100%;
+  width: 100%;
+}
+
+.vp-bars i {
+  display: block;
+  width: 2.5px;
+  border-radius: var(--radius-pill);
+  background: currentColor;
+  will-change: height, opacity;
+}
+
+.vp-dots {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 100%;
+  width: 100%;
+}
+
+.vp-dots i {
+  display: block;
+  width: 4px;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: currentColor;
+  will-change: transform, opacity;
+}
+
+.vp-svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.voice-pill-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-pill);
+  border: 0;
+  background: color-mix(in srgb, var(--vp-fg) 10%, transparent);
+  color: var(--vp-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.voice-pill-close:hover {
+  background: color-mix(in srgb, var(--vp-fg) 18%, transparent);
+  color: var(--vp-fg);
+}
+
+.voice-pill-transcript {
+  margin: 0;
+  padding-top: 5px;
+  border-top: 1px solid color-mix(in srgb, var(--vp-fg) 12%, transparent);
+  font-size: 12px;
+  line-height: 1.4;
+  color: color-mix(in srgb, var(--vp-fg) 92%, transparent);
+  max-height: 36px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  word-break: break-word;
+}
+
+.voice-pill-transcript::-webkit-scrollbar {
+  display: none;
+}
+
+.voice-pill-transcript.placeholder {
+  color: var(--vp-muted);
+  font-style: italic;
+}
+
+.voice-pill-hud[data-size='regular'] .voice-pill-transcript {
+  font-size: 12.5px;
+  max-height: 42px;
+}
+
+.voice-pill-hud[data-size='large'] .voice-pill-transcript {
+  font-size: 13.5px;
+  max-height: 50px;
+}
+
+@keyframes vp-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.84);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-pill-hud[data-phase='listening'] .voice-pill-dot {
+    animation: none;
+  }
+}

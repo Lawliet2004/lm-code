@@ -37,6 +37,12 @@
   --folder: #646d80;
   --focus-border: #2757ca;
   --grad-accent: linear-gradient(var(--accent), var(--accent));
+  --sidebar-quiet: color-mix(in srgb, var(--secondary) 96%, var(--sidebar));
+  --sidebar-hover: color-mix(in srgb, var(--text) 5%, var(--sidebar));
+  --sidebar-selection: color-mix(in srgb, var(--accent) 12%, var(--sidebar));
+  --sidebar-selected-text: color-mix(in srgb, var(--accent-strong) 64%, var(--text));
+  --pv-thumb: #ffffff;
+  --pv-on: var(--accent);
   --button-bg: #2454c4;
   --button-text: #ffffff;
   --error: #ad4036;
@@ -99,17 +105,53 @@
   --code-fg: #242831;
   --code-border: #e4e7ed;
   --code-header-bg: #eef0f4;
-  --code-gutter: #778094;
+  --code-gutter: #626b7e;
+  --editor-selection: #596c994a;
+  --editor-search-match: #f1b45440;
+
+  /* File-type badges and inline file links */
+  --file-link: #2563eb;
+  --file-link-hover: #1d4ed8;
+  --file-link-bg: color-mix(in srgb, var(--file-link) 10%, transparent);
+  --file-icon-react: #0891b2;
+  --file-icon-react-test: #d9581e;
+  --file-icon-ts-bg: #3178c6;
+  --file-icon-ts-fg: #ffffff;
+  --file-icon-js-bg: #f7df1e;
+  --file-icon-js-fg: #191c23;
+  --file-icon-html: #d9481f;
+  --file-icon-css: #2563eb;
+  --file-icon-scss: #c6538c;
+  --file-icon-json: #b58105;
+  --file-icon-rust: #b84a1e;
+  --file-icon-python: #306998;
+  --file-icon-python-accent: #d4a217;
+  --file-icon-md: #475569;
+  --file-icon-shell: #16803c;
+  --file-icon-yaml: #9f3a6d;
+  --file-icon-toml: #7c5230;
+  --file-icon-sql: #2b6cb0;
+  --file-icon-vue: #2f9e66;
+  --file-icon-svelte: #d93a00;
+  --file-icon-go: #008cb0;
+  --file-icon-java: #c2410c;
+  --file-icon-cpp: #2563eb;
+  --file-icon-ruby: #b91c1c;
+  --file-icon-php: #6366f1;
+  --file-icon-docker: #0284c7;
+  --file-icon-image: #7c3aed;
+  --file-icon-config: #64748b;
+  --file-icon-log: #778094;
 
   /* Syntax palette tuned for the code surface in each theme. */
   --syn-keyword: #6d4fa1;
   --syn-string: #356349;
-  --syn-number: #8a5c15;
-  --syn-comment: #66725f;
+  --syn-number: #805411;
+  --syn-comment: #535f4e;
   --syn-function: #2f5ea8;
-  --syn-type: #0e7490;
-  --syn-attr: #9a4561;
-  --syn-meta: #5c6b84;
+  --syn-type: #08657e;
+  --syn-attr: #953e5c;
+  --syn-meta: #4e5d76;
   --syn-link: #2f5ea8;
 
   /* Diff surfaces and markers. */
@@ -123,6 +165,17 @@
   --diff-del-edge: #d5322b;
   --diff-hdr-fg: #536153;
   --diff-hdr-bg: #f3f4f6;
+
+  /* Provider brand logo accents */
+  --brand-ag-blue: #4285f4;
+  --brand-ag-green: #34a853;
+  --brand-ag-yellow: #fbbc04;
+  --brand-ag-red: #ea4335;
+  --brand-claude: #d97757;
+  --brand-gemini-start: #4285f4;
+  --brand-gemini-end: #9b72cb;
+  --brand-deepseek: #4d6bfe;
+  --brand-mistral: #f26522;
 }
 :root[data-theme=dark] {
   color-scheme: dark;
@@ -149,6 +202,7 @@
   --warn: #dfb974;
   --folder: #aab5cc;
   --focus-border: #9cbaff;
+  --pv-on: #5babef;
   --button-bg: #9cbaff;
   --button-text: #111725;
   --error: #f2a292;
@@ -187,10 +241,38 @@
   --code-header-bg: #22252b;
   --code-gutter: #919ab0;
 
+  --file-link: #6eb4ff;
+  --file-link-hover: #93c8ff;
+  --file-link-bg: color-mix(in srgb, var(--file-link) 12%, transparent);
+  --file-icon-react: #58c4dc;
+  --file-icon-react-test: #e86a33;
+  --file-icon-html: #f06a3e;
+  --file-icon-css: #56a8f5;
+  --file-icon-scss: #e07bb0;
+  --file-icon-json: #e5c05b;
+  --file-icon-rust: #e07b4f;
+  --file-icon-python: #5a9fd4;
+  --file-icon-python-accent: #ffd43b;
+  --file-icon-md: #94a3b8;
+  --file-icon-shell: #4ade80;
+  --file-icon-yaml: #d876a8;
+  --file-icon-toml: #c4956a;
+  --file-icon-sql: #63b3ed;
+  --file-icon-vue: #42b883;
+  --file-icon-svelte: #ff5a26;
+  --file-icon-go: #38bdf8;
+  --file-icon-java: #fb923c;
+  --file-icon-cpp: #60a5fa;
+  --file-icon-ruby: #f87171;
+  --file-icon-php: #818cf8;
+  --file-icon-docker: #38bdf8;
+  --file-icon-image: #a78bfa;
+  --file-icon-config: #94a3b8;
+
   --syn-keyword: #c8aef0;
   --syn-string: #a9d69a;
   --syn-number: #dfb974;
-  --syn-comment: #8a9488;
+  --syn-comment: #919c91;
   --syn-function: #9dbef2;
   --syn-type: #7fc8d4;
   --syn-attr: #dba8bc;
@@ -207,6 +289,16 @@
   --diff-del-edge: #ff716b;
   --diff-hdr-fg: #a1ae9d;
   --diff-hdr-bg: #292d34;
+
+  --brand-ag-blue: #669df6;
+  --brand-ag-green: #5bb974;
+  --brand-ag-yellow: #fdd663;
+  --brand-ag-red: #f28b82;
+  --brand-claude: #e48d70;
+  --brand-gemini-start: #669df6;
+  --brand-gemini-end: #b794f4;
+  --brand-deepseek: #708bff;
+  --brand-mistral: #ff8547;
 }
 /* ANSI output remains readable on each theme's tool surface. */
 :root {
@@ -325,15 +417,147 @@
 
 :root {
   --appearance-swatch-ink: #ffffff;
-  --mini-system-bg: #eeeee7;
-  --mini-system-nav: #e1e5d9;
-  --mini-system-surface: #252d27;
-  --mini-system-line: #64745f;
 }
 :root[data-theme=dark] { --appearance-swatch-ink: #202b21; }
 
 /* Keep the transcript typography while inheriting the active app palette. */
 .chat-transcript {
-  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
   --activity-sweep-highlight: color-mix(in srgb, var(--accent-strong) 72%, var(--text));
+}
+
+/* Floating Voice Agent pill surface palettes (semantic tokens only). */
+:root {
+  --pill-charcoal-bg: #1e2028ee;
+  --pill-charcoal-fg: #f4f6fb;
+  --pill-charcoal-muted: #a6aec0;
+  --pill-charcoal-border: #ffffff1f;
+  --pill-obsidian-bg: #0f1014f5;
+  --pill-obsidian-fg: #f6f7fb;
+  --pill-obsidian-muted: #98a0b2;
+  --pill-obsidian-border: #ffffff1a;
+  --pill-slate-bg: #3a4150f2;
+  --pill-slate-fg: #f4f6fb;
+  --pill-slate-muted: #c3c9d6;
+  --pill-slate-border: #ffffff24;
+  --pill-cobalt-bg: #1e3f98f2;
+  --pill-cobalt-fg: #f5f8ff;
+  --pill-cobalt-muted: #c4d1f4;
+  --pill-cobalt-border: #ffffff2b;
+  --pill-paper-bg: #fbfbf9f5;
+  --pill-paper-fg: #1b1e26;
+  --pill-paper-muted: #5a6274;
+  --pill-paper-border: #191c231c;
+  --pill-frosted-bg: #1c202bcc;
+  --pill-frosted-fg: #f4f6fb;
+  --pill-frosted-muted: #b5bdd0;
+  --pill-frosted-border: #ffffff2e;
+  --pill-shadow: 0 10px 30px #090c1440, 0 2px 6px #090c1428;
+  --pill-mode-new: var(--accent);
+  --pill-mode-followup: var(--cat-web);
+  --pill-mode-handsfree: var(--cat-read);
+  --pill-mode-sent: var(--cat-read);
+  --pill-mode-error: var(--error);
+}
+
+:root {
+  --gloss-edge: color-mix(in srgb, var(--accent) 22%, var(--border));
+  --gloss-highlight: #ffffffb0;
+  --gloss-surface: linear-gradient(165deg, var(--gloss-highlight), transparent 41%, var(--accent-soft));
+  --gloss-control: linear-gradient(to bottom, #ffffff42, #ffffff12 46%, transparent 49%, #0000000f);
+  --gloss-depth: inset 0 1px 0 var(--glass-rim), inset 0 -1px 0 var(--accent-subtle), var(--shadow-sm);
+}
+:root[data-theme=dark] { --gloss-highlight: #ffffff17; }
+
+:root[data-code-font=system] { --font-mono: ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace; }
+:root[data-code-font=courier] { --font-mono: 'Courier New', Courier, 'Liberation Mono', monospace; }
+
+/* Syntax schemes follow the resolved theme independently of the frame.
+   Individual token edits are inline properties and take precedence. */
+:root[data-syntax=lagoon] {
+  --syn-keyword: #005b83;
+  --syn-string: #00634b;
+  --syn-number: #944316;
+  --syn-comment: #4e606a;
+  --syn-function: #314ab0;
+  --syn-type: #654398;
+  --syn-attr: #155b70;
+  --syn-meta: #704768;
+  --syn-link: #174eab;
+}
+:root[data-syntax=lagoon][data-theme=dark] {
+  --syn-keyword: #76dcff;
+  --syn-string: #83e0b8;
+  --syn-number: #ffbb8a;
+  --syn-comment: #a7bbc7;
+  --syn-function: #a0bfff;
+  --syn-type: #cab2fd;
+  --syn-attr: #86d6df;
+  --syn-meta: #ecaad8;
+  --syn-link: #8eccff;
+}
+:root[data-syntax=ember] {
+  --syn-keyword: #9d3216;
+  --syn-string: #67570c;
+  --syn-number: #9a1e57;
+  --syn-comment: #67594d;
+  --syn-function: #833b6e;
+  --syn-type: #005e62;
+  --syn-attr: #864200;
+  --syn-meta: #703e31;
+  --syn-link: #165991;
+}
+:root[data-syntax=ember][data-theme=dark] {
+  --syn-keyword: #ffa27d;
+  --syn-string: #e9d883;
+  --syn-number: #ff9ccc;
+  --syn-comment: #c2b2a1;
+  --syn-function: #e9b4ee;
+  --syn-type: #80d6d0;
+  --syn-attr: #ffc480;
+  --syn-meta: #edae99;
+  --syn-link: #94caff;
+}
+:root[data-syntax=bloom] {
+  --syn-keyword: #9a1760;
+  --syn-string: #116249;
+  --syn-number: #6742a1;
+  --syn-comment: #67556a;
+  --syn-function: #5335bc;
+  --syn-type: #914409;
+  --syn-attr: #006174;
+  --syn-meta: #823554;
+  --syn-link: #5943a1;
+}
+:root[data-syntax=bloom][data-theme=dark] {
+  --syn-keyword: #ff96d7;
+  --syn-string: #91e5b0;
+  --syn-number: #c5b1ff;
+  --syn-comment: #c9adbf;
+  --syn-function: #b0adff;
+  --syn-type: #ffbd7a;
+  --syn-attr: #84dce4;
+  --syn-meta: #ffafbb;
+  --syn-link: #c6bdff;
+}
+:root[data-syntax=contrast] {
+  --syn-keyword: #4d0080;
+  --syn-string: #004621;
+  --syn-number: #721d00;
+  --syn-comment: #343949;
+  --syn-function: #002990;
+  --syn-type: #004458;
+  --syn-attr: #7c0730;
+  --syn-meta: #343066;
+  --syn-link: #0625a0;
+}
+:root[data-syntax=contrast][data-theme=dark] {
+  --syn-keyword: #edd6ff;
+  --syn-string: #aeffbf;
+  --syn-number: #ffe096;
+  --syn-comment: #d6dde4;
+  --syn-function: #bcdbff;
+  --syn-type: #a2f7ff;
+  --syn-attr: #ffc4d6;
+  --syn-meta: #d6d4ff;
+  --syn-link: #c0dcff;
 }

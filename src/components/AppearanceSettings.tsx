@@ -1,7 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Check, ImagePlus, LayoutPanelLeft, Monitor, Moon, Palette, Play, RotateCcw, Sun, SwatchBook, Type } from 'lucide-react';
-import { accentColors, colorGroups, contrastRatio, defaultAppearance, hexColor, palettePresets, paletteTokens, prefersReducedMotion, type PaletteOverrides, type PaletteToken, type AppearancePreferences, type ResolvedTheme, type ThemePreference } from '../lib/appearance';
+import { ArrowUp, Check, ChevronDown, CodeXml, ImagePlus, LayoutPanelLeft, Monitor, Moon, Palette, Play, RotateCcw, Sun, SwatchBook, Type } from 'lucide-react';
+import { accentColors, codeFonts, colorGroups, contrastRatio, defaultAppearance, hexColor, palettePresets, paletteTokens, prefersReducedMotion, syntaxPresets, tintLevels, type PaletteOverrides, type PaletteToken, type AppearancePreferences, type ResolvedTheme } from '../lib/appearance';
 import { homeWallpapers, prepareWallpaper, wallpaperUrl, type HomeWallpaper } from '../lib/homeWallpaper';
+import { ThinkingIndicator } from './ActivityIndicator';
+import { ChatMark } from './ChatMark';
+import { DiffLines } from './DiffView';
 import { CodeBlock } from './CodeBlock';
 import './AppearanceSettings.css';
 
@@ -11,38 +14,78 @@ const themes = [
   { value: 'system', label: 'System', icon: Monitor },
 ] as const;
 
-function ThemePreview({ theme }: { theme: ThemePreference }) {
-  return <span className={`theme-preview theme-preview-${theme}`} aria-hidden="true"><span className="theme-preview-rail"><i /><i /><i /></span><span className="theme-preview-sidebar"><i /><i /><i /></span><span className="theme-preview-canvas"><span /><span /><span className="theme-preview-composer" /></span></span>;
-}
+type AppearanceProps = {
+  preferences: AppearancePreferences;
+  theme: ResolvedTheme;
+  onChange: (patch: Partial<AppearancePreferences>) => void;
+};
 
 const codeSamples = {
-  typescript: `// Build a greeting for the workspace.
-interface Profile { name: string }
+  typescript: `// Welcome a new teammate
+function greet(name: string) {
+  const hello = "Hello, ";
+  return hello + name;
+}
 
-function greet(profile: Profile) {
-  const count = 3;
-  return "Hello, " + profile.name.repeat(count);
-}`,
-  python: `# Build a greeting for the workspace.
+greet("Sam").repeat(2);`,
+  python: `# Welcome a new teammate
 def greet(name: str) -> str:
-    count = 3
-    return f"Hello, {name}" * count`,
-  xml: `<!-- Theme preview -->
+    return f"Hello, {name}"
+
+print(greet("Sam") * 2)`,
+  rust: `// Welcome a new teammate
+fn greet(name: &str) -> String {
+    format!("Hello, {name}")
+}`,
+  json: `{
+  "name": "Sam",
+  "visits": 2,
+  "active": true
+}`,
+  xml: `<!-- Welcome message -->
 <section class="welcome">
-  <a href="/workspace">Open workspace</a>
+  <a href="/">Hello, Sam</a>
 </section>`,
   markdown: `# Workspace notes
 
 - [Open workspace](/workspace)
-- Read the \`README\` before editing.`,
+- Read the \`README\` first.`,
 } as const;
+
+function LivePreview({ theme }: Pick<AppearanceProps, 'theme'>) {
+  const [language, setLanguage] = useState<keyof typeof codeSamples>('typescript');
+  return <div className="appearance-preview" role="region" aria-label="Live theme preview">
+    <div className="appearance-studio-title">
+      <strong>Live preview</strong><span>{theme === 'dark' ? 'Dark' : 'Light'}</span>
+    </div>
+    <div className="appearance-reading-preview">
+      <div className="appearance-chat-nav"><ChatMark />LM Code</div>
+      <div className="appearance-chat-sample">
+        <p>Add a welcome message.</p>
+        <div className="appearance-thinking"><ThinkingIndicator />Thinking</div>
+        <div className="appearance-chat-input">Ask a follow-up<span className="appearance-chat-send"><ArrowUp size={16} /></span></div>
+      </div>
+    </div>
+    <div className="appearance-studio-title">
+      <label htmlFor="appearance-sample-language">Code preview</label>
+      <select id="appearance-sample-language" value={language} onChange={event => setLanguage(event.target.value as keyof typeof codeSamples)}>
+        <option value="typescript">TypeScript</option><option value="python">Python</option>
+        <option value="rust">Rust</option><option value="json">JSON</option>
+        <option value="xml">HTML</option><option value="markdown">Markdown</option>
+      </select>
+    </div>
+    <CodeBlock code={codeSamples[language]} language={language} ariaLabel="Syntax color preview" lineNumbers />
+  </div>;
+}
 
 function ColorControl({ token, label, value, resolved, onChange }: {
   token: PaletteToken; label: string; value?: string; resolved?: string;
   onChange: (token: PaletteToken, color?: string) => void;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
+  useEffect(() => { setDraft(null); }, [value]);
   const id = `appearance${token}`;
+  const name = token === '--accent' ? 'app color' : `${label.toLowerCase()} color`;
   const invalid = draft !== null && !hexColor.test(draft.trim());
   const current = value ?? resolved ?? '';
   function commit() {
@@ -57,25 +100,22 @@ function ColorControl({ token, label, value, resolved, onChange }: {
   return <div className="appearance-color">
     <label htmlFor={id}>{label}</label>
     <div className="appearance-color-controls">
-      <input type="color" aria-label={`Pick ${label.toLowerCase()} color`} value={hexColor.test(current) ? current : '#000000'} onChange={event => { setDraft(null); onChange(token, event.target.value); }} />
+      <input type="color" aria-label={`Pick ${name}`} value={hexColor.test(current) ? current : '#000000'} onChange={event => { setDraft(null); onChange(token, event.target.value); }} />
       <input id={id} type="text" value={draft ?? current.toUpperCase()} placeholder="#RRGGBB" maxLength={7} spellCheck={false}
         aria-invalid={invalid} aria-describedby={invalid ? `${id}-error` : undefined}
         onChange={event => setDraft(event.target.value)} onBlur={commit}
         onKeyDown={event => {
           if (event.key === 'Enter') { event.preventDefault(); commit(); }
-          if (event.key === 'Escape' && draft !== null) { event.stopPropagation(); setDraft(null); }
+          if (event.key === 'Escape' && draft !== null) { event.preventDefault(); event.stopPropagation(); setDraft(null); }
         }} />
-      <button type="button" className="secondary" aria-label={`Reset ${label.toLowerCase()} color`} title={`Reset ${label.toLowerCase()} color`}
+      <button type="button" className="secondary" aria-label={`Reset ${name}`} title={`Reset ${name}`}
         disabled={!value && draft === null} onClick={() => { setDraft(null); onChange(token); }}><RotateCcw size={13} /></button>
     </div>
     {invalid && <small id={`${id}-error`}>Use # followed by six hex digits.</small>}
   </div>;
 }
 
-function PaletteStudio({ preferences, theme, onChange }: {
-  preferences: AppearancePreferences; theme: ResolvedTheme; onChange: (patch: Partial<AppearancePreferences>) => void;
-}) {
-  const [language, setLanguage] = useState<keyof typeof codeSamples>('typescript');
+function PaletteStudio({ preferences, theme, onChange }: AppearanceProps) {
   const [resolved, setResolved] = useState<PaletteOverrides>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const key = theme === 'dark' ? 'darkColors' : 'lightColors';
@@ -88,7 +128,7 @@ function PaletteStudio({ preferences, theme, onChange }: {
     // The parent applies the palette in a layout effect before this read.
     const styles = getComputedStyle(document.documentElement);
     setResolved(Object.fromEntries(paletteTokens.map(token => [token, styles.getPropertyValue(token).trim()])));
-  }, [preferences.palette, preferences.accent, theme, colors, needsResolvedColors]);
+  }, [preferences.palette, preferences.accent, preferences.tint, preferences.syntax, theme, colors, needsResolvedColors]);
 
   const updateColor = (token: PaletteToken, color?: string) => {
     const next = { ...colors };
@@ -101,6 +141,9 @@ function PaletteStudio({ preferences, theme, onChange }: {
   const pairs = [
     ['--text', '--background'], ['--text', '--surface'], ['--text', '--input'],
     ['--secondary', '--sidebar'], ['--secondary', '--surface'],
+    ['--accent', '--surface'], ['--accent', '--sidebar'],
+    ['--diff-add-fg', '--diff-add-bg'], ['--diff-del-fg', '--diff-del-bg'],
+    ...paletteTokens.filter(token => token.startsWith('--cat-')).map(token => [token, '--surface'] as const),
     ['--code-fg', '--code-bg'], ['--code-gutter', '--code-bg'],
     ...paletteTokens.filter(token => token.startsWith('--syn-')).map(token => [token, '--code-bg'] as const),
   ] as const;
@@ -116,53 +159,43 @@ function PaletteStudio({ preferences, theme, onChange }: {
 
   return <section className="preference-section" aria-labelledby="appearance-palette-heading">
     <div className="preference-section-heading">
-      <h2 id="appearance-palette-heading"><SwatchBook size={17} aria-hidden="true" />Palette studio</h2>
-      <p>Customize light and dark colors separately. Choose a swatch or enter a hex value and press Enter.</p>
+      <h2 id="appearance-palette-heading"><SwatchBook size={17} aria-hidden="true" />Custom colors</h2>
+      <p>Overrides apply to {theme} mode and stay in place when you change palettes.</p>
     </div>
-    <div className="preference-group">
-      <div className="preference-row">
-        <div className="preference-copy"><label htmlFor="appearance-palette">Base palette</label><p>Custom colors stay in place when you change the base.</p></div>
-        <select id="appearance-palette" value={preferences.palette} onChange={event => onChange({ palette: event.target.value as AppearancePreferences['palette'] })}>
-          {Object.entries(palettePresets).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-        </select>
-      </div>
-    </div>
-    <div className="appearance-studio">
-      <div className="appearance-studio-preview" role="region" aria-label="Live theme preview">
-        <div className="appearance-studio-title"><strong>Live preview</strong><span className="settings-device-label">{theme === 'dark' ? 'Dark' : 'Light'}</span></div>
-        <div className="appearance-chat-sample">
-          <div className="appearance-chat-nav"><span aria-hidden="true">●</span> Workspace</div>
-          <div className="appearance-chat-message"><span>Assistant</span><p>Here’s a small example for your project.</p></div>
-          <div className="appearance-chat-input">Write a message… <b>Send</b></div>
-        </div>
-        <div className="appearance-studio-title"><label htmlFor="appearance-sample-language">Code preview</label>
-          <select id="appearance-sample-language" value={language} onChange={event => setLanguage(event.target.value as keyof typeof codeSamples)}>
-            <option value="typescript">TypeScript</option><option value="python">Python</option><option value="xml">HTML</option><option value="markdown">Markdown</option>
-          </select>
-        </div>
-        <CodeBlock code={codeSamples[language]} language={language} ariaLabel="Syntax color preview" lineNumbers />
-        <div className="appearance-syntax-legend" aria-label="Syntax color swatches">
-          {Object.entries(colorGroups[2].colors).map(([token, label]) => <span key={token}><i style={{ backgroundColor: `var(${token})` }} />{label}</span>)}
-        </div>
-      </div>
-      <div className="appearance-palette-controls" key={theme}>
-        <div className="appearance-studio-title"><strong>Editing {theme} colors</strong><button type="button" className="secondary" disabled={!hasOverrides}
-          onClick={() => onChange({ [key]: {} })}>Reset {theme} colors</button></div>
-        {warnings.size > 0 && <p className="appearance-contrast" role="status">Low contrast (below 4.5:1): {[...warnings].join('; ')}.</p>}
-        {colorGroups.map((group, index) => {
-          const open = !!expanded[group.label];
-          const panelId = `appearance-color-group-${index}`;
-          return <div key={group.label} className="appearance-color-group">
-            <button type="button" aria-expanded={open} aria-controls={panelId}
-              onClick={() => setExpanded(current => ({ ...current, [group.label]: !current[group.label] }))}>
-              <span aria-hidden="true">{open ? '▾' : '▸'}</span> {group.label}
-            </button>
-            <div id={panelId} hidden={!open}>{open && <div className="appearance-color-grid">{Object.entries(group.colors).map(([name, label]) => {
+    <div className="preference-group appearance-palette-controls">
+      {warnings.size > 0 && <p className="appearance-contrast" role="status">Low contrast (below 4.5:1) for {[...warnings].join(', ')}.</p>}
+      {colorGroups.map((group, index) => {
+        const open = !!expanded[group.label];
+        const panelId = `appearance-color-group-${index}`;
+        const entries = Object.entries(group.colors).filter(([token]) => token !== '--accent');
+        const edited = entries.filter(([token]) => colors[token as PaletteToken]);
+        return <div key={group.label} className="appearance-color-group">
+          <button type="button" aria-expanded={open} aria-controls={panelId}
+            onClick={() => setExpanded(current => ({ ...current, [group.label]: !open }))}>
+            {group.label}
+            <span className="appearance-color-strip" aria-hidden="true">
+              {entries.map(([token]) => <i key={token} style={{ backgroundColor: `var(${token})` }} />)}
+            </span>
+            <ChevronDown size={15} aria-hidden="true" />
+          </button>
+          <div id={panelId} hidden={!open}>{open && <>
+            {'--diff-add-fg' in group.colors && <DiffLines excerpt diff={'@@ -1 +1 @@\n-return "Hi"\n+return "Hello"'} />}
+            <div className="appearance-color-grid" key={theme}>{entries.map(([name, label]) => {
               const token = name as PaletteToken;
               return <ColorControl key={token} token={token} label={label} value={colors[token]} resolved={resolved[token]} onChange={updateColor} />;
-            })}</div>}</div>
-          </div>;
-        })}
+            })}</div>
+            {edited.length > 0 && <button type="button" className="appearance-group-reset" onClick={() => {
+              const next = { ...colors };
+              for (const [token] of edited) delete next[token as PaletteToken];
+              onChange({ [key]: next });
+            }}>Reset {group.label.toLowerCase()}</button>}
+          </>}</div>
+        </div>;
+      })}
+      <div className="appearance-studio-title">
+        <span>{Object.keys(colors).length} custom {Object.keys(colors).length === 1 ? 'color' : 'colors'}</span>
+        <button type="button" className="secondary" disabled={!hasOverrides}
+          onClick={() => onChange({ [key]: {} })}>Reset {theme} colors</button>
       </div>
     </div>
   </section>;
@@ -187,10 +220,10 @@ function MotionPreview({ motion, speed }: Pick<AppearancePreferences, 'motion'> 
     </div>
     <div className="appearance-motion-track">
       <div key={`${run}-${speed}-${reduced}`} className={`appearance-motion-card${reduced ? '' : ' is-animated'}`}>
-        <span aria-hidden="true">✓</span><div><strong>Workspace ready</strong><p>Preview of a panel opening.</p></div>
+        <ThinkingIndicator /><strong>Workspace ready</strong>
       </div>
     </div>
-    <p className="appearance-preview-caption" role="status">{reduced ? 'The preview stays still while reduced motion is active.' : 'Change the animation speed or replay the panel entrance.'}</p>
+    <p className="appearance-preview-caption" role="status">{reduced ? 'The preview stays still while reduced motion is active.' : 'Speed applies to the thinking indicator and panel transitions.'}</p>
   </div>;
 }
 
@@ -266,85 +299,183 @@ function HomeWallpaperSettings({ preferences, onChange }: {
   </section>;
 }
 
-export function AppearanceSettings({ preferences, theme, onChange, onReset, saveError }: {
-  preferences: AppearancePreferences; theme: ResolvedTheme; onChange: (patch: Partial<AppearancePreferences>) => void;
-  onReset: () => void; saveError: string;
-}) {
-  const isDefault = (Object.keys(defaultAppearance) as (keyof AppearancePreferences)[]).every(key => key === 'lightColors' || key === 'darkColors' ? Object.keys(preferences[key]).length === 0 : preferences[key] === defaultAppearance[key]);
-  return <div className="settings-page appearance-settings">
-    <div className="page-heading"><h1>Appearance</h1><p>Changes appear immediately and are saved on this device.</p></div>
-    {saveError && <p className="appearance-save-error" role="alert">{saveError}</p>}
+function ThemeSettings({ preferences, theme, onChange }: AppearanceProps) {
+  const key = theme === 'dark' ? 'darkColors' : 'lightColors';
+  const custom = preferences[key]['--accent'];
+  const selected = accentColors[preferences.accent];
 
-    <section className="preference-section" aria-labelledby="appearance-theme-heading">
-      <div className="preference-section-heading appearance-theme-heading">
-        <h2 id="appearance-theme-heading"><Palette size={17} aria-hidden="true" />App theme</h2>
-        <select id="appearance-theme" aria-label="Theme" value={preferences.theme}
-          onChange={event => onChange({ theme: event.target.value as ThemePreference })}>
-          {themes.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+  function changeAccent(accent: AppearancePreferences['accent'], color?: string) {
+    const colors = { ...preferences[key] };
+    if (color) colors['--accent'] = color;
+    else delete colors['--accent'];
+    onChange({ accent, [key]: colors });
+  }
+
+  return <section className="preference-section appearance-theme" aria-labelledby="appearance-theme-heading">
+    <div className="preference-section-heading">
+      <h2 id="appearance-theme-heading"><Palette size={17} aria-hidden="true" />App theme</h2>
+    </div>
+    <div className="preference-group">
+      <div className="appearance-modes" role="group" aria-label="Theme previews">
+        {themes.map(({ value, label, icon: Icon }) => <button key={value} type="button"
+          aria-label={`Use ${value} appearance`} aria-pressed={preferences.theme === value} onClick={() => onChange({ theme: value })}>
+          <Icon size={16} aria-hidden="true" />{label}
+        </button>)}
+      </div>
+      <div className="appearance-modes appearance-finishes" role="group" aria-label="Surface finish">
+        {(['paper', 'glossy'] as const).map(finish => <button type="button" key={finish}
+          aria-pressed={preferences.finish === finish} onClick={() => onChange({ finish })}>
+          <span className="finish-sample" data-sample={finish} aria-hidden="true" />
+          {finish === 'paper' ? 'Paper' : 'Glossy'}
+          <Check size={14} aria-hidden="true" />
+        </button>)}
+      </div>
+      <div className="appearance-accent-picker">
+        <div className="appearance-studio-title">
+          <strong id="appearance-accent-label">App color</strong>
+          <span>{custom ? 'Custom' : selected.label}</span>
+        </div>
+        <div className="appearance-accents" role="group" aria-labelledby="appearance-accent-label">
+          {Object.entries(accentColors).map(([value, color]) => {
+            const pressed = !custom && preferences.accent === value;
+            return <button type="button" key={value} className="appearance-accent" title={color.label}
+              aria-label={`${color.label} app color`} aria-pressed={pressed}
+              onClick={() => changeAccent(value as AppearancePreferences['accent'])}>
+              <span className="appearance-swatch" style={{ backgroundColor: color[theme] }} aria-hidden="true">
+                {pressed && <Check size={15} strokeWidth={2.5} />}
+              </span>
+            </button>;
+          })}
+        </div>
+        <ColorControl key={`${theme}-${preferences.accent}`} token="--accent" label={`Custom ${theme} color`} value={custom}
+          resolved={selected[theme]} onChange={(_, color) => changeAccent(preferences.accent, color)} />
+      </div>
+      <div className="appearance-fields">
+        <label>Base palette
+          <select value={preferences.palette} onChange={event => onChange({ palette: event.target.value as AppearancePreferences['palette'] })}>
+            {Object.entries(palettePresets).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+          </select>
+        </label>
+        <label>Workspace tint
+          <select value={preferences.tint} onChange={event => onChange({ tint: event.target.value as AppearancePreferences['tint'] })}>
+            {Object.entries(tintLevels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+          </select>
+        </label>
+      </div>
+    </div>
+  </section>;
+}
+
+function CodeSettings({ preferences, onChange }: Omit<AppearanceProps, 'theme'>) {
+  return <section className="preference-section" aria-labelledby="appearance-code-heading">
+    <div className="preference-section-heading">
+      <h2 id="appearance-code-heading"><CodeXml size={17} aria-hidden="true" />Code style</h2>
+      <p>Font and size also apply to the editor and terminal.</p>
+    </div>
+    <div className="preference-group">
+      <div className="preference-row">
+        <div className="preference-copy"><label htmlFor="appearance-syntax">Syntax palette</label></div>
+        <select id="appearance-syntax" value={preferences.syntax} onChange={event => onChange({ syntax: event.target.value as AppearancePreferences['syntax'] })}>
+          {Object.entries(syntaxPresets).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
         </select>
       </div>
-      <div className="preference-group">
-        <div className="theme-options" role="group" aria-label="Theme previews">
-          {themes.map(({ value, label, icon: Icon }) => <button key={value} type="button" className={`theme-option ${preferences.theme === value ? 'is-selected' : ''}`} aria-label={`Use ${value} appearance`} aria-pressed={preferences.theme === value} onClick={() => onChange({ theme: value })}>
-            <ThemePreview theme={value} /><span className="theme-option-label"><Icon size={16} /><span>{value === 'system' && preferences.theme === 'system' ? `System (${theme})` : label}</span><span className="theme-option-check">{preferences.theme === value && <Check size={12} />}</span></span>
-          </button>)}
-        </div>
-        <div className="preference-row appearance-accent-row"><div className="preference-copy"><span id="appearance-accent-label">App color</span><p>Sets the tint for the workspace and controls.</p></div><div className="appearance-accents" role="group" aria-labelledby="appearance-accent-label">
-          {Object.entries(accentColors).map(([value, color]) => <button type="button" key={value} className="appearance-accent" aria-label={`${color.label} app color`} aria-pressed={preferences.accent === value && !preferences[theme === 'dark' ? 'darkColors' : 'lightColors']['--accent']} onClick={() => {
-            const lightColors = { ...preferences.lightColors };
-            const darkColors = { ...preferences.darkColors };
-            delete lightColors['--accent'];
-            delete darkColors['--accent'];
-            onChange({ accent: value as AppearancePreferences['accent'], lightColors, darkColors });
-          }}><span className="appearance-swatch" style={{ backgroundColor: color[theme], color: 'var(--appearance-swatch-ink)' }} aria-hidden="true">{preferences.accent === value && !preferences[theme === 'dark' ? 'darkColors' : 'lightColors']['--accent'] && <Check size={15} />}</span><span>{color.label}</span></button>)}
-        </div></div>
-      </div>
-    </section>
-
-    <HomeWallpaperSettings preferences={preferences} onChange={onChange} />
-
-    <section className="preference-section" aria-labelledby="appearance-text-heading">
-      <div className="preference-section-heading"><h2 id="appearance-text-heading"><Type size={17} aria-hidden="true" />Text &amp; readability</h2><p>Fine-tune conversations and code to suit your eyes.</p></div>
-      <div className="preference-group">
-        <div className="preference-row"><div className="preference-copy"><label htmlFor="appearance-font">Conversation font</label><p>Applies to messages and the composer.</p></div><select id="appearance-font" value={preferences.chatFont} onChange={event => onChange({ chatFont: event.target.value as AppearancePreferences['chatFont'] })}><option value="plex">IBM Plex Sans</option><option value="system">System font</option><option value="serif">IBM Plex Serif</option></select></div>
-        <div className="preference-row"><div className="preference-copy"><label htmlFor="appearance-text-size">Text size</label><p>Adjust the size of conversation text.</p></div><div className="appearance-range"><input id="appearance-text-size" type="range" min="12" max="20" step="1" value={preferences.chatFontSize} aria-valuetext={`${preferences.chatFontSize} pixels`} onChange={event => onChange({ chatFontSize: Number(event.target.value) })} /><output htmlFor="appearance-text-size">{preferences.chatFontSize} px</output></div></div>
-        <div className="preference-row"><div className="preference-copy"><label htmlFor="appearance-code-size">Code size</label><p>Applies to code blocks, the editor, and terminal.</p></div><select id="appearance-code-size" value={preferences.codeFontSize} onChange={event => onChange({ codeFontSize: Number(event.target.value) })}>{Array.from({ length: 8 }, (_, i) => i + 11).map(size => <option value={size} key={size}>{size} px</option>)}</select></div>
-      </div>
-      <div className="appearance-reading-preview" role="region" aria-label="Text preview"><span className="appearance-preview-caption">Text preview</span><p>A little more room to think.<br />Your next idea starts here.</p><CodeBlock code="const greeting = 'Hello, LM Code';" language="typescript" /></div>
-    </section>
-
-    <section className="preference-section" aria-labelledby="appearance-layout-heading">
-      <div className="preference-section-heading"><h2 id="appearance-layout-heading"><LayoutPanelLeft size={17} aria-hidden="true" />Layout</h2></div>
-      <div className="preference-group">
-        <div className="preference-row"><div className="preference-copy"><label htmlFor="appearance-density">Interface density</label><p>Adjust spacing in navigation, settings, and conversations.</p></div><select id="appearance-density" value={preferences.density} onChange={event => onChange({ density: event.target.value as AppearancePreferences['density'] })}><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select></div>
-        <div className="preference-row"><div className="preference-copy"><label htmlFor="appearance-width">Conversation width</label><p>Set the reading width for messages and the composer.</p></div><select id="appearance-width" value={preferences.chatWidth} onChange={event => onChange({ chatWidth: event.target.value as AppearancePreferences['chatWidth'] })}><option value="standard">Standard</option><option value="wide">Wide</option><option value="full">Full width</option></select></div>
-      </div>
-    </section>
-
-    <section className="preference-section" aria-labelledby="appearance-motion-heading">
-      <div className="preference-section-heading"><h2 id="appearance-motion-heading"><Play size={17} aria-hidden="true" />Motion</h2></div>
-      <div className="preference-group">
-        <div className="preference-row preference-toggle">
-          <div className="preference-copy">
-            <label htmlFor="appearance-motion">Reduce motion</label>
-            <p id="motion-help">Limit animations even when your device allows them. Turn off to follow your system.</p>
-          </div>
-          <input id="appearance-motion" type="checkbox" role="switch" className="switch"
-            aria-describedby="motion-help" checked={preferences.motion === 'reduced'}
-            onChange={event => onChange({ motion: event.target.checked ? 'reduced' : 'system' })} />
-        </div>
-        <div className="preference-row">
-          <div className="preference-copy"><label htmlFor="appearance-motion-speed">Animation speed</label><p>Controls transitions when motion is allowed.</p></div>
-          <select id="appearance-motion-speed" value={preferences.motionSpeed} onChange={event => onChange({ motionSpeed: event.target.value as AppearancePreferences['motionSpeed'] })}>
-            <option value="fast">Fast</option><option value="standard">Standard</option><option value="slow">Slow</option>
+      <div className="appearance-fields">
+        <label>Code font
+          <select value={preferences.codeFont} onChange={event => onChange({ codeFont: event.target.value as AppearancePreferences['codeFont'] })}>
+            {Object.entries(codeFonts).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
           </select>
-        </div>
+        </label>
+        <label>Code size
+          <select value={preferences.codeFontSize} onChange={event => onChange({ codeFontSize: Number(event.target.value) })}>
+            {Array.from({ length: 8 }, (_, i) => i + 11).map(size => <option value={size} key={size}>{size} px</option>)}
+          </select>
+        </label>
       </div>
-      <MotionPreview motion={preferences.motion} speed={preferences.motionSpeed} />
-    </section>
+      <div className="appearance-emphasis">
+        <label><input type="checkbox" checked={preferences.boldKeywords} onChange={event => onChange({ boldKeywords: event.target.checked })} />Bold keywords</label>
+        <label><input type="checkbox" checked={preferences.italicComments} onChange={event => onChange({ italicComments: event.target.checked })} />Italic comments</label>
+      </div>
+    </div>
+  </section>;
+}
 
-    <PaletteStudio preferences={preferences} theme={theme} onChange={onChange} />
+export function AppearanceSettings({ preferences, theme, onChange, onReset, saveError }: AppearanceProps & {
+  onReset: () => void; saveError: string;
+}) {
+  const [beforeReset, setBeforeReset] = useState<AppearancePreferences | null>(null);
+  const isDefault = (Object.keys(defaultAppearance) as (keyof AppearancePreferences)[]).every(key =>
+    key === 'lightColors' || key === 'darkColors' ? Object.keys(preferences[key]).length === 0 : preferences[key] === defaultAppearance[key]);
+  useEffect(() => {
+    if (!isDefault) setBeforeReset(null);
+  }, [isDefault]);
 
-    <footer className="appearance-footer"><p>{saveError ? 'Changes apply immediately. Preferences have not been saved.' : 'Changes apply immediately and are saved on this device.'}</p><button type="button" className="secondary" disabled={isDefault && !saveError} onClick={onReset}><RotateCcw size={14} />Reset appearance</button></footer>
+  return <div className="settings-page appearance-settings">
+    <div className="page-heading">
+      <div className="appearance-studio-title">
+        <h1>Appearance</h1>
+        <button type="button" className="secondary" disabled={isDefault && !saveError} onClick={() => {
+          if (!isDefault) setBeforeReset(preferences);
+          onReset();
+        }}><RotateCcw size={14} />Reset appearance</button>
+      </div>
+      {beforeReset && isDefault
+        ? <p role="status">Restored defaults. <button type="button" className="appearance-undo"
+          onClick={() => { onChange(beforeReset); setBeforeReset(null); }}>Undo reset</button></p>
+        : !saveError && <p>Changes apply immediately and are saved on this device.</p>}
+    </div>
+    {saveError && <p className="appearance-save-error" role="alert">{saveError}</p>}
+    <div className="appearance-studio">
+      <ThemeSettings preferences={preferences} theme={theme} onChange={onChange} />
+      <LivePreview theme={theme} />
+      <div className="appearance-details">
+        <CodeSettings preferences={preferences} onChange={onChange} />
+        <PaletteStudio preferences={preferences} theme={theme} onChange={onChange} />
+        <section className="preference-section" aria-labelledby="appearance-text-heading">
+          <div className="preference-section-heading"><h2 id="appearance-text-heading"><Type size={17} aria-hidden="true" />Text &amp; readability</h2></div>
+          <div className="preference-group">
+            <div className="preference-row"><div className="preference-copy"><label htmlFor="appearance-font">Conversation font</label><p>Applies to messages and the composer.</p></div><select id="appearance-font" value={preferences.chatFont} onChange={event => onChange({ chatFont: event.target.value as AppearancePreferences['chatFont'] })}><option value="plex">IBM Plex Sans</option><option value="system">System font</option><option value="serif">IBM Plex Serif</option></select></div>
+            <div className="preference-row"><div className="preference-copy"><label htmlFor="appearance-text-size">Text size</label></div><div className="appearance-range"><input id="appearance-text-size" type="range" min="12" max="20" step="1" value={preferences.chatFontSize} aria-valuetext={`${preferences.chatFontSize} pixels`} onChange={event => onChange({ chatFontSize: Number(event.target.value) })} /><output htmlFor="appearance-text-size">{preferences.chatFontSize} px</output></div></div>
+          </div>
+        </section>
+
+        <section className="preference-section" aria-labelledby="appearance-layout-heading">
+          <div className="preference-section-heading"><h2 id="appearance-layout-heading"><LayoutPanelLeft size={17} aria-hidden="true" />Layout</h2></div>
+          <div className="preference-group">
+            <div className="preference-row"><div className="preference-copy"><label htmlFor="appearance-density">Interface density</label></div><select id="appearance-density" value={preferences.density} onChange={event => onChange({ density: event.target.value as AppearancePreferences['density'] })}><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select></div>
+            <div className="preference-row"><div className="preference-copy"><label htmlFor="appearance-width">Conversation width</label></div><select id="appearance-width" value={preferences.chatWidth} onChange={event => onChange({ chatWidth: event.target.value as AppearancePreferences['chatWidth'] })}><option value="standard">Standard</option><option value="wide">Wide</option><option value="full">Full width</option></select></div>
+          </div>
+        </section>
+
+        <section className="preference-section" aria-labelledby="appearance-motion-heading">
+          <div className="preference-section-heading"><h2 id="appearance-motion-heading"><Play size={17} aria-hidden="true" />Motion</h2></div>
+          <div className="preference-group">
+            <div className="preference-row">
+              <div className="preference-copy"><label htmlFor="appearance-thinking">Thinking indicator</label></div>
+              <select id="appearance-thinking" value={preferences.thinking} onChange={event => onChange({ thinking: event.target.value as AppearancePreferences['thinking'] })}>
+                <option value="ribbon">Flowing ribbon</option><option value="pulse">Pulsing dot</option>
+              </select>
+            </div>
+            <div className="preference-row preference-toggle">
+              <div className="preference-copy">
+                <label htmlFor="appearance-motion">Reduce motion</label>
+                <p id="motion-help">Keep animations still even when your device allows motion.</p>
+              </div>
+              <input id="appearance-motion" type="checkbox" role="switch" className="switch"
+                aria-describedby="motion-help" checked={preferences.motion === 'reduced'}
+                onChange={event => onChange({ motion: event.target.checked ? 'reduced' : 'system' })} />
+            </div>
+            <div className="preference-row">
+              <div className="preference-copy"><label htmlFor="appearance-motion-speed">Animation speed</label></div>
+              <select id="appearance-motion-speed" value={preferences.motionSpeed} onChange={event => onChange({ motionSpeed: event.target.value as AppearancePreferences['motionSpeed'] })}>
+                <option value="fast">Fast</option><option value="standard">Standard</option><option value="slow">Slow</option>
+              </select>
+            </div>
+          </div>
+          <MotionPreview motion={preferences.motion} speed={preferences.motionSpeed} />
+        </section>
+
+      </div>
+    </div>
+    <HomeWallpaperSettings preferences={preferences} onChange={onChange} />
   </div>;
 }

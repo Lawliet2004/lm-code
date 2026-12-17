@@ -583,7 +583,7 @@ pub async fn sign_in_subscription(
                 }
             };
 
-            let html_body = "<html><body style=\"font-family:sans-serif;text-align:center;padding:50px;\"><h2>Sign-in Successful!</h2><p>LocalLM is now linked to your subscription. You may close this tab.</p></body></html>";
+            let html_body = "<html><body style=\"font-family:sans-serif;text-align:center;padding:50px;\"><h2>Sign-in Successful!</h2><p>LM Code is now linked to your subscription. You may close this tab.</p></body></html>";
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 html_body.len(),

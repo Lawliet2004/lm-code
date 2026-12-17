@@ -24,8 +24,19 @@ pub async fn probe_models_command(
     env: &[(String, String)],
     label: &str,
 ) -> Result<std::process::Output, String> {
+    probe_models_command_with_args(executable, env, &[], label).await
+}
+
+/// Same as `probe_models_command`, forwarding additional CLI arguments after `models`.
+pub async fn probe_models_command_with_args(
+    executable: &Path,
+    env: &[(String, String)],
+    extra_args: &[&str],
+    label: &str,
+) -> Result<std::process::Output, String> {
     let mut cmd = Command::new(executable);
     cmd.arg("models")
+        .args(extra_args)
         .kill_on_drop(true)
         .env("NO_COLOR", "1")
         .envs(env.iter().map(|(k, v)| (k, v)))
@@ -237,9 +248,9 @@ pub async fn read_json_line(
     buf: &mut Vec<u8>,
 ) -> Result<Option<Value>, String> {
     loop {
-        buf.clear();
+        // read_until preserves partial frames when a concurrent write wins select!.
         let n = (&mut *reader)
-            .take((MAX_RPC_LINE_BYTES + 1) as u64)
+            .take((MAX_RPC_LINE_BYTES + 1 - buf.len()) as u64)
             .read_until(b'\n', buf)
             .await
             .map_err(|e| format!("Failed reading JSON-RPC frame: {e}"))?;
@@ -252,9 +263,12 @@ pub async fn read_json_line(
         let text = String::from_utf8_lossy(buf);
         let trimmed = text.trim();
         if trimmed.is_empty() || !trimmed.starts_with('{') {
+            buf.clear();
             continue;
         }
-        return serde_json::from_str::<Value>(trimmed)
+        let frame = serde_json::from_str::<Value>(trimmed);
+        buf.clear();
+        return frame
             .map(Some)
             .map_err(|err| format!("Invalid agent JSON-RPC frame: {err}"));
     }

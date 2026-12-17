@@ -33,17 +33,14 @@ pub fn provider(store: &crate::store::Store) -> SandboxProvider {
 pub fn docker_image(store: &crate::store::Store) -> String {
     let image: String = store.setting(DOCKER_IMAGE_KEY).unwrap_or_default();
     if image.trim().is_empty() {
-        "mcr.microsoft.com/windows/servercore:ltsc2022".to_string()
+        if cfg!(windows) {
+            "mcr.microsoft.com/windows/servercore:ltsc2022".to_string()
+        } else {
+            "alpine:3.20".to_string()
+        }
     } else {
         image
     }
-}
-
-fn validate_command(command: &str) -> Result<(), String> {
-    if command.trim().is_empty() || command.len() > 8192 {
-        return Err("Docker command must be 1-8192 characters.".into());
-    }
-    Ok(())
 }
 
 /// Validate a container image reference.
@@ -71,60 +68,6 @@ pub fn validate_image(image: &str) -> Result<(), String> {
         );
     }
     Ok(())
-}
-
-/// Run a command inside a one-shot container: no network, capped CPU/memory,
-/// workspace mounted at C:\\work (Windows containers). The caller timeout is
-/// enforced: on expiry the container process is killed and an error returned.
-pub async fn docker_exec(
-    workspace: &str,
-    image: &str,
-    command: &str,
-    timeout_secs: u64,
-) -> Result<serde_json::Value, String> {
-    validate_command(command)?;
-    validate_image(image)?;
-    let timeout_secs = timeout_secs.clamp(1, 300);
-    let child = tokio::process::Command::new("docker")
-        .args([
-            "run", "--rm", "--network", "none", "--cpus", "2", "--memory", "2g",
-            "--volume", &format!("{workspace}:C:\\work"), "--workdir", "C:\\work",
-            // `--` ends Docker's flag parsing, so the image can never be read
-            // as a `docker run` option even if a future caller widens the
-            // accepted reference syntax.
-            "--", image,
-            "powershell", "-NoProfile", "-NonInteractive", "-Command", command,
-        ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|_| "Docker is not available. Install Docker Desktop or switch the sandbox provider back to local.")?;
-    let output = match tokio::time::timeout(
-        Duration::from_secs(timeout_secs),
-        child.wait_with_output(),
-    )
-    .await
-    {
-        Ok(Ok(output)) => output,
-        Ok(Err(error)) => return Err(format!("Docker execution failed: {error}")),
-        Err(_) => {
-            // wait_with_output takes ownership; kill via `docker kill` lookup
-            // is racy, so report the timeout and let --rm reap the container.
-            return Err(format!("Docker command timed out after {timeout_secs}s; the container was left to --rm reaping."));
-        }
-    };
-    if !output.status.success() {
-        return Ok(serde_json::json!({
-            "isError": true,
-            "exit": output.status.code(),
-            "stdout": String::from_utf8_lossy(&output.stdout).chars().take(8000).collect::<String>(),
-            "stderr": String::from_utf8_lossy(&output.stderr).chars().take(4000).collect::<String>(),
-        }));
-    }
-    Ok(serde_json::json!({
-        "exit": 0,
-        "stdout": String::from_utf8_lossy(&output.stdout).chars().take(16000).collect::<String>(),
-    }))
 }
 
 #[tauri::command]
@@ -743,7 +686,7 @@ async fn fetch_vetted(
         .map_err(|_| "Could not create the web client.".to_string())?;
     client
         .get(url.clone())
-        .header("user-agent", "LocalLM/0.1")
+        .header("user-agent", "LM-Code/0.1")
         .send()
         .await
         .map_err(|error| format!("Web fetch failed: {error}"))

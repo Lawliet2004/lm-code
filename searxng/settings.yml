@@ -14,7 +14,7 @@ use_default_settings:
 
 general:
   debug: false
-  instance_name: "LocalLM Search Engine"
+  instance_name: "LM Code Search Engine"
 
 search:
   safe_search: 0
@@ -37,7 +37,7 @@ ui:
 outgoing:
   request_timeout: 8.0
   max_request_timeout: 12.0
-  useragent_suffix: "LocalLM/1.0"
+  useragent_suffix: "LM-Code/1.0"
 
 # Keep engine selection on the server. Clients can use categories or explicitly
 # override engines without depending on this catalogue on every installation.

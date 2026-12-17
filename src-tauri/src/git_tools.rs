@@ -167,7 +167,7 @@ pub fn registry() -> Vec<crate::tool_spec::ToolSpec> {
         ("git_unstage".into(),"Unstage explicitly named literal paths while retaining their current disk contents. Supports a repository without a first commit. Never resets or discards working files.".into(),schema(json!({"paths":paths}),&["paths"])),
         ("git_commit".into(),"Request an explicitly approved commit of the reviewed staged tree with a message. Requires expected_tree from git_diff(kind=staged); rejects a stale pin or workspace subdirectory. Always asks for user approval, even in Full Access. The model cannot supply confirmation. Uses normal Git hooks/configuration; no automatic retry after uncertain outcomes.".into(),commit),
         ("git_branch".into(),"Create a local branch or switch to an existing branch without force/reset/discard flags. Git refuses conflicting disk changes. No remote push, fetch, deletion or shell interpolation.".into(),schema(json!({"action":{"type":"string","enum":["create","switch"]},"name":{"type":"string","minLength":1,"maxLength":240}}),&["action","name"])),
-        ("git_history".into(),"Read the latest at most50 local commits as structured IDs, authors, dates and subjects. Empty repositories return an empty list. limitReached means older history may exist.".into(),schema(json!({}),&[])),
+        ("git_history".into(),"Read the latest at most 50 local commits as structured IDs, authors, dates and subjects. Empty repositories return an empty list. limitReached means older history may exist.".into(),schema(json!({}),&[])),
         ("worktree_enter".into(),"Create an isolated Git worktree under app data on a new conversation-specific locallm branch and switch this conversation's task workspace to it, so further file and shell work happens there until worktree_exit. Always asks for approval.".into(),{
             let mut schema=schema(json!({"name":{"type":"string","pattern":"^[a-z0-9-]{1,40}$"},"base":{"type":"string","maxLength":200,"default":"HEAD"}}),&["name"]);
             schema["x-locallm-always-ask"]=json!(true);schema}),
@@ -692,7 +692,7 @@ mod tests {
         let root = dir.path().to_str().unwrap();
         for command in [
             vec!["init", "-b", "main"],
-            vec!["config", "user.name", "LocalLM fixture"],
+            vec!["config", "user.name", "LM Code fixture"],
             vec!["config", "user.email", "fixture@example.invalid"],
             vec!["config", "commit.gpgSign", "false"],
             vec!["config", "core.hooksPath", ".fixture-empty-hooks"],

@@ -10,16 +10,13 @@ pub struct BoundedValidator {
     inner: jsonschema::Validator,
 }
 impl BoundedValidator {
+    #[cfg(test)]
     pub fn check(&self, value: &Value) -> Result<bool, String> {
         if !bounded(value, 0, &mut 0) {
             return Err("The value exceeds validation size limits.".into());
         }
         validation_work(&self.schema, value, &self.schema, 0, &mut 100_000)?;
         Ok(self.inner.is_valid(value))
-    }
-    #[cfg(test)]
-    pub fn is_valid(&self, value: &Value) -> bool {
-        self.check(value).unwrap_or(false)
     }
     fn validate(&self, value: &Value) -> Result<(), String> {
         validation_work(&self.schema, value, &self.schema, 0, &mut 100_000)?;

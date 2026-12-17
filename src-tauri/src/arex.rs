@@ -1,4 +1,4 @@
-//! AREX research tool contracts, adapted to LocalLM's bounded execution.
+//! AREX research tool contracts, adapted to LM Code's bounded execution.
 //! Upstream: https://huggingface.co/BAAI/AREX-Turbo/blob/main/inference/prompts.py
 
 use serde_json::{json, Value};

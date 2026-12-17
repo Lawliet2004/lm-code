@@ -644,6 +644,7 @@ impl ProcessRegistry {
     /// the error silently would leave a process running with no acknowledgement.
     /// The failure is therefore reported on the process itself, with the same
     /// wording `ProcessRegistry::stop` uses.
+    #[cfg(test)]
     pub(crate) fn request_stop(&self, owner: &str, workspace: &str, id: &str) {
         if let Ok(process) = self.owned(owner, workspace, id) {
             let (reply, _) = oneshot::channel();

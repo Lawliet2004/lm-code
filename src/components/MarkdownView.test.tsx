@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MarkdownView } from './MarkdownView';
 
 describe('answer rendering', () => {
@@ -37,6 +37,27 @@ describe('answer rendering', () => {
     const { container } = render(<MarkdownView content={'Inline \\(x^2\\).\n\n\\[\\frac{a}{b}\\]\n\n```python\nexpression = "\\(x\\)"\n```'} />);
     expect(container.querySelectorAll('.katex')).toHaveLength(2);
     expect(container.querySelector('code.language-python')).toHaveTextContent('expression = "\\(x\\)"');
+  });
+
+  it('renders single-dollar inline math, standalone $$ display math, and bare LaTeX environments', () => {
+    const content = [
+      '1. Rational $4\\times 4$ over $\\mathbb{F}_2$ / $\\mathbb{F}_p$ / $\\mathbb{Q}$ and $G$-equivariant ($G \\le GL_4^3 \\rtimes S_3$) inside $\\le 3.5$ GB.',
+      '',
+      '$$ \\sum_{i=1}^n i = \\frac{n(n+1)}{2} $$',
+      '',
+      '\\begin{align*}',
+      'a &= b \\\\',
+      'c &= d',
+      '\\end{align*}',
+      '',
+      'Budget is $5-$10 (or $5 and $10) while subgroup $<x>$ is cyclic.',
+    ].join('\n');
+    const { container } = render(<MarkdownView content={content} />);
+    expect(container.querySelectorAll('.katex-error')).toHaveLength(0);
+    // 7 inline math expressions in item 1 + 2 display blocks + 1 inline $<x>$ = 10 KaTeX nodes.
+    expect(container.querySelectorAll('.katex')).toHaveLength(10);
+    expect(container.querySelectorAll('.katex-display')).toHaveLength(2);
+    expect(screen.getByText(/Budget is \$5-\$10 \(or \$5 and \$10\)/)).toBeInTheDocument();
   });
 
   it.each(['{broken', 'null', '[]', '{"S1":7}'])('keeps the answer visible with malformed citation metadata %s', sourceLinks => {
@@ -81,18 +102,61 @@ it('preserves a code block node and wrap preference when later prose streams', (
   expect(screen.getByRole('button', { name: 'Disable line wrap' })).toHaveAttribute('aria-pressed', 'true');
 });
 
-it('keeps one streaming indicator below the latest block until the response finishes', () => {
+it('does not render a streaming Writing indicator below streaming text', () => {
   const prose = 'Here is the code.';
   const view = render(<MarkdownView content={prose} streaming />);
-  const indicator = screen.getByRole('status');
-  expect(indicator).toHaveTextContent('Writing');
-  expect(indicator.previousElementSibling).toHaveTextContent(prose);
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  expect(screen.queryByText('Writing')).not.toBeInTheDocument();
 
   const content = prose + '\n\n```ts\nconst value = 1;\n```';
   view.rerender(<MarkdownView content={content} streaming />);
-  expect(view.container.querySelector('.markdown')?.lastElementChild).toBe(indicator);
-  expect(indicator.previousElementSibling).toContainElement(screen.getByLabelText('typescript source'));
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  expect(screen.queryByText('Writing')).not.toBeInTheDocument();
+});
 
-  view.rerender(<MarkdownView content={content} />);
-  expect(indicator).not.toBeInTheDocument();
+it('renders workspace file links and inline file mentions with file-type logos and opens them on click', () => {
+  const onOpenFile = vi.fn();
+  const knownFiles = new Map<string, string>([
+    ['Chat.test.tsx', 'src/components/Chat.test.tsx'],
+    ['transcript.css', 'src/transcript.css'],
+  ]);
+  const content = 'Updated [Chat.tsx](file:///repo/src/components/Chat.tsx#L10-L20), [`transcript.css`](src/transcript.css), `Chat.test.tsx`, and `index.html` while keeping `done` and `npm run typecheck` as code. See [Docs](https://example.com).';
+  const { container } = render(
+    <MarkdownView
+      assistant
+      content={content}
+      workspacePath="/repo"
+      knownFiles={knownFiles}
+      onOpenFile={onOpenFile}
+    />,
+  );
+
+  const chatBtn = screen.getByRole('button', { name: 'Chat.tsx' });
+  expect(chatBtn).toHaveClass('file-ref-link');
+  expect(chatBtn.querySelector('[data-file-icon="react"]')).not.toBeNull();
+  fireEvent.click(chatBtn);
+  expect(onOpenFile).toHaveBeenLastCalledWith('src/components/Chat.tsx', 10);
+
+  const cssBtn = screen.getByRole('button', { name: 'transcript.css' });
+  expect(cssBtn.querySelector('[data-file-icon="css"]')).not.toBeNull();
+  // Wrapping inline code inside a file link must not create nested buttons.
+  expect(cssBtn.querySelector('button')).toBeNull();
+  fireEvent.click(cssBtn);
+  expect(onOpenFile).toHaveBeenLastCalledWith('src/transcript.css', undefined);
+
+  const testBtn = screen.getByRole('button', { name: 'Chat.test.tsx' });
+  expect(testBtn.querySelector('[data-file-icon="react-test"]')).not.toBeNull();
+  fireEvent.click(testBtn);
+  expect(onOpenFile).toHaveBeenLastCalledWith('src/components/Chat.test.tsx', undefined);
+
+  const htmlBtn = screen.getByRole('button', { name: 'index.html' });
+  expect(htmlBtn.querySelector('[data-file-icon="html"]')).not.toBeNull();
+  fireEvent.click(htmlBtn);
+  expect(onOpenFile).toHaveBeenLastCalledWith('index.html', undefined);
+
+  // Ordinary code tokens remain plain <code> elements and external links remain <a>.
+  expect(screen.queryByRole('button', { name: 'done' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'npm run typecheck' })).toBeNull();
+  expect(container.querySelectorAll('button.file-ref-link')).toHaveLength(4);
+  expect(screen.getByRole('link', { name: 'Docs' })).toHaveAttribute('href', 'https://example.com');
 });

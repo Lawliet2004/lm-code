@@ -2,7 +2,7 @@
 //!
 //! OpenCode V2 exposes a namespaced family for managing the harness itself
 //! (`opencode_session_rename`, `opencode_session_move`,
-//! `opencode_worktree_list`, `opencode_models`). localLM keeps the same
+//! `opencode_worktree_list`, `opencode_models`). LM Code keeps the same
 //! capabilities under its own aliases: the model can rename the conversation
 //! it is in, move that conversation to another directory, list the
 //! repository's worktrees, and look up the exact provider/model reference it
@@ -451,7 +451,7 @@ fn search_models(
 
 /// The capability variants the app knows for one provider model.
 ///
-/// localLM stores no release date and no variant catalog, so a variant is
+/// LM Code stores no release date and no variant catalog, so a variant is
 /// only reported when the stored model actually carries that capability.
 fn variants_of(model: &crate::providers::RemoteModel) -> Vec<String> {
     let mut variants: Vec<String> = Vec::new();

@@ -4,7 +4,7 @@ import { readFileSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 const args = process.argv.slice(2);
 if (!args.length || args.includes('--help')) {
-  console.log('LocalLM research: node scripts/web-search-cli.mjs ask "question" [--research fast|normal|deep] [--trace] [--sources] [--json] [--config path.json]\nHealth: node scripts/web-search-cli.mjs health\nSet LOCAL_LLM_BASE_URL and LOCAL_LLM_MODEL to use an already-running local model.');
+  console.log('LM Code research: node scripts/web-search-cli.mjs ask "question" [--research fast|normal|deep] [--trace] [--sources] [--json] [--config path.json]\nHealth: node scripts/web-search-cli.mjs health\nSet LOCAL_LLM_BASE_URL and LOCAL_LLM_MODEL to use an already-running local model.');
 } else {
   let mode='normal', config={}, trace=false, json=false, sources=false, enabled=true;
   const words=[];

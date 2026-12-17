@@ -49,7 +49,7 @@ pub async fn connect(
     config: &LocalServer,
     handler: crate::mcp_input::McpSessionHandler,
 ) -> Result<LocalSession, String> {
-    connect_with_timeout(config, handler, Duration::from_secs(30)).await
+    connect_with_timeout(config, handler, Duration::from_secs(10)).await
 }
 
 async fn connect_with_timeout(
@@ -115,7 +115,7 @@ async fn connect_with_timeout(
         .stdout()
         .take()
         .ok_or("Local connector output pipe unavailable.")?;
-    let output = FramedStdout::new(output);
+    let output = FramedStdout::json_rpc(output);
     let service = tokio::time::timeout(handshake_timeout, handler.serve((output, input)))
         .await
         .map_err(|_| "Local connector handshake timed out.")?
@@ -136,6 +136,7 @@ struct FramedStdout<R> {
     pending: Vec<u8>,
     observed: usize,
     failed: bool,
+    json_rpc_only: bool,
 }
 
 impl<R> FramedStdout<R> {
@@ -145,6 +146,13 @@ impl<R> FramedStdout<R> {
             pending: Vec::new(),
             observed: 0,
             failed: false,
+            json_rpc_only: false,
+        }
+    }
+    fn json_rpc(inner: R) -> Self {
+        Self {
+            json_rpc_only: true,
+            ..Self::new(inner)
         }
     }
     fn fail(&mut self) -> std::io::Error {
@@ -210,6 +218,26 @@ impl<R: AsyncRead + Unpin> AsyncRead for FramedStdout<R> {
                     self.pending.extend_from_slice(frame);
                     context.waker().wake_by_ref();
                     return std::task::Poll::Pending;
+                }
+                if self.json_rpc_only {
+                    // MCP stdio framing requires each non-empty line to be a JSON-RPC
+                    // object. Fail fast on non-JSON banners instead of stalling until timeout.
+                    let first_non_ws = self
+                        .pending
+                        .iter()
+                        .chain(frame.iter())
+                        .copied()
+                        .find(|b| !b.is_ascii_whitespace());
+                    if let Some(byte) = first_non_ws {
+                        if byte != b'{' {
+                            self.pending.clear();
+                            self.failed = true;
+                            return std::task::Poll::Ready(Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "Local connector wrote non-JSON output to stdout.",
+                            )));
+                        }
+                    }
                 }
                 // A complete frame resets the bound for the next line; only
                 // the bytes after the LAST newline in this chunk start the
@@ -377,7 +405,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
             };
             let task =
                 tokio::spawn(
-                    async move { connect_with_timeout(&config, Duration::from_secs(3)).await },
+                    async move { connect_with_timeout(&config, handler(), Duration::from_secs(3)).await },
                 );
             let pids: Vec<u32> = tokio::time::timeout(Duration::from_secs(2), async {
                 loop {

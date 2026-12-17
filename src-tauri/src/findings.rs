@@ -1,7 +1,7 @@
 //! Structured code-review findings.
 //!
 //! A code-review verdict is a claim about one file: what is wrong, and the
-//! failure scenario that makes it matter. localLM already computes the
+//! failure scenario that makes it matter. LM Code already computes the
 //! evidence — `change_impact` says what a change touches, `verification_tools`
 //! says what the tests actually prove — but there was no channel that carried
 //! a precise verdict from the model to whoever reviews the work. These tools

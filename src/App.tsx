@@ -2,10 +2,12 @@ import { toolOperationId } from './lib/toolActivity';
 import { toolOutput } from './lib/toolOutput';
 import { publishTurnItem } from './lib/turnItems';
 import { CommandPalette } from './components/CommandPalette';
-import { useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
 import { mergeAccounts, useProviderHub } from './hooks/useProviderHub';
 import { useAgentSelection } from './hooks/useAgentSelection';
 import { useSessionRuns } from './hooks/useSessionRuns';
+import { useZoom } from './hooks/useZoom';
+import { formatZoomPercent } from './lib/zoom';
 import { Check, X, ArrowLeft, ArrowRight } from 'lucide-react';
 
 import { confirm, open, save } from '@tauri-apps/plugin-dialog';
@@ -21,37 +23,35 @@ import { Sidebar, type Page } from './components/Sidebar';
 import type { Attachment } from './lib/attachments';
 
 import { Chat } from './components/Chat';
-import { VoiceOrb } from './components/VoiceOrb';
+import { LiveVoice } from './components/LiveVoice';
 
 import { ApprovalDialog, PermissionSelector } from './components/ToolControls';
 
-import { Trajectory } from './components/Trajectory';
-
 import { WindowControls } from './components/WindowControls';
-import { WorkspacePanel } from './components/WorkspacePanel';
+import { WorkspacePanel, type WorkspacePanelRequest } from './components/WorkspacePanel';
+import { ThreadDetails } from './components/ThreadDetails';
 import { TabDock } from './components/TabDock';
 import { SettingsModal } from './components/SettingsModal';
 import { SettingsRouter } from './settings/SettingsRouter';
 import { SETTINGS_REGISTRY } from './settings/registry';
-import { defaultAppearance, type AppearancePreferences } from './lib/appearance';
 import { useAppearance } from './lib/useAppearance';
 
 import type { WorkspaceIndex } from './lib/types';
 
 import { allProjects, conversationProjectId, findProject } from './lib/projects';
+import { loadPreferredEditorId, resolvePrimaryEditor, useDetectedEditors } from './lib/editors';
 import { remoteModelReady } from './lib/providers';
 
 import './styles.css';
 
 import './workspace.css';
-
-import './models.css';
 import './desktop.css';
 import './appearance.css';
 import './responses.css';
 import './transcript.css';
 import './sessions.css';
 import './voice-harnesses.css';
+import './home-composer.css';
 
 import { loadDraft, saveDraft, moveNewDraft } from './lib/drafts';
 
@@ -77,6 +77,10 @@ function normalizeBootstrap(value: Bootstrap): Bootstrap {
 
 }
 
+function restoreRememberedSources(sources: string[], hasWorkspace: boolean) {
+  return hasWorkspace ? [...sources] : sources.filter(source => source !== '__workspace' && source !== '__execution');
+}
+
 function sourcesForNewConversation(sources: string[], hasWorkspace: boolean) {
 
   return hasWorkspace ? [...new Set([...sources, '__workspace', '__execution'])] : sources.filter(source => source !== '__workspace' && source !== '__execution');
@@ -88,19 +92,93 @@ function sourcesForNewConversation(sources: string[], hasWorkspace: boolean) {
 export default function App() {
 
   const [workspacePanelHost, setWorkspacePanelHost] = useState<HTMLDivElement | null>(null);
-  const [workspaceToggleHost, setWorkspaceToggleHost] = useState<HTMLDivElement | null>(null);
+  const [workspaceToggleHost, setWorkspaceToggleHost] = useState<HTMLElement | null>(null);
+  const [threadDetailsToggleHost, setThreadDetailsToggleHost] = useState<HTMLElement | null>(null);
+  const [threadDetailsOpen, setThreadDetailsOpen] = useState(false);
+  const { primaryEditor: preferredExternalEditor, refresh: refreshExternalEditors } = useDetectedEditors(nativeAvailable);
+  const openExternalWorkspaceRef = useRef<() => Promise<void>>(async () => {});
+  const [workspacePanelRequest, setWorkspacePanelRequest] = useState<WorkspacePanelRequest | null>(null);
+  const [forking, setForking] = useState(false);
   const [workspaceIndex, setWorkspaceIndex] = useState<WorkspaceIndex>({ projects: [], tasks: {} });
 
   const [projectId, setProjectId] = useState<string | null>(null);
   const [projectCleared, setProjectCleared] = useState(false);
+  const [lastUsedProjectId, setLastUsedProjectId] = useState<string | null>(null);
   const projectIdRef = useRef(projectId);
   projectIdRef.current = projectId;
+  const projectClearedRef = useRef(projectCleared);
+  projectClearedRef.current = projectCleared;
+  const lastUsedProjectIdRef = useRef(lastUsedProjectId);
+  lastUsedProjectIdRef.current = lastUsedProjectId;
+
+  function rememberLastProject(id: string | null) {
+    if (!id) return;
+    lastUsedProjectIdRef.current = id;
+    setLastUsedProjectId(id);
+  }
+
+  function touchWorkspaceProject(index: WorkspaceIndex, id: string | null | undefined): WorkspaceIndex {
+    if (!id || !findProject(index, id)) return index;
+    const prevMax = Object.values(index.projectUsedAt ?? {}).reduce((max, t) => Math.max(max, t), 0);
+    const nextTime = Math.max(Date.now(), prevMax + 1);
+    return {
+      ...index,
+      lastProjectId: id,
+      projectUsedAt: { ...(index.projectUsedAt ?? {}), [id]: nextTime },
+    };
+  }
+
+  function resolveDefaultProjectId(index: WorkspaceIndex, preferredIds: (string | null | undefined)[] = []): string | null {
+    for (const candidate of [...preferredIds, lastUsedProjectIdRef.current, index.lastProjectId]) {
+      if (candidate && findProject(index, candidate)) return candidate;
+    }
+    return allProjects(index)[0]?.id ?? null;
+  }
 
   const [navigation, setNavigation] = useState<{ ids: string[]; cursor: number }>({ ids: [], cursor: -1 });
 
   const [hitId, setHitId] = useState<string | null>(null);
 
-  useEffect(() => { if (nativeAvailable && api.workspaceIndex) api.workspaceIndex().then(setWorkspaceIndex).catch(e => setError(errorMessage(e))); }, []);
+  useEffect(() => {
+    if (!nativeAvailable || !api.workspaceIndex) return;
+    let disposed = false;
+    void (async () => {
+      try {
+        const index = await api.workspaceIndex();
+        if (disposed) return;
+        let currentWorkspacePath: string | null = null;
+        if ((!index.lastProjectId || !findProject(index, index.lastProjectId)) && typeof api.getWorkspace === 'function') {
+          currentWorkspacePath = await api.getWorkspace().then(w => w.path).catch(() => null);
+          if (disposed) return;
+        }
+        const pathMatchedProject = currentWorkspacePath
+          ? index.projects.find(p => p.path === currentWorkspacePath)?.id ?? null
+          : null;
+        const restoredProjectId = (index.lastProjectId && findProject(index, index.lastProjectId)?.id)
+          ?? pathMatchedProject
+          ?? allProjects(index)[0]?.id
+          ?? null;
+        setWorkspaceIndex(index);
+        if (restoredProjectId) {
+          rememberLastProject(restoredProjectId);
+          if (selection.current === 0 && !projectClearedRef.current && projectIdRef.current === null && activeIdRef.current === null) {
+            setProjectId(restoredProjectId);
+            setSelectedConnectors(restoreRememberedSources(rememberedTools.current.sources, true));
+            const restoredFolder = findProject(index, restoredProjectId);
+            if (index.lastProjectId && restoredFolder && typeof api.getWorkspace === 'function') {
+              const ws = await api.getWorkspace().catch(() => null);
+              if (!disposed && ws && ws.path !== restoredFolder.path && selection.current === 0 && !projectClearedRef.current && activeIdRef.current === null) {
+                await syncNavigationWorkspace(restoredFolder.path, selection.current);
+              }
+            }
+          }
+        }
+      } catch (e) {
+        if (!disposed) setError(errorMessage(e));
+      }
+    })();
+    return () => { disposed = true; };
+  }, []);
 
   async function selectProject(id: string | null) {
 
@@ -115,11 +193,21 @@ export default function App() {
       await syncNavigationWorkspace(project?.path ?? '', version);
       if (version !== selection.current) return;
 
-      if (conversationId) setWorkspaceIndex(await api.saveTaskMeta(conversationId, { ...(workspaceIndex.tasks[conversationId] ?? { archived: false, pinned: false }), projectId: target }));
+      if (conversationId) {
+        const updatedIndex = await api.saveTaskMeta(conversationId, { ...(workspaceIndex.tasks[conversationId] ?? { archived: false, pinned: false }), projectId: target });
+        if (version !== selection.current) return;
+        setWorkspaceIndex(target ? touchWorkspaceProject(updatedIndex, target) : updatedIndex);
+      } else if (target) {
+        setWorkspaceIndex(current => touchWorkspaceProject(current, target));
+      }
       if (version !== selection.current) return;
 
+      if (target) rememberLastProject(target);
       setProjectCleared(target === null);
       setProjectId(target);
+      if (!conversationId) {
+        setSelectedConnectors(current => sourcesForNewConversation(current.length ? current : rememberedTools.current.sources, Boolean(target)));
+      }
 
     } catch (e) { if (version === selection.current) setError(errorMessage(e)); }
 
@@ -128,8 +216,12 @@ export default function App() {
   async function chooseTaskWorkspace(path: string): Promise<string> {
     const result = await api.setTaskWorkspace(path, activeId);
     setWorkspaceIndex(result.workspace);
+    rememberLastProject(result.project.id);
     setProjectCleared(false);
     setProjectId(result.project.id);
+    if (!activeId) {
+      setSelectedConnectors(current => sourcesForNewConversation(current.length ? current : rememberedTools.current.sources, true));
+    }
     return result.project.path;
   }
 
@@ -261,7 +353,7 @@ export default function App() {
             const saved = await bounded(api.messages(id));
             if (disposed || pendingSends.current.has(id) || recoveredRuns.current.get(id) !== snapshot.instanceId) return;
             sessions.update(id, { messages: saved, error: '' });
-            if (activeIdRef.current === id) displayMessages(saved);
+            if (activeIdRef.current === id) setMessages(saved);
           } catch (e) {
             if (!disposed && recoveredRuns.current.get(id) === snapshot.instanceId) sessions.update(id, { error: `Could not refresh this response: ${errorMessage(e)}` });
           }
@@ -275,7 +367,7 @@ export default function App() {
             recoveredRuns.current.delete(id);
             sessions.update(id, run => ({ ...run, messages: saved, generating: false, approvals: [], activity: null,
               notice: run.notice === recoveryNotice ? '' : run.notice, error: '', unread: activeIdRef.current !== id }));
-            if (activeIdRef.current === id) displayMessages(saved);
+            if (activeIdRef.current === id) setMessages(saved);
             if (api.getPendingTurn) {
               const pending = await bounded(api.getPendingTurn(id));
               if (!disposed && !pendingSends.current.has(id)) setData(current => ({ ...current, pendingConversationIds: pending
@@ -344,7 +436,6 @@ export default function App() {
 
   const [error, setError] = useState('');
 
-  const reasoningOverride: 'auto' | 'quick' | 'think' | undefined = undefined;
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [search, setSearch] = useState('');
 
@@ -367,6 +458,8 @@ export default function App() {
   const appearance = useAppearance();
   const { theme } = appearance;
   const toggleTheme = () => appearance.update({ theme: theme === 'dark' ? 'light' : 'dark' });
+  const viewZoom = useZoom({ nativeAvailable });
+  const zoomPercent = formatZoomPercent(viewZoom.zoom);
 
   const selection = useRef(0);
   // Completion refreshes can overlap each other and conversation creation.
@@ -384,7 +477,7 @@ export default function App() {
   const active = data.conversations.find(item => item.id === activeId);
   const draftProjectId = projectCleared
     ? null
-    : (findProject(workspaceIndex, projectId)?.id ?? allProjects(workspaceIndex)[0]?.id ?? null);
+    : resolveDefaultProjectId(workspaceIndex, [projectId]);
 
   const busy = generating || modelBusy || loading || checkingSessions || savingTools || exporting;
   const anyGenerating = Object.values(sessions.runs).some(run => run.generating);
@@ -420,35 +513,82 @@ export default function App() {
     setError('');
     await agent.select(change);
   }
+  const [voiceOwner,setVoiceOwner] = useState<string|null>(null);
+  const voiceSend = useRef<((text:string)=>Promise<void>)|null>(null);
+  const liveVoice = voiceOwner === sessionKey && page === 'chat';
+  useEffect(()=>{ if(!liveVoice) setVoiceOwner(null); },[liveVoice]);
   const [voiceState, setVoiceState] = useState<VoiceStateSnapshot | null>(null);
 
   useEffect(() => {
     if (!nativeAvailable) return;
     let disposed = false;
-    let stopVoiceListen: (() => void) | undefined;
-    if (typeof api.getVoiceAgentState === 'function') {
-      void api.getVoiceAgentState().then(snap => { if (!disposed) setVoiceState(snap); }).catch(() => {});
+    const cleanups: Array<() => void> = [];
+
+    if (typeof api.voiceAgentGetState === 'function') {
+      void api.voiceAgentGetState()
+        .then(state => { if (!disposed) setVoiceState(state); })
+        .catch(() => {});
     }
     if (typeof api.onVoiceState === 'function') {
-      void api.onVoiceState(snap => {
-        if (disposed) return;
-        setVoiceState(snap);
-        if (snap.phase === 'idle' && snap.activeHarness) {
-          void refreshExternalHarnesses();
-        }
-        if (snap.phase === 'idle' && snap.conversationId && snap.conversationId === activeIdRef.current && typeof api.messages === 'function') {
-          void api.messages(snap.conversationId).then(msgs => { if (!disposed && activeIdRef.current === snap.conversationId) setMessages(msgs); }).catch(() => {});
-        }
-      }).then(unlisten => {
-        if (disposed) unlisten();
-        else stopVoiceListen = unlisten;
-      }).catch(() => {});
+      void api.onVoiceState(next => { if (!disposed) setVoiceState(next); })
+        .then(stop => { if (disposed) stop(); else cleanups.push(stop); })
+        .catch(() => {});
     }
+    if (typeof api.onVoiceAgentUpdated === 'function') {
+      void api.onVoiceAgentUpdated(update => {
+        if (disposed) return;
+        if (typeof api.bootstrap === 'function') {
+          void api.bootstrap()
+            .then(next => { if (!disposed) setData(normalizeBootstrap(next)); })
+            .catch(() => {});
+        }
+        if (typeof api.workspaceIndex === 'function') {
+          void api.workspaceIndex()
+            .then(idx => { if (!disposed) setWorkspaceIndex(idx); })
+            .catch(() => {});
+        }
+        if (update.conversationId && activeIdRef.current === update.conversationId && typeof api.messages === 'function') {
+          void api.messages(update.conversationId)
+            .then(saved => {
+              if (!disposed && activeIdRef.current === update.conversationId) {
+                setMessages(saved);
+              }
+            })
+            .catch(() => {});
+        }
+      })
+        .then(stop => { if (disposed) stop(); else cleanups.push(stop); })
+        .catch(() => {});
+    }
+    if (typeof api.onOpenConversation === 'function') {
+      void api.onOpenConversation(conversationId => {
+        if (disposed) return;
+        if (typeof api.bootstrap === 'function') {
+          void api.bootstrap()
+            .then(next => { if (!disposed) setData(normalizeBootstrap(next)); })
+            .catch(() => {});
+        }
+        navigate('chat');
+        void selectConversation(conversationId);
+      })
+        .then(stop => { if (disposed) stop(); else cleanups.push(stop); })
+        .catch(() => {});
+    }
+    if (typeof api.onOpenSettings === 'function') {
+      void api.onOpenSettings(targetPage => {
+        if (!disposed && targetPage === 'voice-agent') {
+          navigate('voice-agent');
+        }
+      })
+        .then(stop => { if (disposed) stop(); else cleanups.push(stop); })
+        .catch(() => {});
+    }
+
     return () => {
       disposed = true;
-      stopVoiceListen?.();
+      for (const stop of cleanups) stop();
     };
-  }, []);
+  }, [nativeAvailable]);
 
   async function toggleFavoriteModel(fav: FavoriteModel) {
     if (!nativeAvailable || !snapshot) return;
@@ -464,17 +604,14 @@ export default function App() {
     }
   }
 
-  function toggleVoiceAgent() {
-    if (!nativeAvailable || typeof api.voiceAgentToggle !== 'function') return;
-    void api.voiceAgentToggle().then(setVoiceState).catch(e => setError(errorMessage(e)));
+  const [sessionBuiltInModel, setSessionBuiltInModel] = useState<ModelSelection | null>(null);
+  function toggleLiveVoice() {
+    if (!nativeAvailable) return;
+    if (page !== 'chat') navigate('chat');
+    setVoiceOwner(current => (current === sessionKey ? null : sessionKey));
   }
 
-  function stopVoiceAgent() {
-    if (!nativeAvailable || typeof api.voiceAgentStop !== 'function') return;
-    void api.voiceAgentStop().then(setVoiceState).catch(e => setError(errorMessage(e)));
-  }
-
-  const modelSelection: ModelSelection = active ? { providerId: active.providerId, modelId: active.modelId ?? '' } : data.preferredModel;
+  const modelSelection: ModelSelection = sessionBuiltInModel ?? data.preferredModel;
 
   const selectedProvider = modelSelection.providerId ? data.providers.find(provider => provider.id === modelSelection.providerId) : undefined;
 
@@ -552,18 +689,11 @@ export default function App() {
 
     if (version !== selection.current) return;
 
-    const resolvedProject = [targetProjectId, projectId]
-      .map(id => (id ? findProject(index, id) : undefined))
-      .find(Boolean)?.id ?? allProjects(index)[0]?.id ?? null;
+    const resolvedProject = resolveDefaultProjectId(index, [targetProjectId, projectIdRef.current]);
+    const resolvedFolder = resolvedProject ? findProject(index, resolvedProject) : undefined;
+    if (resolvedProject) rememberLastProject(resolvedProject);
 
-    if (!resolvedProject) {
-      setError('Add a project folder first, then start a chat.');
-      return;
-    }
-
-    const resolvedFolder = findProject(index, resolvedProject);
-
-    setWorkspaceIndex(index);
+    setWorkspaceIndex(resolvedProject ? touchWorkspaceProject(index, resolvedProject) : index);
     activeIdRef.current = null; setActiveId(null); setMessages([]); navigate('chat'); setError(''); setRenaming(false);
     const oldDraftKey = newChatKeyRef.current;
     // Several new chats may start while an earlier draft is acquiring its
@@ -685,17 +815,13 @@ export default function App() {
 
     try {
 
+      setSessionBuiltInModel(next);
+
       if (activeId) {
 
         await api.saveConversationModel(activeId, next);
 
         setData(current => ({ ...current, conversations: current.conversations.map(item => item.id === activeId ? { ...item, providerId: next.providerId, modelId: next.modelId || null, providerSelectionRequired: false } : item) }));
-
-      } else {
-
-        await api.savePreferredModel(next);
-
-        setData(current => ({ ...current, preferredModel: next }));
 
       }
 
@@ -713,6 +839,9 @@ export default function App() {
     try {
       await api.savePreferredModel(next);
       setData(current => ({ ...current, preferredModel: next }));
+      if (!activeId) {
+        setSessionBuiltInModel(null);
+      }
       if (snapshot && snapshot.config.defaultInstanceId !== 'locallm' && typeof api.saveProviderHubConfig === 'function') {
         const savedCfg = await api.saveProviderHubConfig(
           buildUpdatedDefaultConfig(snapshot.config, snapshot.statuses, 'locallm'),
@@ -783,6 +912,7 @@ export default function App() {
         }
       }
       if (!activeId && options?.applyToDraft !== false) {
+        setSessionBuiltInModel(null);
         agent.clearDraft();
       }
     } catch (e) {
@@ -837,7 +967,8 @@ export default function App() {
 
         rememberedTools.current = value.rememberedTools ?? { sources: [], tools: [] };
 
-        setSelectedConnectors(sourcesForNewConversation(rememberedTools.current.sources, false));
+        const hasRestoredWorkspace = Boolean(projectIdRef.current);
+        setSelectedConnectors(restoreRememberedSources(rememberedTools.current.sources, hasRestoredWorkspace));
 
         setSelectedTools(rememberedTools.current.tools);
         setAccessMode(rememberedTools.current.accessMode ?? 'ask');
@@ -853,18 +984,33 @@ export default function App() {
   useEffect(() => {
 
     function keydown(event: KeyboardEvent) {
+      const inTerminal = event.target instanceof Element && Boolean(event.target.closest('.terminal-host'));
       if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'p') {
         event.preventDefault(); setPaletteOpen(true); return;
       }
+
+      if ((event.ctrlKey || event.metaKey) && event.key === ',') {
+        event.preventDefault(); navigate('general'); return;
+      }
+
+      if (event.altKey && event.shiftKey && event.key.toLowerCase() === 'v') {
+        event.preventDefault();
+        toggleLiveVoice();
+        return;
+      }
+
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'b') {
+        event.preventDefault();
+        setThreadDetailsOpen(value => !value);
+        return;
+      }
+
+      if (inTerminal) return;
 
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
 
         event.preventDefault(); searchConversations();
 
-      }
-
-      if ((event.ctrlKey || event.metaKey) && event.key === ',') {
-        event.preventDefault(); navigate('general');
       }
 
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'n') {
@@ -873,18 +1019,70 @@ export default function App() {
 
       }
 
-      if (event.altKey && event.shiftKey && event.key.toLowerCase() === 'v') {
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'b') {
         event.preventDefault();
-        toggleVoiceAgent();
+        setCollapsed(value => !value);
+      }
+
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'o') {
+        event.preventDefault();
+        void openExternalWorkspaceRef.current();
       }
 
     }
 
     window.addEventListener('keydown', keydown); return () => window.removeEventListener('keydown', keydown);
 
-  }, [busy, navigationBusy, page, collapsed, projectId, workspaceIndex]);
+  }, [busy, navigationBusy, page, collapsed, projectId, workspaceIndex, sessionKey]);
 
-  async function selectConversation(id: string, fromHistory = false) {
+  // Notify when a background run finishes or requests approval while unfocused
+  const prevRunNotice = useRef<Record<string, { generating: boolean; approvals: number }>>({});
+  useEffect(() => {
+    const prev = prevRunNotice.current;
+    const next: Record<string, { generating: boolean; approvals: number }> = {};
+    const notifyUser = (titleText: string, bodyText: string) => {
+      try {
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          new Notification(titleText, { body: bodyText });
+        }
+      } catch { /* Notification API unavailable in this environment. */ }
+      try {
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx && !document.hidden) return;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.value = 660;
+          gain.gain.setValueAtTime(0.04, ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.16);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.onended = () => { void ctx.close().catch(() => {}); };
+          osc.start();
+          osc.stop(ctx.currentTime + 0.16);
+        }
+      } catch { /* Web Audio unavailable or blocked. */ }
+    };
+    for (const [id, run] of Object.entries(sessions.runs)) {
+      const prior = prev[id];
+      const approvalCount = run.approvals.length;
+      const convTitle = data.conversations.find(c => c.id === id)?.title ?? 'LM Code';
+      const isBackground = document.hidden || id !== activeIdRef.current;
+      if (prior && isBackground) {
+        if (prior.generating && !run.generating && !run.error) {
+          notifyUser('Response ready', convTitle);
+        } else if (approvalCount > prior.approvals) {
+          notifyUser('Approval needed', convTitle);
+        }
+      }
+      next[id] = { generating: run.generating, approvals: approvalCount };
+    }
+    prevRunNotice.current = next;
+  }, [sessions.runs, data.conversations]);
+
+  async function selectConversation(id: string, fromHistory = false, historyCursor?: number, workspaceOverride?: WorkspaceIndex) {
 
     if (navigationBusy || toolSave.current) return;
 
@@ -900,12 +1098,17 @@ export default function App() {
 
     try {
 
-      const nextProject = conversationProjectId(workspaceIndex, id);
+      const effectiveWorkspace = workspaceOverride ?? workspaceIndex;
+      const nextProject = conversationProjectId(effectiveWorkspace, id);
 
-      await syncNavigationWorkspace(findProject(workspaceIndex, nextProject)?.path ?? '', version);
+      await syncNavigationWorkspace(findProject(effectiveWorkspace, nextProject)?.path ?? '', version);
       if (version !== selection.current) return;
 
-      if (nextProject) setProjectCleared(false);
+      if (nextProject) {
+        setProjectCleared(false);
+        rememberLastProject(nextProject);
+        setWorkspaceIndex(current => touchWorkspaceProject(current, nextProject));
+      }
       setProjectId(nextProject);
 
       const [next, tools, conversationPreset] = await Promise.all([
@@ -920,7 +1123,11 @@ export default function App() {
 
       if (version === selection.current) {
 
-        if (!fromHistory) setNavigation(n => ({ ids: [...n.ids.slice(0, n.cursor + 1), id], cursor: n.cursor + 1 }));
+        if (fromHistory && historyCursor !== undefined) {
+          setNavigation(n => ({ ...n, cursor: historyCursor }));
+        } else if (!fromHistory) {
+          setNavigation(n => ({ ids: [...n.ids.slice(0, n.cursor + 1), id], cursor: n.cursor + 1 }));
+        }
 
         setMessages(sessions.get(id).generating ? sessions.get(id).messages : next);
 
@@ -975,20 +1182,22 @@ export default function App() {
     const streamedTools = new Set<string>();
     let retriedEarlyStop = false;
 
-    // Chats live under a folder: a brand-new conversation needs one up front.
+    // Project folder is optional: general chats work without a folder; coding tools activate when a folder is selected.
     const folderId = id ? projectId : draftProjectId;
-
-    if (!id && !folderId) {
-      const message = 'Add a project folder first, then send.';
-      setChatError(message);
-      throw new Error(message);
-    }
 
     const request = { cancelled: false, backendStarted: false };
     pendingSends.current.set(draftOwner, request);
     const ensurePending = () => { if (request.cancelled) throw new Error('Message cancelled before generation; it was not saved.'); };
     setPausedConversationId(null);
     setGenerating(true); setChatError(''); setLiveActivity({ state: 'Preparing', activity: 'Preparing request…' });
+    if (id) {
+      const touchedAt = Date.now();
+      setData(current => ({
+        ...current,
+        conversations: current.conversations.map(item => item.id === id ? { ...item, updatedAt: Math.max(item.updatedAt, touchedAt) } : item),
+      }));
+      if (folderId) setWorkspaceIndex(current => touchWorkspaceProject(current, folderId));
+    }
 
     const previousIds = new Set(messages.map(message => message.id));
 
@@ -997,7 +1206,19 @@ export default function App() {
       if (!id) {
 
         completionRefresh.current++;
-        const conversation = await api.createConversation(folderId, agent.forNewChat(resolvedExternalModelInfo?.id)); id = conversation.id;
+        const conversation = await api.createConversation(folderId ?? undefined, agent.forNewChat(resolvedExternalModelInfo?.id)); id = conversation.id;
+        if (folderId) rememberLastProject(folderId);
+        if (
+          !usingExternalHarness &&
+          typeof api.saveConversationModel === 'function' &&
+          ((conversation.providerId ?? null) !== (modelSelection.providerId ?? null) ||
+            (conversation.modelId ?? '') !== (modelSelection.modelId ?? ''))
+        ) {
+          await api.saveConversationModel(id, modelSelection);
+          conversation.providerId = modelSelection.providerId;
+          conversation.modelId = modelSelection.modelId || null;
+          conversation.providerSelectionRequired = false;
+        }
         completionRefresh.current++;
         sessions.move(draftOwner, id);
         pendingSends.current.delete(draftOwner); pendingSends.current.set(id, request);
@@ -1013,7 +1234,7 @@ export default function App() {
         }
         setData(current => ({ ...current, conversations: [conversation, ...current.conversations] }));
         ensurePending();
-        setWorkspaceIndex(await api.saveTaskMeta(id, { projectId: folderId, archived: false, pinned: false }));
+        setWorkspaceIndex(touchWorkspaceProject(await api.saveTaskMeta(id, { projectId: folderId, archived: false, pinned: false }), folderId));
         ensurePending();
 
         // Persist the profile picked for this new chat before the turn is
@@ -1029,7 +1250,32 @@ export default function App() {
       }
 
       ensurePending();
-      if (activeId) await agent.pin(id, resolvedExternalModelInfo?.id);
+      if (activeId) {
+        await agent.pin(id, resolvedExternalModelInfo?.id);
+        if (
+          !usingExternalHarness &&
+          typeof api.saveConversationModel === 'function' &&
+          (!active ||
+            active.providerSelectionRequired ||
+            (active.providerId ?? null) !== (modelSelection.providerId ?? null) ||
+            (active.modelId ?? '') !== (modelSelection.modelId ?? ''))
+        ) {
+          await api.saveConversationModel(id, modelSelection);
+          setData(current => ({
+            ...current,
+            conversations: current.conversations.map(item =>
+              item.id === id
+                ? {
+                    ...item,
+                    providerId: modelSelection.providerId,
+                    modelId: modelSelection.modelId || null,
+                    providerSelectionRequired: false,
+                  }
+                : item,
+            ),
+          }));
+        }
+      }
       ensurePending();
       await api.saveConversationTools(id, { sources: selectedConnectors, tools: selectedTools, accessMode });
       ensurePending();
@@ -1205,7 +1451,7 @@ export default function App() {
 
         });
 
-      }, selectedConnectors, selectedTools, planMode, reasoningOverride, recoveryId, resumeFailedMessageId, resumeTaskId);
+      }, selectedConnectors, selectedTools, planMode, undefined, recoveryId, resumeFailedMessageId, resumeTaskId);
       setChatNotice('');
 
     } catch (e) {
@@ -1397,13 +1643,65 @@ export default function App() {
 
   }
 
+  async function forkConversationAt(conversationId: string, throughMessageId: string) {
+    if (!nativeAvailable || globalBusy || forking || generating) return;
+    setForking(true);
+    setChatError('');
+    try {
+      const result = await api.forkConversation(conversationId, throughMessageId);
+      setWorkspaceIndex(result.workspace);
+      setData(current => ({
+        ...current,
+        conversations: [result.conversation, ...current.conversations.filter(item => item.id !== result.conversation.id)],
+      }));
+      await selectConversation(result.conversation.id, false, undefined, result.workspace);
+    } catch (e) {
+      setChatError(errorMessage(e));
+    } finally {
+      setForking(false);
+    }
+  }
+
+  const forkConversationRef = useRef(forkConversationAt);
+  forkConversationRef.current = forkConversationAt;
+  const openWorkspaceFile = useCallback((path: string, line?: number) => {
+    setPage('chat');
+    setWorkspacePanelRequest(current => ({
+      kind: 'file',
+      seq: (current?.seq ?? 0) + 1,
+      path,
+      line,
+    }));
+  }, []);
+  const openWorkspaceReview = useCallback(() => {
+    setPage('chat');
+    setWorkspacePanelRequest(current => ({
+      kind: 'review',
+      seq: (current?.seq ?? 0) + 1,
+    }));
+  }, []);
+  const handleForkMessage = useCallback((messageId: string) => {
+    const currentId = activeIdRef.current;
+    if (currentId) void forkConversationRef.current(currentId, messageId);
+  }, []);
+
+  async function renameConversationById(id: string, nextTitle: string) {
+    const trimmed = nextTitle.trim();
+    if (!trimmed) return;
+    try {
+      await api.renameConversation(id, trimmed);
+      setData(current => ({ ...current, conversations: current.conversations.map(item => item.id === id ? { ...item, title: trimmed } : item) }));
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
   async function rename() {
 
     if (!activeId) return;
 
-    try { await api.renameConversation(activeId, title); setData(current => ({ ...current, conversations: current.conversations.map(item => item.id === activeId ? { ...item, title: title.trim() } : item) })); setRenaming(false); }
-
-    catch (e) { setError(errorMessage(e)); }
+    await renameConversationById(activeId, title);
+    setRenaming(false);
 
   }
 
@@ -1433,12 +1731,21 @@ export default function App() {
   const activeProject = projects.find(p => p.id === scope);
   const activeProjectName = activeProject?.name ?? '';
 
-  const isDefaultAppearance = (Object.keys(defaultAppearance) as (keyof AppearancePreferences)[]).every(
-    key =>
-      key === 'lightColors' || key === 'darkColors'
-        ? Object.keys(appearance.preferences[key]).length === 0
-        : appearance.preferences[key] === defaultAppearance[key],
-  );
+  openExternalWorkspaceRef.current = async () => {
+    const targetPath = activeProject?.path;
+    if (!targetPath || !nativeAvailable) return;
+    try {
+      const latest = await refreshExternalEditors();
+      const targetEditor = resolvePrimaryEditor(latest, loadPreferredEditorId());
+      if (targetEditor && typeof api.openInEditor === 'function') {
+        await api.openInEditor(targetEditor.id, targetPath, targetPath);
+      } else {
+        await api.openWorkspacePath(targetPath, targetPath);
+      }
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
 
   const settingsPage = page === 'chat' ? null : (
     <SettingsRouter
@@ -1512,6 +1819,11 @@ export default function App() {
         navigate('chat');
         setReviewRequest(value => value + 1);
       }}
+      workspaceIndex={workspaceIndex}
+      onUnarchiveConversation={async id => {
+        setWorkspaceIndex(await api.saveTaskMeta(id, { ...(workspaceIndex.tasks[id] ?? { archived: false, pinned: false }), archived: false }));
+      }}
+      onDeleteConversations={ids => void removeConversations(ids)}
     />
   );
 
@@ -1523,7 +1835,7 @@ export default function App() {
         <button
           className="icon-button menubar-nav-btn menubar-sidebar-toggle"
           aria-label="Toggle sidebar"
-          title="Toggle sidebar"
+          title="Toggle sidebar (Ctrl+B)"
           onClick={() => setCollapsed(!collapsed)}
         >
           <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
@@ -1534,11 +1846,11 @@ export default function App() {
         <button
           className="icon-button menubar-nav-btn"
           aria-label="Back"
-          disabled={navigationBusy || navigation.cursor <= 0}
+          disabled={navigationBusy || (activeId ? navigation.cursor <= 0 : navigation.cursor < 0)}
           onClick={() => {
-            const cursor = navigation.cursor - 1;
-            setNavigation(n => ({ ...n, cursor }));
-            void selectConversation(navigation.ids[cursor], true);
+            const cursor = activeId ? navigation.cursor - 1 : navigation.cursor;
+            const targetId = navigation.ids[cursor];
+            if (targetId) void selectConversation(targetId, true, cursor);
           }}
         >
           <ArrowLeft size={16} />
@@ -1549,8 +1861,8 @@ export default function App() {
           disabled={navigationBusy || navigation.cursor >= navigation.ids.length - 1}
           onClick={() => {
             const cursor = navigation.cursor + 1;
-            setNavigation(n => ({ ...n, cursor }));
-            void selectConversation(navigation.ids[cursor], true);
+            const targetId = navigation.ids[cursor];
+            if (targetId) void selectConversation(targetId, true, cursor);
           }}
         >
           <ArrowRight size={16} />
@@ -1578,34 +1890,171 @@ export default function App() {
 
 
 
-      <details className="app-menu" name="application-menu"><summary>Help</summary><div className="shortcut-help"><strong>Workspace shortcuts</strong><span>Review <kbd>Ctrl+Shift+G</kbd></span><span>Terminal <kbd>Ctrl+`</kbd></span><span>Browser <kbd>Ctrl+T</kbd></span><span>Files <kbd>Ctrl+P</kbd></span></div></details>
+      <details className="app-menu" name="application-menu">
+        <summary>View</summary>
+        <div>
+          <button disabled={!viewZoom.canZoomIn} onClick={event => { viewZoom.zoomIn(); event.currentTarget.closest('details')?.removeAttribute('open'); }}>Zoom in <kbd>Ctrl++</kbd></button>
+          <button disabled={!viewZoom.canZoomOut} onClick={event => { viewZoom.zoomOut(); event.currentTarget.closest('details')?.removeAttribute('open'); }}>Zoom out <kbd>Ctrl+-</kbd></button>
+          <button disabled={viewZoom.isDefaultZoom} onClick={event => { viewZoom.resetZoom(); event.currentTarget.closest('details')?.removeAttribute('open'); }}>Reset zoom <kbd>Ctrl+0</kbd></button>
+        </div>
+      </details>
+
+      <details className="app-menu" name="application-menu"><summary>Help</summary><div className="shortcut-help"><strong>Workspace shortcuts</strong><span>Sidebar <kbd>Ctrl+B</kbd></span><span>Thread details <kbd>Ctrl+Shift+B</kbd></span><span>Open in editor <kbd>Ctrl+O</kbd></span><span>Side chat <kbd>Ctrl+Shift+S</kbd></span><span>Review <kbd>Ctrl+Shift+G</kbd></span><span>Terminal <kbd>Ctrl+`</kbd></span><span>Browser <kbd>Ctrl+T</kbd></span><span>Files <kbd>Ctrl+P</kbd></span><span>Zoom in / out <kbd>Ctrl++ / -</kbd></span><span>Zoom wheel <kbd>Ctrl+Scroll</kbd></span><span>Reset zoom <kbd>Ctrl+0</kbd></span></div></details>
 
       <WindowControls
         onError={setError}
-        leading={<div className="menubar-right-actions" ref={setWorkspaceToggleHost} />}
+        leading={
+          <div className="menubar-right-actions">
+            {!viewZoom.isDefaultZoom && (
+              <button
+                type="button"
+                className="menubar-zoom-badge"
+                aria-label={`Zoom ${zoomPercent}, reset to 100%`}
+                title={`Zoom ${zoomPercent} · Click to reset (Ctrl+0)`}
+                onClick={() => viewZoom.resetZoom()}
+              >
+                {zoomPercent}
+              </button>
+            )}
+            <span className="menubar-action-slot" ref={setThreadDetailsToggleHost} />
+            <span className="menubar-action-slot" ref={setWorkspaceToggleHost} />
+          </div>
+        }
       />
     </div>
 
     <TabDock page={page} onPage={navigate} theme={theme} onTheme={toggleTheme} />
 
-    {!collapsed && <Sidebar workspace={workspaceIndex} onWorkspace={setWorkspaceIndex} projectId={projectId} onProject={id => void selectProject(id)} onDeleteConversations={ids => void removeConversations(ids)} onHit={(id, messageId) => { setHitId(messageId); void selectConversation(id); }} page={page} onPage={nextPage => nextPage === 'chat' ? goHome() : navigate(nextPage)} conversations={data.conversations} activeId={activeId} onSelect={id => void selectConversation(id)} onNew={targetProjectId => void newConversation(targetProjectId)} busy={globalBusy} navigationBusy={navigationBusy} sessionRuns={sessions.runs} pendingConversationIds={data.pendingConversationIds} search={search} onSearch={setSearch} theme={theme} onTheme={toggleTheme} />}
+    {!collapsed && <Sidebar workspace={workspaceIndex} onWorkspace={setWorkspaceIndex} projectId={projectId} lastProjectId={lastUsedProjectId} onProject={id => void selectProject(id)} onDeleteConversations={ids => removeConversations(ids)} onRenameConversation={renameConversationById} onHit={(id, messageId) => { setHitId(messageId); void selectConversation(id); }} page={page} onPage={nextPage => nextPage === 'chat' ? goHome() : navigate(nextPage)} conversations={data.conversations} activeId={activeId} onSelect={id => void selectConversation(id)} onNew={targetProjectId => void newConversation(targetProjectId)} busy={globalBusy} navigationBusy={navigationBusy} providers={data.providers} providerHub={snapshot} onMarkAllRead={sessions.markAllRead} sessionRuns={sessions.runs} pendingConversationIds={data.pendingConversationIds} search={search} onSearch={setSearch} theme={theme} onTheme={toggleTheme} />}
 
     {approval && <ApprovalDialog key={approval.id} sessionLabel={data.conversations.find(item => item.id === approvalEntry?.id)?.title} request={approval} onResolve={allow => api.resolveToolApproval(approval.id, allow)} onResolveAskUser={(choice) => api.resolveAskUser(approval.id, choice)} onResolveMcpInput={(action, content) => api.resolveMcpInput(approval.id, action, content)} />}
 
     <main className="workspace" id="main-content"><CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={[
-      { id: 'plan', label: planMode ? 'Turn off plan before acting' : 'Plan before acting', disabled: busy, run: () => setPlanMode(!planMode) },
-      { id: 'new', label: 'New conversation', disabled: navigationBusy, run: () => void newConversation() },
-      { id: 'search', label: 'Search conversations', run: searchConversations },
-      { id: 'sidebar', label: 'Toggle sidebar', run: () => setCollapsed(value => !value) },
-      { id: 'voice-toggle', label: 'Toggle Voice Agent (Alt+Shift+V)', run: toggleVoiceAgent },
-      ...SETTINGS_REGISTRY.map(item => ({ id: item.page, label: `Open ${item.label}`, run: () => navigate(item.page) })),
-      { id: 'theme', label: `Use ${theme === 'dark' ? 'light' : 'dark'} theme`, run: toggleTheme },
+      { id: 'plan', label: planMode ? 'Turn off plan before acting' : 'Plan before acting', category: 'Action', disabled: busy, run: () => setPlanMode(!planMode) },
+      { id: 'new', label: 'New conversation', category: 'Action', shortcut: 'Ctrl+N', disabled: navigationBusy, run: () => void newConversation() },
+      { id: 'search', label: 'Search conversations', category: 'Action', shortcut: 'Ctrl+K', run: searchConversations },
+      { id: 'sidebar', label: 'Toggle sidebar', category: 'View', shortcut: 'Ctrl+B', run: () => setCollapsed(value => !value) },
+      { id: 'thread-details', label: 'Toggle thread details', category: 'View', shortcut: 'Ctrl+Shift+B', run: () => setThreadDetailsOpen(value => !value) },
+      { id: 'open-external-editor', label: preferredExternalEditor ? `Open workspace in ${preferredExternalEditor.name}` : 'Open workspace in Files', category: 'Action', shortcut: 'Ctrl+O', disabled: !activeProject?.path || !nativeAvailable, run: () => void openExternalWorkspaceRef.current() },
+      { id: 'side-chat', label: 'Open side chat', category: 'View', shortcut: 'Ctrl+Shift+S', run: () => { navigate('chat'); setWorkspacePanelRequest(current => ({ kind: 'sidechat', seq: (current?.seq ?? 0) + 1 })); } },
+      { id: 'voice-toggle', label: 'Toggle Live Voice', category: 'Action', shortcut: 'Alt+Shift+V', disabled: !nativeAvailable, run: toggleLiveVoice },
+      ...data.conversations.filter(conv => !workspaceIndex.tasks[conv.id]?.sideChat).slice(0, 15).map(conv => ({
+        id: `conv-${conv.id}`,
+        label: conv.title,
+        category: 'Task',
+        keywords: 'conversation chat thread switch',
+        disabled: navigationBusy,
+        run: () => void selectConversation(conv.id),
+      })),
+      ...projects.map(proj => ({
+        id: `proj-${proj.id}`,
+        label: proj.name,
+        category: 'Project',
+        keywords: `project folder workspace ${proj.path}`,
+        disabled: navigationBusy,
+        run: () => void selectProject(proj.id),
+      })),
+      ...SETTINGS_REGISTRY.map(item => ({ id: item.page, label: `Open ${item.label}`, category: 'Settings', keywords: item.keywords, run: () => navigate(item.page) })),
+      { id: 'zoom-in', label: 'Zoom in', category: 'View', shortcut: 'Ctrl++', keywords: 'zoom scale magnify', disabled: !viewZoom.canZoomIn, run: viewZoom.zoomIn },
+      { id: 'zoom-out', label: 'Zoom out', category: 'View', shortcut: 'Ctrl+-', keywords: 'zoom scale shrink', disabled: !viewZoom.canZoomOut, run: viewZoom.zoomOut },
+      { id: 'zoom-reset', label: 'Reset zoom', category: 'View', shortcut: 'Ctrl+0', keywords: 'zoom 100% actual size', disabled: viewZoom.isDefaultZoom, run: viewZoom.resetZoom },
+      { id: 'theme', label: `Use ${theme === 'dark' ? 'light' : 'dark'} theme`, category: 'View', run: toggleTheme },
     ]} />
 
 
 
       <div className="workspace-split"><div className="workspace-conversation">
-      <WorkspacePanel host={workspacePanelHost} toggleHost={workspaceToggleHost} reviewRequest={reviewRequest} onChooseWorkspace={chooseTaskWorkspace} workspacePath={activeProject?.path ?? ''} busy={globalBusy} revision={`${projectId}:${activeId}`} visible={page === 'chat'} onReveal={() => navigate('chat')} />
+      <ThreadDetails
+        open={threadDetailsOpen}
+        onToggle={() => setThreadDetailsOpen(value => !value)}
+        onClose={() => setThreadDetailsOpen(false)}
+        toggleHost={threadDetailsToggleHost}
+        workspacePath={activeProject?.path ?? ''}
+        projectName={activeProjectName}
+        conversationId={activeId}
+        revision={`${projectId}:${activeId}`}
+        busy={globalBusy}
+        onChooseWorkspace={() => {
+          if (!nativeAvailable || globalBusy) return;
+          void open({ directory: true, title: 'Choose workspace' })
+            .then(selected => {
+              if (typeof selected === 'string' && selected !== (activeProject?.path ?? '')) {
+                return chooseTaskWorkspace(selected);
+              }
+            })
+            .catch(e => setError(errorMessage(e)));
+        }}
+        onOpenReview={() => {
+          navigate('chat');
+          setWorkspacePanelRequest(current => ({ kind: 'review', seq: (current?.seq ?? 0) + 1 }));
+        }}
+        onOpenEditor={() => {
+          navigate('chat');
+          setWorkspacePanelRequest(current => ({ kind: 'files', seq: (current?.seq ?? 0) + 1 }));
+        }}
+        onOpenTerminal={() => {
+          navigate('chat');
+          setWorkspacePanelRequest(current => ({ kind: 'terminal', seq: (current?.seq ?? 0) + 1 }));
+        }}
+        onRunScript={command => {
+          navigate('chat');
+          setWorkspacePanelRequest(current => ({ kind: 'terminal', seq: (current?.seq ?? 0) + 1, command }));
+        }}
+      />
+      <WorkspacePanel
+        host={workspacePanelHost}
+        toggleHost={workspaceToggleHost}
+        reviewRequest={reviewRequest}
+        panelRequest={workspacePanelRequest}
+        onChooseWorkspace={chooseTaskWorkspace}
+        workspacePath={activeProject?.path ?? ''}
+        busy={globalBusy}
+        revision={`${projectId}:${activeId}`}
+        visible={page === 'chat'}
+        onReveal={() => navigate('chat')}
+        sideChat={{
+          ready: chatReady,
+          busy: modelBusy || agent.pending || savingTools,
+          modelLabel,
+          projectId: scope,
+          agentForNewChat: () => agent.forNewChat(resolvedExternalModelInfo?.id),
+          modelSelection: usingExternalHarness ? undefined : modelSelection,
+          preferredModel: data.preferredModel,
+          reasoningMode: data.preferences.reasoningMode,
+          connectorIds: selectedConnectors,
+          connectorTools: selectedTools,
+          accessMode,
+          externalHarnesses: scopedHarnesses,
+          externalHarnessConfig,
+          activeHarness,
+          activeHarnessModel,
+          activeHarnessEffort,
+          activeHarnessApprovalMode,
+          providers: data.providers,
+          runtimeReady: data.runtime.phase === 'ready',
+          runtimeModelPath: data.runtime.modelPath,
+          onToggleFavoriteModel: toggleFavoriteModel,
+          onRefreshHarnesses: refreshExternalHarnesses,
+          refreshingHarnesses,
+          onConfigureHarnesses: account => { setAccountSettings(account); navigate('harnesses'); },
+          onConfigureApi: () => navigate('api-providers'),
+          onConfigureModel: () => navigate(usingExternalHarness ? 'harnesses' : 'api-providers'),
+          onTaskMetaChanged: index => setWorkspaceIndex(index),
+          onPromoteConversation: async convId => {
+            const existingMeta = workspaceIndex.tasks[convId];
+            const nextIndex = await api.saveTaskMeta(convId, {
+              projectId: existingMeta?.projectId ?? scope ?? null,
+              archived: false,
+              pinned: existingMeta?.pinned ?? false,
+              sideChat: false,
+            });
+            setWorkspaceIndex(nextIndex);
+            const refreshed = normalizeBootstrap(await api.bootstrap());
+            setData(refreshed);
+            await selectConversation(convId);
+          },
+        }}
+      />
       {renaming && (
         <form className="rename-form" onSubmit={event => { event.preventDefault(); void rename(); }}>
           <input autoFocus aria-label="Conversation title" maxLength={160} value={title} onChange={event => setTitle(event.target.value)} />
@@ -1621,7 +2070,7 @@ export default function App() {
 
       <Chat key={newChatKey}
 
-        reasoningMode={reasoningOverride ?? data.preferences.reasoningMode}
+        reasoningMode={data.preferences.reasoningMode}
         projects={projects}
         activeProjectId={scope}
         projectName={activeProjectName}
@@ -1673,6 +2122,7 @@ export default function App() {
 
         composerPermissions={
           <PermissionSelector
+            iconOnly
             accessMode={accessMode}
             onAccessModeChange={mode => void changeTools(selectedConnectors, selectedTools, mode)}
             activeHarness={activeHarness}
@@ -1702,7 +2152,7 @@ export default function App() {
         modelSelection={modelSelection}
         modelIdentity={JSON.stringify([modelSelection, data.runtime.modelPath, data.runtime.effectiveContextLength ?? data.config.contextLength, selectedRemoteModel])}
 
-        selectionIssue={!usingExternalHarness && (active?.providerSelectionRequired || (Boolean(modelSelection.providerId) && !remoteReady))}
+        selectionIssue={!usingExternalHarness && Boolean(modelSelection.providerId) && !remoteReady}
 
         draft={draft}
 
@@ -1733,7 +2183,18 @@ export default function App() {
 
         connectorTools={selectedTools}
 
-        onSend={send}
+        onSend={content => liveVoice && voiceSend.current ? voiceSend.current(content) : send(content)}
+        onSideQuestion={quote => {
+          setWorkspacePanelRequest(current => ({
+            kind: 'sidechat',
+            seq: (current?.seq ?? 0) + 1,
+            quote,
+          }));
+        }}
+        onOpenFile={openWorkspaceFile}
+        onOpenReview={openWorkspaceReview}
+        onForkMessage={nativeAvailable && activeId ? handleForkMessage : undefined}
+        forkBusy={forking}
         onContinueFailed={messageId => { void send('', undefined, messageId).catch(e => setChatError(errorMessage(e))); }}
 
         onCancel={() => {
@@ -1752,12 +2213,9 @@ export default function App() {
           }).catch(e => setChatError(errorMessage(e)));
         }}
 
-        onConfigure={() => navigate('models')}
+        onConfigure={() => navigate('api-providers')}
 
         planMode={planMode}
-
-
-        onConfigureLocalModel={filename => { setRequestedModel(filename); navigate('models'); }}
 
         liveActivity={liveActivity}
 
@@ -1786,7 +2244,56 @@ export default function App() {
           return true;
         }}
         voiceState={voiceState}
-        onToggleVoice={toggleVoiceAgent}
+        voicePanel={liveVoice && <LiveVoice planMode={planMode} sendRef={voiceSend} accounts={scopedHarnesses} active={activeHarness} projectId={scope}
+          conversation={async (account) => {
+            if (activeId) {
+              if(account && account!==activeHarness){
+                if(await agent.select({harness:account})===false)throw Error('Could not select this account.');
+              } else if(account) await agent.pin(activeId,resolvedExternalModelInfo?.id);
+              if(activeIdRef.current!==activeId)throw Error('The active conversation changed.');
+              return activeId;
+            }
+            if (account && account !== 'locallm' && !draftProjectId) throw Error('Add a project folder before starting a voice coding call.');
+            const owner = selection.current;
+            const conversation = await api.createConversation(draftProjectId ?? undefined, account && account!==activeHarness ? {harness:account} : agent.forNewChat(resolvedExternalModelInfo?.id));
+            const id = conversation.id;
+            if (draftProjectId) rememberLastProject(draftProjectId);
+            if (
+              (!account || account === 'locallm') &&
+              !usingExternalHarness &&
+              typeof api.saveConversationModel === 'function' &&
+              ((conversation.providerId ?? null) !== (modelSelection.providerId ?? null) ||
+                (conversation.modelId ?? '') !== (modelSelection.modelId ?? ''))
+            ) {
+              await api.saveConversationModel(id, modelSelection);
+              conversation.providerId = modelSelection.providerId;
+              conversation.modelId = modelSelection.modelId || null;
+              conversation.providerSelectionRequired = false;
+            }
+            setData(current => ({ ...current, conversations: [conversation, ...current.conversations] }));
+            if (draftProjectId) {
+              setWorkspaceIndex(await api.saveTaskMeta(id, { projectId: draftProjectId, archived: false, pinned: false }));
+            }
+            if (owner !== selection.current || activeIdRef.current) throw Error('The active conversation changed.');
+            sessions.move(sessionKey, id);
+            moveNewDraft(id);
+            draftId.current = activeIdRef.current = id;
+            setProjectId(draftProjectId);
+            setVoiceOwner(id);
+            setActiveId(id);
+            return id;
+          }}
+          refresh={() => {
+            const id = activeIdRef.current;
+            if (id) void api.messages(id).then(saved => {
+              if (activeIdRef.current === id && !sessions.get(id).generating) setMessages(saved);
+            }).catch(e => setError(errorMessage(e)));
+          }}
+          close={() => setVoiceOwner(null)}
+        />}
+        voiceActive={liveVoice}
+        onLiveVoice={nativeAvailable ? () => setVoiceOwner(sessionKey) : undefined}
+        onToggleVoice={nativeAvailable ? toggleLiveVoice : undefined}
 
         chatError={chatError}
 
@@ -1794,29 +2301,7 @@ export default function App() {
 
         onDismissError={() => setChatError('')}
 
-      />{activeId && <Trajectory
-
-        conversationId={activeId}
-
-        onFork={async newId => {
-
-          try {
-
-            const refreshed = normalizeBootstrap(await api.bootstrap());
-
-            setData(refreshed);
-
-            await selectConversation(newId);
-
-          } catch (e) {
-
-            setError(errorMessage(e));
-
-          }
-
-        }}
-
-      />}
+      />
 
       </div><div className="workspace-panel-host" ref={setWorkspacePanelHost} /></div>
     </main>
@@ -1826,14 +2311,10 @@ export default function App() {
         page={page}
         onPage={navigate}
         onClose={() => navigate('chat')}
-        onRestoreDefaults={page === 'appearance' ? appearance.reset : undefined}
-        canRestoreDefaults={page === 'appearance' && (!isDefaultAppearance || Boolean(appearance.saveError))}
       >
         {settingsPage}
       </SettingsModal>
     )}
-
-    <VoiceOrb state={voiceState} externalHarnesses={externalHarnesses} onToggle={toggleVoiceAgent} onStop={stopVoiceAgent} />
 
   </div>;
 

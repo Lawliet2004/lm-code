@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronRight, File, FilePlus, Folder, FolderOpen, FolderPlus, FolderSearch, Pencil, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { ChevronRight, FilePlus, Folder, FolderOpen, FolderPlus, FolderSearch, Pencil, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
+import { FileTypeIcon } from './FileTypeIcon';
 
 export interface FsNode {
   name: string;
@@ -157,7 +158,7 @@ export function WorkspaceTree({ root, hidden, onOpenFile, onChooseWorkspace, onE
           {node.kind === 'directory'
             ? <ChevronRight size={13} className={`tree-chevron ${node.expanded ? 'open' : ''}`} />
             : <span className="tree-chevron" />}
-          {node.kind === 'directory' ? <Folder size={14} /> : <File size={14} />}
+          {node.kind === 'directory' ? <Folder size={14} /> : <FileTypeIcon path={node.path} size={14} />}
           <span className="tree-name">{node.name}</span>
         </button>
         {node.expanded && node.children && (node.children.length ? renderRows(node.children, depth + 1) : <p className="tree-folder-empty" style={{ paddingLeft: 24 + depth * 14 }}>Empty folder</p>)}
@@ -197,7 +198,7 @@ export function WorkspaceTree({ root, hidden, onOpenFile, onChooseWorkspace, onE
       {root && needle && hits && hits.results.map(result => (
         <button key={result.path} className={`tree-row ${selected?.path === result.path ? 'selected' : ''}`} style={{ paddingLeft: 6 }} title={result.path} onClick={() => { setSelected({ name: result.path.split('/').pop()!, path: result.path, kind: 'file', expanded: false }); onOpenFile(result.path); }}>
           <span className="tree-chevron" />
-          <File size={14} />
+          <FileTypeIcon path={result.path} size={14} />
           <span className="tree-name">{result.path}</span>
         </button>
       ))}

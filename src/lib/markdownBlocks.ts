@@ -17,7 +17,7 @@ export class MarkdownBlockBuffer {
     this.source = source;
     // Labels may contain newlines and escaped closing brackets. A broad
     // string check is both conservative and linear, including across chunks.
-    if (source.includes('[') && source.includes(']:') || /\[\^|\$\$|\\[([]|<[A-Za-z!/]/.test(source)) {
+    if (source.includes('[') && source.includes(']:') || /\[\^|\$\$|\\[([]|\\begin\{|<[A-Za-z!/]/.test(source)) {
       this.stable = []; this.offset = 0;
       return [{ offset: 0, content: source, stable: false }];
     }

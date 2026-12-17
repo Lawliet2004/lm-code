@@ -79,7 +79,7 @@
       "kind": "Tool",
       "version": 1,
       "enabled": true,
-      "description": "Workspace read/search/edit and recoverable file transactions (14 tools, cap-std).",
+      "description": "Workspace read/search/edit and recoverable file transactions (28 tools, cap-std).",
       "config": {}
     },
     {

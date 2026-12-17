@@ -13,7 +13,7 @@ import type {
 } from './types';
 
 export function transientAgentError(message?: string | null) {
-  return !!message && /timed?\s*out|temporarily unavailable|connection (?:reset|refused|closed)|network (?:unreachable|is unreachable)|broken pipe|unexpected eof/i.test(message);
+  return !!message && /timed?\s*out|temporarily unavailable|connection (?:reset|refused|closed)|network (?:unreachable|is unreachable|error)|over the network|broken pipe|unexpected eof|agent disconnected|context canceled|context deadline exceeded|server misbehaving|no such host|dial tcp|i\/o timeout|tls handshake/i.test(message);
 }
 
 export const EFFORT_LABELS: Record<string, string> = {
@@ -26,6 +26,101 @@ export const EFFORT_LABELS: Record<string, string> = {
   xhigh: 'Extra High',
   max: 'Max',
 };
+
+export const COMPACT_EFFORT_LABELS: Record<string, string> = {
+  '': '',
+  none: 'None',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra',
+  max: 'Max',
+};
+
+/** Compact label for tight surfaces (composer chip, Thinking Level header) when the provider logo already identifies the family. */
+export function formatCompactModelName(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return trimmed;
+  return trimmed.replace(/^Gemini\s+(?=\d)/i, '');
+}
+
+/** Assign short 2-character badges (e.g. AN, A2, A3) only when multiple accounts share the same provider driver. */
+export function computeAccountBadges(
+  items: readonly { id: string; driver?: ProviderDriverKind | string; name: string }[] | undefined,
+): Map<string, string> {
+  const badges = new Map<string, string>();
+  if (!items || items.length < 2) return badges;
+
+  const groups = new Map<string, { id: string; driver: string; name: string }[]>();
+  for (const item of items) {
+    const driver = (item.driver ?? item.id).toLowerCase();
+    const list = groups.get(driver) ?? [];
+    list.push({ id: item.id, driver, name: item.name });
+    groups.set(driver, list);
+  }
+
+  for (const [driver, group] of groups) {
+    if (group.length < 2) continue;
+    const used = new Set<string>();
+    const driverInitial = (formatDriverLabel(driver).replace(/[^A-Za-z0-9]/g, '')[0] || driver[0] || 'A').toUpperCase();
+
+    group.forEach((item, index) => {
+      const cleanName = item.name.trim();
+      const words = cleanName.split(/[\s\-_]+/).filter(Boolean);
+      const trailingNumber = cleanName.match(/(\d+)$/)?.[1];
+      let candidate = '';
+
+      if (trailingNumber) {
+        const prefix = (words[0]?.replace(/[^A-Za-z]/g, '')[0] || driverInitial).toUpperCase();
+        candidate = `${prefix}${trailingNumber.slice(-1)}`;
+      } else if (words.length >= 2) {
+        const a = words[0].replace(/[^A-Za-z0-9]/g, '')[0] ?? driverInitial;
+        const b = words[1].replace(/[^A-Za-z0-9]/g, '')[0] ?? String(index + 1);
+        candidate = `${a}${b}`.toUpperCase();
+      } else {
+        const letters = cleanName.replace(/[^A-Za-z0-9]/g, '');
+        candidate = (letters.slice(0, 2) || `${driverInitial}${index + 1}`).toUpperCase();
+      }
+
+      if (used.has(candidate)) {
+        let suffix = index + 1;
+        let next = `${candidate[0] || driverInitial}${suffix}`;
+        while (used.has(next)) {
+          suffix += 1;
+          next = `${candidate[0] || driverInitial}${suffix}`;
+        }
+        candidate = next.toUpperCase();
+      }
+
+      used.add(candidate);
+      badges.set(item.id, candidate);
+    });
+  }
+
+  return badges;
+}
+
+/** Infer a brand icon key for a direct API provider from its name, base URL, and protocol. */
+export function resolveApiProviderBrand(
+  provider: Pick<ProviderConnection, 'name' | 'baseUrl' | 'apiFormat'> | null | undefined,
+): string {
+  if (!provider) return 'api';
+  const haystack = `${provider.name} ${provider.baseUrl}`.toLowerCase();
+  if (haystack.includes('openrouter')) return 'openrouter';
+  if (haystack.includes('anthropic') || haystack.includes('claude') || provider.apiFormat === 'claude-messages') return 'claude';
+  if (haystack.includes('openai') || haystack.includes('chatgpt') || haystack.includes('api.openai.com')) return 'openai';
+  if (haystack.includes('gemini') || haystack.includes('generativelanguage.googleapis.com') || haystack.includes('google')) return 'gemini';
+  if (haystack.includes('x.ai') || haystack.includes('xai') || haystack.includes('grok')) return 'grok';
+  if (haystack.includes('deepseek')) return 'deepseek';
+  if (haystack.includes('groq')) return 'groq';
+  if (haystack.includes('mistral')) return 'mistral';
+  if (haystack.includes('together')) return 'together';
+  if (haystack.includes('ollama') || haystack.includes(':11434')) return 'ollama';
+  if (haystack.includes('lm studio') || haystack.includes('lm-studio') || haystack.includes('lmstudio') || haystack.includes(':1234')) return 'lm-studio';
+  if (provider.apiFormat === 'openai-responses') return 'openai';
+  return 'api';
+}
 
 export function formatDriverLabel(driver: ProviderDriverKind | string): string {
   switch (driver) {

@@ -240,15 +240,59 @@
 .ph-driver-icon {
   flex-shrink: 0;
   color: var(--text);
-  margin-top: 1px;
+  display: block;
 }
 
 .ph-driver-claude {
-  color: var(--cat-edit);
+  color: var(--brand-claude);
 }
 
-.ph-driver-antigravity {
-  color: var(--cat-command);
+.ph-driver-deepseek {
+  color: var(--brand-deepseek);
+}
+
+.ph-driver-mistral {
+  color: var(--brand-mistral);
+}
+
+.ph-icon-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ph-icon-badge {
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 2.5px;
+  border-radius: 999px;
+  background: var(--elevated);
+  border: 1px solid var(--border);
+  color: var(--secondary);
+  font-family: var(--font-sans);
+  font-size: 7.5px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--text) 12%, transparent);
+  pointer-events: none;
+}
+
+.ph-icon-wrap.is-sm .ph-icon-badge {
+  right: -3px;
+  bottom: -2px;
+  min-width: 12px;
+  height: 12px;
+  padding: 0 2px;
+  font-size: 6.5px;
 }
 
 .ph-instance-item.is-disabled .ph-driver-icon {

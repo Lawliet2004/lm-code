@@ -1,8 +1,10 @@
 # Generative UI
 
-LocalLM renders official OpenUI Lang inside the existing Tauri chat. Auto is the
-application default; Text keeps the normal answer path; Visual requests a visual
-presentation. Settings → Models & runtime controls the application default. The
+LM Code renders [inline visuals](KNOWLEDGE_WORKSPACE.md) directly in chat.
+This page covers the separate OpenUI formatter for the built-in agent. It
+skips replies that already include a supported inline block. Settings → Chat
+controls the default. Auto offers formatting for explicit requests, Text
+skips formatting and Visual requests it for ordinary replies as well. The
 home and chat composers intentionally have no response-mode selector or override
 editing. This control was removed by user request on 21 October 2026; do not
 restore it from older plans or logs. Changing the Settings default never changes
@@ -40,7 +42,7 @@ the agent's frozen system prompt and tool schema remain unchanged.
 ## Components and local interactions
 
 Schemas live in `src/genui/catalog.ts` and `richCatalog.ts`; `library.tsx` attaches
-React renderers. Components use existing LocalLM theme tokens, shared code and
+React renderers. Components use existing LM Code theme tokens, shared code and
 diff primitives, and the existing Markdown styles. Generated Markdown has a
 dedicated renderer that restricts links to supplied evidence and replaces images
 with text references. Charting uses bounded responsive SVG rather than adding a

@@ -26,8 +26,6 @@ pub struct Policy {
     pub https_only: bool,
     /// Whether the system proxy configuration is bypassed.
     pub no_proxy: bool,
-    /// Headers sent with every request.
-    pub headers: Option<reqwest::header::HeaderMap>,
 }
 
 impl Policy {
@@ -39,7 +37,6 @@ impl Policy {
             follow_redirects: true,
             https_only: false,
             no_proxy: false,
-            headers: None,
         }
     }
 
@@ -54,6 +51,7 @@ impl Policy {
 
     /// A policy with no total timeout, for large downloads that legitimately
     /// run for minutes.
+    #[cfg(test)]
     pub fn unbounded() -> Self {
         Self {
             timeout: None,
@@ -61,7 +59,6 @@ impl Policy {
             follow_redirects: true,
             https_only: true,
             no_proxy: false,
-            headers: None,
         }
     }
 
@@ -69,12 +66,6 @@ impl Policy {
     /// which must never be reached through a proxy.
     pub fn no_proxy(mut self) -> Self {
         self.no_proxy = true;
-        self
-    }
-
-    /// Send `headers` with every request.
-    pub fn headers(mut self, headers: reqwest::header::HeaderMap) -> Self {
-        self.headers = Some(headers);
         self
     }
 }
@@ -110,9 +101,6 @@ pub fn builder(policy: Policy) -> reqwest::ClientBuilder {
     }
     if policy.no_proxy {
         builder = builder.no_proxy();
-    }
-    if let Some(headers) = policy.headers.clone() {
-        builder = builder.default_headers(headers);
     }
     builder
 }

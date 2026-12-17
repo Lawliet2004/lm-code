@@ -260,14 +260,12 @@ pub fn registry() -> Vec<crate::tool_spec::ToolSpec> {
             schema(json!({"id": str_prop("artifact id (art_...)"),
                 "offset": {"type": "integer", "minimum": 0, "default": 0},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 20000, "default": 10000}}), &["id"])),
-        ("ptc_run".into(), "Run bounded programmatic tool calls. 'plan' executes a JSON program: {\"body\": [{\"let\":{\"name\",\"value\"}} | {\"call\":{\"tool\",\"args\",\"as\"}} | {\"if\":{\"cond\",\"then\":[],\"else\":[]}} | {\"for\":{\"var\",\"in\",\"body\":[],\"max\"}} | {\"parallel\":{\"body\":[calls]}}], \"return\": <expr>}. Expressions are literals, {\"$\":\"name\",\"path\":[keys]} references, and bounded ops (eq/ne/lt/le/gt/ge, not/and/or, get/len/keys/values/first/last/contains, concat/join/merge/str, map/filter with 'as' item var). 'parallel' members must be auto-allowed trusted reads. 'steps' remains a flat independent batch without dataflow. Every call is policy-checked, audited, and bounded; budgets cap nodes, statements, iterations, calls, time and bytes.".into(),
+        ("ptc_run".into(), "Run a bounded flat batch of 1–8 independent tool calls via the 'steps' array ([{\"tool\":\"...\",\"args\":{...}}]). Every call is policy-checked, audited, and bounded.".into(),
             json!({"type": "object", "properties": {"plan": {"type": "object"},
                 "steps": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "object",
                 "properties": {"tool": {"type": "string"}, "args": {"type": "object"}}, "required": ["tool"]}},
                 "program": {"type": "string"}},
                 "anyOf": [{"required": ["plan"]}, {"required": ["steps"]}], "additionalProperties": false})),
-        ("docker_exec".into(), "Run a command in a one-shot Docker container (no network, capped CPU/memory) using the container image pinned in sandbox settings. Fails loud without Docker.".into(),
-            schema(json!({"command": str_prop("1-8192 characters"), "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 300}}), &["command"])),
         ("preset_guide".into(), "Creator: preset-authoring guidance plus the live preset list.".into(), schema(json!({}), &[])),
         ("compact_conversation".into(), "Checkpoint older history into an artifact and continue from the suffix. Audits stay in the database.".into(),
             schema(json!({"keep_last": {"type": "integer", "minimum": 4, "maximum": 200}}), &[])),
@@ -293,11 +291,9 @@ pub fn registry() -> Vec<crate::tool_spec::ToolSpec> {
     }
     tools.extend(crate::process_tools::registry());
     tools.extend(crate::workspace_preview::registry());
-    tools.extend(crate::debug_tools::registry());
     tools.extend(crate::development_tools::registry());
     tools.extend(crate::check_tools::registry());
     tools.extend(crate::git_tools::registry());
-    tools.extend(crate::lsp_tools::registry());
     tools.extend(crate::tool_discovery::registry());
     tools.extend(crate::arex::registry());
     tools.extend(crate::formatter::registry());
@@ -675,28 +671,6 @@ async fn execute_inner(
                 result=crate::development_tools::execute(ctx,name,args)=>result.map(HarnessOutcome::value),
             }
         },
-        name if crate::debug_tools::owns(name) => {
-            if let Some(reason)=crate::capabilities::ToolPolicy::guard(ctx.state.database()).denial("workspace_files"){return Err(reason);}
-
-            let config=ctx.state.database()?.execution_config()?;
-            if config.bash.always_ask&&!ctx.inherit_tools.iter().any(|t|t.alias==name&&t.tool.input_schema["x-locallm-always-ask"]==true){return Err("Shell approval policy changed; refresh tools before debugging.".into());}
-            let mut cancel=ctx.state.cancel_signal().subscribe();
-            if *cancel.borrow(){return Err("Debugger cancelled before dispatch.".into());}
-            let policy=crate::debug_tools::load_policy(&*ctx.state.database()?)?;
-            tokio::select! {
-                _=cancel.changed()=>Err("Debugger call cancelled; leased adapter stopped. Inspect before retrying.".into()),
-                result=ctx.state.debuggers.execute_policy(&ctx.conversation_id,&ctx.snapshot.workspace_path,&config,name,args,&policy)=>result.map(HarnessOutcome::value),
-            }
-        },
-        name if crate::lsp_tools::owns(name) => {
-            let mut cancel=ctx.state.cancel_signal().subscribe();
-            if *cancel.borrow(){return Err("Language server call cancelled before dispatch.".into());}
-            let pin=ctx.inherit_tools.iter().find(|t|t.alias==name).is_some_and(|t|t.tool.input_schema["x-locallm-always-ask"]==true);
-            tokio::select! {
-                _=cancel.changed()=>Err("Language server call cancelled; no automatic replay is allowed.".into()),
-                result=crate::lsp_tools::execute(&ctx.state.language_servers,&ctx.state.db_path,&ctx.conversation_id,&ctx.run_id,&ctx.snapshot.workspace_path,name,args,pin)=>result.map(HarnessOutcome::value),
-            }
-        },
         name if crate::git_tools::is_worktree(name) => Ok(HarnessOutcome::value(crate::git_tools::execute_worktree(ctx.state, &ctx.conversation_id, &ctx.snapshot.workspace_path, name, args).await?)),
         name if crate::git_tools::owns(name) => Ok(HarnessOutcome::value(crate::git_tools::execute(&ctx.snapshot.workspace_path,name,args).await?)),
         "check_run" | "check_report" => {
@@ -781,9 +755,9 @@ async fn execute_inner(
             ))
         }
         "weather" | "get_weather" => {
-            let mut args = args;
+            let args = args;
             if args.get("location").is_none() && alias == "get_weather" {
-                args["location"] = json!(ctx.state.database()?.setting::<crate::weather::WeatherConfig>("weather_config")?.location);
+                return Err("Specify a location for get_weather (saved default locations are not enabled in this build).".into());
             }
             let (location, forecast_days) = weather_arguments(&args)?;
             let offline: bool = ctx.state.database()?.setting("offline_mode")?;
@@ -941,10 +915,10 @@ async fn execute_inner(
                 return Err("send_message is restricted to the exact direct parent.".into());
             }
             if row.status != "running" {
-                return Err("That child already settled; its result is in the Trajectory.".into());
+                return Err("That child already settled; its result is in the session activity.".into());
             }
             if !ctx.state.subagents.deliver(&child_id, &message) {
-                return Err("That child already settled; its result is in the Trajectory.".into());
+                return Err("That child already settled; its result is in the session activity.".into());
             }
             Ok(HarnessOutcome::value(json!({"delivered": true, "childRunId": child_id})))
         }
@@ -1107,23 +1081,6 @@ async fn execute_inner(
             Ok(HarnessOutcome::value(json!({"approved":approved,"feedback":feedback,"responseStatus":status})))
         }
         "ptc_run" => execute_ptc(ctx, args).await,
-        "docker_exec" => {
-            let command = arg_str(&args, "command", 1, 8192, "docker_exec")?;
-            // The container image is the user's choice, pinned in sandbox
-            // settings. The model may not override it: an arbitrary registry
-            // reference would pull and run an attacker-chosen image with the
-            // workspace mounted read-write, and a reference that begins with
-            // `-` would be read by Docker as a `docker run` flag.
-            let image = {
-                let store = ctx.state.database()?;
-                crate::sandbox::docker_image(&store)
-            };
-            let timeout = args.get("timeout_seconds").and_then(|value| value.as_u64()).unwrap_or(90);
-            if ctx.snapshot.workspace_path.is_empty() {
-                return Err("Choose a workspace folder before docker_exec.".into());
-            }
-            Ok(HarnessOutcome::value(crate::sandbox::docker_exec(&ctx.snapshot.workspace_path, &image, &command, timeout).await?))
-        }
         "preset_guide" => Ok(HarnessOutcome::value(
             json!({"guide": crate::presets::authoring_guide(), "presets": crate::presets::list()}),
         )),
@@ -1409,8 +1366,8 @@ async fn execute_subagent(ctx: &HarnessCtx<'_>, args: Value) -> Result<HarnessOu
 /// `plan` is the executable dataflow form (see `crate::ptc`); `steps` stays a
 /// flat independent batch with no value plumbing between calls.
 async fn execute_ptc(ctx: &HarnessCtx<'_>, args: Value) -> Result<HarnessOutcome, String> {
-    if let Some(plan) = args.get("plan") {
-        return crate::ptc::execute_plan(ctx, plan).await;
+    if args.get("plan").is_some() {
+        return Err("Compiled PTC plans are not enabled; use the flat 'steps' array [{tool, args}].".into());
     }
     let steps = args
         .get("steps")

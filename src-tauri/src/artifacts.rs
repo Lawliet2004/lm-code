@@ -371,13 +371,8 @@ fn lifecycle_excerpt(
     budget: usize,
 ) -> Option<Value> {
     let checks = matches!(tool, "check_run" | "check_report");
-    let debug = crate::debug_tools::owns(tool);
-    // `shell_run` returns a live process handle when the command outlives its
-    // window. It has to keep the handle and the "still running" state, or the
-    // model loses the only way to reach a child that is still running.
     let shell = tool == "shell_run";
     if !checks
-        && !debug
         && !shell
         && !matches!(
             tool,
@@ -392,16 +387,10 @@ fn lifecycle_excerpt(
         return None;
     }
     let source = if enveloped { &result["data"] } else { result };
-    let key = if debug {
-        "sessionId"
-    } else if checks || shell {
-        "processId"
-    } else {
-        "id"
-    };
+    let key = if checks || shell { "processId" } else { "id" };
     let id = source.get(key)?.as_str()?;
     // These are host-generated UUID handles, not clipped display strings.
-    uuid::Uuid::parse_str(id.strip_prefix(if debug { "debug-" } else { "proc-" })?).ok()?;
+    uuid::Uuid::parse_str(id.strip_prefix("proc-")?).ok()?;
     let mut out = native_summary(result, json!({key:id}), artifact, budget)?;
     // Optional summary fields enter atomically only if the result still fits.
     let mut insert = |path: &[&str], value: &Value| {

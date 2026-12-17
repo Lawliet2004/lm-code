@@ -14,25 +14,32 @@ import type {
 } from '../lib/types';
 import type { AppearancePreferences, ResolvedTheme } from '../lib/appearance';
 import { GeneralSettings } from '../components/GeneralSettings';
-import { VoiceAgentSettings } from '../components/VoiceAgentSettings';
 import { KnowledgeWorkspace } from '../knowledge/KnowledgeWorkspace';
 import { AppearanceSettings } from '../components/AppearanceSettings';
 import { ToolsSettings } from '../components/ToolControls';
 import { Providers } from '../components/Providers';
-import { Models } from '../components/Models';
 import { SecuritySettings } from '../components/SecuritySettings';
 import { GitSettings } from '../components/GitSettings';
-import { WeatherSettings } from '../components/WeatherSettings';
+import { WorktreesSettings } from '../components/WorktreesSettings';
+import {
+  AboutSettings,
+  ArchiveSettings,
+  DiagnosticsSettings,
+  KeybindingsSettings,
+  MaintenanceSettings,
+  ProjectsSettings,
+  SnapshotsSettings,
+} from '../components/WorkspaceFeatureSettings';
+import { ChatSettings } from '../components/ChatSettings';
 import { Execution } from '../components/Execution';
 import { HooksSettings } from '../components/HooksSettings';
-import { DevelopmentSettings } from '../components/DevelopmentSettings';
-import { LanguageServerSettings } from '../components/LanguageServerSettings';
 import { NativeExecutionSettings } from '../components/NativeExecutionSettings';
 import { AutomationSettings } from '../components/AutomationSettings';
 import { Connectors } from '../components/Connectors';
 import { PermissionRulesSettings } from '../components/PermissionRulesSettings';
 import { PluginSettings } from '../components/PluginSettings';
 import { Skills } from '../components/Skills';
+import { VoiceAgentSettings } from '../components/VoiceAgentSettings';
 import { ProviderSettingsPanel } from './providers';
 
 export interface SettingsRouterProps {
@@ -85,6 +92,9 @@ export interface SettingsRouterProps {
   onSaveConfig: (config: RuntimeConfig) => Promise<void>;
   onSavePreferences: (preferences: Preferences) => Promise<void>;
   onOpenGitReview: () => void;
+  workspaceIndex?: import('../lib/types').WorkspaceIndex;
+  onUnarchiveConversation?: (conversationId: string) => Promise<void>;
+  onDeleteConversations?: (ids: string[]) => void;
 }
 
 /** Modular router for all Settings modal views. */
@@ -99,7 +109,6 @@ export function SettingsRouter({
   preset,
   onChangePreset,
   busy,
-  globalBusy,
   loading,
   savingTools,
   nativeAvailable,
@@ -123,17 +132,14 @@ export function SettingsRouter({
   onChooseWorkspace,
   runningConversations,
   data,
-  requestedModel,
-  onRequestedModelHandled,
   onRefreshBootstrap,
-  onLoadModel,
-  onUnloadModel,
-  onSaveModelSelection,
   onSavePreferredModel,
   onSetDefaultProvider,
-  onSaveConfig,
   onSavePreferences,
   onOpenGitReview,
+  workspaceIndex,
+  onUnarchiveConversation,
+  onDeleteConversations,
 }: SettingsRouterProps) {
   const renderGeneral = () => (
     <GeneralSettings
@@ -159,14 +165,6 @@ export function SettingsRouter({
   switch (page) {
     case 'general':
       return renderGeneral();
-    case 'voice-agent':
-      return (
-        <VoiceAgentSettings
-          voiceState={voiceState}
-          externalHarnesses={externalHarnesses}
-          onOpenHarnesses={() => navigate('harnesses')}
-        />
-      );
     case 'harnesses':
       return (
         <ProviderSettingsPanel
@@ -178,9 +176,15 @@ export function SettingsRouter({
           preferredModel={data.preferredModel}
           runtimeModelPath={data.runtime.modelPath}
           onSavePreferredModel={onSavePreferredModel}
-          onOpenVoice={() => navigate('voice-agent')}
           onOpenApiProviders={() => navigate('api-providers')}
-          onOpenModels={() => navigate('models')}
+        />
+      );
+    case 'voice-agent':
+      return (
+        <VoiceAgentSettings
+          nativeAvailable={nativeAvailable}
+          providerHub={providerHub}
+          voiceState={voiceState}
         />
       );
     case 'api-providers':
@@ -196,10 +200,7 @@ export function SettingsRouter({
       );
     case 'knowledge':
       return (
-        <KnowledgeWorkspace
-          conversationId={activeConversationId}
-          onStartInChat={onStartInChat}
-        />
+        <KnowledgeWorkspace onStartInChat={onStartInChat} />
       );
     case 'appearance':
       return (
@@ -231,32 +232,24 @@ export function SettingsRouter({
           onNavigate={navigate}
         />
       );
-    case 'models':
     case 'inference':
+      return (
+        <ChatSettings
+          preferences={data.preferences}
+          busy={busy}
+          nativeAvailable={nativeAvailable}
+          onSave={onSavePreferences}
+        />
+      );
     case 'diagnostics':
       return (
-        <Models
-          runningConversations={runningConversations}
-          key={page}
-          initialTab={
-            page === 'inference'
-              ? 'generation'
-              : page === 'diagnostics'
-                ? 'diagnostics'
-                : 'library'
-          }
+        <DiagnosticsSettings
+          data={data}
+          providerHub={providerHub}
+          activeProjectPath={activeProjectPath}
+          runningCount={runningConversations.length}
           onRefresh={onRefreshBootstrap}
-          requestedModel={requestedModel}
-          onRequestedModelHandled={onRequestedModelHandled}
-          config={data.config}
-          preferences={data.preferences}
-          runtime={data.runtime}
-          busy={!nativeAvailable || globalBusy}
-          onLoad={onLoadModel}
-          onUnload={onUnloadModel}
-          onSaveSelection={onSaveModelSelection}
-          onSaveConfig={onSaveConfig}
-          onSavePreferences={onSavePreferences}
+          onNavigate={navigate}
         />
       );
     case 'security':
@@ -269,19 +262,59 @@ export function SettingsRouter({
         />
       );
     case 'git':
-      return <GitSettings root={activeProjectPath} onOpenReview={onOpenGitReview} />;
-    case 'weather':
-      return <WeatherSettings />;
+      return (
+        <GitSettings
+          root={activeProjectPath}
+          onOpenReview={onOpenGitReview}
+          onOpenWorktrees={() => navigate('worktrees')}
+        />
+      );
+    case 'worktrees':
+      return <WorktreesSettings root={activeProjectPath} />;
+    case 'snapshots':
+      return (
+        <SnapshotsSettings
+          conversationId={activeConversationId}
+          conversationTitle={activeConversationTitle}
+        />
+      );
+    case 'keybindings':
+      return <KeybindingsSettings />;
+    case 'projects':
+      return (
+        <ProjectsSettings
+          projects={projects}
+          activeProjectId={activeProjectId}
+          activeProjectPath={activeProjectPath}
+          onChooseWorkspace={onChooseWorkspace}
+          onOpenGit={() => navigate('git')}
+        />
+      );
+    case 'maintenance':
+      return (
+        <MaintenanceSettings
+          onResetAppearance={onAppearanceReset}
+          onNavigate={navigate}
+          onRefreshBootstrap={onRefreshBootstrap}
+        />
+      );
+    case 'about':
+      return <AboutSettings />;
+    case 'archive':
+      return (
+        <ArchiveSettings
+          conversations={data.conversations}
+          workspaceIndex={workspaceIndex}
+          onUnarchive={onUnarchiveConversation}
+          onDelete={onDeleteConversations}
+        />
+      );
     case 'web-search':
       return <Execution key={page} section="web-search" />;
     case 'execution':
       return <Execution key={page} />;
     case 'hooks':
       return <HooksSettings />;
-    case 'development-tools':
-      return <DevelopmentSettings />;
-    case 'language-servers':
-      return <LanguageServerSettings root={activeProjectPath} />;
     case 'bash':
     case 'python':
       return <NativeExecutionSettings key={page} kind={page} />;
@@ -293,8 +326,6 @@ export function SettingsRouter({
           onConfigureExecution={() => navigate('execution')}
         />
       );
-    case 'computer-use':
-      return <AutomationSettings key={page} mode="computer" />;
     case 'connectors':
       return <Connectors />;
     case 'permission-rules':

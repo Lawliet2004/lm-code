@@ -71,7 +71,7 @@ var DEFAULT_CONFIG = {
 		deepMaxBytes: 10485760,
 		globalConcurrency: 8,
 		perDomainConcurrency: 2,
-		userAgent: "LocalLM-Research/1.0 (+https://github.com/Lawliet2004/lm-code)",
+		userAgent: "LM-Code-Research/1.0 (+https://github.com/Lawliet2004/lm-code)",
 		waybackFallback: true,
 		domainLearning: true,
 		jsRenderFallback: false,
@@ -5925,7 +5925,7 @@ var LocalOpenAICompatibleProvider = class {
 				signal: controller.signal,
 				redirect: "error"
 			});
-			if (!res.ok) throw new Error(`Local LLM server returned HTTP ${res.status}: ${res.statusText}`);
+			if (!res.ok) throw new Error(`Local model server returned HTTP ${res.status}: ${res.statusText}`);
 			const data = await res.json();
 			clearTimeout(timer);
 			const choice = data.choices?.[0];
@@ -5936,7 +5936,7 @@ var LocalOpenAICompatibleProvider = class {
 			};
 		} catch (err) {
 			clearTimeout(timer);
-			if (err.name === "AbortError") throw new Error(`Local LLM generation timed out after ${this.timeoutMs}ms`);
+			if (err.name === "AbortError") throw new Error(`Local model generation timed out after ${this.timeoutMs}ms`);
 			throw err;
 		}
 	}
@@ -6243,7 +6243,7 @@ var PinnedPageFetcher = class {
 			})();
 			this.robots.set(url.origin, task);
 		}
-		return new RobotsChecker().isPathAllowed(url.pathname + url.search, await this.robots.get(url.origin), "LocalLM-Research");
+		return new RobotsChecker().isPathAllowed(url.pathname + url.search, await this.robots.get(url.origin), "LM-Code-Research");
 	}
 	async fetch(raw, overrides = {}) {
 		const options = {

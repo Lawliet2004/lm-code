@@ -1,17 +1,29 @@
-import { transientAgentError } from '../lib/providerHub';
+import { ChatMark } from './ChatMark';
+import {
+  COMPACT_EFFORT_LABELS,
+  computeAccountBadges,
+  formatCompactModelName,
+  resolveApiProviderBrand,
+  resolveModelInfo,
+  transientAgentError,
+} from '../lib/providerHub';
+import { ProviderIcon } from '../settings/providers/ProviderIcon';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { useOwnedProcess } from '../lib/ownedProcess';
 import { useToolOutput } from '../lib/toolOutput';
-import { toolRecord } from '../lib/toolActivity';
+import { changedFiles, imageArtifactIds, toolKindOf, toolRecord } from '../lib/toolActivity';
 import { reduceTurnItems } from '../lib/turnItems';
-import { sumMetric } from '../lib/responseMetrics';
 import { FileResult } from './FileResult';
 import { partitionActivity } from '../lib/activity';
 import { WorkSummary } from './WorkSummary';
 import { AnswerSources, useAnswerEvidence, answerSourceLinks } from './AnswerSources';
+import { MessageCopyIcon } from './MessageCopyIcon';
+import { TraceIcon } from './TraceIcon';
 import { ScreenshotPreview } from './ScreenshotPreview';
 import { type Dispatch, type SetStateAction, type ReactNode, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Check, ChevronDown, Copy, FileText, Mic, Play, Plus, Settings, Square, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Clock, FileText, GitBranch, GitFork, Mic, Pencil, Play, Square, X } from 'lucide-react';
+import { collectKnownFiles, sameFileMap } from '../lib/fileLinks';
+import { computeWorkMeta } from '../lib/workSummary';
 import {
   attachmentAccept,
   clipboardImageToFile,
@@ -19,6 +31,7 @@ import {
   extractClipboardFiles,
   hasClipboardImageUri,
   readAttachment,
+  userMessageParts,
   type Attachment,
 } from '../lib/attachments';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
@@ -36,32 +49,33 @@ import type {
   HarnessDetectionStatus,
   HarnessKind,
   HarnessSelectionChange,
+  SkillView,
   VoiceStateSnapshot,
 } from '../lib/types';
-import {
-  HarnessModelPicker,
-  resolveActiveModelInfo,
-} from './HarnessModelPicker';
-import { ReasoningEffortPicker } from './ReasoningEffortPicker';
+import { HarnessModelPicker } from './HarnessModelPicker';
 import { ProjectPicker } from './ProjectPicker';
-import { ProviderIcon } from '../settings/providers/ProviderIcon';
+import { ComposerTools } from './ComposerTools';
 import { ResponseMetrics } from './ResponseMetrics';
 import { ToolResultExtras } from './ToolResultExtras';
 import type { InstalledModel } from '../lib/types';
 import { ActivityTimeline, activityTools, useSessionActivity } from './ActivityTimeline';
-import { ActivityMarker } from './ActivityIndicator';
+import { ActivityMarker, isModelActivity, ThinkingIndicator } from './ActivityIndicator';
 import { ReasoningDisclosure } from './ReasoningDisclosure';
 import { ContextControl } from './ContextControl';
 import { CommandRunCard } from './CommandRunCard';
 import { isPlanStateTool, PlanChecklist, todosFromPlanEvents, useConversationTodos } from './PlanChecklist';
 import { AnswerNavigation } from './AnswerNavigation';
+import { TurnNavigator } from './TurnNavigator';
 import { CanvasPanel } from './CanvasPanel';
 import { artifactVersions, extractArtifacts, findArtifact } from '../lib/canvas';
 import type { PendingTurn, RunRecord, SessionEvent, TaskOutcome } from '../lib/types';
 import { MessageRenderer } from '../genui/MessageRenderer';
 import { ResearchContext, type HostClaim } from '../genui/grounding';
 import { usePresentationMode } from '../hooks/usePresentationMode';
+import { usePopoverFit } from '../hooks/usePopoverFit';
 import { matchSlashCommands } from '../knowledge/artifacts/slashCommands';
+import { SelectionQuoteToolbar } from './SelectionQuoteToolbar';
+import { appendQuote, prependQuotesToDraft, quotePreviewText, type QuotedSelection } from '../lib/quotes';
 
 const ACTIVITY_STATE_LABELS: Record<string, string> = {
   Preparing: 'Preparing',
@@ -77,6 +91,7 @@ function activityStateLabel(state: string) {
 }
 
 const EMPTY_ATTACHMENTS: Attachment[] = [];
+const EMPTY_QUOTES: QuotedSelection[] = [];
 const EMPTY_SOURCES: string[] = [];
 const EMPTY_TOOLS: ToolSelection[] = [];
 
@@ -145,7 +160,15 @@ interface Props {
   onChooseProject?: () => Promise<boolean | void>;
   onConfigureHarnesses?: (account?: string) => void;
   voiceState?: VoiceStateSnapshot | null;
+  voicePanel?: ReactNode;
+  voiceActive?: boolean;
+  onLiveVoice?: () => void;
   onToggleVoice?: () => void;
+  onSideQuestion?: (text: string) => void;
+  onOpenFile?: (path: string, line?: number) => void;
+  onOpenReview?: () => void;
+  onForkMessage?: (messageId: string) => void;
+  forkBusy?: boolean;
 }
 
 const ToolMessage = memo(function ToolMessage({ message, onStop }: { message: Message; onStop?: () => void }) {
@@ -278,25 +301,31 @@ const ToolMessage = memo(function ToolMessage({ message, onStop }: { message: Me
         envelopeStatus={envelopeStatus}
         resultPath={typeof singleChange?.path === 'string' ? singleChange.path : typeof payload?.path === 'string' ? payload.path : undefined}
         structuredResult={structuredJson}
+        edits={Array.isArray(payload?.changes) && payload.changes.length > 1 ? changedFiles(message) : undefined}
         diagnosticResult={diagnosticResult}
         arguments={request.arguments as Record<string, unknown> | undefined}
         artifactId={artifactId}
         originalBytes={originalBytes}
         authorization={authorization}
       />
-      {Array.isArray(resultRecord?._screenshotArtifactIds) && resultRecord._screenshotArtifactIds.filter((id): id is string => typeof id === 'string' && /^art_[a-f0-9]{32}$/.test(id)).slice(0, 2).map(id => <ScreenshotPreview key={id} id={id} conversationId={message.conversationId} />)}
+      {imageArtifactIds(message).map(id => <ScreenshotPreview key={id} id={id} conversationId={message.conversationId} />)}
     </article>
   );
 });
 
-const MessageBody = memo(function MessageBody({ message, suppressReasoning = false, commentary = false, working = false, sourceLinks = '{}', onSendPrompt, onOpenCanvas }: { message: Message; suppressReasoning?: boolean; commentary?: boolean; working?: boolean; sourceLinks?: string; onSendPrompt?: (text: string) => void; onOpenCanvas?: (code: string, language: string) => void }) {
-  let attached: { name: string; imageUrl?: string; content?: string }[] = [];
-  let displayContent = message.content;
-  if (message.role === 'user') {
-    try { const envelope = JSON.parse(message.content); if (envelope.kind === 'locallm-attachments-v1') { displayContent = envelope.text; attached = envelope.attachments; } } catch { /* Ordinary text message. */ }
-  }
+const MessageBody = memo(function MessageBody({ message, suppressReasoning = false, commentary = false, sourceLinks = '{}', onSendPrompt, onOpenCanvas, onOpenFile, workspacePath, knownFiles, onForkMessage, forkBusy = false, canAct = false, canFork = false }: {
+  message: Message; suppressReasoning?: boolean; commentary?: boolean; sourceLinks?: string;
+  onSendPrompt?: (text: string) => void; onOpenCanvas?: (code: string, language: string) => void;
+  onOpenFile?: (path: string, line?: number) => void; workspacePath?: string; knownFiles?: ReadonlyMap<string, string>;
+  onForkMessage?: (messageId: string) => void; forkBusy?: boolean; canAct?: boolean; canFork?: boolean;
+}) {
+  const { text: displayContent, attachments: attached } = useMemo(() => message.role === 'user'
+    ? userMessageParts(message.content)
+    : { text: message.content, attachments: [] }, [message.role, message.content]);
   const article = useRef<HTMLElement>(null);
   const { copied, copyError, copyText } = useCopyFeedback();
+  const [editing, setEditing] = useState(false);
+  const [editText, setEditText] = useState(displayContent);
 
   const streaming = message.status === 'streaming';
   if (streaming && !displayContent.trim() && !message.presentation && !message.metrics && !attached.length && (suppressReasoning || !message.reasoning)) return null;
@@ -304,46 +333,126 @@ const MessageBody = memo(function MessageBody({ message, suppressReasoning = fal
   return (
     <article ref={article} data-message-id={message.id} className={`message message-${message.role}${commentary ? ' message-commentary' : ''}`} aria-label={commentary ? 'Assistant update' : `${message.role} message`}>
       {message.role === 'user' && <span className="transcript-prompt" aria-hidden="true">&gt;</span>}
-      <div className="message-byline">{message.role === 'user' ? 'You' : <><span className="mini-mark">L</span>LM Code</>}</div>
-      {commentary && <div className="commentary-label">Update</div>}
       {message.role === 'assistant' && !commentary && <AnswerNavigation article={article} content={streaming ? '' : displayContent} />}
       {message.reasoning && !suppressReasoning && (
         <ReasoningDisclosure text={message.reasoning} active={streaming && !displayContent.trim()} />
       )}
-      <MessageRenderer
-        message={{...message, content:displayContent}}
-        assistant={message.role === 'assistant'}
-        streaming={streaming}
-        showStreamingIndicator={!working}
-        sourceLinks={sourceLinks}
-        onSendPrompt={onSendPrompt}
-        onOpenCanvas={onOpenCanvas}
-      />
+      {editing ? (
+        <form
+          className="message-edit-form"
+          onSubmit={event => {
+            event.preventDefault();
+            const trimmed = editText.trim();
+            if (!trimmed || !onSendPrompt) return;
+            setEditing(false);
+            if (attached.length > 0) {
+              try {
+                onSendPrompt(composeMessage(trimmed, attached.map((file, idx) => ({ id: `edit-${idx}`, name: file.name, size: (file.content ?? '').length, content: file.content ?? '', imageUrl: file.imageUrl }))));
+                return;
+              } catch { /* Fall back to plain edited text if attachments exceed limit. */ }
+            }
+            onSendPrompt(trimmed);
+          }}
+        >
+          <textarea
+            autoFocus
+            aria-label="Edit message"
+            rows={3}
+            value={editText}
+            onChange={e => setEditText(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setEditing(false);
+              } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault();
+                const trimmed = editText.trim();
+                if (trimmed && onSendPrompt) {
+                  setEditing(false);
+                  if (attached.length > 0) {
+                    try {
+                      onSendPrompt(composeMessage(trimmed, attached.map((file, idx) => ({ id: `edit-${idx}`, name: file.name, size: (file.content ?? '').length, content: file.content ?? '', imageUrl: file.imageUrl }))));
+                      return;
+                    } catch { /* Fall back to plain edited text. */ }
+                  }
+                  onSendPrompt(trimmed);
+                }
+              }
+            }}
+          />
+          <div className="message-edit-actions">
+            <button type="submit" className="primary" disabled={!editText.trim()}>Send edited</button>
+            <button type="button" className="secondary" onClick={() => setEditing(false)}>Cancel</button>
+          </div>
+        </form>
+      ) : (
+        <MessageRenderer
+          message={{...message, content:displayContent}}
+          assistant={message.role === 'assistant'}
+          streaming={streaming}
+          sourceLinks={sourceLinks}
+          onSendPrompt={onSendPrompt}
+          onOpenCanvas={onOpenCanvas}
+          onOpenFile={onOpenFile}
+          workspacePath={workspacePath}
+          knownFiles={knownFiles}
+        />
+      )}
       {attached.length > 0 && <div className="markdown">{attached.map((file, index) => <details key={index} className="message-attachment"><summary>{file.name}</summary>{file.imageUrl ? <img src={file.imageUrl} alt={file.name} style={{ maxWidth: '100%', maxHeight: 320 }} /> : <pre>{file.content}</pre>}</details>)}</div>}
       {message.metrics && <ResponseMetrics message={message} />}
       {(message.status === 'interrupted' || message.status === 'error') && (
         <p className={`message-state message-state-${message.status}`} role="status">{message.error || (message.status === 'interrupted' ? 'Response stopped before it finished.' : 'The response stopped because of an error.')}</p>
       )}
-      {message.content && !commentary && message.status !== 'streaming' && (
-        <button
-          className="icon-button copy-message"
-          aria-label="Copy message"
-          title="Copy message"
-          onClick={() => void copyText('message', displayContent)}
-        >
-          {copied ? <Check size={14} /> : <Copy size={14} />}
-          {message.role === 'assistant' && <span>{copied ? 'Copied' : 'Copy answer'}</span>}
-        </button>
+      {message.content && !commentary && message.status !== 'streaming' && !editing && (
+        <div className="message-actions">
+          <button
+            type="button"
+            className="icon-button message-action-icon copy-message"
+            aria-label="Copy message"
+            title={copied ? 'Copied' : 'Copy message'}
+            onClick={() => void copyText('message', displayContent)}
+          >
+            <MessageCopyIcon copied={Boolean(copied)} />
+          </button>
+          {message.role === 'user' && canAct && onSendPrompt && (
+            <button
+              type="button"
+              className="icon-button message-action-btn"
+              aria-label="Edit and resend"
+              title="Edit and resend"
+              onClick={() => {
+                setEditText(displayContent);
+                setEditing(true);
+              }}
+            >
+              <Pencil size={13} />
+            </button>
+          )}
+          {message.role === 'assistant' && onForkMessage && (
+            <button
+              type="button"
+              className="icon-button message-action-icon fork-message"
+              aria-label="Fork conversation from here"
+              title="Fork conversation from here"
+              disabled={!canFork || forkBusy}
+              onClick={() => onForkMessage(message.id)}
+            >
+              <GitFork size={18} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          )}
+        </div>
       )}
       {copyError && <small role="alert">Could not access the clipboard. Select the text to copy it.</small>}
     </article>
   );
 });
 
-const ConversationTurn = memo(function ConversationTurn({ messages, events, run, generating, working, onSendPrompt, onOpenCanvas, onStop, onResume }: {
-  messages: Message[]; events: SessionEvent[]; run?: RunRecord | null; generating: boolean; working: boolean;
-  onSendPrompt: (text: string) => void; onOpenCanvas: (code: string, language: string) => void; onStop: () => void;
-  onResume?: (taskId?: string) => void;
+const ConversationTurn = memo(function ConversationTurn({ messages, events, run, latest, generating, waiting, canAct, canFork, forkBusy, workspacePath, knownFiles, onSendPrompt, onOpenCanvas, onOpenFile, onOpenReview, onForkMessage, onStop, onResume }: {
+  messages: Message[]; events: SessionEvent[]; run?: RunRecord | null; latest: boolean; generating: boolean; waiting: boolean; canAct: boolean; canFork: boolean; forkBusy: boolean;
+  workspacePath?: string; knownFiles?: ReadonlyMap<string, string>;
+  onSendPrompt: (text: string) => void; onOpenCanvas: (code: string, language: string) => void;
+  onOpenFile?: (path: string, line?: number) => void; onOpenReview?: () => void; onForkMessage?: (messageId: string) => void;
+  onStop: () => void; onResume?: (taskId?: string) => void;
 }) {
   const evidence = useAnswerEvidence(messages, events);
   const sourceLinks = useMemo(() => answerSourceLinks(evidence.sources), [evidence.sources]);
@@ -359,14 +468,51 @@ const ConversationTurn = memo(function ConversationTurn({ messages, events, run,
     });
     return { sources: evidence.sources, claims };
   }, [events, evidence.sources]);
-  const renderMessage = useCallback((message: Message, variant?: 'commentary') => <MessageBody message={message} suppressReasoning working={working} commentary={variant === 'commentary'} sourceLinks={sourceLinks} onSendPrompt={onSendPrompt} onOpenCanvas={onOpenCanvas} />, [working, sourceLinks, onSendPrompt, onOpenCanvas]);
-  const renderTool = useCallback((message: Message) => <ToolMessage message={message} onStop={onStop} />, [onStop]);
   const user = messages.find(message => message.role === 'user');
+  const turnTools = useMemo(() => activityTools(events, messages, undefined, generating), [events, messages, generating]);
+  const workMeta = useMemo(() => computeWorkMeta(turnTools.length, events, run), [turnTools.length, events, run]);
+  const renderMessage = useCallback((message: Message, variant?: 'commentary') => (
+    <MessageBody
+      message={message}
+      suppressReasoning
+      commentary={variant === 'commentary'}
+      sourceLinks={sourceLinks}
+      onSendPrompt={onSendPrompt}
+      onOpenCanvas={onOpenCanvas}
+      onOpenFile={onOpenFile}
+      workspacePath={workspacePath}
+      knownFiles={knownFiles}
+      onForkMessage={variant === 'commentary' ? undefined : onForkMessage}
+      forkBusy={forkBusy}
+      canAct={canAct}
+      canFork={canFork}
+    />
+  ), [sourceLinks, onSendPrompt, onOpenCanvas, onOpenFile, workspacePath, knownFiles, onForkMessage, forkBusy, canAct, canFork]);
+  const renderTool = useCallback((message: Message) => <ToolMessage message={message} onStop={onStop} />, [onStop]);
   return <div className="conversation-turn">
-    {user && <MessageBody message={user} />}
+    {user && <MessageBody message={user} onSendPrompt={onSendPrompt} canAct={canAct} />}
     <ResearchContext.Provider value={research}>
-      <WorkSummary messages={messages} events={events} run={run} onResume={onResume} showActivity={!generating}>
-        <ActivityTimeline events={events} messages={messages} generating={generating} renderMessage={renderMessage} renderTool={renderTool} />
+      <WorkSummary
+        messages={messages}
+        events={events}
+        run={run}
+        onResume={onResume}
+        onOpenFile={onOpenFile}
+        onOpenReview={onOpenReview}
+        undoRoot={latest && canFork && nativeAvailable ? workspacePath : undefined}
+        showActivity={!generating}
+        hideWorkLine
+      >
+        <ActivityTimeline
+          events={events}
+          messages={messages}
+          generating={generating}
+          waiting={waiting}
+          renderMessage={renderMessage}
+          renderTool={renderTool}
+          workLabel={workMeta.toggleLabel}
+          collapseWork
+        />
       </WorkSummary>
     </ResearchContext.Provider>
     <AnswerSources messages={messages} events={events} evidence={evidence} />
@@ -436,10 +582,25 @@ export function Chat({
   onSelectProject,
   onChooseProject,
   voiceState,
+  voiceActive = false,
+  voicePanel,
+  onLiveVoice,
   onToggleVoice,
+  onSideQuestion,
+  onOpenFile,
+  onOpenReview,
+  onForkMessage,
+  forkBusy = false,
 }: Props) {
   const presentation = usePresentationMode(conversationKey);
   const { events: sessionActivity, hasEarlier, loadingEarlier, historyError, loadEarlier } = useSessionActivity(conversationKey, generating);
+  const knownFilesRef = useRef<Map<string, string>>(new Map());
+  const knownFiles = useMemo(() => {
+    const next = collectKnownFiles(messages, sessionActivity, projectPath);
+    if (sameFileMap(knownFilesRef.current, next)) return knownFilesRef.current;
+    knownFilesRef.current = next;
+    return next;
+  }, [messages, sessionActivity, projectPath]);
   const planFallback = todosFromPlanEvents(sessionActivity);
   const todos = useConversationTodos(conversationKey, generating, planFallback);
   const [localAttachments, setLocalAttachments] = useState<Record<string, Attachment[]>>({});
@@ -456,6 +617,32 @@ export function Chat({
   const latestDraftOwner = useRef(draftOwner);
   latestDraftOwner.current = draftOwner;
   const attachments = attachmentDrafts[draftOwner] ?? EMPTY_ATTACHMENTS;
+  const [quoteDrafts, setQuoteDrafts] = useState<Record<string, QuotedSelection[]>>({});
+  const quotes = quoteDrafts[draftOwner] ?? EMPTY_QUOTES;
+  const addQuote = useCallback((text: string) => {
+    const owner = latestDraftOwner.current;
+    setQuoteDrafts(current => {
+      const existing = current[owner] ?? EMPTY_QUOTES;
+      const next = appendQuote(existing, text);
+      if (next === existing) return current;
+      return { ...current, [owner]: next };
+    });
+    input.current?.focus();
+  }, []);
+  const removeQuote = useCallback((id: string) => {
+    const owner = latestDraftOwner.current;
+    setQuoteDrafts(current => {
+      const existing = current[owner] ?? EMPTY_QUOTES;
+      const next = existing.filter(item => item.id !== id);
+      if (next.length === existing.length) return current;
+      if (next.length === 0) {
+        const rest = { ...current };
+        delete rest[owner];
+        return rest;
+      }
+      return { ...current, [owner]: next };
+    });
+  }, []);
   const [attachmentError, setAttachmentError] = useState('');
   useEffect(() => {
     setAttachmentError('');
@@ -471,6 +658,16 @@ export function Chat({
   }
   const modelTrigger = useRef<HTMLButtonElement>(null);
   const modelPopover = useRef<HTMLDivElement>(null);
+  const modelPopoverStyle = usePopoverFit({
+    open: showModelPicker,
+    triggerRef: modelTrigger,
+    popoverRef: modelPopover,
+    boundsSelector: '.workspace',
+    preferredHeight: 392,
+    minHeight: 240,
+    edgePadding: 12,
+    triggerGap: 8,
+  });
   function closeModelPicker() { setShowModelPicker(false); modelTrigger.current?.focus(); }
   useEffect(() => {
     if (!showModelPicker) return;
@@ -485,15 +682,33 @@ export function Chat({
     document.addEventListener('keydown', escape);
     return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', escape); };
   }, [showModelPicker]);
-  const [downloadedModels, setDownloadedModels] = useState<InstalledModel[]>([]);
-  const [libraryError, setLibraryError] = useState('');
-  useEffect(() => {
-    if (!nativeAvailable || !showModelPicker) return;
-    let disposed = false;
-    void api.listInstalledModels().then(models => { if (!disposed) { setDownloadedModels(models); setLibraryError(''); } }).catch(e => { if (!disposed) setLibraryError(errorMessage(e)); });
-    return () => { disposed = true; };
-  }, [showModelPicker]);
+  const downloadedModels: InstalledModel[] = [];
+  const libraryError = '';
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+  const [gitBranch, setGitBranch] = useState<string | null>(null);
+  useEffect(() => {
+    if (!nativeAvailable || !projectPath || typeof api.workspaceGit !== 'function') {
+      setGitBranch(null);
+      return;
+    }
+    let disposed = false;
+    const refreshBranch = () => {
+      void api
+        .workspaceGit(undefined, projectPath)
+        .then(info => {
+          if (!disposed) setGitBranch(info?.branch?.trim() || null);
+        })
+        .catch(() => {
+          if (!disposed) setGitBranch(null);
+        });
+    };
+    refreshBranch();
+    window.addEventListener('focus', refreshBranch);
+    return () => {
+      disposed = true;
+      window.removeEventListener('focus', refreshBranch);
+    };
+  }, [projectPath, generating]);
   const fileInput = useRef<HTMLInputElement>(null);
   const reading = useRef(false);
   const pasteHandled = useRef(false);
@@ -589,17 +804,91 @@ export function Chat({
   const [localDraft, setLocalDraft] = useState('');
   const draft = controlledDraft ?? localDraft;
   const setDraft = onDraftChange ?? setLocalDraft;
+  const [queuedDrafts, setQueuedDrafts] = useState<string[]>([]);
+  const prevGenerating = useRef(generating);
+  useEffect(() => {
+    setQueuedDrafts([]);
+  }, [conversationKey]);
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
   const slashMatches = useMemo(() => matchSlashCommands(draft), [draft]);
   const showSlashPopover = !generating && !loading && slashMatches.length > 0 && slashDismissedFor !== draft;
   const activeSlashIndex = slashMatches.length ? Math.min(slashIndex, slashMatches.length - 1) : 0;
+
+  // @ file mention and $ skill mention autocomplete
+  const mentionMatch = useMemo(() => {
+    const m = /(?:^|\s)([@$])([^\s@$]*)$/.exec(draft);
+    if (!m) return null;
+    return { trigger: m[1] as '@' | '$', query: m[2], start: m.index + (m[0].startsWith(m[1]) ? 0 : 1) };
+  }, [draft]);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionDismissedFor, setMentionDismissedFor] = useState<string | null>(null);
+  const [fileSuggestions, setFileSuggestions] = useState<{ label: string; detail?: string }[]>([]);
+  const [skillCatalog, setSkillCatalog] = useState<SkillView[] | null>(null);
+
+  useEffect(() => {
+    if (!mentionMatch || mentionMatch.trigger !== '@' || !nativeAvailable || !projectPath || typeof api.workspaceSearch !== 'function') {
+      setFileSuggestions([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void api.workspaceSearch(mentionMatch.query || '.', projectPath).then(res => {
+        if (cancelled) return;
+        const files = (res?.results ?? [])
+          .filter(item => item.kind !== 'directory')
+          .slice(0, 8)
+          .map(item => ({ label: item.path }));
+        setFileSuggestions(files);
+      }).catch(() => { if (!cancelled) setFileSuggestions([]); });
+    }, 120);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [mentionMatch?.trigger, mentionMatch?.query, projectPath]);
+
+  useEffect(() => {
+    if (!mentionMatch || mentionMatch.trigger !== '$' || skillCatalog !== null || !nativeAvailable || typeof api.listSkills !== 'function') return;
+    let cancelled = false;
+    void api.listSkills().then(list => {
+      if (!cancelled) setSkillCatalog(Array.isArray(list) ? list : []);
+    }).catch(() => { if (!cancelled) setSkillCatalog([]); });
+    return () => { cancelled = true; };
+  }, [mentionMatch?.trigger, skillCatalog]);
+
+  const mentionSuggestions = useMemo(() => {
+    if (!mentionMatch) return [];
+    if (mentionMatch.trigger === '@') return fileSuggestions;
+    const q = mentionMatch.query.toLowerCase();
+    return (skillCatalog ?? [])
+      .filter(s => `${s.id} ${s.description}`.toLowerCase().includes(q))
+      .slice(0, 8)
+      .map(s => ({ label: s.id, detail: s.description }));
+  }, [mentionMatch, fileSuggestions, skillCatalog]);
+
+  const showMentionPopover = !showSlashPopover && !loading && Boolean(mentionMatch) && mentionSuggestions.length > 0 && mentionDismissedFor !== draft;
+  const activeMentionIndex = mentionSuggestions.length ? Math.min(mentionIndex, mentionSuggestions.length - 1) : 0;
+
+  function insertShortcut(key: '@' | '$' | '/') {
+    setDraft(current => current + (current && !/\s$/.test(current) ? ' ' : '') + key);
+    input.current?.focus();
+  }
+
+  function applyMention(item: { label: string }) {
+    if (!mentionMatch) return;
+    const next = `${draft.slice(0, mentionMatch.start)}${mentionMatch.trigger}${item.label} `;
+    setDraft(next);
+    input.current?.focus();
+  }
+
   useEffect(() => {
     setSlashIndex(0);
+    setMentionIndex(0);
     if (slashDismissedFor && slashDismissedFor !== draft) {
       setSlashDismissedFor(null);
     }
-  }, [draft, slashDismissedFor]);
+    if (mentionDismissedFor && mentionDismissedFor !== draft) {
+      setMentionDismissedFor(null);
+    }
+  }, [draft, slashDismissedFor, mentionDismissedFor]);
   const [preflightIssue, setPreflightIssue] = useState('');
   const [contextPreview, setContextPreview] = useState<{ owner: string; breakdown: PreflightBreakdown } | null>(null);
   const preflight = contextPreview?.owner === draftOwner ? contextPreview.breakdown : undefined;
@@ -607,7 +896,20 @@ export function Chat({
   const [compactionNotice, setCompactionNotice] = useState<string | null>(null);
   const [preflightRevision, setPreflightRevision] = useState(0);
   const scroll = useRef<HTMLDivElement>(null);
+  const messagesRef = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const browsingTurns = useRef(false);
+  const navigateTurn = useCallback((target: HTMLElement) => {
+    const viewport = scroll.current;
+    if (!viewport) return;
+    const top = Math.max(0, viewport.scrollTop + target.getBoundingClientRect().top - viewport.getBoundingClientRect().top - 20);
+    // A short thread may already be at the destination and emit no scroll event.
+    browsingTurns.current = top < viewport.scrollHeight - viewport.clientHeight - 1;
+    follow.current = !browsingTurns.current;
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    viewport.scrollTo({ top, behavior: prefersReducedMotion() ? 'instant' : 'smooth' });
+  }, []);
   const input = useRef<HTMLTextAreaElement>(null);
   const submitting = useRef(new Set<string>());
 
@@ -713,15 +1015,16 @@ export function Chat({
   }
 
   useEffect(() => {
+    follow.current = true;
+    browsingTurns.current = false;
+    setShowJumpToLatest(false);
+  }, [conversationKey]);
+
+  useEffect(() => {
     if (follow.current && scroll.current) {
       scroll.current.scrollTop = scroll.current.scrollHeight;
     }
-  }, [messages, generating, liveActivity?.activity]);
-
-  useEffect(() => {
-    follow.current = true;
-    setShowJumpToLatest(false);
-  }, [conversationKey]);
+  }, [conversationKey, messages, generating, liveActivity?.activity]);
 
   useEffect(() => {
     const content = scroll.current?.querySelector('.messages');
@@ -744,9 +1047,10 @@ export function Chat({
     let disposed = false;
     setContextPreview(null); setPreflightIssue('');
     if (activeHarness !== 'locallm') return;
-    if ((!draft.trim() && !attachments.length) || !ready || loading || generating) return;
+    const draftWithQuotes = prependQuotesToDraft(draft, quotes);
+    if ((!draftWithQuotes.trim() && !attachments.length) || !ready || loading || generating) return;
     let payload: string;
-    try { payload = composeMessage(draft, attachments); } catch { return; }
+    try { payload = composeMessage(draftWithQuotes, attachments); } catch { return; }
     const timer = setTimeout(() => {
       void api.contextPreflight(conversationKey === 'new' ? null : conversationKey, payload, preset, connectorIds, connectorTools, planMode, reasoningMode, presentation.effectiveMode, draftProjectId).then(result => {
         if (disposed) return;
@@ -755,21 +1059,59 @@ export function Chat({
       }).catch(() => { if (!disposed) setContextPreview(null); });
     }, 400);
     return () => { disposed = true; clearTimeout(timer); };
-  }, [activeHarness, draft, attachments, ready, loading, generating, conversationKey, draftOwner, draftProjectId, connectorIds, connectorTools, preset, planMode, reasoningMode, modelIdentity, preflightRevision, presentation.effectiveMode]);
+  }, [activeHarness, draft, quotes, attachments, ready, loading, generating, conversationKey, draftOwner, draftProjectId, connectorIds, connectorTools, preset, planMode, reasoningMode, modelIdentity, preflightRevision, presentation.effectiveMode]);
+
+  // Auto-send queued follow-ups in FIFO order once generation finishes cleanly
+  useEffect(() => {
+    const wasGenerating = prevGenerating.current;
+    prevGenerating.current = generating;
+    if (wasGenerating && !generating && queuedDrafts.length > 0 && ready && !loading && !disabled && !chatError) {
+      const [next, ...rest] = queuedDrafts;
+      setQueuedDrafts(rest);
+      void onSend(next);
+    }
+  }, [generating, queuedDrafts, ready, loading, disabled, chatError, onSend]);
 
   async function submit() {
-    if ((!draft.trim() && !attachments.length) || !ready || generating || loading || disabled || preflightIssue || reading.current || submitting.current.has(draftOwner)) return;
+    const draftWithQuotes = prependQuotesToDraft(draft, quotes);
+    if (generating) {
+      if (attachments.length > 0) {
+        setAttachmentError('Wait for the current response to finish before sending attachments.');
+        return;
+      }
+      if (draftWithQuotes.trim()) {
+        setQueuedDrafts(current => [...current, draftWithQuotes.trim()]);
+        setDraft('');
+        if (quotes.length > 0) {
+          setQuoteDrafts(current => {
+            const next = { ...current };
+            delete next[draftOwner];
+            return next;
+          });
+        }
+      }
+      return;
+    }
+    if ((!draftWithQuotes.trim() && !attachments.length) || !ready || loading || disabled || preflightIssue || reading.current || submitting.current.has(draftOwner)) return;
     let content: string;
     try {
-      content = composeMessage(draft, attachments);
+      content = composeMessage(draftWithQuotes, attachments);
     } catch (error) {
       setAttachmentError((error as Error).message);
       return;
     }
     submitting.current.add(draftOwner);
     const originalDraft = draft;
+    const originalQuotes = quotes;
     setAttachmentError('');
     setAttachmentDrafts(current => ({ ...current, [draftOwner]: [] }));
+    if (originalQuotes.length > 0) {
+      setQuoteDrafts(current => {
+        const next = { ...current };
+        delete next[draftOwner];
+        return next;
+      });
+    }
     setDraft('');
     try {
       await onSend(content);
@@ -778,6 +1120,9 @@ export function Chat({
       if (onRestoreDraft) onRestoreDraft(owner, originalDraft);
       else if (latestDraftOwner.current === draftOwner) setDraft(current => current || originalDraft);
       setAttachmentDrafts(current => ({ ...current, [owner]: attachments }));
+      if (originalQuotes.length > 0) {
+        setQuoteDrafts(current => ({ ...current, [owner]: current[owner]?.length ? current[owner] : originalQuotes }));
+      }
     } finally {
       submitting.current.delete(draftOwner);
     }
@@ -790,11 +1135,40 @@ export function Chat({
   const external = activeHarness !== 'locallm';
   const accountName = account?.name || activeHarness;
   const connected = externalHarnesses?.filter(status => status.connected && status.enabled) ?? [];
+  const railHarnesses = useMemo(
+    () =>
+      (externalHarnesses ?? []).filter(
+        item =>
+          item.enabled &&
+          (item.connected || item.verificationRequired || (item.installed && transientAgentError(item.error))),
+      ),
+    [externalHarnesses],
+  );
+  const accountBadges = useMemo(() => computeAccountBadges(railHarnesses), [railHarnesses]);
+  const selectedApiProvider = !external && modelSelection?.providerId
+    ? providers?.find(p => p.id === modelSelection.providerId)
+    : undefined;
+  const activeModelDriver = external
+    ? account?.driver ?? activeHarness
+    : modelSelection?.providerId
+      ? resolveApiProviderBrand(selectedApiProvider)
+      : 'locallm';
+  const activeModelBadge = external ? accountBadges.get(activeHarness) ?? null : null;
+  const resolvedActiveModel = external
+    ? resolveModelInfo(externalHarnesses, activeHarness, activeHarnessModel)
+    : undefined;
+  const activeEffortCode = resolvedActiveModel?.supportedEfforts.length
+    ? activeHarnessEffort || resolvedActiveModel.defaultEffort || ''
+    : '';
+  const activeEffortDisplay = activeEffortCode
+    ? COMPACT_EFFORT_LABELS[activeEffortCode] ?? activeEffortCode
+    : '';
+  const shortModelDisplay = formatCompactModelName(modelLabel.replace(/^.*? · /, ''));
   const chooseAgent = () => connected.length ? openPicker(connected[0].id) : onConfigureHarnesses?.();
   // Provider heartbeats accompany every text and reasoning delta.
   const heartbeat = external && liveActivity?.activity === `Running ${accountName}…`;
   const waiting = liveActivity?.state === 'awaiting_approval' || liveActivity?.state === 'queued';
-  const genericActivity = !waiting && (heartbeat || !liveActivity?.activity || /^(Thinking|Generating response|Streaming response)[….]*$/.test(liveActivity.activity));
+  const genericActivity = !waiting && isModelActivity(liveActivity?.activity, external ? accountName : undefined);
   const currentTurn = turns[turns.length - 1] ?? [];
   const streamingAnswer = [...currentTurn].reverse().find(message => message.role === 'assistant' && message.status === 'streaming');
   const answerHasText = Boolean(streamingAnswer?.content.trim());
@@ -809,6 +1183,7 @@ export function Chat({
   // Keep the status available until the corresponding transcript row arrives.
   const toolStatus = /^(Executing|Running|Finished) (\S+)$/.exec(liveActivity?.activity ?? '');
   const toolIsActive = toolStatus?.[1] !== 'Finished';
+  const runningCommand = !waiting && toolIsActive && toolStatus && toolKindOf(toolStatus[2].replace(/[… .]+$/, '')) === 'command';
   const toolStatusCovered = toolStatus && !isPlanStateTool(toolStatus[2]) && currentTools.some(message => {
     if ((message.status === 'streaming') !== toolIsActive) return false;
     const record = toolRecord(message);
@@ -823,12 +1198,6 @@ export function Chat({
     : betweenTools ? 'Working'
     : heartbeat || liveActivity?.activity?.startsWith('Thinking') ? 'Thinking'
     : genericActivity ? 'Writing the answer' : liveActivity?.activity || 'Working';
-  const toolCount = currentTools.length;
-  const lastAnswer = [...currentTurn].reverse().find(message => message.role === 'assistant');
-  const outputTokens = generating ? contextUsage?.outputTokens : sumMetric(lastAnswer?.metrics?.rounds ?? [], 'outputTokens');
-  const transcriptPhase = loading ? 'loading' : paused ? 'paused' : generating
-    ? awaitingApproval ? 'needs approval' : working ? 'running tools' : reasoningIsVisible ? 'thinking' : answerHasText ? 'responding' : 'working'
-    : lastAnswer?.status === 'error' ? 'error' : lastAnswer?.status === 'interrupted' ? 'stopped' : lastAnswer?.status === 'complete' ? 'done' : 'idle';
 
   return (
     <div
@@ -847,6 +1216,14 @@ export function Chat({
           onCancel();
         }}
       >
+      {!loading && turns.length > 1 && <TurnNavigator
+        key={conversationKey}
+        turns={turns}
+        activity={turnActivity}
+        scrollRef={scroll}
+        messagesRef={messagesRef}
+        onNavigate={navigateTurn}
+      />}
       <div
         className="chat-scroll"
         ref={scroll}
@@ -856,7 +1233,7 @@ export function Chat({
         onClickCapture={event => {
           const target = event.target as HTMLElement;
           const summary = target.closest('summary');
-          if (target.closest('.activity-batch-toggle[aria-expanded=false]') ||
+          if (target.closest('.activity-batch-toggle[aria-expanded=false], .turn-work-toggle[aria-expanded=false], .file-changes-more, .file-changes-summary-btn') ||
             (summary && !target.closest('button, a') && !summary.closest('details')?.open)) {
             follow.current = false;
             setShowJumpToLatest(true);
@@ -865,7 +1242,10 @@ export function Chat({
         onScroll={() => {
           const element = scroll.current;
           if (element) {
-            const isNearBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 120;
+            const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
+            // A smooth jump up passes through the usual auto-follow threshold.
+            if (distance <= 1) browsingTurns.current = false;
+            const isNearBottom = distance <= 1 || (!browsingTurns.current && distance < 120);
             follow.current = isNearBottom;
             setShowJumpToLatest(!isNearBottom);
           }
@@ -874,7 +1254,7 @@ export function Chat({
         {loading ? (
           <p className="loading-state" role="status">Opening conversation…</p>
         ) : messages.length || generating || pendingTurn ? (
-          <div className="messages">
+          <div className="messages" ref={messagesRef}>
             {hasEarlier && <div className="earlier-activity">
               <button type="button" className="secondary" disabled={loadingEarlier} onClick={loadEarlier}>{loadingEarlier ? 'Loading earlier activity…' : 'Load earlier activity'}</button>
               {historyError && <p role="status">{historyError}</p>}
@@ -883,7 +1263,7 @@ export function Chat({
               const latest = turnIndex === turns.length - 1;
               const events = turnActivity[turnIndex];
               const canResume = !generating && !pendingTurn && (latest || events.some(event => event.eventType === 'turn_end' && resumableRuns.has(event.runId)));
-              return <ConversationTurn key={turn[0].id} messages={turn} events={events} run={latest ? latestRun : undefined} generating={generating && latest} working={working && latest} onSendPrompt={sendTranscriptPrompt} onOpenCanvas={openCanvas} onStop={stopTranscriptResponse} onResume={canResume ? onResume : undefined} />;
+              return <ConversationTurn key={turn[0].id} messages={turn} events={events} run={latest ? latestRun : undefined} latest={latest} generating={generating && latest} waiting={latest && (waiting || awaitingApproval)} canAct={ready && !generating && !loading && !disabled} canFork={!generating && !loading && !disabled} forkBusy={forkBusy} workspacePath={projectPath} knownFiles={knownFiles} onSendPrompt={sendTranscriptPrompt} onOpenCanvas={openCanvas} onOpenFile={onOpenFile} onOpenReview={onOpenReview} onForkMessage={onForkMessage} onStop={stopTranscriptResponse} onResume={canResume ? onResume : undefined} />;
             })}
             {pendingTurn && !generating && <section className="saved-request" aria-label="Saved unsent request">
               <h2>Unsent request saved</h2>
@@ -896,7 +1276,7 @@ export function Chat({
             </section>}
             {showLiveStatus && (
               <div className="activity-live" data-between-tools={betweenTools} role="status">
-                <ActivityMarker active={!waiting} />
+                {genericActivity ? <ThinkingIndicator /> : runningCommand ? <TraceIcon kind="command" size={17} live /> : <ActivityMarker active={!waiting} />}
                 <span className="activity-live-text">{liveLabel}</span>
                 {phase && !liveLabel.toLowerCase().startsWith(phase.toLowerCase()) && <span className="activity-badge">{phase}</span>}
               </div>
@@ -904,19 +1284,25 @@ export function Chat({
           </div>
         ) : (
           <div className="welcome">
-            <h1 aria-label="New conversation">How can I help?</h1>
+            <ChatMark />
+            <h1 aria-label="New conversation">What are we working on?</h1>
           </div>
         )}
       </div>
-      {!isHome && <footer className="transcript-status" aria-label="Transcript status">
-        <span>{transcriptPhase}</span>
-        <span>tokens {typeof outputTokens === 'number' && Number.isFinite(outputTokens) ? outputTokens.toLocaleString() : '—'}</span>
-        <span>tools {toolCount}</span>
+      <SelectionQuoteToolbar
+        containerRef={messagesRef}
+        scrollRef={scroll}
+        conversationKey={conversationKey}
+        onQuote={addQuote}
+        onSideQuestion={onSideQuestion}
+      />
+      {!isHome && (planMode || showJumpToLatest || generating) && <footer className="transcript-status" aria-label="Transcript status">
         {planMode && <span className="composer-plan-label">Plan before acting</span>}
         <div className="transcript-actions">
           {showJumpToLatest && <button type="button" onClick={() => {
             if (!scroll.current) return;
             scroll.current.scrollTo({ top: scroll.current.scrollHeight, behavior: prefersReducedMotion() ? 'instant' : 'smooth' });
+            browsingTurns.current = false;
             follow.current = true;
             setShowJumpToLatest(false);
           }} aria-label="Jump to latest message"><ArrowDown size={12} aria-hidden="true" /> latest</button>}
@@ -967,53 +1353,21 @@ export function Chat({
               <><span>Choose a verified provider with model limits.</span><button onClick={onConfigureApi ?? onConfigure}>API providers</button></>
             ) : (
               <>
+                <span>Connect an account or add an API provider to start chatting.</span>
                 {onConfigureHarnesses && <button onClick={chooseAgent}>{connected.length ? 'Choose an agent' : 'Connect an agent'}</button>}
-                {onConfigureApi && <button onClick={onConfigureApi}>Use an API key</button>}
-                <button onClick={onConfigure}>Load a local model</button>
+                <button onClick={onConfigureApi ?? onConfigure}>Add an API provider</button>
               </>
             )}
           </div>
         )}
         <div className="codex-composer-wrapper">
+          {voicePanel}
           <PlanChecklist
             todos={todos}
             generating={generating}
             drafting={planMode && generating && todos.length === 0}
             conversationId={conversationKey}
           />
-          {showComposerMeta && (
-            <div className="composer-meta-bar" data-has-workspace={projectName ? 'true' : 'false'}>
-              <div className="composer-meta-group">
-                <ProjectPicker
-                  projects={projects}
-                  activeProjectId={activeProjectId}
-                  projectName={projectName}
-                  projectPath={projectPath}
-                  disabled={disabled}
-                  nativeAvailable={nativeAvailable}
-                  onSelectProject={onSelectProject}
-                  onChooseProject={onChooseProject}
-                  onError={setAttachmentError}
-                />
-                {planMode && (
-                  <span className="composer-plan-label">
-                    <span className="composer-plan-dot" aria-hidden="true" />
-                    Plan before acting
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                className="icon-button composer-tray-settings"
-                aria-label="Model settings"
-                title={external ? 'Connected agents' : modelSelection?.providerId ? 'API providers' : 'Local models'}
-                onClick={external ? () => onConfigureHarnesses?.(activeHarness) : modelSelection?.providerId ? onConfigureApi : onConfigure}
-              >
-                <Settings size={14} strokeWidth={1.9} />
-                <span>Model settings</span>
-              </button>
-            </div>
-          )}
           <form
             className={`composer codex-composer-body ${dragging ? 'composer-dragging' : ''}`}
             style={{ position: 'relative' }}
@@ -1047,6 +1401,25 @@ export function Chat({
                 event.target.value = '';
               }}
             />
+            {quotes.length > 0 && (
+              <div className="composer-quotes" aria-label="Quoted excerpts">
+                {quotes.map(quote => (
+                  <div className="composer-quote-chip" key={quote.id} title={quote.text}>
+                    <span className="composer-quote-mark" aria-hidden="true">“</span>
+                    <span className="composer-quote-text">{quotePreviewText(quote.text)}</span>
+                    <button
+                      type="button"
+                      className="icon-button composer-quote-remove"
+                      aria-label="Remove quote"
+                      title="Remove quote"
+                      onClick={() => removeQuote(quote.id)}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
             {attachments.length > 0 && (
               <div className="attachment-list" aria-label="Attached files">
                 {attachments.map(file => (
@@ -1076,8 +1449,48 @@ export function Chat({
               </div>
             )}
             {attachmentError && <p className="attachment-error" role="alert">{attachmentError}</p>}
+            {queuedDrafts.length > 0 && (
+              <div className="queued-message-banner" role="status">
+                <Clock size={13} aria-hidden="true" />
+                <span className="queued-message-text">
+                  Queued next{queuedDrafts.length > 1 ? ` (${queuedDrafts.length})` : ''}: {queuedDrafts[0]}
+                </span>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="Cancel queued message"
+                  title="Cancel next queued message"
+                  onClick={() => {
+                    const [first, ...rest] = queuedDrafts;
+                    setDraft(current => current || first);
+                    setQueuedDrafts(rest);
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            )}
+            {showMentionPopover && (
+              <div className="kw-slash-popover" role="listbox" aria-label={mentionMatch?.trigger === '@' ? 'Workspace files' : 'Skills'}>
+                {mentionSuggestions.map((item, idx) => (
+                  <button
+                    key={item.label}
+                    id={`mention-opt-${idx}`}
+                    type="button"
+                    role="option"
+                    aria-selected={idx === activeMentionIndex}
+                    className={`kw-slash-option${idx === activeMentionIndex ? ' is-active' : ''}`}
+                    onMouseEnter={() => setMentionIndex(idx)}
+                    onClick={() => applyMention(item)}
+                  >
+                    <span className="kw-slash-cmd">{mentionMatch?.trigger}{item.label}</span>
+                    {item.detail && <span className="kw-slash-desc">{item.detail}</span>}
+                  </button>
+                ))}
+              </div>
+            )}
             {showSlashPopover && (
-              <div className="kw-slash-popover" role="listbox" aria-label="Knowledge Work shortcuts">
+              <div className="kw-slash-popover" role="listbox" aria-label="Chat shortcuts">
                 {slashMatches.map((cmd, idx) => (
                   <button
                     key={cmd.command}
@@ -1101,13 +1514,35 @@ export function Chat({
           <textarea
             ref={input}
             aria-label="Message"
-            aria-activedescendant={showSlashPopover ? `kw-slash-opt-${activeSlashIndex}` : undefined}
-            placeholder={planMode ? 'Describe the task to plan…' : 'Ask a question, or describe a task…'}
+            aria-activedescendant={showSlashPopover ? `kw-slash-opt-${activeSlashIndex}` : showMentionPopover ? `mention-opt-${activeMentionIndex}` : undefined}
+            placeholder={planMode ? 'Describe the task to plan…' : generating ? 'Type a follow-up to queue…' : isHome ? 'Ask anything…' : 'Ask a follow-up…'}
             value={draft}
             rows={1}
             maxLength={100000}
             onChange={e => setDraft(e.target.value)}
             onKeyDown={e => {
+              if (showMentionPopover && !e.nativeEvent.isComposing) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setMentionIndex(i => (i + 1) % mentionSuggestions.length);
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setMentionIndex(i => (i - 1 + mentionSuggestions.length) % mentionSuggestions.length);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setMentionDismissedFor(draft);
+                  return;
+                }
+                if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                  e.preventDefault();
+                  applyMention(mentionSuggestions[activeMentionIndex]);
+                  return;
+                }
+              }
               if (showSlashPopover && !e.nativeEvent.isComposing) {
                 if (e.key === 'ArrowDown') {
                   e.preventDefault();
@@ -1145,105 +1580,52 @@ export function Chat({
               }
             }}
           />
-          <div className="composer-bottom">
-            <div className="composer-model-group">
-              {(() => {
-                const activeHarnessStatus =
-                  activeHarness !== 'locallm'
-                    ? externalHarnesses?.find(h => h.id === activeHarness)
-                    : undefined;
-                const activeDriver = activeHarnessStatus?.driver ?? (activeHarness !== 'locallm' ? activeHarness : null);
-                return (
-                  <button
-                    type="button"
-                    ref={modelTrigger}
-                    className={`composer-model ${showModelPicker ? 'is-open' : ''}`}
-                    aria-expanded={showModelPicker}
-                    aria-haspopup="dialog"
-                    onClick={() => {
-                      if ((providers && onSelectModel) || onSelectHarnessSelection) {
-                        if (showModelPicker) closeModelPicker(); else openPicker();
-                      } else {
-                        onConfigure();
-                      }
-                    }}
-                    title="Choose model"
-                    disabled={generating || loading || disabled}
-                  >
-                    {activeDriver && (
-                      <span className="composer-model-driver" aria-hidden="true">
-                        <ProviderIcon driver={activeDriver} size={13} />
-                      </span>
-                    )}
-                    <span className={`status-dot ${ready ? 'ready' : ''}`} aria-hidden="true" />
-                    <span className="composer-model-label">{modelLabel}</span>
-                    <ChevronDown
-                      size={13}
-                      className={`composer-model-chevron ${showModelPicker ? 'open' : ''}`}
-                      aria-hidden="true"
-                    />
-                  </button>
-                );
-              })()}
-
-              {showModelPicker && (
-                <div ref={modelPopover} className="composer-model-popover t3-model-picker-popover" role="dialog" aria-label="Select model">
-                  <HarnessModelPicker
-                    externalHarnesses={externalHarnesses}
-                    externalHarnessConfig={externalHarnessConfig}
-                    initialAccount={pickerAccount}
-                    activeHarness={activeHarness}
-                    activeHarnessModel={activeHarnessModel}
-                    activeHarnessEffort={activeHarnessEffort}
-                    preferredModel={preferredModel}
-                    onSelectHarnessSelection={onSelectHarnessSelection}
-                    onSetDefaultProvider={onSetDefaultProvider}
-                    onToggleFavorite={onToggleFavoriteModel}
-                    onRefreshHarnesses={onRefreshHarnesses}
-                    refreshingHarnesses={refreshingHarnesses}
-                    providers={providers}
-                    downloadedModels={downloadedModels}
-                    libraryError={libraryError}
-                    onSelectModel={onSelectModel}
-                    onConfigureLocalModel={onConfigureLocalModel}
-                    onConfigureHarnesses={onConfigureHarnesses}
-                    onConfigureApi={onConfigureApi}
-                    modelSelection={modelSelection}
-                    onConfigure={onConfigure}
-                    onClose={closeModelPicker}
-                  />
-                </div>
-              )}
-
-              {(() => {
-                const activeModelInfo = resolveActiveModelInfo(
-                  externalHarnesses,
-                  activeHarness,
-                  activeHarnessModel,
-                );
-                const efforts = activeModelInfo?.supportedEfforts ?? [];
-                if (activeHarness === 'locallm' || !onSelectHarnessSelection || efforts.length === 0) {
-                  return null;
-                }
-                const currentEffort =
-                  activeHarnessEffort || activeModelInfo?.defaultEffort || '';
-                return (
-                  <ReasoningEffortPicker
-                    efforts={efforts}
-                    value={currentEffort}
-                    disabled={generating || loading || disabled}
-                    onChange={effort => {
-                      void onSelectHarnessSelection({
-                        harness: activeHarness,
-                        model: activeHarnessModel ?? activeModelInfo?.id ?? '',
-                        reasoningEffort: effort,
-                      });
-                    }}
-                  />
-                );
-              })()}
+          {showModelPicker && (
+            <div
+              ref={modelPopover}
+              className="composer-model-popover t3-model-picker-popover"
+              style={modelPopoverStyle}
+              role="dialog"
+              aria-label="Select model"
+            >
+              <HarnessModelPicker
+                externalHarnesses={externalHarnesses}
+                externalHarnessConfig={externalHarnessConfig}
+                initialAccount={pickerAccount}
+                activeHarness={activeHarness}
+                activeHarnessModel={activeHarnessModel}
+                activeHarnessEffort={activeHarnessEffort}
+                effortDisabled={generating || loading || disabled}
+                preferredModel={preferredModel}
+                onSelectHarnessSelection={onSelectHarnessSelection}
+                onSetDefaultProvider={onSetDefaultProvider}
+                onToggleFavorite={onToggleFavoriteModel}
+                onRefreshHarnesses={onRefreshHarnesses}
+                refreshingHarnesses={refreshingHarnesses}
+                providers={providers}
+                downloadedModels={downloadedModels}
+                libraryError={libraryError}
+                onSelectModel={onSelectModel}
+                onConfigureLocalModel={onConfigureLocalModel}
+                onConfigureHarnesses={onConfigureHarnesses}
+                onConfigureApi={onConfigureApi}
+                modelSelection={modelSelection}
+                onConfigure={onConfigure}
+                onClose={closeModelPicker}
+              />
             </div>
-            <div className="composer-actions composer-send">
+          )}
+          <div className="composer-bottom">
+            <div className="composer-bottom-left">
+              <ComposerTools
+                disabled={disabled || loading}
+                canAttach={!readingFiles && !generating}
+                onAttach={() => fileInput.current?.click()}
+                onLiveVoice={!generating && !voicePanel ? onLiveVoice : undefined}
+                onMention={nativeAvailable && projectPath ? () => insertShortcut('@') : undefined}
+                onSkill={nativeAvailable ? () => insertShortcut('$') : undefined}
+                onCommand={!draft && !generating ? () => insertShortcut('/') : undefined}
+              />
               {!external && (!isHome || ready || contextUsage) && <ContextControl
                 conversationId={conversationKey}
                 busy={generating || loading}
@@ -1252,32 +1634,54 @@ export function Chat({
                 compacting={compacting}
                 onCompact={messages.length > 2 ? () => void handleCompact() : undefined}
               />}
-              <button
-                type="button"
-                className="icon-button attach-button"
-                aria-label="Add files"
-                title="Attach images, PDFs, MP4 videos, or text files"
-                disabled={readingFiles || generating || loading || disabled}
-                onClick={() => fileInput.current?.click()}
-              >
-                <Plus size={20} />
-              </button>
+            </div>
+            <div className="composer-actions composer-send">
+              {composerPermissions}
+              <div className="composer-model-group">
+                <button
+                  type="button"
+                  ref={modelTrigger}
+                  className={`composer-model ${showModelPicker ? 'is-open' : ''}`}
+                  aria-label={modelLabel}
+                  aria-expanded={showModelPicker}
+                  aria-haspopup="dialog"
+                  onClick={() => {
+                    if ((providers && onSelectModel) || onSelectHarnessSelection) {
+                      if (showModelPicker) closeModelPicker(); else openPicker();
+                    } else {
+                      onConfigure();
+                    }
+                  }}
+                  title={`Choose model · ${modelLabel}${activeEffortDisplay ? ` · ${activeEffortDisplay}` : ''}`}
+                  disabled={generating || loading || disabled}
+                >
+                  <span className="composer-model-driver" aria-hidden="true">
+                    <ProviderIcon driver={activeModelDriver} size={17} badge={activeModelBadge} />
+                  </span>
+                  <span className="composer-model-label">{shortModelDisplay}</span>
+                  {activeEffortDisplay && <span className="composer-model-effort">{activeEffortDisplay}</span>}
+                </button>
+              </div>
               {onToggleVoice && (
                 <button
                   type="button"
-                  className={`icon-button composer-voice-btn ${voiceState && voiceState.phase !== 'idle' && voiceState.phase !== 'error' ? 'active' : ''}`}
-                  aria-label="Voice agent"
-                  aria-pressed={Boolean(voiceState && voiceState.phase !== 'idle' && voiceState.phase !== 'error')}
-                  title="Voice agent (Alt+Shift+V)"
+                  className={`icon-button composer-voice-btn ${voiceActive || (voiceState && voiceState.phase !== 'idle' && voiceState.phase !== 'error') ? 'active' : ''}`}
+                  aria-label="Live voice"
+                  aria-pressed={voiceActive || Boolean(voiceState && voiceState.phase !== 'idle' && voiceState.phase !== 'error')}
+                  title="Live voice (Alt+Shift+V)"
                   onClick={onToggleVoice}
                 >
                   <Mic size={18} />
                 </button>
               )}
-              {composerPermissions}
               {paused && !generating && onResume && !pendingTurn && !turnActivity[turnActivity.length - 1]?.some(event => event.eventType === 'turn_end') && <button type="button" className="send-button" aria-label="Resume response" onClick={() => onResume()}><Play size={15} fill="currentColor" /></button>}
               {generating ? (
                 <>
+                  {(draft.trim() || quotes.length > 0) && !attachments.length && (
+                    <button type="submit" className="icon-button composer-queue-btn" aria-label="Queue follow-up" title="Queue follow-up (Enter)">
+                      <Clock size={15} />
+                    </button>
+                  )}
                   <button type="button" className="send-button send-stop" aria-label="Stop response" onClick={onCancel}><Square size={15} fill="currentColor" /></button>
                 </>
               ) : (
@@ -1285,7 +1689,7 @@ export function Chat({
                   className="send-button"
                   type="submit"
                   aria-label="Send message"
-                  disabled={(!draft.trim() && !attachments.length) || !ready || loading || disabled || readingFiles || Boolean(preflightIssue)}
+                  disabled={(!draft.trim() && !attachments.length && !quotes.length) || !ready || loading || disabled || readingFiles || Boolean(preflightIssue)}
                 >
                   <ArrowUp size={18} />
                 </button>
@@ -1293,6 +1697,40 @@ export function Chat({
             </div>
           </div>
         </form>
+          {(showComposerMeta || gitBranch) && (
+            <div className={showComposerMeta ? 'composer-meta-bar composer-footer-bar' : 'composer-footer-bar composer-footer-bar-compact'}
+              data-has-workspace={projectName ? 'true' : 'false'}>
+              {showComposerMeta && (
+                <div className="composer-meta-group">
+                  <ProjectPicker
+                    projects={projects}
+                    activeProjectId={activeProjectId}
+                    projectName={projectName}
+                    projectPath={projectPath}
+                    disabled={disabled}
+                    nativeAvailable={nativeAvailable}
+                    onSelectProject={onSelectProject}
+                    onChooseProject={onChooseProject}
+                    onError={setAttachmentError}
+                  />
+                  {planMode && (
+                    <span className="composer-plan-label">
+                      <span className="composer-plan-dot" aria-hidden="true" />
+                      Plan before acting
+                    </span>
+                  )}
+                </div>
+              )}
+              {gitBranch && (
+                <div className="composer-footer-right">
+                  <span className="composer-branch-meta" title={`Git branch: ${gitBranch}`}>
+                    <GitBranch size={13} strokeWidth={1.8} aria-hidden="true" />
+                    <span>{gitBranch}</span>
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
         </div>
         {compactionNotice && (
           <p className="composer-note compaction-notice" role="status">

@@ -2,7 +2,7 @@
 //!
 //! The pinned SDK's `post_message` deserializes plain JSON response bodies and
 //! reads HTTP error bodies without a byte bound, so a hostile server could
-//! allocate unbounded memory before LocalLM's catalog/result limits apply.
+//! allocate unbounded memory before LM Code's catalog/result limits apply.
 //! This wrapper composes the public `StreamableHttpClient` SPI around the same
 //! `reqwest::Client` (and nests cleanly under `AuthClient<C>`) while enforcing:
 //! - bounded plain-JSON success bodies before deserialization,

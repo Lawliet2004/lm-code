@@ -40,9 +40,9 @@ pub(super) fn require_model(
     )
 }
 
-pub(super) struct Rpc {
+pub(crate) struct Rpc {
     child: Box<dyn ChildWrapper>,
-    stdin: ChildStdin,
+    stdin: Option<ChildStdin>,
     reader: BufReader<ChildStdout>,
     buf: Vec<u8>,
     id: u64,
@@ -51,16 +51,19 @@ pub(super) struct Rpc {
 
 impl Rpc {
     pub fn launch(ctx: &NativeTurnContext<'_>) -> Result<Self, String> {
-        let invocation = ctx.invocation;
+        let mut rpc = Self::from_invocation(ctx.invocation, ctx.instance.effective_display_name())?;
+        rpc.cancel = Some(ctx.cancellation.clone());
+        Ok(rpc)
+    }
+
+    pub fn from_invocation(invocation: &crate::provider_hub::types::CliInvocation, label: &str) -> Result<Self, String> {
         let mut cmd = Command::new(&invocation.executable);
         cmd.current_dir(&invocation.cwd).args(&invocation.args);
         for key in &invocation.env_removals {
             cmd.env_remove(key);
         }
         cmd.envs(invocation.env_vars.iter().map(|(k, v)| (k, v)));
-        let mut rpc = Self::spawn(cmd, ctx.instance.effective_display_name())?;
-        rpc.cancel = Some(ctx.cancellation.clone());
-        Ok(rpc)
+        Self::spawn(cmd, label)
     }
 
     pub fn spawn(cmd: Command, label: &str) -> Result<Self, String> {
@@ -71,7 +74,7 @@ impl Rpc {
         let reader = BufReader::new(child.stdout().take().ok_or("Agent stdout unavailable")?);
         Ok(Self {
             child,
-            stdin,
+            stdin: Some(stdin),
             reader,
             buf: vec![],
             id: 0,
@@ -80,7 +83,11 @@ impl Rpc {
     }
 
     pub async fn send(&mut self, msg: Value) -> Result<(), String> {
-        write_json_line(&mut self.stdin, &msg).await
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| "Agent stdin closed.".to_owned())?;
+        write_json_line(stdin, &msg).await
     }
 
     pub async fn request(&mut self, method: &str, params: Value) -> Result<u64, String> {
@@ -101,7 +108,7 @@ impl Rpc {
     pub async fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
         let mut cancel = self.cancel.clone();
         let id = self.request(method, params).await?;
-        tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::time::timeout(Duration::from_secs(45), async {
             loop {
                 let mut msg = if let Some(rx) = cancel.as_mut() {
                     if *rx.borrow() {
@@ -141,6 +148,15 @@ impl Rpc {
     }
 
     pub async fn stop(&mut self) {
+        // Close stdin first so ACP/RPC servers can flush pending token writes and exit cleanly
+        // before falling back to a forced kill.
+        self.stdin.take();
+        if tokio::time::timeout(Duration::from_millis(500), self.child.wait())
+            .await
+            .is_ok()
+        {
+            return;
+        }
         let _ = self.child.start_kill();
         let _ = tokio::time::timeout(Duration::from_secs(2), self.child.wait()).await;
     }

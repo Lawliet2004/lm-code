@@ -3,7 +3,7 @@
 //! A child runs the same bounded tool loop as a parent (rounds x calls) with
 //! its own ephemeral history: the parent's history is never polluted. Every
 //! child owns a `runs` row (checkpoint `subagent`) plus `subagent_runs`
-//! lineage, so the Trajectory shows the whole team tree. Foreground children
+//! lineage, so the session activity shows the whole team tree. Foreground children
 //! reuse the caller's reconstructed local tools; background children run on a
 //! supervisor task with their own SQLite connection and local-only tools.
 //! Anything needing approval follows the child policy (reads-only pin by
@@ -129,7 +129,6 @@ fn child_dispatch_permission(
 pub fn harness_detached_supported(alias: &str) -> bool {
     crate::authoring::owns(alias)
         || crate::git_tools::owns(alias)
-        || (crate::lsp_tools::owns(alias) && alias != "lsp_execute_command")
         || matches!(
             alias,
             "todo_write"
@@ -176,22 +175,6 @@ pub async fn harness_detached(
             let name = name.to_string();
             tokio::task::spawn_blocking(move || crate::authoring::execute(&workspace_path, &name, args))
                 .await.map_err(|_| "Authoring reader failed.".to_string())?
-        }
-        name if crate::lsp_tools::owns(name) => {
-            // A detached child owns a short-lived manager. It never borrows
-            // the parent's live sessions or its pending approval authority.
-            let manager = crate::lsp_client::Manager::default();
-            crate::lsp_tools::execute(
-                &manager,
-                &snapshot.db_path,
-                &request.conversation_id,
-                &request.parent_run_id,
-                &workspace_path,
-                name,
-                args,
-                false,
-            )
-            .await
         }
         name if crate::git_tools::owns(name) => {
             crate::git_tools::execute(&workspace_path, name, args).await
@@ -566,7 +549,7 @@ pub async fn snapshot_for_conversation(
             } else {
                 "grok"
             };
-            let session = crate::subscription_auth::get_valid_session(&state.daytona_vault, kind).await?;
+            let session = crate::subscription_auth::get_valid_session(&state.vault, kind).await?;
             let (token, account_id) = (session.access_token, session.account_id);
             snapshot.kind = "subscription".into();
             snapshot.key = token;
@@ -587,7 +570,7 @@ pub async fn snapshot_for_conversation(
             let key = crate::providers::resolve_api_key(
                 &provider,
                 state
-                    .daytona_vault
+                    .vault
                     .load_blocking(&crate::providers::credential_id(&provider_id)).await?,
             )?;
             snapshot.kind = "remote".into();
@@ -1128,7 +1111,6 @@ pub fn local_tools(
     // reports them as unavailable this run instead).
     let workspace_bound = |alias: &str| {
         crate::git_tools::owns(alias)
-            || crate::lsp_tools::owns(alias)
             || matches!(alias, "file_read" | "file_write" | "file_search")
     };
     for spec in crate::harness::registry() {
@@ -1147,17 +1129,7 @@ pub fn local_tools(
             && allowed(alias)
             && policy.denial_for_alias(alias).is_none()
         {
-            if let Ok(mut tool) = crate::connectors::AgentTool::harness(alias) {
-                if crate::lsp_tools::owns(alias) {
-                    let configured = crate::store::Store::open(&snapshot.db_path)
-                        .and_then(|store| crate::lsp_client::load(&store));
-                    if !configured
-                        .as_ref()
-                        .is_ok_and(|config| crate::lsp_tools::configure_tool(&mut tool, config))
-                    {
-                        continue;
-                    }
-                }
+            if let Ok(tool) = crate::connectors::AgentTool::harness(alias) {
                 tools.push(tool);
             }
         }
@@ -1208,6 +1180,91 @@ fn child_catalog<'a>(
     let schemas = crate::tool_discovery::advertised(tools.iter().copied())
         .into_iter().map(|tool| tool.definition()).collect();
     (tools, schemas)
+}
+
+/// Shared single model round for both foreground and detached subagents.
+/// Returns `Ok(None)` when the round hit the output token limit and queued a
+/// continuation prompt so the caller should proceed to the next round.
+#[allow(clippy::too_many_arguments)]
+async fn run_child_model_round(
+    snapshot: &BackendSnapshot,
+    request: &ChildRequest,
+    backend: &crate::inference::Backend,
+    preferences: &mut crate::store::Preferences,
+    schemas: &[serde_json::Value],
+    messages: &mut Vec<serde_json::Value>,
+    answer: &mut String,
+    cancel: &mut ChildCancel,
+    child_run_id: &str,
+    round: usize,
+    max_rounds: usize,
+    output_recoveries: &mut u32,
+) -> Result<Option<(StreamOutcome, u64)>, String> {
+    use crate::inference::InferenceProvider;
+    let mut payload = serde_json::json!({
+        "messages": messages, "temperature": preferences.temperature,
+        "top_p": preferences.top_p, "max_tokens": preferences.max_tokens,
+        "stream": true, "cache_prompt": true, "stream_options":{"include_usage":true},
+        "locallm_cache_key": crate::inference::prompt_cache_key(child_run_id),
+    });
+    if snapshot.inference_slots >= 2 {
+        payload["id_slot"] = serde_json::json!(1);
+    }
+    if backend.supports_tools() && !schemas.is_empty() {
+        payload["tools"] = serde_json::Value::Array(schemas.to_vec());
+    }
+    if let Some(schema) = &request.output_schema {
+        backend.constrain_output(&mut payload, schema)?;
+    }
+    let payload = backend.payload(&payload)?;
+    let tokens = match tokio::select! {
+        _ = cancel.cancelled() => return Err(INTERRUPTED.into()),
+        result = tokio::time::timeout(Duration::from_secs(45), backend.count_tokens(&payload)) => result,
+    } {
+        Ok(result) => result?,
+        Err(_) => return Err("Subagent context check timed out.".into()),
+    };
+    backend.validate_response_tokens(preferences.max_tokens)?;
+    crate::context::validate_budget(tokens, preferences.max_tokens, backend.context_capacity())?;
+    let answer_len_before = answer.len();
+    let mut measurement = usage::ChildRound::new(snapshot, request, child_run_id, round);
+    let response = match tokio::select! {
+        _ = cancel.cancelled() => return Err(INTERRUPTED.into()),
+        result = tokio::time::timeout(Duration::from_secs(600), backend.stream(&payload)) => result,
+    } {
+        Ok(result) => result?,
+        Err(_) => return Err("Subagent model did not respond within ten minutes.".into()),
+    };
+    let outcome = collect_measured_stream(backend, response, answer, cancel, &mut measurement).await;
+    measurement.finish(outcome.is_ok())?;
+    let outcome = outcome?;
+    if outcome.finish == "length" {
+        if *output_recoveries < 2 && round + 1 < max_rounds {
+            *output_recoveries += 1;
+            let partial = answer[answer_len_before..].trim().to_string();
+            if !outcome.calls.is_empty() || partial.is_empty() {
+                answer.truncate(answer_len_before);
+                messages.push(serde_json::json!({
+                    "role": "user", "_continuation": true,
+                    "content": "The previous response hit the output token limit before completing. Continue the task using concise complete tool calls without repeating finished work."
+                }));
+            } else {
+                messages.push(serde_json::json!({"role": "assistant", "content": partial}));
+                messages.push(serde_json::json!({
+                    "role": "user", "_continuation": true,
+                    "content": crate::prompt::CONTINUE_INSTRUCTION
+                }));
+            }
+            if let Some(limit) = backend.response_limit() {
+                if preferences.max_tokens > 0 && preferences.max_tokens < limit {
+                    preferences.max_tokens = preferences.max_tokens.saturating_mul(2).min(limit);
+                }
+            }
+            return Ok(None);
+        }
+        return Err("Subagent hit the response token limit.".into());
+    }
+    Ok(Some((outcome, tokens)))
 }
 
 /// Drive the bounded foreground child loop.
@@ -1269,74 +1326,13 @@ pub async fn drive_child(
                 messages.push(serde_json::json!({"role": "user", "content": format!("[parent followup] {note}")}));
             }
         }
-        let mut payload = serde_json::json!({
-            "messages": messages, "temperature": preferences.temperature,
-            "top_p": preferences.top_p, "max_tokens": preferences.max_tokens,
-            "stream": true, "cache_prompt": true, "stream_options":{"include_usage":true},
-            "locallm_cache_key": crate::inference::prompt_cache_key(child_run_id),
-        });
-        if snapshot.inference_slots >= 2 {
-            payload["id_slot"] = serde_json::json!(1);
-        }
-        if backend.supports_tools() && !schemas.is_empty() {
-            payload["tools"] = serde_json::Value::Array(schemas.clone());
-        }
-        if let Some(schema) = &request.output_schema {
-            backend.constrain_output(&mut payload, schema)?;
-        }
-        let payload = backend.payload(&payload)?;
-        // Every blocking await — token counting, request headers, the stream,
-        // tool calls, approval — is selected against the child's cancel watch
-        // so an interrupt lands promptly instead of after a deadman timeout.
-        let tokens = match tokio::select! {
-            _ = cancel.cancelled() => return Err(INTERRUPTED.into()),
-            result = tokio::time::timeout(Duration::from_secs(45), backend.count_tokens(&payload)) => result,
-        } {
-            Ok(result) => result?,
-            Err(_) => return Err("Subagent context check timed out.".into()),
+        let (outcome, tokens) = match run_child_model_round(
+            snapshot, request, backend, &mut preferences, &schemas, &mut messages,
+            &mut answer, &mut cancel, child_run_id, round, max_rounds, &mut output_recoveries,
+        ).await? {
+            Some(pair) => pair,
+            None => continue,
         };
-        backend.validate_response_tokens(preferences.max_tokens)?;
-        crate::context::validate_budget(tokens, preferences.max_tokens, backend.context_capacity())?;
-        let answer_len_before = answer.len();
-        let mut measurement = usage::ChildRound::new(snapshot, request, child_run_id, round);
-        let response = match tokio::select! {
-            _ = cancel.cancelled() => return Err(INTERRUPTED.into()),
-            result = tokio::time::timeout(Duration::from_secs(600), backend.stream(&payload)) => result,
-        } {
-            Ok(result) => result?,
-            Err(_) => return Err("Subagent model did not respond within ten minutes.".into()),
-        };
-        let outcome = collect_measured_stream(backend, response, &mut answer, &mut cancel, &mut measurement).await;
-        measurement.finish(outcome.is_ok())?;
-        let outcome = outcome?;
-        if outcome.finish == "length" {
-            if output_recoveries < 2 && round + 1 < max_rounds {
-                output_recoveries += 1;
-                let partial = answer[answer_len_before..].trim().to_string();
-                if !outcome.calls.is_empty() || partial.is_empty() {
-                    answer.truncate(answer_len_before);
-                    messages.push(serde_json::json!({
-                        "role": "user",
-                        "_continuation": true,
-                        "content": "The previous response hit the output token limit before completing. Continue the task using concise complete tool calls without repeating finished work."
-                    }));
-                } else {
-                    messages.push(serde_json::json!({"role": "assistant", "content": partial}));
-                    messages.push(serde_json::json!({
-                        "role": "user",
-                        "_continuation": true,
-                        "content": crate::prompt::CONTINUE_INSTRUCTION
-                    }));
-                }
-                if let Some(limit) = backend.response_limit() {
-                    if preferences.max_tokens > 0 && preferences.max_tokens < limit {
-                        preferences.max_tokens = preferences.max_tokens.saturating_mul(2).min(limit);
-                    }
-                }
-                continue;
-            }
-            return Err("Subagent hit the response token limit.".into());
-        }
         let calls = outcome.calls;
         crate::arex::validate_batch(&calls)?;
         if calls.is_empty() {
@@ -2038,74 +2034,14 @@ pub async fn drive_detached(
                 messages.push(serde_json::json!({"role": "user", "content": format!("[parent followup] {note}")}));
             }
         }
-        let mut payload = serde_json::json!({
-            "messages": messages, "temperature": preferences.temperature,
-            "top_p": preferences.top_p, "max_tokens": preferences.max_tokens,
-            "stream": true, "cache_prompt": true, "stream_options":{"include_usage":true},
-            "locallm_cache_key": crate::inference::prompt_cache_key(child_run_id),
-        });
-        if snapshot.inference_slots >= 2 {
-            payload["id_slot"] = serde_json::json!(1);
-        }
-        if backend.supports_tools() && !schemas.is_empty() {
-            payload["tools"] = serde_json::Value::Array(schemas.clone());
-        }
-        if let Some(schema) = &request.output_schema {
-            backend.constrain_output(&mut payload, schema)?;
-        }
-        let payload = backend.payload(&payload)?;
-        // The interrupt watch is selected against every blocking await so a
-        // detached child stops promptly instead of out its deadman timeout.
-        let tokens = match tokio::select! {
-            _ = cancel.cancelled() => return Err(INTERRUPTED.into()),
-            result = tokio::time::timeout(Duration::from_secs(45), backend.count_tokens(&payload)) => result,
-        } {
-            Ok(result) => result?,
-            Err(_) => return Err("Subagent context check timed out.".into()),
+        let (outcome, tokens) = match run_child_model_round(
+            snapshot, request, backend, &mut preferences, &schemas, &mut messages,
+            &mut answer, &mut cancel, child_run_id, round, max_rounds, &mut output_recoveries,
+        ).await? {
+            Some(pair) => pair,
+            None => continue,
         };
-        backend.validate_response_tokens(preferences.max_tokens)?;
-        crate::context::validate_budget(tokens, preferences.max_tokens, backend.context_capacity())?;
-        let answer_len_before = answer.len();
-        let mut measurement = usage::ChildRound::new(snapshot, request, child_run_id, round);
-        let response = match tokio::select! {
-            _ = cancel.cancelled() => return Err(INTERRUPTED.into()),
-            result = tokio::time::timeout(Duration::from_secs(600), backend.stream(&payload)) => result,
-        } {
-            Ok(result) => result?,
-            Err(_) => return Err("Subagent model did not respond within ten minutes.".into()),
-        };
-        let outcome = collect_measured_stream(backend, response, &mut answer, &mut cancel, &mut measurement).await;
-        measurement.finish(outcome.is_ok())?;
-        let outcome = outcome?;
         crate::arex::validate_batch(&outcome.calls)?;
-        if outcome.finish == "length" {
-            if output_recoveries < 2 && round + 1 < max_rounds {
-                output_recoveries += 1;
-                let partial = answer[answer_len_before..].trim().to_string();
-                if !outcome.calls.is_empty() || partial.is_empty() {
-                    answer.truncate(answer_len_before);
-                    messages.push(serde_json::json!({
-                        "role": "user",
-                        "_continuation": true,
-                        "content": "The previous response hit the output token limit before completing. Continue the task using concise complete tool calls without repeating finished work."
-                    }));
-                } else {
-                    messages.push(serde_json::json!({"role": "assistant", "content": partial}));
-                    messages.push(serde_json::json!({
-                        "role": "user",
-                        "_continuation": true,
-                        "content": crate::prompt::CONTINUE_INSTRUCTION
-                    }));
-                }
-                if let Some(limit) = backend.response_limit() {
-                    if preferences.max_tokens > 0 && preferences.max_tokens < limit {
-                        preferences.max_tokens = preferences.max_tokens.saturating_mul(2).min(limit);
-                    }
-                }
-                continue;
-            }
-            return Err("Subagent hit the response token limit.".into());
-        }
         if outcome.calls.is_empty() {
             if answer.trim().is_empty() { return Err("Subagent returned no visible final answer.".into()); }
             break;
@@ -2532,7 +2468,7 @@ pub async fn run_workflow(
             }
             // Summaries live in each child's run events + settle notices.
             return Ok(serde_json::json!({"mode": "parallel", "results": results,
-                "note": "Summaries are in each child's Trajectory events and settle notices."}));
+                "note": "Summaries are in each child's activity events and settle notices."}));
         }
         // Wake on the app-wide cancel instead of sleeping out the whole 5s
         // poll interval; the loop head interrupts the children and exits.

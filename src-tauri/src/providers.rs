@@ -650,7 +650,7 @@ pub async fn list_models(
     let mut request = client_for_url(&base_url)?
         .get(endpoint(&base_url, "models"))
         .timeout(Duration::from_secs(15))
-        .header("User-Agent", "LocalLM-Desktop/0.1");
+        .header("User-Agent", "LM-Code-Desktop/0.1");
     if claude {
         request = request.header(
             "anthropic-version",
@@ -742,7 +742,7 @@ async fn enrich_lm_studio_models(
     let mut req = http
         .get(url)
         .timeout(Duration::from_secs(2))
-        .header("User-Agent", "LocalLM-Desktop/0.1");
+        .header("User-Agent", "LM-Code-Desktop/0.1");
     if !key.is_empty() {
         req = req.bearer_auth(key);
     }
@@ -878,7 +878,7 @@ pub async fn test_inference(
             },
         ))
         .timeout(Duration::from_secs(10))
-        .header("User-Agent", "LocalLM-Desktop/0.1")
+        .header("User-Agent", "LM-Code-Desktop/0.1")
         .json(&payload);
     if claude {
         request = request.header(

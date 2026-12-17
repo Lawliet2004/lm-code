@@ -71,6 +71,22 @@ pub fn parse_grok_models_output(raw: &str) -> (Option<ProviderAuthStatus>, Vec<P
             continue;
         }
         let lower = trimmed.to_ascii_lowercase();
+        if lower.contains("not logged in")
+            || lower.contains("unauthenticated")
+            || lower.contains("not authenticated")
+            || lower.contains("sign in required")
+            || lower.contains("run `grok login`")
+        {
+            auth = Some(ProviderAuthStatus {
+                status: "unauthenticated".into(),
+                usage_label: None,
+                email: None,
+                plan_label: None,
+                method: None,
+                hint: "Click Authorize or run `grok login` to sign in with your Grok account.".into(),
+            });
+            continue;
+        }
         if lower.contains("logged in") || lower.contains("authenticated") {
             let plan_label = if lower.contains("grok.com") {
                 "Grok account".to_string()
@@ -86,20 +102,6 @@ pub fn parse_grok_models_output(raw: &str) -> (Option<ProviderAuthStatus>, Vec<P
                 plan_label: Some(plan_label.clone()),
                 method: Some("grok".into()),
                 hint: trimmed.to_string(),
-            });
-            continue;
-        }
-        if lower.contains("not logged in")
-            || lower.contains("sign in required")
-            || lower.contains("run `grok login`")
-        {
-            auth = Some(ProviderAuthStatus {
-                status: "unauthenticated".into(),
-                usage_label: None,
-                email: None,
-                plan_label: None,
-                method: None,
-                hint: "Click Authorize or run `grok login` to sign in with your Grok account.".into(),
             });
             continue;
         }
@@ -478,6 +480,21 @@ Available models:
         assert!(models[0].is_default);
         assert_eq!(models[1].id, "grok-4.7-build-fast");
         assert!(!models[1].is_default);
+    }
+
+    #[test]
+    fn negative_grok_auth_phrases_never_report_authenticated() {
+        for sample in [
+            "Not logged in",
+            "You are not logged in.",
+            "Unauthenticated — please sign in.",
+            "Status: not authenticated",
+        ] {
+            let (auth, _) = parse_grok_models_output(sample);
+            let auth = auth.expect("negative auth parsed");
+            assert_eq!(auth.status, "unauthenticated", "sample={sample}");
+            assert!(!auth.is_authenticated(), "sample={sample}");
+        }
     }
 
     #[tokio::test]

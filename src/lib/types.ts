@@ -170,8 +170,8 @@ export interface CompactionStatus {
   checkpoint: Checkpoint | null;
 }
 export interface Project { id: string; name: string; path: string }
-export interface TaskMeta { projectId: string | null; archived: boolean; pinned: boolean }
-export interface WorkspaceIndex { projects: Project[]; tasks: Record<string, TaskMeta> }
+export interface TaskMeta { projectId: string | null; archived: boolean; pinned: boolean; sideChat?: boolean }
+export interface WorkspaceIndex { projects: Project[]; tasks: Record<string, TaskMeta>; lastProjectId?: string | null; projectUsedAt?: Record<string, number> }
 export type RunState =
   | 'preparing'
   | 'generating'
@@ -280,11 +280,45 @@ export interface ExecutionPolicy {
   memoryLimitMib?: number | null;
 }
 export interface WeatherConfig { enabled: boolean; location: string; temperatureUnit: 'celsius' | 'fahrenheit' }
+export interface GitRemote { name: string; url: string }
+export interface GitStashEntry { index: number; refName: string; message: string }
+export interface GitWorktreeEntry { path: string; head: string; branch: string; bare: boolean; detached: boolean; main: boolean }
+export interface GitIdentity { name: string; email: string }
+export interface GitCommitDiff { id: string; shortId: string; author: string; date: string; subject: string; truncated?: boolean; diff: string }
+export interface GitPullRequest { number: number; title: string; state: string; url: string; headRefName: string; author?: { login?: string } }
 export interface GitReview {
-  branch: string; branches: string[]; status: string; diff: string; repository?: boolean;
+  branch: string; branches: string[]; upstream?: string | null; status: string; diff: string; repository?: boolean;
+  repoRoot?: string;
+  ahead?: number; behind?: number;
+  remotes?: GitRemote[];
+  stashes?: GitStashEntry[];
+  worktrees?: GitWorktreeEntry[];
+  identity?: GitIdentity;
+  ghAvailable?: boolean;
   files?: { path: string; status: string; previousPath?: string }[]; truncated?: boolean; stagedTree?: string | null;
 }
-export type GitAction = { action: 'stage' | 'unstage'; paths: string[] } | { action: 'commit'; message: string; expectedTree: string; confirmed: boolean } | { action: 'createBranch'; name: string } | { action: 'history' };
+export type GitAction =
+  | { action: 'stage' | 'unstage'; paths: string[] }
+  | { action: 'stageAll' }
+  | { action: 'unstageAll' }
+  | { action: 'discard'; paths: string[]; confirmed: boolean }
+  | { action: 'commit' | 'commitAmend'; message: string; expectedTree: string; confirmed: boolean }
+  | { action: 'createBranch' | 'createAndSwitchBranch'; name: string }
+  | { action: 'deleteBranch'; name: string; confirmed: boolean }
+  | { action: 'history' }
+  | { action: 'commitDiff'; id: string }
+  | { action: 'stashPush'; message?: string; includeUntracked?: boolean }
+  | { action: 'stashApply' | 'stashPop'; index: number }
+  | { action: 'stashDrop'; index: number; confirmed: boolean }
+  | { action: 'fetch'; remote?: string }
+  | { action: 'pull'; remote?: string; branch?: string }
+  | { action: 'push'; remote?: string; branch?: string; setUpstream?: boolean }
+  | { action: 'setIdentity'; name: string; email: string }
+  | { action: 'worktreeAdd'; path: string; branch: string; createBranch?: boolean }
+  | { action: 'worktreeRemove'; path: string; confirmed: boolean }
+  | { action: 'worktreePrune' }
+  | { action: 'ghPullRequests' }
+  | { action: 'init' };
 export interface GitHistoryEntry { id: string; shortId: string; author: string; date: string; subject: string }
 export interface ExecutionConfig {
   pythonPath: string; nodePath: string; powershellPath: string;
@@ -324,10 +358,6 @@ export interface SubagentRun {
   error: string | null;
   createdAt: number;
   updatedAt: number;
-}
-export interface ForkSessionResult {
-  newConversation: Conversation;
-  copiedEventsCount: number;
 }
 export interface Hit {
   conversationId: string;
@@ -427,8 +457,6 @@ export interface PluginView {
   error?: string | null;
 }
 
-export type WorkMode = 'software_engineering' | 'knowledge_work';
-
 export type KnowledgeDomainProfile =
   | 'general'
   | 'research_learning'
@@ -437,16 +465,8 @@ export type KnowledgeDomainProfile =
   | 'data_analysis'
   | 'productivity_planning';
 
-export interface WorkModeSettings {
-  defaultMode: WorkMode;
-  defaultProfile: KnowledgeDomainProfile;
-  overrideMode: WorkMode | null;
-  overrideProfile: KnowledgeDomainProfile | null;
-  effectiveMode: WorkMode;
-  effectiveProfile: KnowledgeDomainProfile;
-}
-
 export type KnowledgeArtifactKind =
+  | 'visual'
   | 'mermaid'
   | 'chart'
   | 'flow'
@@ -548,6 +568,7 @@ export type HarnessApprovalMode =
   | 'auto-edit'
   | 'full-auto'
   | 'accept-edits'
+  | 'turbo'
   | 'auto'
   | 'acceptEdits'
   | 'dontAsk'
@@ -811,6 +832,52 @@ export interface AppAlias {
   target: string;
 }
 
+export type VoiceAction = 'newTask' | 'followUp';
+export type VoiceAgentPhase = 'idle' | 'listening' | 'transcribing' | 'sent' | 'error';
+export type VoicePillPosition = 'bottom' | 'top';
+export type VoicePillStyle = 'minimal' | 'standard' | 'transcript';
+export type VoicePillSize = 'compact' | 'regular' | 'large';
+export type VoicePillSurface =
+  | 'charcoal'
+  | 'obsidian'
+  | 'slate'
+  | 'cobalt'
+  | 'paper'
+  | 'frosted'
+  | 'theme';
+export type VoicePillWaveform = 'bars' | 'ribbon' | 'ink' | 'dots';
+export type BusyFollowUpBehavior = 'queue' | 'interrupt';
+
+export interface VoicePillConfig {
+  position: VoicePillPosition;
+  style: VoicePillStyle;
+  size: VoicePillSize;
+  surface: VoicePillSurface;
+  waveform: VoicePillWaveform;
+  liveTranscript: boolean;
+}
+
+export interface VoiceCodexInstanceOption {
+  id: string;
+  name: string;
+  authPath: string;
+  connected: boolean;
+}
+
+export interface VoiceAgentAuthStatus {
+  connected: boolean;
+  sourceLabel: string;
+  authPath: string | null;
+  accountEmail: string | null;
+  planType: string | null;
+  expiresAt: number | null;
+  codexInstalled: boolean;
+  codexPath: string | null;
+  codexInstances: VoiceCodexInstanceOption[];
+  loginInProgress: boolean;
+  detail: string;
+}
+
 export interface AudioInputDevice {
   id: string;
   label: string;
@@ -829,59 +896,62 @@ export interface MicrophoneTestResult {
 export interface VoiceAgentConfig {
   enabled: boolean;
   keepRunningInBackground: boolean;
-  hotkey: string;
+  authSource: string;
+  codexAuthPath: string;
   microphone: string;
-  speechLanguage: string;
+  language: string;
   removeFillerWords: boolean;
-  sttBackend: SttBackend;
-  whisperExecutable: string;
-  whisperModelPath: string;
-  customSttCommand: string;
-  sttProviderId: string | null;
-  ttsBackend: TtsBackend;
-  ttsVoice: string;
-  ttsRate: number;
-  silenceTimeoutMs: number;
-  maxRecordSeconds: number;
-  speakReplies: boolean;
+  shortcutNew: string;
+  shortcutFollowup: string;
+  holdToTalk: boolean;
+  targetInstanceId: string;
+  targetModel: string;
+  targetReasoningEffort: string;
+  targetApprovalMode: string;
+  defaultWorkspace: string;
+  smartProjectRouting: boolean;
+  busyFollowupBehavior: BusyFollowUpBehavior;
   desktopNotifications: boolean;
-  allowDesktopActions: boolean;
-  voiceConversationId: string | null;
-  customApps: AppAlias[];
+  pillPosition: VoicePillPosition;
+  pillStyle: VoicePillStyle;
+  pillSize: VoicePillSize;
+  pillSurface: VoicePillSurface;
+  pillWaveform: VoicePillWaveform;
+  pillLiveTranscript: boolean;
+  lastVoiceConversationId: string | null;
 }
 
 export interface VoiceStateSnapshot {
-  phase: VoicePhase;
-  activeHarness: HarnessKind;
+  phase: VoiceAgentPhase;
+  action: VoiceAction | null;
+  handsFree: boolean;
+  provisional: boolean;
   audioLevel: number;
-  lastTranscript: string;
-  lastReply: string;
-  lastAction: string | null;
+  liveTranscript: string;
+  statusLabel: string;
+  detail: string;
   error: string | null;
-  conversationId: string | null;
+  lastConversationId: string | null;
+  lastConversationTitle: string | null;
+  queuedFollowups: number;
+  shortcutBackend: string;
+  shortcutCanHold: boolean;
+  shortcutNewError: string | null;
+  shortcutFollowupError: string | null;
+  pill: VoicePillConfig;
   updatedAt: number;
 }
 
-export interface VoiceDiagnostics {
-  platform: string;
-  sessionType: string;
-  desktopEnv: string;
-  recorderTool: string | null;
-  sttReady: boolean;
-  sttDetail: string;
-  ttsTool: string | null;
-  notifyTool: string | null;
-  openerTool: string | null;
-  socketPath: string;
-  shortcutTriggerCommand: string;
-  kdeShortcutSupported: boolean;
+export interface VoiceAgentUpdateEvent {
+  conversationId: string;
+  title?: string;
+  status: 'started' | 'completed' | 'cancelled' | 'error';
+  summary?: string;
+  error?: string;
 }
 
-export interface VoiceShortcutInstallResult {
-  ok: boolean;
-  hotkey: string;
-  triggerScript: string;
-  desktopFile: string | null;
-  kdeRegistered: boolean;
-  message: string;
+export interface DetectedEditor {
+  id: string;
+  name: string;
+  iconId: string;
 }

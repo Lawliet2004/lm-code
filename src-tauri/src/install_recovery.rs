@@ -76,69 +76,7 @@ pub fn clean(root: &Path, runtime: bool) -> Result<usize, String> {
             }
             continue;
         }
-        if !owned(&name, ".locallm-runtime-", "") {
-            continue;
-        }
-        let metadata = directory
-            .symlink_metadata(&name)
-            .map_err(|error| error.to_string())?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            continue;
-        }
-        let staging = directory
-            .open_dir(&name)
-            .map_err(|error| error.to_string())?;
-        let assets = crate::runtime_archive::catalog()?;
-        let mut files = Vec::new();
-        let mut has_bundle = false;
-        // Validate the entire small layout before removing anything; never recurse through links.
-        for entry in entries(&staging)? {
-            if entry == "bundle" {
-                let metadata = staging
-                    .symlink_metadata(&entry)
-                    .map_err(|error| error.to_string())?;
-                if !metadata.is_dir() || metadata.file_type().is_symlink() {
-                    return Err("Unexpected staging link; files retained.".into());
-                }
-                let bundle = staging
-                    .open_dir("bundle")
-                    .map_err(|error| error.to_string())?;
-                for file in entries(&bundle)? {
-                    if !regular(&bundle, &file)
-                        || !assets
-                            .iter()
-                            .flat_map(|asset| &asset.files)
-                            .any(|expected| expected.name == file)
-                    {
-                        return Err("Unexpected runtime staging content; files retained.".into());
-                    }
-                    files.push(format!("bundle/{file}"));
-                }
-                has_bundle = true;
-            } else if regular(&staging, &entry)
-                && (assets.iter().any(|asset| asset.name == entry)
-                    || owned(&entry, ".locallm-download-", ".part"))
-            {
-                files.push(entry);
-            } else {
-                return Err("Unexpected runtime staging content; files retained.".into());
-            }
-        }
-        for file in files {
-            staging
-                .remove_file(&file)
-                .map_err(|error| error.to_string())?;
-        }
-        if has_bundle {
-            staging
-                .remove_dir("bundle")
-                .map_err(|error| error.to_string())?;
-        }
-        drop(staging);
-        directory
-            .remove_dir(&name)
-            .map_err(|error| error.to_string())?;
-        removed += 1;
+        let _ = name;
     }
     Ok(removed)
 }
@@ -196,17 +134,5 @@ mod tests {
             std::fs::read(temp.path().join("model.gguf")).unwrap(),
             b"keep"
         );
-        let staging = temp
-            .path()
-            .join(format!(".locallm-runtime-{}", "b".repeat(32)));
-        std::fs::create_dir_all(staging.join("bundle")).unwrap();
-        std::fs::write(staging.join("bundle/llama-server.exe"), b"partial").unwrap();
-        std::fs::write(staging.join(&partial), b"partial").unwrap();
-        assert_eq!(clean(temp.path(), true).unwrap(), 1);
-        assert!(!staging.exists());
-        std::fs::create_dir(&staging).unwrap();
-        std::fs::write(staging.join("unknown.txt"), b"keep").unwrap();
-        assert!(clean(temp.path(), true).is_err());
-        assert_eq!(std::fs::read(staging.join("unknown.txt")).unwrap(), b"keep");
     }
 }

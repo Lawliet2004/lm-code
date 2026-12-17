@@ -234,11 +234,6 @@ impl CallUi {
         Self { registry, emit, budget: None }
     }
 
-    pub(crate) fn share_budget(mut self, budget: Arc<CallBudget>) -> Self {
-        self.budget = Some(budget);
-        self
-    }
-
     pub(crate) fn with_budget(mut self, execution: Duration) -> (Self, Arc<CallBudget>) {
         let budget = self.budget.take().unwrap_or_else(|| Arc::new(CallBudget::new(execution)));
         self.budget = Some(budget.clone());

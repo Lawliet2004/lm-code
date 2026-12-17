@@ -62,3 +62,15 @@ Tauri app: Rust backend in `src-tauri/`, React/TypeScript frontend in `src/`.
 - Older audits, plans, benchmark logs and screenshots describing the removed
   selector are historical evidence, not instructions to restore it. This rule
   supersedes their composer-mode requirements.
+
+## Removed streaming "Writing" indicator — do not restore
+
+- The user explicitly removed the inline `• Writing` streaming indicator below
+  generating assistant text (`response-streaming-indicator` /
+  `showStreamingIndicator` in `MarkdownView`) on 17 December 2026. Once answer
+  text is visibly streaming on screen, do not render a `Writing` status row or
+  dot indicator beneath it.
+- Keep live status indicators for non-text phases only (such as tool execution
+  and pre-text waiting). Do not re-add a text-streaming `Writing` indicator
+  during future migrations or UI refactors unless the user explicitly asks for
+  it again.

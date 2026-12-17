@@ -4,15 +4,28 @@ export type ThemePreference = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
 
 export const accentColors = {
-  cobalt: { label: 'Cobalt', light: '#2757ca', dark: '#9cbaff', strongLight: '#1741ac', strongDark: '#b9ccff' },
-  forest: { label: 'Forest', light: '#356349', dark: '#afc9a0', strongLight: '#254e37', strongDark: '#c6dbb9' },
-  blue: { label: 'Ocean', light: '#315f9c', dark: '#a0bff0', strongLight: '#234977', strongDark: '#c1d7f7' },
-  violet: { label: 'Violet', light: '#70509b', dark: '#c9b0ed', strongLight: '#55387b', strongDark: '#dfccf7' },
-  rose: { label: 'Rose', light: '#9a4561', dark: '#edafc3', strongLight: '#78334b', strongDark: '#f7ccda' },
+  ruby: { label: 'Ruby', light: '#b32841', dark: '#ff99a9', strongLight: '#911c31', strongDark: '#ffc1c8' },
+  orange: { label: 'Orange', light: '#b04609', dark: '#ffac78', strongLight: '#903206', strongDark: '#ffccaa' },
   amber: { label: 'Amber', light: '#856012', dark: '#e1c080', strongLight: '#65480b', strongDark: '#f1d8a7' },
+  gold: { label: 'Gold', light: '#7d6400', dark: '#f3d55c', strongLight: '#655000', strongDark: '#ffe899' },
+  lime: { label: 'Lime', light: '#537213', dark: '#bddb77', strongLight: '#3a5504', strongDark: '#d5ef99' },
+  forest: { label: 'Forest', light: '#356349', dark: '#afc9a0', strongLight: '#254e37', strongDark: '#c6dbb9' },
+  jade: { label: 'Jade', light: '#08754e', dark: '#7cdcaf', strongLight: '#05593a', strongDark: '#a9eccd' },
+  teal: { label: 'Teal', light: '#00736e', dark: '#71d9ce', strongLight: '#005651', strongDark: '#9bece2' },
+  cyan: { label: 'Cyan', light: '#006d8d', dark: '#78d6f6', strongLight: '#00526e', strongDark: '#abe6fa' },
+  blue: { label: 'Ocean', light: '#315f9c', dark: '#a0bff0', strongLight: '#234977', strongDark: '#c1d7f7' },
+  cobalt: { label: 'Cobalt', light: '#2757ca', dark: '#9cbaff', strongLight: '#1741ac', strongDark: '#b9ccff' },
+  iris: { label: 'Iris', light: '#5447c3', dark: '#b5adff', strongLight: '#3d30a4', strongDark: '#d2ccff' },
+  violet: { label: 'Violet', light: '#70509b', dark: '#c9b0ed', strongLight: '#55387b', strongDark: '#dfccf7' },
+  orchid: { label: 'Orchid', light: '#9b348e', dark: '#efa5e6', strongLight: '#76256c', strongDark: '#f7c6f2' },
+  rose: { label: 'Rose', light: '#9a4561', dark: '#edafc3', strongLight: '#78334b', strongDark: '#f7ccda' },
+  onyx: { label: 'Onyx', light: '#141417', dark: '#d4d4d8', strongLight: '#000000', strongDark: '#f4f4f5' },
 } as const;
 
 export const palettePresets = { classic: 'LM Code', graphite: 'Graphite', indigo: 'Indigo' } as const;
+export const syntaxPresets = { auto: 'Match palette', lagoon: 'Lagoon', ember: 'Ember', bloom: 'Bloom', contrast: 'High contrast' } as const;
+export const tintLevels = { auto: 'Default', off: 'Controls only', subtle: 'Subtle', rich: 'Rich' } as const;
+export const codeFonts = { jetbrains: 'JetBrains Mono', system: 'System mono', courier: 'Courier' } as const;
 
 export const colorGroups = [
   { label: 'Interface colors', colors: {
@@ -27,6 +40,14 @@ export const colorGroups = [
     '--syn-keyword': 'Keywords', '--syn-string': 'Strings', '--syn-number': 'Numbers & literals',
     '--syn-comment': 'Comments', '--syn-function': 'Functions', '--syn-type': 'Types & built-ins',
     '--syn-attr': 'Attributes & variables', '--syn-meta': 'Tags & metadata', '--syn-link': 'Links',
+  } },
+  { label: 'File changes', colors: {
+    '--diff-add-fg': 'Added text', '--diff-add-bg': 'Added lines', '--diff-add-mark': 'Added words', '--diff-add-edge': 'Addition marker',
+    '--diff-del-fg': 'Deleted text', '--diff-del-bg': 'Deleted lines', '--diff-del-mark': 'Deleted words', '--diff-del-edge': 'Deletion marker',
+  } },
+  { label: 'Tool activity', colors: {
+    '--cat-reasoning': 'Reasoning', '--cat-command': 'Commands', '--cat-web': 'Web searches',
+    '--cat-read': 'File reads', '--cat-edit': 'File edits', '--cat-tool': 'Other tools',
   } },
 ] as const;
 
@@ -51,6 +72,13 @@ function normalizePalette(value: unknown): PaletteOverrides {
 export interface AppearancePreferences {
   theme: ThemePreference;
   accent: keyof typeof accentColors;
+  finish: 'paper' | 'glossy';
+  tint: keyof typeof tintLevels;
+  thinking: 'ribbon' | 'pulse';
+  syntax: keyof typeof syntaxPresets;
+  codeFont: keyof typeof codeFonts;
+  boldKeywords: boolean;
+  italicComments: boolean;
   chatFont: 'plex' | 'system' | 'serif';
   chatFontSize: number;
   codeFontSize: number;
@@ -68,6 +96,8 @@ export interface AppearancePreferences {
 export const APPEARANCE_STORAGE_KEY = 'locallm-appearance';
 export const defaultAppearance: Readonly<AppearancePreferences> = {
   theme: 'light', accent: 'cobalt', chatFont: 'plex', chatFontSize: 16,
+  finish: 'paper', tint: 'auto', thinking: 'ribbon', syntax: 'auto', codeFont: 'jetbrains',
+  boldKeywords: false, italicComments: true,
   codeFontSize: 13, density: 'comfortable', chatWidth: 'standard', motion: 'system',
   motionSpeed: 'standard', palette: 'classic', lightColors: {}, darkColors: {}, homeWallpaper: 'none', customWallpaper: '',
 };
@@ -87,6 +117,13 @@ export function normalizeAppearance(value: unknown): AppearancePreferences {
   return {
     theme: choice(prefs.theme, ['light', 'dark', 'system'], defaultAppearance.theme),
     accent: choice(prefs.accent, Object.keys(accentColors) as (keyof typeof accentColors)[], defaultAppearance.accent),
+    finish: choice(prefs.finish, ['paper', 'glossy'], defaultAppearance.finish),
+    tint: choice(prefs.tint, Object.keys(tintLevels) as (keyof typeof tintLevels)[], defaultAppearance.tint),
+    thinking: choice(prefs.thinking, ['ribbon', 'pulse'], defaultAppearance.thinking),
+    syntax: choice(prefs.syntax, Object.keys(syntaxPresets) as (keyof typeof syntaxPresets)[], defaultAppearance.syntax),
+    codeFont: choice(prefs.codeFont, Object.keys(codeFonts) as (keyof typeof codeFonts)[], defaultAppearance.codeFont),
+    boldKeywords: typeof prefs.boldKeywords === 'boolean' ? prefs.boldKeywords : defaultAppearance.boldKeywords,
+    italicComments: typeof prefs.italicComments === 'boolean' ? prefs.italicComments : defaultAppearance.italicComments,
     chatFont: choice(prefs.chatFont, ['plex', 'system', 'serif'], defaultAppearance.chatFont),
     chatFontSize: size(prefs.chatFontSize, 12, 20, defaultAppearance.chatFontSize),
     codeFontSize: size(prefs.codeFontSize, 11, 18, defaultAppearance.codeFontSize),
@@ -130,6 +167,12 @@ export function applyAppearance(preferences: AppearancePreferences, theme = reso
   const root = document.documentElement;
   root.dataset.theme = theme;
   root.dataset.accent = preferences.accent;
+  root.dataset.finish = preferences.finish;
+  root.dataset.thinking = preferences.thinking;
+  root.dataset.syntax = preferences.syntax;
+  root.dataset.codeFont = preferences.codeFont;
+  root.style.setProperty('--keyword-weight', preferences.boldKeywords ? '700' : '400');
+  root.style.setProperty('--comment-style', preferences.italicComments ? 'italic' : 'normal');
   root.dataset.density = preferences.density;
   root.dataset.motion = preferences.motion;
   root.dataset.motionSpeed = preferences.motionSpeed;
@@ -148,7 +191,7 @@ export function applyAppearance(preferences: AppearancePreferences, theme = reso
   const customAccent = overrides['--accent'];
   const accent = customAccent ?? palette[theme];
   const strong = customAccent
-    ? 'color-mix(in srgb, var(--accent) 86%, var(--text))'
+    ? mixHex(accent, theme === 'dark' ? '#ffffff' : '#000000', 0.14)
     : theme === 'dark' ? palette.strongDark : palette.strongLight;
   const accentStyles = {
     '--accent': accent, '--accent-strong': strong, '--accent-2': accent, '--accent-3': accent,
@@ -159,8 +202,10 @@ export function applyAppearance(preferences: AppearancePreferences, theme = reso
     '--active': `${accent}${theme === 'dark' ? '28' : '14'}`,
   };
   const useAppColor = preferences.accent !== 'cobalt' || !!customAccent;
+  const tint = preferences.tint === 'auto' ? (useAppColor ? 1 : 0)
+    : preferences.tint === 'rich' ? 1.35 : preferences.tint === 'subtle' ? 0.45 : 0;
   const colors: Record<string, string> = {
-    ...(useAppColor ? tintApplication(accent, theme, preferences.palette) : {}),
+    ...(tint ? tintApplication(accent, theme, preferences.palette, tint) : {}),
     ...overrides,
     ...(overrides['--text'] ? { '--foreground': overrides['--text'] } : {}),
     ...(overrides['--secondary'] ? { '--muted': overrides['--secondary'], '--rail-text': overrides['--secondary'] } : {}),
@@ -168,6 +213,16 @@ export function applyAppearance(preferences: AppearancePreferences, theme = reso
     ...(overrides['--surface'] ? { '--overlay': overrides['--surface'], '--elevated': overrides['--surface'] } : {}),
     ...(useAppColor ? accentStyles : {}),
   };
+  // Keep the outline and fill paired with each customized activity label.
+  for (const token of paletteTokens) {
+    if (!token.startsWith('--cat-')) continue;
+    const color = overrides[token];
+    for (const [suffix, alpha] of [['soft', '14'], ['border', '40']]) {
+      const name = `${token}-${suffix}`;
+      if (color) root.style.setProperty(name, color + alpha);
+      else root.style.removeProperty(name);
+    }
+  }
   const aliases = ['--foreground', '--muted', '--rail-text', '--rail-bg', '--overlay', '--elevated', '--hover', '--border-strong', '--folder'];
   for (const name of new Set([...paletteTokens, ...Object.keys(accentStyles), ...aliases])) {
     if (colors[name]) root.style.setProperty(name, colors[name]);
@@ -194,10 +249,10 @@ function mixHex(base: string, tint: string, strength: number): string {
   return `#${channels.join('')}`;
 }
 
-function tintApplication(color: string, theme: ResolvedTheme, palette: PalettePreset): Record<string, string> {
+function tintApplication(color: string, theme: ResolvedTheme, palette: PalettePreset, amount: number): Record<string, string> {
   const dark = theme === 'dark';
   const anchor = palette === 'indigo' ? (dark ? '#161222' : '#f6f3ff') : dark ? '#121216' : '#ffffff';
-  const strength = palette === 'graphite' ? 0.72 : 1;
+  const strength = (palette === 'graphite' ? 0.72 : 1) * amount;
   const tint = (light: number, night: number) => mixHex(anchor, color, (dark ? night : light) * strength);
   const text = mixHex(dark ? '#ffffff' : '#101016', color, 0.17);
   const secondary = mixHex(dark ? '#e2e5ed' : '#393945', color, 0.24);

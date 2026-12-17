@@ -307,7 +307,7 @@ impl Skills {
                                 format!("{} is available on PATH.", dependency.name)
                             } else {
                                 format!(
-                                    "Install {} separately; LocalLM never installs external CLIs.",
+                                    "Install {} separately; LM Code never installs external CLIs.",
                                     dependency.name
                                 )
                             },
@@ -848,6 +848,9 @@ pub async fn install_skill(
     state: tauri::State<'_, crate::AppState>,
     id: String,
 ) -> Result<(), String> {
+    if state.database()?.setting::<bool>("offline_mode")? {
+        return Err("Offline mode is enabled. Turn off Offline mode in Security settings to install skills.".into());
+    }
     // The install performs one HTTP GET per package file, with a 45 second
     // timeout each. The skills mutex is also what every skill read and every
     // chat-turn assembly needs, so holding it across the download froze

@@ -60,7 +60,7 @@ pub fn get(id: &str) -> Result<Preset, String> {
             mcp: true,
             system_time: true,
             skills: true,
-            harness: harness(&["project_inspect", "development_guide", "verification_run", "verification_report", "verification_compare", "change_impact", "http_session_create", "http_session_close", "http_request", "http_compare", "openapi_inspect", "openapi_request", "database_schema", "database_query", "database_explain", "database_rehearse", "database_cleanup", "benchmark_run", "benchmark_compare", "profile_inspect", "profile_capture", "profile_compare", "debugger_start", "debugger_inspect", "debugger_control", "debugger_events", "debugger_stop", "process_start", "process_poll", "process_write", "process_stop", "shell_run", "workspace_open_preview", "check_run", "check_report", "git_status", "git_diff", "git_stage", "git_unstage", "git_commit", "git_branch", "git_history", "worktree_enter", "worktree_exit", "lsp_diagnostics", "lsp_symbols", "lsp_references", "lsp_prepare_rename", "lsp_rename", "lsp_definition", "lsp_hover", "lsp_implementations", "lsp_code_actions", "lsp_prepare_code_action", "lsp_apply_edit", "lsp_execute_command",  "ptc_run", "todo_write", "goal_set", "memory_teach", "memory_recall", "taste_recall", "taste_teach", "get_weather", "web_search", "web_open", "web_find", "web_fetch_url", "web_fetch", "file_search", "format_paths", "skill_list", "skill_load", "session_rename", "session_move", "worktree_list", "models", "report_findings", "list_findings", "resolve_finding", "task_create", "task_update", "task_get", "task_list", "task_delete", "plan_submit", "ask_user", "artifact_read"]),
+            harness: harness(&["project_inspect", "development_guide", "verification_run", "verification_report", "verification_compare", "process_start", "process_poll", "process_write", "process_stop", "shell_run", "workspace_open_preview", "check_run", "check_report", "git_status", "git_diff", "git_stage", "git_unstage", "git_commit", "git_branch", "git_history", "worktree_enter", "worktree_exit", "ptc_run", "todo_write", "goal_set", "memory_teach", "memory_recall", "taste_recall", "taste_teach", "get_weather", "web_search", "web_open", "web_find", "web_fetch_url", "web_fetch", "file_search", "format_paths", "skill_list", "skill_load", "session_rename", "session_move", "worktree_list", "models", "report_findings", "list_findings", "resolve_finding", "task_create", "task_update", "task_get", "task_list", "task_delete", "plan_submit", "ask_user", "artifact_read"]),
         },
         MINIMAL => Preset {
             id: MINIMAL.into(),
@@ -84,12 +84,12 @@ pub fn get(id: &str) -> Result<Preset, String> {
             skills: true,
             harness: harness(&[
 
-                "project_inspect", "development_guide", "verification_run", "verification_report", "verification_compare", "change_impact", "http_session_create", "http_session_close", "http_request", "http_compare", "openapi_inspect", "openapi_request", "database_schema", "database_query", "database_explain", "database_rehearse", "database_cleanup", "benchmark_run", "benchmark_compare", "profile_inspect", "profile_capture", "profile_compare", "debugger_start", "debugger_inspect", "debugger_control", "debugger_events", "debugger_stop", "process_start", "process_poll", "process_write", "process_stop", "shell_run", "workspace_open_preview", "check_run", "check_report", "git_status", "git_diff", "git_stage", "git_unstage", "git_commit", "git_branch", "git_history", "worktree_enter", "worktree_exit", "lsp_diagnostics", "lsp_symbols", "lsp_references", "lsp_prepare_rename", "lsp_rename", "lsp_definition", "lsp_hover", "lsp_implementations", "lsp_code_actions", "lsp_prepare_code_action", "lsp_apply_edit", "lsp_execute_command",
+                "project_inspect", "development_guide", "verification_run", "verification_report", "verification_compare", "process_start", "process_poll", "process_write", "process_stop", "shell_run", "workspace_open_preview", "check_run", "check_report", "git_status", "git_diff", "git_stage", "git_unstage", "git_commit", "git_branch", "git_history", "worktree_enter", "worktree_exit",
                 "todo_write", "todo_add", "todo_update", "goal_set", "goal_clear", "subagent", "send_message",
                 "interrupt_agent", "list_agents", "list_subagent_models", "workflow_run", "ralph_run",
                 "terminal_create", "terminal_send", "terminal_close", "get_weather", "web_search", "web_read", "web_open", "web_find", "web_fetch_url", "web_fetch",
                 "file_search", "file_read", "file_write", "run_code", "memory_teach", "memory_recall", "taste_recall", "taste_teach",
-                "plan_submit", "ask_user", "artifact_read", "docker_exec",
+                "plan_submit", "ask_user", "artifact_read",
                 "format_paths", "skill_list", "skill_load", "session_rename", "session_move", "worktree_list", "models",
                 "report_findings", "list_findings", "resolve_finding",
                 "task_create", "task_update", "task_get", "task_list", "task_delete",
@@ -131,7 +131,7 @@ pub fn get(id: &str) -> Result<Preset, String> {
             system_time: true,
             skills: true,
             harness: harness(&[
-                "project_inspect", "development_guide", "verification_run", "verification_report", "verification_compare", "change_impact", "http_session_create", "http_session_close", "http_request", "http_compare", "openapi_inspect", "openapi_request", "database_schema", "database_query", "database_explain", "database_rehearse", "database_cleanup", "benchmark_run", "benchmark_compare", "profile_inspect", "profile_capture", "profile_compare", "debugger_start", "debugger_inspect", "debugger_control", "debugger_events", "debugger_stop", "process_start", "process_poll", "process_write", "process_stop", "shell_run", "workspace_open_preview", "check_run", "check_report", "git_status", "git_diff", "git_stage", "git_unstage", "git_commit", "git_branch", "git_history", "worktree_enter", "worktree_exit", "lsp_diagnostics", "lsp_symbols", "lsp_references", "lsp_prepare_rename", "lsp_rename", "lsp_definition", "lsp_hover", "lsp_implementations", "lsp_code_actions", "lsp_prepare_code_action", "lsp_apply_edit", "lsp_execute_command",
+                "project_inspect", "development_guide", "verification_run", "verification_report", "verification_compare", "process_start", "process_poll", "process_write", "process_stop", "shell_run", "workspace_open_preview", "check_run", "check_report", "git_status", "git_diff", "git_stage", "git_unstage", "git_commit", "git_branch", "git_history", "worktree_enter", "worktree_exit",
                 "todo_write", "todo_add", "todo_update", "goal_set", "goal_clear",
                 "subagent", "send_message", "interrupt_agent", "list_agents",
                 "terminal_create", "terminal_send", "terminal_close",
@@ -180,28 +180,6 @@ const ASSISTANT_CATALOG: &[&str] = &[
         "project_inspect", "development_guide", "verification_run",
         "verification_report",
         "verification_compare",
-        "change_impact",
-        "http_session_create",
-        "http_session_close",
-        "http_request",
-        "http_compare",
-        "openapi_inspect",
-        "openapi_request",
-        "database_schema",
-        "database_query",
-        "database_explain",
-        "database_rehearse",
-        "database_cleanup",
-        "benchmark_run",
-        "benchmark_compare",
-        "profile_inspect",
-        "profile_capture",
-        "profile_compare",
-        "debugger_start",
-        "debugger_inspect",
-        "debugger_control",
-        "debugger_events",
-        "debugger_stop",
         "process_start",
         "process_poll",
         "process_write",
@@ -218,18 +196,6 @@ const ASSISTANT_CATALOG: &[&str] = &[
         "git_history",
         "worktree_enter",
         "worktree_exit",
-        "lsp_diagnostics",
-        "lsp_symbols",
-        "lsp_references",
-        "lsp_prepare_rename",
-        "lsp_rename",
-        "lsp_definition",
-        "lsp_hover",
-        "lsp_implementations",
-        "lsp_code_actions",
-        "lsp_prepare_code_action",
-        "lsp_apply_edit",
-        "lsp_execute_command",
         "get_weather",
         "web_search",
         "web_read",
@@ -261,7 +227,6 @@ pub fn assistant_catalog() -> Vec<String> {
 pub fn harness_source_allowed(alias: &str, workspace: bool, execution: bool) -> bool {
     match alias {
         "workspace_open_preview" => workspace && execution,
-        name if crate::debug_tools::owns(name) => workspace && execution,
         name if crate::development_tools::owns(name) => {
             workspace && (!crate::development_tools::execution_tool(name) || execution)
         }
@@ -283,7 +248,7 @@ pub fn harness_source_allowed(alias: &str, workspace: bool, execution: bool) -> 
         | "lsp_execute_command" => workspace,
         "run_code" | "terminal_create" | "terminal_send" | "terminal_close" | "process_start"
         | "process_poll" | "process_write" | "process_stop" | "shell_run" | "check_run"
-        | "check_report" | "docker_exec" | "ptc_run" => execution,
+        | "check_report" | "ptc_run" => execution,
         _ => true,
     }
 }
@@ -329,7 +294,7 @@ pub fn list() -> Vec<Preset> {
 /// against `steps` — it is never evaluated by the host.
 pub fn ts_sdk(aliases: &[String]) -> String {
     let mut out = String::from(
-        "// LocalLM programmatic tool-calling SDK (generated).\n// Submit tool calls to ptc_run as a JSON 'plan' (dataflow: let/call/if/for/parallel,\n// {\"$\":\"name\"} references, op transforms) or a flat 'steps' batch [{tool, args}].\n// Each call is policy-checked individually before execution.\ndeclare function run_tool(name: string, args: unknown): unknown;\n",
+        "// LM Code programmatic tool-calling SDK (generated).\n// Submit tool calls to ptc_run as a JSON 'plan' (dataflow: let/call/if/for/parallel,\n// {\"$\":\"name\"} references, op transforms) or a flat 'steps' batch [{tool, args}].\n// Each call is policy-checked individually before execution.\ndeclare function run_tool(name: string, args: unknown): unknown;\n",
     );
     for alias in aliases {
         out.push_str(&format!(
@@ -537,7 +502,7 @@ mod tests {
                 "creator should include standard {alias}"
             );
         }
-        for advanced in ["workflow_run", "ralph_run", "docker_exec", "preset_guide"] {
+        for advanced in ["workflow_run", "ralph_run", "preset_guide"] {
             assert!(creator.harness.contains(&advanced.to_string()));
         }
     }

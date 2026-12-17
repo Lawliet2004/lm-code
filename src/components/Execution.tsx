@@ -11,12 +11,6 @@ export function Execution({ section = 'execution' }: { section?: 'execution' | '
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [testResults, setTestResults] = useState<Record<string, { status: 'testing' | 'success' | 'error'; message: string }>>({});
-  const [cloudKey, setCloudKey] = useState('');
-  const [hasCloudKey, setHasCloudKey] = useState(false);
-  const [cloudBusy, setCloudBusy] = useState(false);
-  const [cloudRevision, setCloudRevision] = useState(0);
-  const [cloudError, setCloudError] = useState('');
-  const [pendingCloud, setPendingCloud] = useState<Awaited<ReturnType<typeof api.pendingDaytonaOperations>>>([]);
   const [webSearch, setWebSearch] = useState<WebSearchConfig>({ provider: 'searxng', searxngBaseUrl: 'http://127.0.0.1:8080', googleApiKey: '', hasGoogleApiKey: false, googleCxId: '', searchFallbackEnabled: true });
   const [searchBusy, setSearchBusy] = useState(false);
   const [searchNotice, setSearchNotice] = useState('');
@@ -33,43 +27,24 @@ export function Execution({ section = 'execution' }: { section?: 'execution' | '
   useEffect(() => {
     if (!nativeAvailable) return;
     let disposed = false;
-    api.hasDaytonaKey().then(value => { if (!disposed) setHasCloudKey(value); }).catch(e => { if (!disposed) setError(errorMessage(e)); });
     api.getExecutionConfig().then(value => { if (!disposed) { setConfig(value); setExecutionLoaded(true); } }).catch(e => { if (!disposed) setError(errorMessage(e)); }).finally(() => { if (!disposed) setBusy(false); });
     return () => { disposed = true; };
   }, []);
-
-  useEffect(() => {
-    if (!nativeAvailable) return;
-    let disposed = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    async function refresh() {
-      try {
-        const value = await api.pendingDaytonaOperations();
-        if (!disposed) { setPendingCloud(value); setCloudError(''); }
-      } catch (e) {
-        if (!disposed) setCloudError(errorMessage(e));
-      } finally {
-        if (!disposed) timer = setTimeout(() => void refresh(), 5000);
-      }
-    }
-    void refresh();
-    return () => { disposed = true; clearTimeout(timer); };
-  }, [cloudRevision]);
 
   async function browse(key: 'pythonPath' | 'nodePath' | 'powershellPath') {
     try {
       const path = await open({ multiple: false });
       if (typeof path === 'string') {
         setConfig(current => ({ ...current, [key]: path }));
-        setTestResults(current => ({ ...current, [key]: { status: 'testing', message: '' } }));
+        await testInterpreter(key, path);
       }
     } catch (e) {
       setError(errorMessage(e));
     }
   }
 
-  async function testInterpreter(key: 'pythonPath' | 'nodePath' | 'powershellPath') {
-    const path = config[key];
+  async function testInterpreter(key: 'pythonPath' | 'nodePath' | 'powershellPath', overridePath?: string) {
+    const path = overridePath ?? config[key];
     if (!path.trim()) return;
     setTestResults(current => ({ ...current, [key]: { status: 'testing', message: 'Testing interpreter…' } }));
     try {
@@ -110,16 +85,6 @@ export function Execution({ section = 'execution' }: { section?: 'execution' | '
     } finally {
       setBusy(false);
     }
-  }
-
-  async function cloudAction(action: 'save' | 'forget' | 'cleanup', name?: string) {
-    setCloudBusy(true); setError(''); setNotice('');
-    try {
-      if (action === 'save') { await api.saveDaytonaKey(cloudKey); setCloudKey(''); setHasCloudKey(true); setNotice('Daytona key saved securely. Account access has not been verified.'); }
-      if (action === 'forget') { await api.forgetDaytonaKey(); setCloudKey(''); setHasCloudKey(false); setNotice('Daytona key removed.'); }
-      if (action === 'cleanup' && name) { await api.retryDaytonaCleanup(name); setNotice('Cloud resource removal confirmed.'); }
-    } catch (e) { setError(errorMessage(e)); }
-    finally { setCloudRevision(value => value + 1); setCloudBusy(false); }
   }
 
   async function save() {
@@ -223,7 +188,6 @@ export function Execution({ section = 'execution' }: { section?: 'execution' | '
         <p className="preference-footnote">Ask and Auto-approve reads require approval of the complete code. Full access follows the separate Bash and Python approval settings.</p>
       </section>
       {error && <p role="alert" className="error-banner">{error}</p>}
-      {cloudError && <p role="alert" className="error-banner">Cloud cleanup status could not be refreshed: {cloudError}</p>}
       {notice && <p role="status">{notice}</p>}</>}
       <section className="preference-section" aria-labelledby="web-search-heading">
         <div className="preference-section-heading"><h2 id="web-search-heading">Web search</h2><p>Connect a self-hosted SearXNG instance, or use Google Custom Search.</p></div>
@@ -232,7 +196,7 @@ export function Execution({ section = 'execution' }: { section?: 'execution' | '
             <div className="preference-row preference-toggle">
               <div className="preference-copy">
                 <label htmlFor="web-search-enabled">Web research</label>
-                <p>Allow research, page retrieval, and weather lookups.</p>
+                <p>Allow web research and page retrieval.</p>
               </div>
               <input id="web-search-enabled" className="switch" type="checkbox" aria-label="Enable web research" checked={webSearch.enabled ?? true} disabled={!nativeAvailable || searchBusy} onChange={event => { setSearchNotice(''); setWebSearch(current => ({ ...current, enabled: event.target.checked })); }} />
             </div>
@@ -382,66 +346,9 @@ export function Execution({ section = 'execution' }: { section?: 'execution' | '
         {searchError && <p role="alert" className="error-banner">{searchError}</p>}
         {searchNotice && <p role="status">{searchNotice}</p>}
       </section>
-      {section === 'execution' && <>
-      <section className="preference-section" aria-labelledby="cloud-heading">
-        <div className="preference-section-heading"><h2 id="cloud-heading">Daytona credentials</h2><p>{hasCloudKey ? 'An encrypted API key is saved.' : 'No Daytona key saved.'} Cloud execution cannot be started; a saved key stays until you choose Forget.</p></div>
-        <form onSubmit={event => { event.preventDefault(); void cloudAction('save'); }}>
-          <div className="preference-group">
-            <div className="preference-row preference-row-block">
-              <div className="preference-copy">
-                <label htmlFor="daytona-key">Daytona API key</label>
-                <p>Saving a key does not create a sandbox or verify account access.</p>
-              </div>
-              <input
-                id="daytona-key"
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                aria-label="Daytona API key"
-                value={cloudKey}
-                disabled={!nativeAvailable || cloudBusy}
-                onChange={event => setCloudKey(event.target.value)}
-              />
-            </div>
-            <div className="connector-actions">
-              <button className="primary" disabled={!nativeAvailable || cloudBusy || !cloudKey}>Save Daytona key</button>
-              {hasCloudKey && (
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={cloudBusy || pendingCloud.length > 0}
-                  onClick={() => void cloudAction('forget')}
-                >
-                  Forget Daytona key
-                </button>
-              )}
-            </div>
-          </div>
-        </form>
+      {section === 'execution' && (
         <p className="preference-footnote">To use local execution, choose a workspace folder under Tools and enable Local code. Runs have a 90-second maximum and capture up to 64 KiB per output stream.</p>
-      </section>
-      {pendingCloud.length > 0 && (
-        <section className="preference-section" aria-label="Pending cloud cleanup">
-          <div className="preference-section-heading"><h2>Cloud cleanup needs attention</h2><p>These operations may still have cloud resources. Their records are retained until removal is verified.</p></div>
-          <div className="preference-group">
-            {pendingCloud.map(item => (
-              <div className="settings-note" key={item.name}>
-                <p><strong>{item.name}</strong></p>
-                <p>{item.sandboxId ? `Sandbox: ${item.sandboxId}` : 'Creation outcome unknown; look up this operation name before retrying.'}</p>
-                {item.cleanupError && <p>{item.cleanupError}</p>}
-                <button
-                  className="secondary"
-                  disabled={!hasCloudKey || cloudBusy}
-                  onClick={() => void cloudAction('cleanup', item.name)}
-                >
-                  Retry cleanup
-                </button>
-              </div>
-            ))}
-          </div>
-        </section>
       )}
-      </>}
     </div>
   );
 }

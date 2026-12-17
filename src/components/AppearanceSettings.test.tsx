@@ -28,6 +28,7 @@ it('previews syntax overrides immediately, preserves both variants and restores 
     fireEvent.blur(input);
   };
   const first = render(<Settings />);
+  expect(screen.queryByRole('combobox', { name: 'Theme' })).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText('Base palette'), { target: { value: 'indigo' } });
   expect(root).toHaveAttribute('data-palette', 'indigo');
   const preview = within(screen.getByRole('region', { name: 'Live theme preview' }));
@@ -99,4 +100,81 @@ it('applies a bundled home wallpaper, restores it on reopen and supports clearin
   fireEvent.click(screen.getByRole('button', { name: 'None' }));
   expect(document.documentElement).toHaveAttribute('data-home-wallpaper', 'none');
   expect(document.documentElement.style.getPropertyValue('--home-wallpaper')).toBe('');
+});
+
+it('supports selecting the Onyx black app color option', () => {
+  render(<Settings />);
+  const onyxButton = screen.getByRole('button', { name: 'Onyx app color' });
+  fireEvent.click(onyxButton);
+  expect(onyxButton).toHaveAttribute('aria-pressed', 'true');
+  expect(document.documentElement).toHaveAttribute('data-accent', 'onyx');
+  expect(document.documentElement.style.getPropertyValue('--accent')).toBe('#141417');
+  expect(JSON.parse(localStorage.getItem(APPEARANCE_STORAGE_KEY)!)).toMatchObject({ accent: 'onyx' });
+});
+
+it('saves a glossy workspace with independent code styling and can undo a full reset', () => {
+  const first = render(<Settings />);
+  const root = document.documentElement;
+  const select = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  expect(screen.getByRole('button', { name: 'Paper' })).toHaveAttribute('aria-pressed', 'true');
+  const preview = screen.getByRole('region', { name: 'Live theme preview' });
+  expect(preview.querySelectorAll('.thinking-indicator svg path')).toHaveLength(2);
+  fireEvent.click(screen.getByRole('button', { name: 'Glossy' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Jade app color' }));
+  select('Workspace tint', 'rich');
+  select('Syntax palette', 'ember');
+  select('Code font', 'system');
+  select('Thinking indicator', 'pulse');
+  fireEvent.click(screen.getByLabelText('Bold keywords'));
+  fireEvent.click(screen.getByLabelText('Italic comments'));
+  fireEvent.click(screen.getByRole('button', { name: 'Alpine lake' }));
+  const saved = JSON.parse(localStorage.getItem(APPEARANCE_STORAGE_KEY)!);
+  expect(saved).toMatchObject({ finish: 'glossy', accent: 'jade', tint: 'rich', syntax: 'ember', codeFont: 'system',
+    boldKeywords: true, italicComments: false, thinking: 'pulse', homeWallpaper: 'mountains' });
+  first.unmount();
+  render(<Settings />);
+  expect(root.dataset).toMatchObject({ finish: 'glossy', codeFont: 'system', syntax: 'ember', thinking: 'pulse' });
+  expect(root.style.getPropertyValue('--keyword-weight')).toBe('700');
+  expect(root.style.getPropertyValue('--comment-style')).toBe('normal');
+  fireEvent.click(screen.getByRole('button', { name: 'Reset appearance' }));
+  expect(root.dataset).toMatchObject({ finish: 'paper', codeFont: 'jetbrains', syntax: 'auto', thinking: 'ribbon' });
+  fireEvent.click(screen.getByRole('button', { name: 'Undo reset' }));
+  expect(JSON.parse(localStorage.getItem(APPEARANCE_STORAGE_KEY)!)).toEqual(saved);
+});
+
+it('retains a custom accent in the other theme and supports controls-only tint', () => {
+  render(<Settings />);
+  const style = document.documentElement.style;
+  const input = screen.getByLabelText('Custom light color');
+  fireEvent.change(input, { target: { value: '#A122DD' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(style.getPropertyValue('--accent')).toBe('#a122dd');
+  expect(style.getPropertyValue('--surface')).not.toBe('');
+  fireEvent.change(screen.getByLabelText('Workspace tint'), { target: { value: 'off' } });
+  expect(style.getPropertyValue('--surface')).toBe('');
+  fireEvent.click(screen.getByRole('button', { name: 'Use dark appearance' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Teal app color' }));
+  expect(style.getPropertyValue('--accent')).toBe('#71d9ce');
+  fireEvent.click(screen.getByRole('button', { name: 'Use light appearance' }));
+  expect(style.getPropertyValue('--accent')).toBe('#a122dd');
+  fireEvent.click(screen.getByRole('button', { name: 'Reset app color' }));
+  expect(style.getPropertyValue('--accent')).toBe('#00736e');
+});
+
+it('previews file edits and resets each color group without losing other overrides', () => {
+  render(<Settings />);
+  const style = document.documentElement.style;
+  fireEvent.click(screen.getByRole('button', { name: 'File changes' }));
+  expect(screen.getByLabelText('File changes excerpt')).toHaveTextContent('Hello');
+  fireEvent.change(screen.getByLabelText('Pick added lines color'), { target: { value: '#f6f6f6' } });
+  fireEvent.change(screen.getByLabelText('Pick added text color'), { target: { value: '#ffffff' } });
+  expect(screen.getByText(/Low contrast/)).toHaveTextContent('Added text on added lines');
+  fireEvent.click(screen.getByRole('button', { name: 'Tool activity' }));
+  fireEvent.change(screen.getByLabelText('Pick commands color'), { target: { value: '#224477' } });
+  expect(style.getPropertyValue('--cat-command-soft')).toBe('#22447714');
+  fireEvent.click(screen.getByRole('button', { name: 'Reset file changes' }));
+  expect(style.getPropertyValue('--diff-add-bg')).toBe('');
+  expect(style.getPropertyValue('--cat-command')).toBe('#224477');
+  fireEvent.click(screen.getByRole('button', { name: 'Reset light colors' }));
+  expect(style.getPropertyValue('--cat-command-soft')).toBe('');
 });

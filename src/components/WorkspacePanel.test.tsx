@@ -6,6 +6,7 @@ import { WorkspacePanel } from './WorkspacePanel';
 const mocks = vi.hoisted(() => ({
   getWorkspace: vi.fn(),
   workspaceGit: vi.fn(),
+  workspaceSearch: vi.fn(),
   setWorkspace: vi.fn(),
   open: vi.fn(),
   openPath: vi.fn(),
@@ -24,6 +25,7 @@ vi.mock('../lib/api', () => ({
   api: {
     getWorkspace: mocks.getWorkspace,
     workspaceGit: mocks.workspaceGit,
+    workspaceSearch: mocks.workspaceSearch,
     setWorkspace: mocks.setWorkspace,
     editorRead: mocks.editorRead,
     editorSave: mocks.editorSave,
@@ -33,7 +35,7 @@ vi.mock('../lib/api', () => ({
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: mocks.open }));
 vi.mock('@tauri-apps/plugin-opener', () => ({ openPath: mocks.openPath }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ onCloseRequested: async (handler: (event: { preventDefault: () => void }) => Promise<void>) => { mocks.closeHandlers.push(handler); return () => { mocks.closeHandlers = mocks.closeHandlers.filter(item => item !== handler); }; }, destroy: mocks.destroy }) }));
-vi.mock('./CodeEditor', () => ({ CodeEditor: ({ initialContent, onChange }: { initialContent: string; onChange: (value: string) => void }) => <textarea aria-label="Code" defaultValue={initialContent} onChange={event => onChange(event.target.value)} /> }));
+vi.mock('./CodeEditor', () => ({ CodeEditor: ({ initialContent, focusLine, onChange }: { initialContent: string; focusLine?: { line: number; seq: number } | null; onChange: (value: string) => void }) => <textarea aria-label="Code" data-focus-line={focusLine?.line ?? ''} defaultValue={initialContent} onChange={event => onChange(event.target.value)} /> }));
 // The real panels drive PTY/native-webview calls; the tab shell is what this
 // suite covers.
 vi.mock('./TerminalPanel', async () => {
@@ -60,6 +62,7 @@ describe('WorkspacePanel', () => {
     mocks.closeHandlers.length = 0;
     mocks.getWorkspace.mockResolvedValue({ path: 'C:/workspace' });
     mocks.workspaceGit.mockResolvedValue({ branch: 'main', branches: ['main', 'dev'], status: '', diff: '' });
+    mocks.workspaceSearch.mockResolvedValue({ results: [], truncated: false });
     mocks.editorRead.mockResolvedValue({ content: 'original', sha256: 'initial' });
     mocks.editorSave.mockResolvedValue({ content: 'changed', sha256: 'saved' });
   });
@@ -93,18 +96,45 @@ describe('WorkspacePanel', () => {
     await user.click(screen.getByRole('button', { name: 'Toggle workspace panel' }));
     const launcher = document.querySelector<HTMLElement>('nav.workspace-empty')!;
     expect(launcher.getAttribute('aria-label')).toBe('Workspace shortcuts');
-    for (const label of ['Review', 'Terminal', 'Browser', 'Editor']) {
+    expect(within(launcher).getByRole('heading', { name: 'Open a surface' })).toBeInTheDocument();
+    for (const label of ['Browser', 'Terminal', 'Files', 'Diff', 'Side chat']) {
       expect(within(launcher).getByRole('button', { name: new RegExp(`^${label}`) })).toBeInTheDocument();
     }
-    await user.click(within(launcher).getByRole('button', { name: /^Editor/ }));
+    const sideChatBtn = within(launcher).getByRole('button', { name: /^Side chat/ });
+    expect(sideChatBtn.querySelector('kbd')).toHaveTextContent('S');
+    expect(within(launcher).queryByRole('button', { name: /^Device/ })).not.toBeInTheDocument();
+    await user.click(within(launcher).getByRole('button', { name: /^Files/ }));
     expect(await screen.findByTestId('workspace-tree')).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: /^Editor/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^Files/ })).toBeInTheDocument();
     // The + menu launches a second feature tab while the first stays open.
     await user.click(document.querySelector<HTMLElement>('.workspace-add summary')!);
     await user.click(within(document.querySelector<HTMLElement>('.workspace-add nav')!).getByRole('button', { name: /^Browser/ }));
     expect(await screen.findByTestId('browser-panel')).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: /^Editor/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^Files/ })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /^New tab/ })).toBeInTheDocument();
+  });
+
+  it('supports single-letter surface shortcuts on the empty launcher and dock toggles', async () => {
+    const user = userEvent.setup();
+    render(<><textarea aria-label="Draft" /><WorkspacePanel busy={false} revision="proj:conv-1" /></>);
+    await user.click(screen.getByRole('button', { name: 'Toggle workspace panel' }));
+    const panel = screen.getByRole('complementary', { name: 'Workspace inspector' });
+    expect(panel).toHaveAttribute('data-dock', 'right');
+    await user.click(screen.getByRole('button', { name: 'Dock panel to bottom' }));
+    expect(panel).toHaveAttribute('data-dock', 'bottom');
+    expect(screen.getByRole('separator', { name: 'Resize workspace panel' })).toHaveAttribute('aria-orientation', 'horizontal');
+    await user.click(screen.getByRole('button', { name: 'Dock panel to right' }));
+    expect(panel).toHaveAttribute('data-dock', 'right');
+    expect(screen.getByRole('separator', { name: 'Resize workspace panel' })).toHaveAttribute('aria-orientation', 'vertical');
+    // Typing inside a text input does not trigger single-letter surface shortcuts.
+    const draft = screen.getByLabelText('Draft');
+    draft.focus();
+    fireEvent.keyDown(draft, { key: 't' });
+    expect(screen.queryByTestId('terminal-panel')).not.toBeInTheDocument();
+    // Pressing T outside an input launches Terminal from the empty surface list.
+    draft.blur();
+    fireEvent.keyDown(window, { key: 't' });
+    expect(await screen.findByTestId('terminal-panel')).toBeInTheDocument();
   });
 
   it('supports keyboard shortcuts, expand, tab close, and closes on Escape', async () => {
@@ -276,5 +306,62 @@ describe('WorkspacePanel', () => {
     fireEvent.keyDown(window, { key: '`', ctrlKey: true });
     await waitFor(() => expect(screen.getByTestId('terminal-panel')).toHaveAttribute('data-root', ''));
     expect(mocks.terminalRoots[2]).toBe('');
+  });
+
+  it('opens Side chat via launcher, S key, and Ctrl+Shift+S without interfering with file saves', async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await user.click(screen.getByRole('button', { name: 'Toggle workspace panel' }));
+
+    // Pressing S on the empty launcher opens a Side chat tab.
+    fireEvent.keyDown(window, { key: 's' });
+    expect(screen.getByRole('tab', { name: /^Side chat/ })).toBeInTheDocument();
+    const sideInput = screen.getByRole('textbox', { name: 'Side chat message' });
+    await user.type(sideInput, 'Quick side question');
+
+    // Open a file tab and switch away, then verify Ctrl+Shift+S focuses Side chat without saving the file.
+    fireEvent.keyDown(window, { key: 'p', ctrlKey: true });
+    await user.click(screen.getByRole('button', { name: 'main.ts' }));
+    expect(await screen.findByLabelText('Code')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'S', ctrlKey: true, shiftKey: true });
+    expect(mocks.editorSave).not.toHaveBeenCalled();
+    expect(screen.getByRole('textbox', { name: 'Side chat message' })).toHaveValue('Quick side question');
+
+    await user.click(screen.getByRole('button', { name: 'Close Side chat' }));
+    expect(screen.queryByRole('tab', { name: /^Side chat/ })).not.toBeInTheDocument();
+  });
+
+  it('opens a requested file directly on the right side with its file-type icon, line target, and bare-name resolution', async () => {
+    mocks.workspaceSearch.mockResolvedValue({
+      results: [{ path: 'src/components/Chat.test.tsx', kind: 'file' }],
+      truncated: false,
+    });
+    const { rerender } = render(
+      <WorkspacePanel
+        busy={false}
+        revision="p1:c1"
+        workspacePath="/repo"
+        panelRequest={{ kind: 'file', seq: 1, path: 'Chat.test.tsx', line: 7 }}
+      />,
+    );
+    const tab = await screen.findByRole('tab', { name: /Chat\.test\.tsx/ });
+    expect(tab.querySelector('[data-file-icon="react-test"]')).not.toBeNull();
+    const editor = await screen.findByLabelText('Code');
+    expect(editor).toHaveAttribute('data-focus-line', '7');
+    expect(mocks.editorRead).toHaveBeenCalledWith('/repo', 'src/components/Chat.test.tsx');
+    // Direct file opens give the full panel width to the editor instead of squeezing it behind the tree.
+    expect(screen.getByTestId('workspace-tree')).toHaveAttribute('hidden');
+
+    // Requesting a new line on the same already-open file updates focusLine without reopening a duplicate tab.
+    rerender(
+      <WorkspacePanel
+        busy={false}
+        revision="p1:c1"
+        workspacePath="/repo"
+        panelRequest={{ kind: 'file', seq: 2, path: 'src/components/Chat.test.tsx', line: 24 }}
+      />,
+    );
+    await waitFor(() => expect(screen.getByLabelText('Code')).toHaveAttribute('data-focus-line', '24'));
+    expect(screen.getAllByRole('tab', { name: /Chat\.test\.tsx/ })).toHaveLength(1);
   });
 });

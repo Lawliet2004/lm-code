@@ -1,10 +1,10 @@
-//! Additive SQLite persistence for Knowledge Work modes, inline visual
+//! Additive SQLite persistence for inline visual
 //! artifacts with revision history, learning progress, and custom templates.
 //! All data stays local; deletion of a conversation cascades cleanly.
 
 use crate::knowledge::{
     CustomTemplate, CustomTemplateInput, DomainProfile, KnowledgeArtifact, KnowledgeArtifactInput,
-    LearningProgress, LearningProgressInput, WorkMode, WorkModeSettings,
+    LearningProgress, LearningProgressInput,
 };
 use crate::store::Store;
 use rusqlite::{params, OptionalExtension};
@@ -17,13 +17,7 @@ const MAX_TEMPLATE_BYTES: usize = 256 * 1024;
 pub fn initialize(connection: &rusqlite::Connection) -> Result<(), String> {
     connection
         .execute_batch(
-            "CREATE TABLE IF NOT EXISTS conversation_work_modes (
-                conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
-                mode TEXT NOT NULL,
-                domain_profile TEXT NOT NULL,
-                updated_at INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS knowledge_artifacts (
+            "CREATE TABLE IF NOT EXISTS knowledge_artifacts (
                 id TEXT PRIMARY KEY,
                 conversation_id TEXT REFERENCES conversations(id) ON DELETE CASCADE,
                 message_id TEXT,
@@ -84,81 +78,6 @@ fn bounded_json(value: &Value, depth: usize, count: &mut usize) -> bool {
 }
 
 impl Store {
-    pub fn work_mode(&self, conversation_id: Option<&str>) -> Result<WorkModeSettings, String> {
-        let default_mode: WorkMode = self.setting("work_mode.default").unwrap_or_default();
-        let default_profile: DomainProfile = self.setting("knowledge.profile").unwrap_or_default();
-        let row: Option<(String, String)> = match conversation_id.filter(|id| !id.is_empty()) {
-            Some(id) => self
-                .connection
-                .query_row(
-                    "SELECT mode, domain_profile FROM conversation_work_modes WHERE conversation_id = ?1",
-                    [id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(|e| e.to_string())?,
-            None => None,
-        };
-        let (override_mode, override_profile) = match row {
-            Some((m, p)) => (
-                WorkMode::parse(&m).ok(),
-                DomainProfile::parse(&p).ok(),
-            ),
-            None => (None, None),
-        };
-        Ok(WorkModeSettings {
-            default_mode,
-            default_profile,
-            override_mode,
-            override_profile,
-            effective_mode: override_mode.unwrap_or(default_mode),
-            effective_profile: override_profile.unwrap_or(default_profile),
-        })
-    }
-
-    pub fn set_work_mode(
-        &self,
-        conversation_id: Option<&str>,
-        mode: Option<WorkMode>,
-        domain_profile: Option<DomainProfile>,
-    ) -> Result<WorkModeSettings, String> {
-        let now = crate::store::now();
-        if let Some(id) = conversation_id.filter(|id| !id.is_empty()) {
-            if mode.is_none() && domain_profile.is_none() {
-                self.connection
-                    .execute(
-                        "DELETE FROM conversation_work_modes WHERE conversation_id = ?1",
-                        [id],
-                    )
-                    .map_err(|e| e.to_string())?;
-            } else {
-                let current = self.work_mode(Some(id))?;
-                let next_mode = mode.unwrap_or(current.effective_mode);
-                let next_profile = domain_profile.unwrap_or(current.effective_profile);
-                self.connection
-                    .execute(
-                        "INSERT INTO conversation_work_modes (conversation_id, mode, domain_profile, updated_at)
-                         VALUES (?1, ?2, ?3, ?4)
-                         ON CONFLICT(conversation_id) DO UPDATE SET
-                           mode = excluded.mode,
-                           domain_profile = excluded.domain_profile,
-                           updated_at = excluded.updated_at",
-                        params![id, next_mode.as_str(), next_profile.as_str(), now],
-                    )
-                    .map_err(|e| e.to_string())?;
-            }
-            return self.work_mode(Some(id));
-        }
-
-        if let Some(next_mode) = mode {
-            self.save_setting("work_mode.default", &next_mode)?;
-        }
-        if let Some(next_profile) = domain_profile {
-            self.save_setting("knowledge.profile", &next_profile)?;
-        }
-        self.work_mode(None)
-    }
-
     pub fn list_knowledge_artifacts(
         &self,
         conversation_id: Option<&str>,
@@ -231,7 +150,7 @@ impl Store {
         }
         if !matches!(
             input.kind.as_str(),
-            "mermaid" | "chart" | "flow" | "flashcards" | "quiz" | "template" | "simulation" | "sketch" | "openui"
+            "mermaid" | "chart" | "flow" | "flashcards" | "quiz" | "template" | "simulation" | "sketch" | "visual" | "openui"
         ) {
             return Err(format!("Unsupported artifact kind '{}'.", input.kind));
         }

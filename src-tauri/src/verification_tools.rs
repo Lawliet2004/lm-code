@@ -69,12 +69,7 @@ pub async fn execute(
                     (snap, inventory)
                 }
                 "affected" => {
-                    let graph = crate::semantic_impact::analyze(
-                        ctx,
-                        &json!({"changed_paths":args["source_paths"],"server":args["server"]}),
-                    )
-                    .await?;
-                    let mut paths = graph["affectedPaths"]
+                    let mut paths = args["source_paths"]
                         .as_array()
                         .cloned()
                         .unwrap_or_default();
@@ -97,10 +92,7 @@ pub async fn execute(
                     paths.sort_by_key(Value::to_string);
                     paths.dedup();
                     let snap = crate::source_inventory::snapshot(root, &paths, true)?;
-                    (
-                        snap,
-                        json!({"complete":graph["incomplete"]==false,"graph":graph}),
-                    )
+                    (snap, json!({"complete": false, "graph": null}))
                 }
                 _ => return Err("Unknown verification selection mode.".into()),
             };

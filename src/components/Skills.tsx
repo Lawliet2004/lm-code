@@ -25,8 +25,10 @@ export function Skills() {
       if (kind === 'install') await api.installSkill(item.id);
       if (kind === 'remove') { await api.removeSkill(item.id); if (preview?.id === item.id) setPreview(null); if (dependencies?.id === item.id) setDependencies(null); if (updateStatus?.id === item.id) setUpdateStatus(null); }
       if (kind === 'activate') await api.setSkillActive(item.id, !item.active);
-      setItems(await api.listSkills());
-      if (item.installed) setUpdateStatus({ id: item.id, status: await api.skillUpdateStatus(item.id) });
+      const nextItems = await api.listSkills();
+      setItems(nextItems);
+      const updated = nextItems.find(entry => entry.id === item.id);
+      if (updated?.installed) setUpdateStatus({ id: item.id, status: await api.skillUpdateStatus(item.id) });
     } catch (e) { setError(errorMessage(e)); }
     finally { setPending(''); }
   }

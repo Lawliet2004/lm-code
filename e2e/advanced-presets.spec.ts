@@ -39,7 +39,7 @@ test('advanced profiles persist through the app save path and fit desktop and na
   }
   await page.goto('/');
   await openTools();
-  for (const [id, name] of [['code', /^Code \(PTC\)/], ['minimal', /^Minimal/], ['creator', /^Creator/]] as const) {
+  for (const [id, name] of [['minimal', /^Minimal/], ['creator', /^Creator/]] as const) {
     await page.getByRole('radio', { name }).check();
     await expect.poll(() => page.evaluate(() => localStorage.getItem('fixture-preset'))).toBe(id);
     await page.reload();

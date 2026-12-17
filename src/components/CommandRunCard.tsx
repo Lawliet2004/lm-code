@@ -7,6 +7,7 @@ import { AccumulatedAnsiParser, parseAnsi, type AnsiLine } from '../lib/ansi';
 import { TraceIcon, toolKindOf } from './TraceIcon';
 import { ActivityLabel, TerminalCursor } from './ActivityIndicator';
 import { CodeBlock } from './CodeBlock';
+import type { ChangedFile } from '../lib/toolActivity';
 import { DiffLines, diffCounts } from './DiffView';
 
 export interface CommandRunCardProps {
@@ -25,6 +26,7 @@ export interface CommandRunCardProps {
   stdout?: string;
   stderr?: string;
   diff?: string | null;
+  edits?: ChangedFile[];
   durationMs?: number;
   error?: string | null;
   errorCode?: string;
@@ -193,6 +195,7 @@ export function CommandRunCard({
   envelopeStatus,
   resultPath,
   structuredResult,
+  edits,
   diagnosticResult,
   arguments: args,
   artifactId,
@@ -222,7 +225,7 @@ export function CommandRunCard({
   }, [status]);
 
   const command = recordedCommand || (typeof args?.CommandLine === 'string' ? args.CommandLine : undefined);
-  const paths = Array.isArray(args?.changes) ? args.changes.flatMap(change => typeof change?.path === 'string' ? [change.path] : []) : [];
+  const paths = edits?.length ? edits.map(edit => edit.path) : Array.isArray(args?.changes) ? args.changes.flatMap(change => typeof change?.path === 'string' ? [change.path] : []) : [];
   const path = textArg(args?.path, args?.file_path, args?.AbsolutePath, args?.TargetFile, args?.DirectoryPath, resultPath, paths[0]);
   const startLine = args?.StartLine ?? args?.startLine ?? args?.start;
   const endLine = args?.EndLine ?? args?.endLine ?? args?.end;
@@ -230,7 +233,7 @@ export function CommandRunCard({
   const { added: addedCount, removed: removedCount } = useMemo(() => diff ? diffCounts(diff) : { added: 0, removed: 0 }, [diff]);
   const summaryTitle = textArg(args?.toolSummary, args?.taskName, args?.prompt, args?.Prompt, args?.Description, args?.description, args?.toolAction);
 
-  const category = toolKindOf(toolName, { ...args, ...(command ? { command } : {}), ...(code ? { code } : {}) }, diff ? { diff } : {});
+  const category = toolKindOf(toolName, { ...args, ...(command ? { command } : {}), ...(code ? { code } : {}) }, diff ? { diff } : { changes: edits });
   const isWeb = category === 'web';
   const isEdit = category === 'edit';
   const isSearch = isWeb || category === 'search' || category === 'folder';
@@ -249,6 +252,7 @@ export function CommandRunCard({
   if (isWeb) {
     displayVerb = unsettled ? 'Browse' : status === 'running' ? 'Browsing' : webOpen ? 'Opened' : toolName === 'web_find' ? 'Found' : 'Searched the web';
   } else if (isEdit) displayVerb = unsettled ? 'Edit' : status === 'running' ? 'Editing' : 'Edited';
+  else if (category === 'image') displayVerb = unsettled ? 'View image' : running ? 'Viewing image' : 'Viewed image';
   else if (isRead) displayVerb = status === 'running' ? 'Reading file' : 'Read file';
   else if (isDirectory) displayVerb = unsettled ? 'List directory' : status === 'running' ? 'Listing directory' : 'Listed directory';
   else if (isSearch) displayVerb = unsettled ? 'Search files' : status === 'running' ? 'Searching files' : 'Searched files';
@@ -304,19 +308,23 @@ export function CommandRunCard({
     : displayTitle === operation ? ''
     : displayTitle === toolTitle && operation === toolName ? environment : displayTitle;
   const actionLabel = isCommand && command ? displayVerb
-    : isEdit || isRead || isSearch ? displayVerb
+    : isEdit || isRead || isSearch || category === 'image' ? displayVerb
     : running && !localLabel ? `Running ${operation}` : operation;
   const accessibleTarget = category === 'tool' && operation === toolName ? `${operation}${target ? ` ${target}` : ''}` : target || operation;
 
+  const targetName = isEdit && status === 'completed' && path === target ? target.split(/[\\/]/).pop() || target : target;
+  const preview = targetName.length > 512 ? targetName.slice(0, 512) + '…' : targetName;
   const hasOutput = Boolean(stdout || stderr);
+  const hasShell = isCommand && command && status === 'completed' && exitCode === 0 && !isError;
+  const hasEdits = Boolean(edits?.length);
   const views: { id: ResultView; label: string }[] = [];
-  if (hasOutput) views.push({ id: 'terminal', label: isCommand && command ? 'Shell' : 'Output' });
+  if (hasOutput || hasShell) views.push({ id: 'terminal', label: isCommand && command ? 'Shell' : 'Output' });
   if (structuredResult) views.push({ id: 'result', label: 'Result' });
-  if (diff) views.push({ id: 'diff', label: 'Diff' });
+  if (diff || hasEdits) views.push({ id: 'diff', label: 'Diff' });
   if (code) views.push({ id: 'code', label: 'Code' });
   if (command) views.push({ id: 'command', label: 'Command' });
   if (args && Object.keys(args).length > 0) views.push({ id: 'raw', label: 'Parameters' });
-  const preferredView = diff ? 'diff' : structuredResult ? 'result' : views[0]?.id;
+  const preferredView = diff || hasEdits ? 'diff' : hasShell && !hasOutput ? 'terminal' : structuredResult ? 'result' : views[0]?.id;
   const activeTab = views.some(view => view.id === selectedView) ? selectedView : preferredView;
   const duration = formatDuration(durationMs);
   const hasMetadata = Boolean(environment !== 'Local' || localServerId || authorization || cwd || resultStatus || envelopeStatus || errorCode || localLabel || diagnosticResult);
@@ -410,11 +418,11 @@ export function CommandRunCard({
         if (hasDetails) { setInspected(true); setExpanded(!detailsOpen); onInspect?.(!detailsOpen); }
       }}>
         <div className="header-left">
-          <TraceIcon kind={category} size={15} />
+          <TraceIcon kind={category} size={17} live={running && isCommand} />
           <span className="activity-entry-label" data-testid={running ? 'status-running' : undefined}>
             <strong className="activity-kind" role={running ? 'status' : undefined}><ActivityLabel active={running}>{actionLabel}</ActivityLabel></strong>
-            {target && <> <span className="tool-target"><code className={command ? 'command-preview' : 'cmd-title'} title={target}>{target}</code></span></>}
-            {running && isCommand && !hasOutput && <TerminalCursor />}
+            {target && <> <span className="tool-target"><code className={command ? 'command-preview' : 'cmd-title'} title={target}>{preview}</code></span></>}
+
           </span>
         </div>
 
@@ -490,6 +498,7 @@ export function CommandRunCard({
               data-testid="terminal-viewport"
             >
               {isCommand && command && <div className="shell-prompt"><span aria-hidden="true">$</span><code>{command}</code></div>}
+              {!hasOutput && hasShell && <div className="shell-empty">No output</div>}
               {stdoutLines.length > 0 && <OutputChannel name={stderrLines.length ? 'stdout' : undefined} lines={stdoutLines} live={running} following={following} pageEnd={stdoutEnd} setPageEnd={setStdoutEnd} />}
               {stderrLines.length > 0 && <OutputChannel name="stderr" lines={stderrLines} live={running} following={following} pageEnd={stderrEnd} setPageEnd={setStderrEnd} />}
               {!following && hasOutput && (
@@ -501,7 +510,7 @@ export function CommandRunCard({
           )}
 
           {activeTab === 'terminal' && isCommand && exitCode != null && !running &&
-            <div className="shell-exit">Exit code {exitCode}</div>}
+            <div className="shell-exit">{hasShell ? <span title="Exit code 0"><Check size={14} aria-hidden="true" /> Success</span> : <>Exit code {exitCode}</>}</div>}
 
           {activeTab === 'result' && structuredResult && (
             <div className="code-view" data-testid="result-viewport">
@@ -509,7 +518,10 @@ export function CommandRunCard({
             </div>
           )}
 
-          {activeTab === 'diff' && diff && (
+          {activeTab === 'diff' && hasEdits && <div className="patch-edits">
+            {edits?.map((edit, index) => <PatchEdit key={index} edit={edit} />)}
+          </div>}
+          {activeTab === 'diff' && !hasEdits && diff && (
             <div className="diff-viewport" data-testid="diff-viewport">
               <DiffLines diff={diff} path={path} />
             </div>
@@ -605,4 +617,19 @@ export function CommandRunCard({
       </div></div>
     </div>}
   </>;
+}
+
+
+function PatchEdit({ edit }: { edit: ChangedFile }) {
+  const [open, setOpen] = useState(false);
+  const counts = useMemo(() => edit.diff && diffCounts(edit.diff), [edit.diff]);
+  const path = edit.destination || edit.path;
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>
+      <TraceIcon kind="edit" size={16} />
+      <span>Edited <span className="patch-name" title={path}>{path.split(/[\\/]/).pop()}</span></span>
+      {counts && <span className="trace-diff-counts">+{counts.added} −{counts.removed}</span>}
+    </summary>
+    {open && <div className="diff-viewport">{edit.diff ? <DiffLines diff={edit.diff} path={path} /> : <p>{edit.kind} · {path}</p>}</div>}
+  </details>;
 }

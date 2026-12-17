@@ -948,8 +948,6 @@ pub struct TurnPlan {
     /// model answers through its `finish` tool, which must stay reachable on
     /// finalizing rounds.
     pub arex_tools: bool,
-    /// Active work mode and domain profile for this conversation turn.
-    pub work_mode: crate::knowledge::WorkModeConfig,
 }
 
 impl TurnPlan {
@@ -1069,7 +1067,7 @@ async fn assemble_turn_for_task(
     connector_tools: Option<Vec<crate::connectors::ToolSelection>>,
     options: TurnOptions<'_>,
 ) -> Result<TurnPlan, String> {
-    let (exists, preset_id, work_mode) = {
+    let (exists, preset_id, inline_hint) = {
         let store = state.database()?;
         let exists = !conversation_id.is_empty() && store.conversation_exists(conversation_id)?;
         let preset_id = match options.new_chat_preset.filter(|_| !exists) {
@@ -1078,14 +1076,7 @@ async fn assemble_turn_for_task(
                 .conversation_preset(conversation_id)
                 .unwrap_or_else(|_| crate::presets::STANDARD.to_string()),
         };
-        let wm = store
-            .work_mode((!conversation_id.is_empty()).then_some(conversation_id))
-            .map(|s| crate::knowledge::WorkModeConfig {
-                mode: s.effective_mode,
-                domain_profile: s.effective_profile,
-            })
-            .unwrap_or_default();
-        (exists, preset_id, wm)
+        (exists, preset_id, crate::knowledge::inline_guidance(&store, conversation_id, content))
     };
     let workspace_path = if let Some(path) = options.draft_workspace {
         path
@@ -1313,13 +1304,7 @@ async fn assemble_turn_for_task(
         {
             continue;
         }
-        if matches!(alias.as_str(), "weather" | "get_weather")
-            && (offline
-                || !state
-                    .database()?
-                    .setting::<crate::weather::WeatherConfig>("weather_config")?
-                    .enabled)
-        {
+        if matches!(alias.as_str(), "weather" | "get_weather") {
             continue;
         }
         if crate::web_search::worker_tool(alias) {
@@ -1349,29 +1334,6 @@ async fn assemble_turn_for_task(
             } else {
                 crate::connectors::AgentTool::harness(alias)?
             };
-            if crate::lsp_tools::owns(alias) {
-                let config = crate::lsp_client::load(&*state.database()?);
-                match config {
-                    Ok(config) => {
-                        if !crate::lsp_tools::configure_tool(&mut tool, &config) {
-                            if config.enabled {
-                                let notice="Language server tools are unavailable. Check the enabled executable paths in Language server settings.";
-                                if !tool_notice.as_deref().unwrap_or("").contains(notice) {
-                                    add_tool_notice(&mut tool_notice, notice.into());
-                                }
-                            }
-                            continue;
-                        }
-                    }
-                    Err(error) => {
-                        let notice = format!("Language server configuration is invalid: {error}");
-                        if !tool_notice.as_deref().unwrap_or("").contains(&notice) {
-                            add_tool_notice(&mut tool_notice, notice);
-                        }
-                        continue;
-                    }
-                }
-            }
             crate::development_tools::configure_tool(&mut tool, &*state.database()?)?;
             if (web_disabled || offline) && alias == "web_read" {
                 if let Some(properties) = tool.tool.input_schema["properties"].as_object_mut() {
@@ -1394,8 +1356,8 @@ async fn assemble_turn_for_task(
             {
                 tool.tool.input_schema["x-locallm-always-ask"] = json!(true);
             }
-            if crate::debug_tools::owns(alias) || crate::development_tools::execution_tool(alias) {
-                if !execution_config.bash.enabled && alias != "debugger_stop" {
+            if crate::development_tools::execution_tool(alias) {
+                if !execution_config.bash.enabled {
                     continue;
                 }
                 if execution_config.bash.always_ask {
@@ -1446,7 +1408,7 @@ async fn assemble_turn_for_task(
                 continue;
             }
             let definitions = if computer {
-                crate::computer_use::tool_definitions()
+                Vec::new()
             } else {
                 crate::automation::browser_tools()
             };
@@ -1501,10 +1463,10 @@ async fn assemble_turn_for_task(
             } else {
                 "grok"
             };
-            let session = crate::subscription_auth::get_valid_session(&state.daytona_vault, kind).await?;
+            let session = crate::subscription_auth::get_valid_session(&state.vault, kind).await?;
             let (token, account_id) = (session.access_token, session.account_id);
             Backend::subscription(&provider.name, &provider.base_url, token, account_id, model)?
-                .with_subscription_auth(state.daytona_vault.clone(), kind)
+                .with_subscription_auth(state.vault.clone(), kind)
         } else if provider.api_format == crate::providers::OPENAI_CHAT_COMPLETIONS
             || provider.api_format == crate::providers::OPENAI_RESPONSES
             || provider.api_format == crate::providers::FREETOKEN_OPENAI_COMPAT
@@ -1513,7 +1475,7 @@ async fn assemble_turn_for_task(
             let key = crate::providers::resolve_api_key(
                 &provider,
                 state
-                    .daytona_vault
+                    .vault
                     .load_blocking(&crate::providers::credential_id(&provider_id)).await?,
             )?;
             Backend::openai(&provider, key, model)?
@@ -1630,7 +1592,7 @@ async fn assemble_turn_for_task(
             preferences.reasoning_mode = mode;
         }
         backend.prepare_preferences(&mut preferences)?;
-        if (coding_surface || work_mode.mode == crate::knowledge::WorkMode::KnowledgeWork)
+        if (coding_surface || inline_hint.is_some())
             && preferences.max_tokens > 0
             && backend.context_is_estimate()
         {
@@ -1671,35 +1633,10 @@ async fn assemble_turn_for_task(
     if selection.provider_id.is_some() {
         injections.push(("model_capabilities".into(),format!("Model capability metadata (reported/configured support is not independent verification): {}",backend.capability_report())));
     }
-    probe_runtime_thinking(&backend, &preferences.model_path).await;
     if supports_images {
         crate::automation::add_model_images(&mut history, &*state.database()?, conversation_id)?;
     }
-    let mut tool_schemas_suppressed = false;
-    if matches!(&backend, Backend::Local { .. }) && !tools.is_empty() {
-        let fingerprint = crate::tool_compat::selection_fingerprint(
-            &preferences.runtime_path,
-            &preferences.model_path,
-        );
-        let state_name = state
-            .database()?
-            .tool_compatibility(&fingerprint)?
-            .unwrap_or_default();
-        let compat = crate::tool_compat::CompatState::parse(&state_name);
-        // A path-only historical flag is unknown and does not suppress tools.
-        let _ = state
-            .database()?
-            .local_tool_calling_supported(&preferences.runtime_path, &preferences.model_path)?;
-        if !crate::tool_compat::tools_enabled(compat) {
-            tools.clear();
-            tool_schemas_suppressed = true;
-            let message = "Tool calling is unsupported for this runtime build and model. Use Retest tool calling after replacing the runtime. Other conversations are unaffected.";
-            tool_notice = Some(match tool_notice {
-                Some(existing) => format!("{existing} {message}"),
-                None => message.into(),
-            });
-        }
-    }
+    let tool_schemas_suppressed = false;
     // Same resolved policy as tool assembly: unreadable settings mean no clock.
     let system_time_enabled =
         preset.system_time && capability_policy.denial("system_time").is_none();
@@ -1738,13 +1675,8 @@ async fn assemble_turn_for_task(
             tool.connector != "Harness" || !quick_omits_harness(&tool.alias, content, &preset.id)
         });
     }
-    if work_mode.mode == crate::knowledge::WorkMode::KnowledgeWork {
-        tools.retain(|tool| {
-            tool.connector != "Harness" || !crate::knowledge::is_engineering_only_tool(&tool.alias)
-        });
-        if let Some(hint) = crate::knowledge::slash_intent_hint(content) {
-            injections.push(("knowledge_intent".into(), hint));
-        }
+    if let Some(hint) = inline_hint {
+        injections.push(("knowledge_intent".into(), hint));
     }
     let arex_tools = crate::arex::adapt_tools(
         if selection.provider_id.is_some() {
@@ -1766,7 +1698,6 @@ async fn assemble_turn_for_task(
     // settings are corrupt, dispatch retains its existing audited refusal.
     let rules = crate::permission_rules::load_checked(&*state.database()?).ok();
     let compact_workspace = use_workspace
-        && work_mode.mode != crate::knowledge::WorkMode::KnowledgeWork
         && (coding_surface || preset.id == crate::presets::STANDARD);
     let discovery =
         crate::tool_discovery::attach_for_turn(&mut tools, compact_workspace, rules.as_ref())?;
@@ -1877,7 +1808,6 @@ async fn assemble_turn_for_task(
         context_length,
         id_slot,
         arex_tools,
-        work_mode,
     };
     inject_plan_mode(&mut plan, options.plan_mode, rules.as_ref());
     if !options.retry_failed_round {
@@ -2007,23 +1937,14 @@ fn freeze_tool_catalog_for_turn(
 
 fn frozen_system_for(plan: &TurnPlan) -> String {
     let aliases: Vec<&str> = plan.tools.iter().map(|tool| tool.alias.as_str()).collect();
-    let is_knowledge_work = plan.work_mode.mode == crate::knowledge::WorkMode::KnowledgeWork;
-    let mut prompt = crate::prompt::frozen_system_for_project_mode(
+    crate::prompt::frozen_system_for_project(
         &plan.preferences.system_prompt,
         &plan.skill_instructions,
         &plan.project_instructions,
         plan.ptc_sdk.as_deref(),
         &aliases,
         false, // Specifications belong to the isolated final-answer pass.
-        is_knowledge_work,
-    );
-    if plan.work_mode.mode == crate::knowledge::WorkMode::KnowledgeWork {
-        prompt.push_str("\n\n");
-        prompt.push_str(&crate::knowledge::system_guidance(
-            plan.work_mode.domain_profile,
-        ));
-    }
-    prompt
+    )
 }
 
 /// Render the model-visible message list. One leading frozen system, then
@@ -4934,39 +4855,6 @@ pub async fn send_message(
     send_registered_turn(&state, conversation_id, content, connector_ids, connector_tools, plan_mode, reasoning_mode, channel, recovery_id, resume_failed_message_id, resume_task_id).await
 }
 
-/// Drive a full chat turn headlessly from background triggers (such as the
-/// global-hotkey Voice Agent) and return the final assistant reply text.
-pub(crate) async fn run_background_prompt(
-    state: &AppState,
-    conversation_id: String,
-    prompt: String,
-) -> Result<String, String> {
-    let channel = Channel::new(|_| Ok(()));
-    send_registered_turn(
-        state,
-        conversation_id.clone(),
-        prompt,
-        None,
-        None,
-        Some(false),
-        None,
-        channel,
-        None,
-        None,
-        None,
-    )
-    .await?;
-    let store = state.database()?;
-    let messages = store.messages(&conversation_id)?;
-    let reply = messages
-        .into_iter()
-        .rev()
-        .find(|message| message.role == "assistant")
-        .map(|message| message.content)
-        .unwrap_or_default();
-    Ok(reply)
-}
-
 fn recoverable_chat_channel(signals: std::sync::Arc<crate::session_runs::Signals>, channel: Channel<Value>) -> Channel<ChatEvent> {
     // A missing old webview must not decide a pending approval or abort a turn.
     // Approval authority stays with the existing explicit resolution commands.
@@ -4999,7 +4887,7 @@ pub(crate) async fn send_registered_message(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn send_registered_turn(
+pub(crate) async fn send_registered_turn(
     state: &AppState,
     conversation_id: String,
     content: String,
@@ -5039,7 +4927,9 @@ async fn send_registered_turn(
             if let Some(task_id) = resume_task_id.as_deref() {
                 prepare_task_resume(&store, &conversation_id, Some(task_id))?;
             }
-            (Some(store.stage_pending_turn_with_resume(&conversation_id, &content, recovery_id.as_deref(), resume_task_id.as_deref())?), None)
+            let pending = store.stage_pending_turn_with_resume(&conversation_id, &content, recovery_id.as_deref(), resume_task_id.as_deref())?;
+            let _ = crate::workspace_ui::touch_conversation_project(&store, &conversation_id);
+            (Some(pending), None)
         }
     };
     let _slot = registration.wait_for_slot(|| {
@@ -5752,109 +5642,6 @@ fn quick_omits_harness(alias: &str, prompt: &str, preset: &str) -> bool {
     preset == crate::presets::STANDARD && !research && ["web_read", "web_find"].contains(&alias)
 }
 
-/// Reasoning-control kwargs for a finalizing round, detected per model file:
-/// AREX and the bundled MiniCPM always honor `enable_thinking`; other GGUFs
-/// are checked once via `tokenizer.chat_template` and cached for the session.
-static THINKING_CONTROLS: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashMap<String, Option<Value>>>,
-> = std::sync::OnceLock::new();
-
-async fn probe_runtime_thinking(backend: &Backend, model_path: &str) {
-    let Backend::Local {
-        client,
-        endpoint,
-        key,
-        ..
-    } = backend
-    else {
-        return;
-    };
-    let cache = THINKING_CONTROLS.get_or_init(Default::default);
-    if cache.lock().is_ok_and(|map| map.contains_key(model_path)) {
-        return;
-    }
-    // Runtime templates include built-in fallbacks absent from GGUF metadata.
-    // A failed probe is retryable and never becomes a claim of support.
-    let result = client
-        .get(format!("{}/props", endpoint.trim_end_matches('/')))
-        .bearer_auth(key)
-        .timeout(Duration::from_secs(2))
-        .send()
-        .await;
-    if let Ok(response) = result {
-        if response.status().is_success() {
-            if let Ok(props) = response.json::<Value>().await {
-                let template = props["chat_template"].as_str().unwrap_or("");
-                let control = if template.contains("enable_thinking") {
-                    Some(json!({"enable_thinking":false}))
-                } else if template.contains("reasoning_effort") {
-                    Some(json!({"reasoning_effort":"low"}))
-                } else {
-                    None
-                };
-                if let Ok(mut map) = cache.lock() {
-                    if map.len() < 64 {
-                        map.insert(model_path.to_string(), control);
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[tauri::command]
-pub async fn local_reasoning_capability(
-    state: State<'_, AppState>,
-) -> Result<Option<String>, String> {
-    let model_path = state.database()?.preferences()?.model_path;
-    let backend = {
-        let mut runtime = state.runtime.lock().await;
-        if runtime.inspect().phase != "ready" {
-            return Ok(None);
-        }
-        Backend::local(
-            runtime.endpoint.clone(),
-            runtime.api_key.clone(),
-            runtime.context_length,
-        )?
-    };
-    probe_runtime_thinking(&backend, &model_path).await;
-    Ok(thinking_kwargs(&model_path, false).map(|kwargs| {
-        if kwargs.get("enable_thinking").is_some() {
-            "enable_thinking".into()
-        } else {
-            "reasoning_effort".into()
-        }
-    }))
-}
-
-fn thinking_kwargs(model_path: &str, arex: bool) -> Option<Value> {
-    if arex || model_path.ends_with(crate::model_catalog::MODEL_FILENAME) {
-        return Some(json!({"enable_thinking": false}));
-    }
-    if model_path.is_empty() {
-        return None;
-    }
-    let cache =
-        THINKING_CONTROLS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-    if let Some(entry) = cache.lock().ok()?.get(model_path) {
-        return entry.clone();
-    }
-    let detected = crate::gguf::model_metadata(std::path::Path::new(model_path))
-        .ok()
-        .and_then(|meta| match meta.thinking_control.as_deref() {
-            Some("reasoning_effort") => Some(json!({"reasoning_effort": "low"})),
-            Some(_) => Some(json!({"enable_thinking": false})),
-            None => None,
-        });
-    if let Ok(mut map) = cache.lock() {
-        if map.len() < 64 {
-            map.insert(model_path.to_string(), detected.clone());
-        }
-    }
-    detected
-}
-
 #[allow(clippy::too_many_arguments)]
 fn request_payload(
     messages: &[Value],
@@ -5894,31 +5681,8 @@ fn request_payload(
     if denied || finalizing {
         payload["repeat_penalty"] = json!(1.1);
     }
-    // On a finalizing round thinking only competes with the answer for the
-    // response reserve — disable it for the templates that honor the kwarg.
-    // Support comes from the model's GGUF chat template, not a filename list,
-    // so any loaded model gets the control it actually implements.
-    if finalizing
-        || preferences.reasoning_mode == crate::store::ReasoningMode::Quick
-        || (tools.is_empty() && preferences.reasoning_mode == crate::store::ReasoningMode::Auto)
-    {
-        if let Some(kwargs) = thinking_kwargs(&preferences.model_path, arex) {
-            payload["chat_template_kwargs"] = kwargs;
-        }
-    }
     // Internal preference: translated only by a backend with a known protocol.
     payload["locallm_reasoning_mode"] = json!(preferences.reasoning_mode);
-    if !finalizing && preferences.reasoning_mode == crate::store::ReasoningMode::Think {
-        if let Some(mut kwargs) = thinking_kwargs(&preferences.model_path, arex) {
-            if kwargs.get("enable_thinking").is_some() {
-                kwargs["enable_thinking"] = json!(true);
-            }
-            if kwargs.get("reasoning_effort").is_some() {
-                kwargs["reasoning_effort"] = json!("high");
-            }
-            payload["chat_template_kwargs"] = kwargs;
-        }
-    }
     if let Some(slot) = id_slot {
         payload["id_slot"] = json!(slot);
     }
@@ -5959,7 +5723,6 @@ mod finish_tests {
             crate::workspace_ui::file_task(&store, &fresh.id, Some("next")).unwrap();
             fresh.id
         };
-        THINKING_CONTROLS.get_or_init(Default::default).lock().unwrap().insert(model.into(), None);
         let answer = format!("data: {}\r\n\r\ndata: [DONE]\r\n\r\n", json!({
             "choices":[{"delta":{"content":"The response fits."},"finish_reason":"stop"}]
         }));
@@ -6851,7 +6614,7 @@ mod finish_tests {
     fn finalization_forces_tool_choice_none_and_minicpm_thinking_off() {
         let messages = vec![serde_json::json!({"role":"user","content":"Hello"})];
         let preferences = crate::store::Preferences {
-            model_path: crate::model_catalog::MODEL_FILENAME.into(),
+            model_path: "Qwen3.5-9B-UD-Q4_K_XL.gguf".into(),
             ..Default::default()
         };
         let tools = vec![serde_json::json!({"type":"function","function":{"name":"web_search"}})];
@@ -6868,7 +6631,6 @@ mod finish_tests {
         // so removing them would invalidate the whole KV cache prefix.
         assert!(payload.get("tools").is_some());
         assert_eq!(payload["tool_choice"], "none");
-        assert_eq!(payload["chat_template_kwargs"]["enable_thinking"], false);
     }
 
     #[test]
@@ -6893,7 +6655,6 @@ mod finish_tests {
         );
         assert!(payload.get("tools").is_some());
         assert!(payload.get("tool_choice").is_none());
-        assert_eq!(payload["chat_template_kwargs"]["enable_thinking"], false);
         // Only the finalizing round opens the channel — normal rounds and
         // denied rounds still disable calls.
         let normal = super::request_payload(
@@ -7199,12 +6960,12 @@ mod reasoning_preference_tests {
     #[test]
     fn ordinary_quick_rounds_control_known_templates_without_changing_output_budget() {
         let preferences = crate::store::Preferences {
-            model_path: crate::model_catalog::MODEL_FILENAME.into(),
+            model_path: "Qwen3.5-9B-UD-Q4_K_XL.gguf".into(),
             reasoning_mode: crate::store::ReasoningMode::Quick,
             ..Default::default()
         };
         let payload = request_payload(&[], &[], &preferences, false, false, None, false);
-        assert_eq!(payload["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(payload["locallm_reasoning_mode"], "quick");
         assert_eq!(payload["max_tokens"], preferences.max_tokens);
         let thinking = crate::store::Preferences {
             reasoning_mode: crate::store::ReasoningMode::Think,
@@ -7212,8 +6973,8 @@ mod reasoning_preference_tests {
         };
         assert_eq!(
             request_payload(&[], &[], &thinking, false, false, None, false)
-                ["chat_template_kwargs"]["enable_thinking"],
-            true
+                ["locallm_reasoning_mode"],
+            "think"
         );
     }
     #[test]
@@ -8847,7 +8608,7 @@ mod output_recovery_tests {
         crate::test_support::select_fixture_model(&state, dir.path());
         let (base, requests, server) = crate::test_support::scripted_sse(vec![
             call_wire("settled", r#"{"path":"saved.txt","content":"created"}"#, "tool_calls"),
-            "data: {\"error\":{\"code\":\"inference_timeout\"}}\r\n\r\n".into(),
+            "data: {\"error\":{\"code\":\"fatal_stream_error\",\"message\":\"Upstream provider terminated stream.\"}}\r\n\r\n".into(),
             text_wire("Saved saved.txt.", "stop"),
         ]).await;
         let id = conversation(&state, base).await;

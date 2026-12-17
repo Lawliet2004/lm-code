@@ -131,7 +131,7 @@ export class PinnedPageFetcher {
       })();
       this.robots.set(url.origin, task);
     }
-    return new RobotsChecker().isPathAllowed(url.pathname + url.search, await this.robots.get(url.origin), 'LocalLM-Research');
+    return new RobotsChecker().isPathAllowed(url.pathname + url.search, await this.robots.get(url.origin), 'LM-Code-Research');
   }
   async fetch(raw, overrides = {}) {
     const options = {timeoutSeconds: 10, maxBytes: 5 * 1024 * 1024, maxRedirects: 5, ...overrides};

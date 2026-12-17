@@ -1,6 +1,4 @@
-//! Dual Work Mode (Software Engineering vs Knowledge Work), Knowledge Work
-//! domain profiles, inline generative artifact prompt instructions, tool
-//! filtering, slash-command intent hints, and Tauri IPC commands.
+//! Shared inline chat guidance and saved artifact commands.
 
 use crate::AppState;
 use serde::{Deserialize, Serialize};
@@ -8,33 +6,6 @@ use serde_json::Value;
 use tauri::State;
 
 pub(crate) use crate::knowledge_store::initialize;
-
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkMode {
-    #[default]
-    SoftwareEngineering,
-    KnowledgeWork,
-}
-
-impl WorkMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::SoftwareEngineering => "software_engineering",
-            Self::KnowledgeWork => "knowledge_work",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Result<Self, String> {
-        match raw.trim() {
-            "software_engineering" | "software-engineering" | "engineering" | "swe" => {
-                Ok(Self::SoftwareEngineering)
-            }
-            "knowledge_work" | "knowledge-work" | "knowledge" => Ok(Self::KnowledgeWork),
-            other => Err(format!("Unknown work mode '{other}'.")),
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -70,27 +41,9 @@ impl DomainProfile {
             "business_management" | "business" | "management" => Ok(Self::BusinessManagement),
             "data_analysis" | "data" | "analytics" => Ok(Self::DataAnalysis),
             "productivity_planning" | "productivity" | "planning" => Ok(Self::ProductivityPlanning),
-            other => Err(format!("Unknown Knowledge Work domain profile '{other}'.")),
+            other => Err(format!("Unknown saved template category '{other}'.")),
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkModeConfig {
-    pub mode: WorkMode,
-    pub domain_profile: DomainProfile,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkModeSettings {
-    pub default_mode: WorkMode,
-    pub default_profile: DomainProfile,
-    pub override_mode: Option<WorkMode>,
-    pub override_profile: Option<DomainProfile>,
-    pub effective_mode: WorkMode,
-    pub effective_profile: DomainProfile,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -187,173 +140,230 @@ pub struct CustomTemplateInput {
     pub content: Value,
 }
 
-/// Engineering-only harness tools omitted in Knowledge Work mode so local
-/// models keep compact tool lists focused on knowledge, research, and data.
-pub fn is_engineering_only_tool(alias: &str) -> bool {
-    matches!(
-        alias,
-        "git_status"
-            | "git_diff"
-            | "git_stage"
-            | "git_unstage"
-            | "git_commit"
-            | "git_branch"
-            | "git_history"
-            | "worktree_enter"
-            | "worktree_exit"
-            | "worktree_list"
-            | "session_move"
-            | "project_inspect"
-            | "development_guide"
-            | "verification_run"
-            | "verification_report"
-            | "verification_compare"
-            | "change_impact"
-            | "check_run"
-            | "check_report"
-            | "format_paths"
-            | "workspace_open_preview"
-            | "ptc_run"
-            | "docker_exec"
-            | "benchmark_run"
-            | "benchmark_compare"
-            | "profile_inspect"
-            | "profile_capture"
-            | "profile_compare"
-            | "debugger_start"
-            | "debugger_inspect"
-            | "debugger_control"
-            | "debugger_events"
-            | "debugger_stop"
-            | "terminal_create"
-            | "terminal_send"
-            | "terminal_close"
-            | "process_start"
-            | "process_poll"
-            | "process_write"
-            | "process_stop"
-            | "shell_run"
-            | "http_session_create"
-            | "http_session_close"
-            | "http_request"
-            | "http_compare"
-            | "openapi_inspect"
-            | "openapi_request"
-            | "database_schema"
-            | "database_query"
-            | "database_explain"
-            | "database_rehearse"
-            | "database_cleanup"
-            | "report_findings"
-            | "list_findings"
-            | "resolve_finding"
-    ) || alias.starts_with("lsp_")
-}
+/// The same small, per-request drawing API is available to connected agents
+/// and the built-in harness. It never enters the frozen system prefix.
+const DRAWING: &str = r#"Use a fenced `lm-visual` block of plain synchronous JavaScript. First line // Title. Write one frame directly (no HTML, imports, DOM, timers or wrapper). Each frame starts clean. ctx is a 640x360 Canvas 2D subset: paths, lines, arcs, ellipse, quadratic/bezier curves, rects, fillText, save/restore, translate/rotate/scale, setLineDash. Use hex colors or built-in strings ink/accent/muted for strokeStyle and fillStyle. Use readable labels and units.
+slider("Speed",1,50,1,20) returns a number (label,min,max,step,initial). Call animate(5) for playback over 5 seconds, t is elapsed seconds starting at 0. metric("Range",value) displays a readout. Optional axes(xMin,xMax,yMin,yMax,xLabel,yLabel) draws labeled axes and sets X(x), Y(y) for pixel conversion and plot(x=>Math.sin(x),accent) for curves. Use JS Math for live calculations, state assumptions and keep the drawing in bounds. Example:
+```lm-visual
+// Wave
+const a=slider("Amplitude",0,2,0.1,1);
+animate(2*Math.PI);
+axes(-6,6,-2,2);
+plot(x=>a*Math.sin(x-t),accent);
+```"#;
 
-/// Compact, cache-stable system guidance injected only in Knowledge Work mode.
-/// Designed to stay concise (~450 tokens) so small local models (4B–8B) and
-/// large models alike compose reliable inline visual experiences directly in chat.
-pub fn system_guidance(profile: DomainProfile) -> String {
-    let profile_note = match profile {
-        DomainProfile::General => "Domain profile: General Knowledge. Combine clear explanations with helpful diagrams, charts, comparison tables, or interactive study tools when they genuinely aid understanding.",
-        DomainProfile::ResearchLearning => "Domain profile: Research & Learning. Favor structured evidence, concept maps, timelines, study roadmaps, glossaries, formula sheets (LaTeX), interactive simulations, flashcards, and diagnostic quizzes.",
-        DomainProfile::Hr => "Domain profile: Human Resources (HR). Focus on structured, fair, unbiased HR deliverables: job descriptions, interview question banks, candidate assessment scorecards, onboarding plans, training matrices, and performance review templates using editable locallm-template blocks.",
-        DomainProfile::BusinessManagement => "Domain profile: Business & Management. Favor SWOT matrices, decision matrices, executive summaries, KPI comparison charts, process flowcharts, project proposals, and risk registers.",
-        DomainProfile::DataAnalysis => "Domain profile: Data Analysis. Favor clean ECharts visualizations (bar, line, scatter, heatmap, radar, treemap, histogram), summary tables, and transparent analytical notes. Never fabricate real-world numbers; label illustrative curves as synthetic_demo.",
-        DomainProfile::ProductivityPlanning => "Domain profile: Productivity & Planning. Favor actionable roadmaps, Gantt charts (Mermaid), Kanban boards, checklists, weekly/daily planners, and risk/decision matrices using interactive locallm-template blocks.",
-    };
+const QUIZ: &str = r#"For a quiz use `lm-quiz` JSON {"id":"q","title":"Quiz","questions":[{"id":"1","type":"mcq","prompt":"...","options":["A","B"],"answer":0,"explanation":"..."}]}. Answer is zero-based. Also true_false (boolean), fill_blank (string), multi_select (index array)."#;
+const CARDS: &str = r#"For flashcards use `lm-flashcards` JSON {"id":"deck","title":"Review","cards":[{"id":"1","front":"...","back":"..."}]}."#;
+const CHART: &str = r#"For data charts use `lm-chart` JSON {"id":"trend","title":"Trend","chartType":"line","dataOrigin":"grounded","categories":["A","B"],"series":[{"name":"Values","data":[1,2]}]}. Use synthetic_demo for illustrative data. Never invent measurements."#;
+const FLOW: &str = r#"For editable graphs use `lm-flow` JSON {"id":"flow","title":"Flow","nodes":[{"id":"a","label":"Start"},{"id":"b","label":"End"}],"edges":[{"from":"a","to":"b","label":"Next"}]}."#;
+const DIAGRAM: &str =
+    "Use a fenced mermaid block for diagrams and flowcharts. Quote labels with punctuation.";
+const WHITEBOARD: &str = r#"For an empty drawing board use `lm-sketch` JSON {"id":"board","title":"Whiteboard","elements":[]}."#;
 
-    format!(
-        "Work Mode: KNOWLEDGE WORK.\n{profile_note}\n\n\
-For this turn, answer as a tutor or research assistant. When asked for a quiz, flashcards, chart, diagram or data flow, produce the requested fenced block directly in chat. Do not build an app or create files for these requests. Use locallm-flow for interactive data flows, with unique node IDs, valid endpoints and labeled arrows. For research, distinguish evidence from inference and never invent citations. Use distinct IDs for new activities.\n\
-You can compose native, interactive visual artifacts directly INSIDE your Markdown chat response whenever visuals make the answer clearer. Plain Markdown text alone is always valid for simple questions—do not force unnecessary visuals.\n\
-These fenced artifact blocks render inline in chat with ZERO tools or file writes required: they work even when Workspace files, Execution, or Browser tools are off. Never emit raw HTML/JavaScript (` ```html `) to build quizzes, charts, diagrams, or templates, and NEVER call `tool_search` or tell the user to enable file tools for inline visuals:\n\n\
-1. Diagrams (`mermaid`): flowcharts (`flowchart TD`), `sequenceDiagram`, `classDiagram`, `erDiagram`, `stateDiagram-v2`, `mindmap`, `timeline`, `gantt`, `gitGraph`, `sankey-beta`. Always quote node labels containing parentheses, colons, or brackets, e.g. `A[\"Slow Start (cwnd)\"]`, and avoid raw HTML tags like `<br/>`.\n\
-2. Charts (`locallm-chart`): strict JSON `{{\"schemaVersion\":1,\"id\":\"slug\",\"title\":\"Title\",\"chartType\":\"bar|line|area|pie|doughnut|scatter|bubble|histogram|heatmap|radar|treemap\",\"dataOrigin\":\"grounded|synthetic_demo\",\"xLabel\":\"X\",\"yLabel\":\"Y\",\"categories\":[\"A\",\"B\"],\"series\":[{{\"name\":\"Series\",\"data\":[10,20]}}]}}`. NEVER fabricate real-world metrics; set `\"dataOrigin\":\"synthetic_demo\"` for conceptual/illustrative curves.\n\
-3. Interactive node graphs (`locallm-flow`): strict JSON `{{\"schemaVersion\":1,\"id\":\"slug\",\"title\":\"Title\",\"direction\":\"TB|LR\",\"nodes\":[{{\"id\":\"n1\",\"label\":\"Client\",\"kind\":\"input|process|decision|database|service|output\",\"detail\":\"Optional detail\"}}],\"edges\":[{{\"from\":\"n1\",\"to\":\"n2\",\"label\":\"HTTP\"}}]}}`.\n\
-4. Flashcards (`locallm-flashcards`): strict JSON `{{\"schemaVersion\":1,\"id\":\"slug\",\"title\":\"Deck Title\",\"cards\":[{{\"id\":\"c1\",\"front\":\"Question\",\"back\":\"Answer\",\"tag\":\"Topic\"}}]}}`.\n\
-5. Quizzes (`locallm-quiz`): strict JSON `{{\"schemaVersion\":1,\"id\":\"slug\",\"title\":\"Quiz Title\",\"difficulty\":\"beginner|intermediate|advanced\",\"questions\":[{{\"id\":\"q1\",\"type\":\"mcq|true_false|fill_blank|multi_select|matching\",\"prompt\":\"...\",\"options\":[\"A\",\"B\"],\"answer\":0,\"explanation\":\"...\"}}]}}`. Always use key `\"prompt\"` and zero-based `\"answer\"`; for `true_false` answer is `true|false`; for `fill_blank` answer is string; for `multi_select` answer is array of option indices; for `matching` use `pairs:[{{\"left\":\"...\",\"right\":\"...\"}}]`.\n\
-6. Editable templates (`locallm-template`): strict JSON `{{\"schemaVersion\":1,\"id\":\"slug\",\"templateKind\":\"document|scorecard|checklist|kanban|matrix|roadmap|cornell|swot\",\"title\":\"Title\",\"category\":\"HR|Research|Education|Business|Productivity|Documentation\",\"sections\":[{{\"id\":\"s1\",\"heading\":\"Section\",\"fields\":[{{\"label\":\"Field\",\"value\":\"Content\"}}]}}],\"items\":[{{\"id\":\"i1\",\"text\":\"Item\",\"status\":\"todo|doing|done\",\"score\":4,\"maxScore\":5,\"notes\":\"\"}}]}}`.\n\
-7. Interactive simulations (`locallm-simulation`): strict JSON `{{\"schemaVersion\":1,\"id\":\"slug\",\"title\":\"Title\",\"simKind\":\"sorting|binary-search|bfs|dfs|lru|tcp-congestion|cpu-scheduling|memory-allocation|normal-distribution|math-function|step-solution\",\"params\":{{...}}}}`.\n\n\
-For comparison matrices include columns (strings) and rows (arrays of strings of the same width). For blank whiteboards use a `locallm-sketch` JSON block with title, id and an empty elements array.\n\
-When asked to modify or improve an existing artifact, preserve its `id` and `title` so the workspace tracks it as the next revision."
-    )
-}
-
-/// Connected agents take a single prompt. Keep display and history text separate.
-pub fn provider_prompt(content: &str, mode: WorkMode, profile: DomainProfile) -> std::borrow::Cow<'_, str> {
-    if mode != WorkMode::KnowledgeWork {
-        return std::borrow::Cow::Borrowed(content);
+fn request_hint(request: &str, previous: Option<&str>) -> Option<String> {
+    // Only the request participates in routing. Quoted code from an edit
+    // or a saved visual may itself contain words like "file" or "website".
+    let q = request.split("```").next()?.trim().to_lowercase();
+    let words: Vec<_> = q
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |terms: &[&str]| terms.iter().any(|term| words.contains(term));
+    let command = q.split_whitespace().next()?;
+    let inline = has(&["inline"]) || q.contains("in chat");
+    let mut tips = Vec::new();
+    match command {
+        "/visual" | "/simulate" | "/plot" => tips.push(DRAWING),
+        "/chart" => tips.push(CHART),
+        "/diagram" | "/mindmap" => tips.push(DIAGRAM),
+        "/flow" => tips.push(FLOW),
+        "/quiz" => tips.push(QUIZ),
+        "/flashcards" => tips.push(CARDS),
+        "/sketch" => tips.push(WHITEBOARD),
+        _ => {
+            let excludes_visual = [
+                "text only",
+                "plain text",
+                "no visual",
+                "no diagram",
+                "no animation",
+                "no chart",
+                "no plot",
+                "do not draw",
+                "don't draw",
+                "without a chart",
+            ]
+            .iter()
+            .any(|phrase| q.contains(phrase));
+            let project_request = has(&["fix", "refactor", "debug", "implement"])
+                || (has(&[
+                    "build", "create", "make", "write", "develop", "generate", "add",
+                ]) && has(&[
+                    "website",
+                    "webpage",
+                    "app",
+                    "html",
+                    "component",
+                    "script",
+                    "file",
+                ]))
+                || q.contains("save to ")
+                || q.contains("in python");
+            let definition = q.starts_with("what is ") || q.starts_with("what are ");
+            if excludes_visual || (!inline && (project_request || definition)) {
+                return None;
+            }
+            if has(&["quiz", "quizzes"]) {
+                tips.push(QUIZ);
+            }
+            if has(&["flashcard", "flashcards"]) {
+                tips.push(CARDS);
+            }
+            if has(&["whiteboard"]) {
+                tips.push(WHITEBOARD);
+            }
+            if has(&["flowchart", "flowcharts", "mindmap", "diagram", "diagrams"])
+                || q.contains("mind map")
+            {
+                tips.push(if has(&["editable", "interactive"]) {
+                    FLOW
+                } else {
+                    DIAGRAM
+                });
+            } else if q.contains("data flow") || q.contains("flow graph") {
+                tips.push(FLOW);
+            }
+            if has(&["chart", "charts", "histogram"]) {
+                tips.push(CHART);
+            }
+            if has(&[
+                "visualize",
+                "visualise",
+                "visualization",
+                "visualisation",
+                "visualizations",
+                "visual",
+                "plot",
+                "plots",
+                "animate",
+                "animation",
+                "animated",
+                "simulate",
+                "simulation",
+                "sketch",
+            ]) || (tips.is_empty()
+                && (has(&["interactive", "interactively", "draw", "graph"])
+                    || (q.starts_with("show me how ") && !q.starts_with("show me how to "))
+                    || q.starts_with("show how ")))
+            {
+                tips.push(DRAWING);
+            }
+            if tips.is_empty() {
+                if let Some(language) = previous {
+                    tips.push(match language {
+                        "lm-visual" => DRAWING,
+                        "quiz" => QUIZ,
+                        "flashcards" => CARDS,
+                        "chart" => CHART,
+                        "flow" => FLOW,
+                        "mermaid" | "diagram" => DIAGRAM,
+                        _ => return None,
+                    });
+                }
+            }
+        }
     }
-    let guidance = system_guidance(profile);
-    let command = content.split_whitespace().next().unwrap_or_default();
-    let hint = slash_intent_hint(command).unwrap_or_default();
-    format!("{guidance}\n{hint}\n\nUser request:\n{content}").into()
+    if tips.is_empty() {
+        return None;
+    }
+    Some(format!("LM Code supports inline visuals in this reply. Only when requested, put the visual directly in Markdown using the fenced format below. No workspace files, website, browser or tools are needed to display it. For revisions return the full updated block with the same title and id.\n{}", tips.join("\n")))
 }
 
-/// Optional slash shortcuts (`/diagram`, `/chart`, `/mindmap`, `/quiz`,
-/// `/flashcards`, `/template`, `/summary`, `/flow`, `/simulate`) translate into
-/// a compact volatile hint without requiring special syntax.
-pub fn slash_intent_hint(content: &str) -> Option<String> {
-    let trimmed = content.trim();
-    let (cmd, rest) = trimmed
-        .split_once(char::is_whitespace)
-        .unwrap_or((trimmed, ""));
-    let directive = match cmd.to_ascii_lowercase().as_str() {
-        "/diagram" => "The user requested a diagram. Include a clean `mermaid` fenced block (quoting labels with special characters) plus a concise explanation.",
-        "/mindmap" => "The user requested a mind map. Include a `mermaid` block starting with `mindmap` plus a concise overview.",
-        "/flow" => "The user requested an interactive graph. Include a `locallm-flow` JSON block with clear nodes, kinds, details, and labeled edges.",
-        "/chart" => "The user requested a chart. Include a `locallm-chart` JSON block using the compact categories and series schema above. Mark illustrative data as `synthetic_demo`; never invent real statistics.",
-        "/quiz" => "The user requested an interactive quiz. Include a `locallm-quiz` JSON block with varied question types, clear explanations, and accurate answers.",
-        "/flashcards" => "The user requested a flashcard deck. Include a `locallm-flashcards` JSON block with 5–10 focused front/back study cards.",
-        "/template" => "The user requested a structured template. Include an editable `locallm-template` JSON block populated for their topic.",
-        "/simulate" => "The user requested an interactive simulation. Include a `locallm-simulation` JSON block alongside a step-by-step explanation.",
-        "/summary" => "The user requested a structured summary. Provide a crisp executive summary with key takeaways and, where helpful, a `locallm-template` outline.",
-        _ => return None,
-    };
-    Some(if rest.trim().is_empty() {
-        directive.to_string()
+pub(crate) fn inline_guidance(
+    store: &crate::store::Store,
+    conversation: &str,
+    content: &str,
+) -> Option<String> {
+    let envelope = attachment_envelope(content);
+    let request = envelope
+        .as_ref()
+        .and_then(|v| v["text"].as_str())
+        .unwrap_or(content);
+    // A short follow-up such as "add air resistance" can revise the last
+    // visual without requiring the user to repeat its format.
+    let prefix = request
+        .trim_start()
+        .chars()
+        .take(10)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let previous = if !conversation.is_empty()
+        && [
+            "add ", "change ", "update ", "modify ", "now ", "make it ", "compare ", "try ",
+            "use ", "what if ",
+        ]
+        .iter()
+        .any(|word| prefix.starts_with(word))
+    {
+        store.connection.query_row(
+            "SELECT content FROM messages WHERE conversation_id=?1 AND role='assistant' ORDER BY created_at DESC,rowid DESC LIMIT 1",
+            [conversation], |r| r.get::<_, String>(0)).ok()
     } else {
-        format!("{directive} Topic: {}", rest.trim())
-    })
+        None
+    };
+    let kind = previous
+        .as_deref()
+        .and_then(|text| text.lines().find_map(fence_kind));
+    let hint = request_hint(request, kind)?;
+    let mode = store
+        .presentation_mode((!conversation.is_empty()).then_some(conversation))
+        .ok()?;
+    (mode.effective_mode != crate::presentation::Mode::Text).then_some(hint)
 }
 
-/// Detect whether an assistant message already contains inline Knowledge Work
-/// visual artifacts so `Auto` post-agent OpenUI formatting doesn't duplicate work.
+fn attachment_envelope(content: &str) -> Option<Value> {
+    if !content.trim_start().starts_with('{') {
+        return None;
+    }
+    let json: Value = serde_json::from_str(content).ok()?;
+    (json["kind"] == "locallm-attachments-v1" && json["text"].is_string()).then_some(json)
+}
+
+pub fn provider_prompt<'a>(content: &'a str, hint: Option<&str>) -> std::borrow::Cow<'a, str> {
+    let Some(hint) = hint else {
+        return content.into();
+    };
+    let prefix = |text: &str| format!("{hint}\n\nUser request:\n{text}");
+    // Native connectors unpack image parts from the original message envelope.
+    if let Some(mut envelope) = attachment_envelope(content) {
+        envelope["text"] = prefix(envelope["text"].as_str().unwrap_or_default()).into();
+        return envelope.to_string().into();
+    }
+    prefix(content).into()
+}
+
+fn fence_kind(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    let lang = line
+        .strip_prefix("```")
+        .or_else(|| line.strip_prefix("~~~"))?
+        .split_whitespace()
+        .next()?;
+    if lang == "lm-visual" || lang == "mermaid" {
+        return Some(lang);
+    }
+    let kind = lang
+        .strip_prefix("lm-")
+        .or_else(|| lang.strip_prefix("locallm-"))?;
+    matches!(
+        kind,
+        "chart" | "flow" | "quiz" | "flashcards" | "diagram" | "simulation" | "sketch" | "template"
+    )
+    .then_some(kind)
+}
+
 pub fn has_inline_knowledge_artifacts(answer: &str) -> bool {
-    [
-        "```mermaid",
-        "```locallm-diagram",
-        "```locallm-chart",
-        "```locallm-flow",
-        "```locallm-flashcards",
-        "```locallm-quiz",
-        "```locallm-template",
-        "```locallm-simulation",
-        "```locallm-sketch",
-    ]
-    .iter()
-    .any(|marker| answer.contains(marker))
-}
-
-#[tauri::command]
-pub fn get_work_mode(
-    state: State<'_, AppState>,
-    conversation_id: Option<String>,
-) -> Result<WorkModeSettings, String> {
-    state.database()?.work_mode(conversation_id.as_deref())
-}
-
-#[tauri::command]
-pub fn set_work_mode(
-    state: State<'_, AppState>,
-    conversation_id: Option<String>,
-    mode: Option<WorkMode>,
-    domain_profile: Option<DomainProfile>,
-) -> Result<WorkModeSettings, String> {
-    state
-        .database()?
-        .set_work_mode(conversation_id.as_deref(), mode, domain_profile)
+    answer.lines().any(|line| fence_kind(line).is_some())
 }
 
 #[tauri::command]
@@ -422,50 +432,80 @@ mod tests {
     use crate::store::Store;
 
     #[test]
-    fn connected_agent_receives_only_the_active_modes_guidance() {
-        let request = "/flow library loans";
-        let profile = DomainProfile::ResearchLearning;
-        assert_eq!(provider_prompt(request, WorkMode::SoftwareEngineering, profile), request);
-        let prompt = provider_prompt(request, WorkMode::KnowledgeWork, profile);
-        assert!(prompt.contains("Research & Learning"));
-        assert!(prompt.contains(&slash_intent_hint("/flow").unwrap()));
-        assert_eq!(prompt.matches(request).count(), 1);
-        assert!(prompt.ends_with(request));
+    fn unified_visual_requests_leave_ordinary_turns_and_web_projects_alone() {
+        for q in [
+            "Hello",
+            "Fix this chart bug",
+            "Build a website with an animation",
+            "Explain projectile motion",
+            "What is a flowchart?",
+            "Implement a graph traversal",
+            "Compare A and B",
+            "No diagrams please",
+            "Review this code\n```js\nplot(data)\n```",
+        ] {
+            assert!(request_hint(q, None).is_none(), "{q}");
+            assert_eq!(provider_prompt(q, None), q);
+        }
+        for (request, format) in [
+            ("/flow library loans", "lm-flow"),
+            ("Plot y=sin(x)", "lm-visual"),
+            ("Animate projectile motion", "lm-visual"),
+            ("Quiz me on limits", "lm-quiz"),
+            ("Quiz me on TypeScript", "lm-quiz"),
+            ("Draw a diagram of my app", "mermaid"),
+            ("Draw a flowchart", "mermaid"),
+        ] {
+            let hint = request_hint(request, None).unwrap();
+            assert!(hint.contains(format));
+            let prompt = provider_prompt(request, Some(&hint));
+            assert!(prompt.ends_with(request));
+            assert_eq!(prompt.matches(request).count(), 1);
+        }
+        assert!(request_hint("add air resistance", Some("lm-visual"))
+            .unwrap()
+            .contains("slider("));
     }
 
     #[test]
-    fn work_modes_persist_globally_and_per_conversation_without_data_loss() {
+    fn request_context_preserves_images_and_follows_the_last_visual_only() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("knowledge.sqlite");
-        let store = Store::open(&path).unwrap();
-        let conv = store.create_conversation().unwrap();
-
-        // Default is Software Engineering.
-        let initial = store.work_mode(Some(&conv.id)).unwrap();
-        assert_eq!(initial.effective_mode, WorkMode::SoftwareEngineering);
-        assert_eq!(initial.effective_profile, DomainProfile::General);
-
-        // Switch global default to Knowledge Work + HR.
-        let global = store
-            .set_work_mode(None, Some(WorkMode::KnowledgeWork), Some(DomainProfile::Hr))
+        let store = Store::open(&dir.path().join("visual.sqlite")).unwrap();
+        let id = store.create_conversation().unwrap().id;
+        let content = serde_json::json!({"kind":"locallm-attachments-v1", "text":"Plot this curve",
+            "attachments":[{"name":"curve.png","imageUrl":"data:image/png;base64,AAAA"}]})
+        .to_string();
+        let hint = inline_guidance(&store, &id, &content).unwrap();
+        let prompt = provider_prompt(&content, Some(&hint));
+        let parts = crate::attachments::model_content(&prompt).unwrap();
+        assert!(parts[0]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with("Plot this curve"));
+        assert_eq!(parts[2]["image_url"]["url"], "data:image/png;base64,AAAA");
+        let ordinary = serde_json::json!({"kind":"locallm-attachments-v1", "text":"Summarize",
+            "attachments":[{"name":"test","content":"Draw a diagram"}]})
+        .to_string();
+        assert!(inline_guidance(&store, &id, &ordinary).is_none());
+        store
+            .append_message(
+                &id,
+                "assistant",
+                "```lm-visual\n// Wave\nplot(Math.sin);\n```",
+                "complete",
+            )
             .unwrap();
-        assert_eq!(global.effective_mode, WorkMode::KnowledgeWork);
-        assert_eq!(global.effective_profile, DomainProfile::Hr);
-
-        // Override one conversation back to Software Engineering.
-        let conv_mode = store
-            .set_work_mode(Some(&conv.id), Some(WorkMode::SoftwareEngineering), None)
+        assert!(inline_guidance(&store, &id, "Add a phase slider")
+            .unwrap()
+            .contains("lm-visual"));
+        store
+            .append_message(&id, "assistant", "Done", "complete")
             .unwrap();
-        assert_eq!(conv_mode.effective_mode, WorkMode::SoftwareEngineering);
-        assert_eq!(conv_mode.default_mode, WorkMode::KnowledgeWork);
-
-        // Reopen database and confirm persistence.
-        drop(store);
-        let reopened = Store::open(&path).unwrap();
-        let loaded = reopened.work_mode(Some(&conv.id)).unwrap();
-        assert_eq!(loaded.effective_mode, WorkMode::SoftwareEngineering);
-        assert_eq!(loaded.default_mode, WorkMode::KnowledgeWork);
-        assert_eq!(loaded.default_profile, DomainProfile::Hr);
+        assert!(inline_guidance(&store, &id, "Add a phase slider").is_none());
+        store
+            .set_presentation_mode(None, Some(crate::presentation::Mode::Text))
+            .unwrap();
+        assert!(inline_guidance(&store, &id, "/visual wave").is_none());
     }
 
     #[test]
@@ -509,7 +549,9 @@ mod tests {
             .unwrap();
         assert_eq!(v2.version, 2);
 
-        let listed = store.list_knowledge_artifacts(Some(&conv.id), true).unwrap();
+        let listed = store
+            .list_knowledge_artifacts(Some(&conv.id), true)
+            .unwrap();
         assert_eq!(listed.len(), 2);
 
         // Learning progress persists and updates cleanly.
@@ -527,16 +569,25 @@ mod tests {
             })
             .unwrap();
         assert_eq!(prog.mastered, 2);
-        assert_eq!(store.list_learning_progress(Some(&conv.id)).unwrap().len(), 1);
+        assert_eq!(
+            store.list_learning_progress(Some(&conv.id)).unwrap().len(),
+            1
+        );
 
         // Deleting conversation cascades both tables.
         store.delete_conversation(&conv.id).unwrap();
-        assert!(store.list_knowledge_artifacts(Some(&conv.id), false).unwrap().is_empty());
-        assert!(store.list_learning_progress(Some(&conv.id)).unwrap().is_empty());
+        assert!(store
+            .list_knowledge_artifacts(Some(&conv.id), false)
+            .unwrap()
+            .is_empty());
+        assert!(store
+            .list_learning_progress(Some(&conv.id))
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
-    fn custom_templates_and_slash_hints_work() {
+    fn saved_custom_templates_and_fence_detection_work() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("tpl.sqlite")).unwrap();
         let tpl = store
@@ -553,51 +604,15 @@ mod tests {
         store.delete_custom_template(&tpl.id).unwrap();
         assert!(store.list_custom_templates().unwrap().is_empty());
 
-        assert!(slash_intent_hint("/diagram TCP congestion control").unwrap().contains("mermaid"));
-        assert!(slash_intent_hint("/chart quarterly sales").unwrap().contains("locallm-chart"));
-        assert!(slash_intent_hint("/quiz operating systems").unwrap().contains("locallm-quiz"));
-        assert!(slash_intent_hint("plain question").is_none());
-        assert!(has_inline_knowledge_artifacts("Intro\n```mermaid\nflowchart TD\nA-->B\n```"));
-        assert!(has_inline_knowledge_artifacts("Intro\n```locallm-diagram\nflowchart LR\nA-->B\n```"));
+        assert!(has_inline_knowledge_artifacts(
+            "Intro\n```lm-visual\n// Draw\n```"
+        ));
+        assert!(has_inline_knowledge_artifacts(
+            "Intro\n```mermaid\nflowchart TD\nA-->B\n```"
+        ));
+        assert!(has_inline_knowledge_artifacts(
+            "Intro\n```locallm-diagram\nflowchart LR\nA-->B\n```"
+        ));
         assert!(!has_inline_knowledge_artifacts("Plain markdown answer"));
-    }
-
-    #[test]
-    fn knowledge_work_filters_engineering_tools_but_keeps_research_and_data() {
-        assert!(is_engineering_only_tool("git_commit"));
-        assert!(is_engineering_only_tool("lsp_diagnostics"));
-        assert!(is_engineering_only_tool("debugger_start"));
-        assert!(is_engineering_only_tool("http_request"));
-        assert!(is_engineering_only_tool("database_query"));
-        assert!(is_engineering_only_tool("report_findings"));
-        assert!(!is_engineering_only_tool("web_search"));
-        assert!(!is_engineering_only_tool("web_read"));
-        assert!(!is_engineering_only_tool("run_code"));
-        assert!(!is_engineering_only_tool("artifact_read"));
-
-        let aliases = ["workspace_create_file", "workspace_edit_file", "web_search"];
-        let kw_prompt = crate::prompt::frozen_system_for_project_mode(
-            "Base",
-            "",
-            "",
-            None,
-            &aliases,
-            false,
-            true,
-        );
-        assert!(!kw_prompt.contains("workspace tool calls in this turn"));
-        assert!(!kw_prompt.contains("Engineering workflow:"));
-        assert!(kw_prompt.contains("web search tool"));
-
-        let eng_prompt = crate::prompt::frozen_system_for_project_mode(
-            "Base",
-            "",
-            "",
-            None,
-            &aliases,
-            false,
-            false,
-        );
-        assert!(eng_prompt.contains("Engineering workflow:"));
     }
 }

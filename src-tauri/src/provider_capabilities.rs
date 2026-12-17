@@ -245,7 +245,7 @@ pub async fn probe_model_tools(
         } else {
             "grok"
         };
-        let session = crate::subscription_auth::get_valid_session(&state.daytona_vault, kind).await?;
+        let session = crate::subscription_auth::get_valid_session(&state.vault, kind).await?;
         let (token, account_id) = (session.access_token, session.account_id);
         crate::inference::Backend::subscription(
             "subscription",
@@ -255,7 +255,7 @@ pub async fn probe_model_tools(
             &model,
         )?
     } else {
-        let credential = state.daytona_vault.load_blocking(&crate::providers::credential_id(&provider.id)).await?;
+        let credential = state.vault.load_blocking(&crate::providers::credential_id(&provider.id)).await?;
         let key = crate::providers::resolve_api_key(&provider, credential).unwrap_or_default();
         crate::inference::Backend::openai(&provider, key, &model)?
     };

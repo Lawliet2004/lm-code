@@ -1,5 +1,5 @@
-/* Knowledge Work inline artifacts, engines, and workspace surfaces.
- * Uses ONLY LocalLM semantic tokens from src/tokens.css — zero scattered
+/* inline artifacts, engines, and workspace surfaces.
+ * Uses ONLY LM Code semantic tokens from src/tokens.css — zero scattered
  * color literals — so light, dark, graphite, and indigo themes stay unified. */
 
 .kw-card,
@@ -36,7 +36,7 @@
   border-color: color-mix(in srgb, var(--error) 45%, var(--border));
 }
 
-/* Isolate Knowledge Work card & dialog typography/layout from chat prose rules in responses.css */
+/* Isolate card & dialog typography/layout from chat prose rules in responses.css */
 .message-assistant .markdown .kw-card p,
 .message-assistant .markdown .kw-fullscreen-dialog p {
   margin: 0;
@@ -68,7 +68,7 @@
   margin: 8px 0 0;
 }
 
-/* Isolate native form controls inside Knowledge Work cards & workspace from
+/* Isolate native form controls inside cards & workspace from
  * global `input, textarea, select { width: 100%; padding: 9px 12px; ... }` in styles.css. */
 .kw-card input[type='radio'],
 .kw-card input[type='checkbox'],
@@ -251,8 +251,6 @@
 .kw-tf-btn:focus-visible,
 .kw-mark-btn:focus-visible,
 .kw-flashcard:focus-visible,
-.kw-profile-card:focus-visible,
-.kw-mode-btn:focus-visible,
 .kw-mermaid-viewport:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -1599,7 +1597,7 @@ dialog.kw-fullscreen-dialog::backdrop {
   color: var(--secondary);
 }
 
-/* ── Dedicated Knowledge Work Settings & Workspace Page ─────────────────── */
+/* ── Dedicated Settings & Workspace Page ─────────────────── */
 
 .kw-workspace-page {
   display: flex;
@@ -1615,165 +1613,10 @@ dialog.kw-fullscreen-dialog::backdrop {
   margin-bottom: 0;
 }
 
-.kw-options {
-  border-top: 1px solid var(--border);
-  padding-top: 12px;
-}
-
-.kw-options summary {
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--secondary);
-}
-
-.kw-options[open] summary {
-  margin-bottom: 12px;
-}
-
-.kw-workspace-page .kw-category-pills button {
-  padding: 7px 10px;
-  font-size: 13px;
-}
-
-.kw-gallery-toolbar .settings-search {
-  flex: 1 1 100%;
-}
-
-.kw-workspace-page .kw-template-textarea {
-  min-width: 0;
-  max-width: 100%;
-}
-
-.kw-template-preview-pane {
-  padding: 14px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  background: var(--overlay);
-  margin-bottom: 14px;
-}
-
 .kw-saved-meta-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
-}
-
-.kw-mode-segmented {
-  display: inline-grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px;
-  padding: 3px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--overlay);
-}
-
-.kw-mode-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 6px 12px;
-  border: none;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--secondary);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.kw-mode-btn[aria-pressed='true'] {
-  background: var(--surface);
-  color: var(--accent);
-  box-shadow: var(--shadow-sm);
-}
-
-.kw-profile-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
-  gap: 10px;
-}
-
-.kw-profile-card {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  color: var(--text);
-  text-align: left;
-  cursor: pointer;
-}
-
-.kw-profile-card:hover {
-  border-color: var(--border-strong);
-  background: var(--hover);
-}
-
-.kw-profile-card[aria-pressed='true'] {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.kw-profile-card strong { font-size: 13.5px; }
-.kw-profile-card small { font-size: 12px; color: var(--secondary); line-height: 1.4; }
-
-.kw-gallery-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.kw-category-pills {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.kw-template-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.kw-template-card {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-  padding: 15px 0;
-  border-bottom: 1px solid var(--border);
-}
-
-.kw-template-card > :first-child {
-  flex: 1 1 265px;
-  min-width: 0;
-}
-
-.kw-template-card-head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.kw-template-card p {
-  margin: 4px 0 0;
-  font-size: 12.5px;
-  color: var(--secondary);
-  line-height: 1.45;
-}
-
-.kw-template-card-actions {
-  display: flex;
-  gap: 6px;
   flex-wrap: wrap;
 }
 
@@ -1861,3 +1704,26 @@ dialog.kw-fullscreen-dialog::backdrop {
     max-height: 210px;
   }
 }
+
+.kw-visual { font-variant-numeric: tabular-nums; }
+.kw-visual canvas {
+  display: block;
+  width: 100%;
+  max-height: 64vh;
+  object-fit: contain;
+  aspect-ratio: 16 / 9;
+}
+.kw-visual-metrics, .kw-visual-playback {
+  display: flex;
+  align-items: center;
+  gap: 8px 16px;
+  color: var(--secondary);
+  font-size: 13px;
+}
+.kw-visual-metrics { flex-wrap: wrap; }
+.kw-visual-metrics span, .kw-visual .kw-sim-control span { overflow-wrap: anywhere; }
+.kw-visual strong { color: var(--text); font-weight: 550; }
+.kw-visual .kw-sim-control span { display: flex; justify-content: space-between; gap: 6px; }
+.kw-visual-playback { white-space: nowrap; gap: 8px; }
+.kw-visual-playback input[type=range] { min-width: 0; flex: 1; }
+.kw-visual-playback button:last-child { margin-inline-start: auto; }

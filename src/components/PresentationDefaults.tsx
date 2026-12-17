@@ -23,9 +23,8 @@ export function PresentationDefaults() {
       <div className="preference-copy">
         <label htmlFor="presentation-default">Response presentation</label>
         <p>
-          Auto uses visuals for explicit diagrams, comparisons and interactive
-          tasks. Text is fastest. Visual formats the completed answer with the
-          selected model.
+          Auto shows visuals on request. Text skips visual prompts. Visual asks the
+          built-in agent to format answers even without a request.
         </p>
         {error && <p role="alert">{error}</p>}
       </div>

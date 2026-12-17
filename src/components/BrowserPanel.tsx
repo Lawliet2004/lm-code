@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { ArrowLeft, ArrowRight, ExternalLink, Globe, RotateCw } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
+import { loadZoom, ZOOM_CHANGE_EVENT } from '../lib/zoom';
 
 // Search engine for address-bar queries: DuckDuckGo (privacy-friendly default,
 // consistent with the app's self-hosted/privacy lean).
@@ -104,7 +105,8 @@ export function BrowserPanel({ tabId, onNavigate, onError }: { tabId: string; on
             if (animations.length) resized();
             continue;
           }
-          const nextBounds = [rect.left, rect.top, rect.width, rect.height].map(Math.round);
+          const zoom = loadZoom();
+          const nextBounds = [rect.left * zoom, rect.top * zoom, rect.width * zoom, rect.height * zoom].map(Math.round);
           if (shown && bounds?.every((value, index) => value === nextBounds[index])) continue;
           await api.browserShow(tabId, ...nextBounds as [number, number, number, number]);
           shown = true;
@@ -141,6 +143,7 @@ export function BrowserPanel({ tabId, onNavigate, onError }: { tabId: string; on
     observer.observe(host);
     window.addEventListener('resize', resized);
     window.addEventListener('scroll', resized, true);
+    window.addEventListener(ZOOM_CHANGE_EVENT, resized);
     const motion = (event: Event) => {
       if (event.target instanceof Element && event.target.contains(host)) resized();
     };
@@ -149,7 +152,7 @@ export function BrowserPanel({ tabId, onNavigate, onError }: { tabId: string; on
     const updateVisibility = () => {
       // An entering menu can start at opacity zero and still blocks native
       // content. Do not use opacity to decide whether it needs protection.
-      const next = [...document.querySelectorAll<HTMLElement>('.app-menu[open], [role="dialog"]')]
+      const next = [...document.querySelectorAll<HTMLElement>('.app-menu[open], dialog[open], [role="dialog"], #thread-details-panel, .pv-panel')]
         .some(el => el.checkVisibility?.({ checkVisibilityCSS: true }) ?? el.getClientRects().length > 0);
       if (next !== overlayed) {
         overlayed = next;
@@ -178,6 +181,7 @@ export function BrowserPanel({ tabId, onNavigate, onError }: { tabId: string; on
       if (frame !== null) cancelAnimationFrame(frame);
       window.removeEventListener('resize', resized);
       window.removeEventListener('scroll', resized, true);
+      window.removeEventListener(ZOOM_CHANGE_EVENT, resized);
       motionEvents.forEach(name => document.removeEventListener(name, motion, true));
       void unlisten.then(stop => stop());
       void enqueue(() => api.browserHide(tabId)).catch(() => {});

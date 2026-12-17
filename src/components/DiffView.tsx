@@ -1,4 +1,4 @@
-import { Fragment, memo, useMemo, useState } from 'react';
+import { Fragment, memo, useEffect, useMemo, useState } from 'react';
 import { Columns2 } from 'lucide-react';
 import { HIGHLIGHT_MAX_CHARS, highlightCode, languageFromPath } from '../lib/highlight';
 
@@ -89,7 +89,7 @@ function emphasize(html: string, change?: Change) {
 
 /** One diff surface, with real source coordinates and safe syntax highlighting.
  * The source +/- markers remain visible so meaning never depends on color. */
-export const DiffLines = memo(function DiffLines({ diff, path, excerpt = false }: { diff: string; path?: string; excerpt?: boolean }) {
+export const DiffLines = memo(function DiffLines({ diff, path, excerpt = false, defaultSplit = false }: { diff: string; path?: string; excerpt?: boolean; defaultSplit?: boolean }) {
   const source = useMemo(() => diffRows(diff), [diff]);
   const changes = useMemo(() => diff.length <= HIGHLIGHT_MAX_CHARS ? inlineChanges(source) : new Map<DiffRow, Change>(), [source, diff]);
   const rows = useMemo(() => {
@@ -97,7 +97,8 @@ export const DiffLines = memo(function DiffLines({ diff, path, excerpt = false }
     return source.filter(row => row.kind === 'add' || row.kind === 'del').slice(0, 12)
       .map(row => row.text.length > 240 ? { ...row, text: `${row.text.slice(0, 240)}…` } : row);
   }, [source, excerpt]);
-  const [split, setSplit] = useState(false);
+  const [split, setSplit] = useState(defaultSplit);
+  useEffect(() => { setSplit(defaultSplit); }, [defaultSplit]);
   const display = useMemo<RowPair[]>(() => split ? pairRows(rows) : rows.map(before => ({ before })), [rows, split]);
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
   const regions = useMemo(() => {

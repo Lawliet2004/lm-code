@@ -262,7 +262,6 @@ pub fn source_capability(source: &str) -> Option<&'static str> {
 /// `presets::harness_source_allowed` plus orchestration families.
 pub fn harness_alias_capability(alias: &str) -> Option<&'static str> {
     match alias {
-        name if crate::debug_tools::owns(name) => Some("local_execution"),
         name if crate::development_tools::owns(name) => {
             Some(if crate::development_tools::execution_tool(name) {
                 "local_execution"
@@ -288,7 +287,7 @@ pub fn harness_alias_capability(alias: &str) -> Option<&'static str> {
         | "lsp_execute_command" => Some("lsp_tools"),
         "run_code" | "execute_command" | "terminal_create" | "terminal_send" | "terminal_close"
         | "process_start" | "process_poll" | "process_write" | "process_stop" | "shell_run"
-        | "check_run" | "check_report" | "docker_exec" | "ptc_run" | "workspace_open_preview" => Some("local_execution"),
+        | "check_run" | "check_report" | "ptc_run" | "workspace_open_preview" => Some("local_execution"),
         "subagent"
         | "send_message"
         | "interrupt_agent"
@@ -375,7 +374,7 @@ impl ToolPolicy {
 
     /// Reason a harness/catalog alias cannot run, if capability-gated.
     pub fn denial_for_alias(&self, alias: &str) -> Option<String> {
-        if crate::debug_tools::owns(alias) || crate::development_tools::execution_tool(alias) {
+        if crate::development_tools::execution_tool(alias) {
             if let Some(reason) = self.denial("workspace_files") {
                 return Some(reason);
             }

@@ -2,7 +2,7 @@
 //! `CodexHomeLayout.ts`.
 //!
 //! When a Codex instance specifies a `shadow_home_path` (for example
-//! `~/.codex-t3/personal`), LocalLM materializes an isolated directory whose
+//! `~/.codex-t3/personal`), LM Code materializes an isolated directory whose
 //! `auth.json`, `auth.lock`, and `models_cache*.json` remain strictly private
 //! per instance while symlinking shared Codex state (`sessions`, `skills`,
 //! `plugins`, `sqlite`, `config.toml`, etc.) from the shared `CODEX_HOME`.

@@ -108,7 +108,7 @@ export function DefaultProviderControl({
           </option>
         );
       })}
-      <option value="locallm">LM Code (API providers &amp; local models)</option>
+      <option value="locallm">LM Code (API providers)</option>
     </select>
   );
 
@@ -207,7 +207,7 @@ export function DefaultProviderControl({
               </label>
               <span className="preference-desc">
                 {summary.isBuiltIn
-                  ? 'Choose a verified API provider model or your local llama.cpp runtime.'
+                  ? 'Choose a verified API provider model (hosted or local OpenAI-compatible server).'
                   : externalModels.length > 0
                     ? `Model used when starting a new chat with ${summary.providerLabel}.`
                     : `Sign in or enable ${summary.providerLabel} in Connected agents to choose a specific model.`}

@@ -1,4 +1,4 @@
-// Local-first export utilities for Knowledge Work artifacts:
+// Local-first export utilities for inline artifacts:
 // Markdown, CSV, JSON, SVG, and WebKitGTK-safe PNG export.
 
 import { save } from '@tauri-apps/plugin-dialog';

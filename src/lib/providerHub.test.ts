@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildUpdatedDefaultConfig,
+  computeAccountBadges,
   decodeBuiltInModelOption,
   encodeBuiltInModelOption,
+  formatCompactModelName,
   listBuiltInDefaultModelOptions,
+  resolveApiProviderBrand,
   resolveDefaultProviderSummary,
+  transientAgentError,
 } from './providerHub';
 import type {
   ProviderConnection,
@@ -254,5 +258,48 @@ describe('providerHub default provider helpers', () => {
       providerId: null,
       modelId: '',
     });
+  });
+
+  it('assigns multi-account badges only when a driver has multiple accounts', () => {
+    const badges = computeAccountBadges([
+      { id: 'codex', driver: 'codex', name: 'ChatGPT' },
+      { id: 'grok', driver: 'grok', name: 'Grok' },
+      { id: 'antigravity', driver: 'antigravity', name: 'Antigravity' },
+      { id: 'antigravity-2', driver: 'antigravity', name: 'Antigravity 2' },
+      { id: 'antigravity-3', driver: 'antigravity', name: 'Antigravity 3' },
+    ]);
+    expect(badges.get('codex')).toBeUndefined();
+    expect(badges.get('grok')).toBeUndefined();
+    expect(badges.get('antigravity')).toBe('AN');
+    expect(badges.get('antigravity-2')).toBe('A2');
+    expect(badges.get('antigravity-3')).toBe('A3');
+
+    const namedCodex = computeAccountBadges([
+      { id: 'codex-1', driver: 'codex', name: 'Personal' },
+      { id: 'codex-2', driver: 'codex', name: 'Work' },
+    ]);
+    expect(namedCodex.get('codex-1')).toBe('PE');
+    expect(namedCodex.get('codex-2')).toBe('WO');
+  });
+
+  it('resolves API provider brand logos and compact model names', () => {
+    expect(resolveApiProviderBrand({ name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', apiFormat: 'openai-responses' })).toBe('openai');
+    expect(resolveApiProviderBrand({ name: 'Anthropic', baseUrl: 'https://api.anthropic.com', apiFormat: 'claude-messages' })).toBe('claude');
+    expect(resolveApiProviderBrand({ name: 'Google AI', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', apiFormat: 'openai-chat-completions' })).toBe('gemini');
+    expect(resolveApiProviderBrand({ name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', apiFormat: 'openai-chat-completions' })).toBe('openrouter');
+    expect(resolveApiProviderBrand({ name: 'Ollama', baseUrl: 'http://localhost:11434/v1', apiFormat: 'openai-chat-completions' })).toBe('ollama');
+    expect(resolveApiProviderBrand({ name: 'Custom Host', baseUrl: 'https://llm.internal/v1', apiFormat: 'openai-chat-completions' })).toBe('api');
+
+    expect(formatCompactModelName('Gemini 4 Hydrogen')).toBe('4 Hydrogen');
+    expect(formatCompactModelName('GPT-6-Luna')).toBe('GPT-6-Luna');
+  });
+
+  it('treats Antigravity/ACP network, DNS, and disconnect failures as transient rather than sign-out', () => {
+    expect(transientAgentError('Antigravity could not refresh your Google session over the network.')).toBe(true);
+    expect(transientAgentError('Agent disconnected before completing the request.')).toBe(true);
+    expect(transientAgentError('Post "https://oauth2.googleapis.com/token": dial tcp: server misbehaving')).toBe(true);
+    expect(transientAgentError('token refresh failed: context canceled')).toBe(true);
+    expect(transientAgentError('Authentication required')).toBe(false);
+    expect(transientAgentError('VALIDATION_REQUIRED')).toBe(false);
   });
 });

@@ -91,16 +91,32 @@ link policy and image restrictions. Malformed citation metadata falls back to
 plain answer text. Table scrollers and code viewports are keyboard focusable.
 
 Math uses `remark-math` and `rehype-katex`, with bundled KaTeX styles/fonts,
-untrusted commands disabled, and expansion/size limits. Inline math uses
-`$$…$$` or `\(…\)`; display math uses standalone `$$` lines or `\[…\]`.
-Single dollars remain literal so prices such as `$5 and $10` are preserved.
+untrusted commands disabled, and expansion/size limits. Inline math supports
+`$…$`, `$$…$$`, and `\(…\)`; display math supports standalone `$$…$$`, `\[…\]`,
+and bare KaTeX `\begin{…}…\end{…}` environments. Currency such as `$5 and $10`
+or `$5-$10` stays literal via currency-safe single-dollar rules.
 `mathMarkdown.ts` normalizes LaTeX delimiters only outside Markdown code,
-HTML, links and images; unclosed fences and copied source remain unchanged.
+HTML tags, links and images; unclosed fences and copied source remain unchanged.
 
 `responses.css` carries answer typography, responsive tables, larger image
 previews and streaming-marker placement. Default answer text is 16px; saved
 appearance preferences still govern font, size, width and density. Code frames
 use `--code-*` in desktop overrides as well as shared primitives.
+
+## Appearance and thinking
+
+Settings → Appearance previews the same `ThinkingIndicator` and `CodeBlock`
+used in chat. The default flowing ribbon uses the active accent and animation speed.
+Reduced motion keeps it still. Hidden and offscreen indicators pause
+together through `pauseHiddenMotion`. The sidebar keeps its own running
+indicator unless the user chooses Match Chat.
+
+Paper is the default finish. Glossy adds reflections to controls and panels
+while keeping code surfaces solid. Syntax palettes use the resolved light or
+dark theme. Per-theme color edits take precedence over presets and workspace
+tint. CodeMirror and highlight.js share the syntax colors, keyword weight and
+comment style. The editor, chat code blocks and terminal share the code font
+and size.
 
 ## Terminal output
 

@@ -1,21 +1,14 @@
 //! System tray presence and hide-to-tray background management.
 //!
-//! Keeps LM Code running silently in the background when the user closes the
-//! main window (when `voice_agent.keep_running_in_background` is enabled),
-//! exposing quick access to the Voice Agent, default external harness
-//! switching, showing the window, and cleanly quitting.
+//! Exposes quick access to reopen the LM Code window and cleanly quit.
 
-use crate::{
-    external_harnesses::{self, HarnessKind},
-    voice_agent,
-    AppState,
-};
+use crate::AppState;
 use std::sync::atomic::Ordering;
 use tauri::{
     image::Image,
     menu::{MenuBuilder, MenuItemBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager,
+    AppHandle, Emitter, Manager,
 };
 
 const TRAY_ICON_PNG: &[u8] = include_bytes!("../icons/32x32.png");
@@ -24,29 +17,6 @@ fn load_tray_icon() -> Option<Image<'static>> {
     let decoded = image::load_from_memory(TRAY_ICON_PNG).ok()?.into_rgba8();
     let (width, height) = decoded.dimensions();
     Some(Image::new_owned(decoded.into_raw(), width, height))
-}
-
-fn switch_default_harness_from_tray(app: &AppHandle, kind: HarnessKind) {
-    let state = app.state::<AppState>();
-    let updated = state.database().ok().and_then(|store| {
-        let mut cfg = external_harnesses::load_config(&store).ok()?;
-        if kind != HarnessKind::Native && !cfg.connectors.get(kind.id())?.enabled {
-            return None;
-        }
-        cfg.default_harness = kind.id().to_string();
-        external_harnesses::save_config(&store, &cfg).ok()?;
-        Some(cfg)
-    });
-    if updated.is_some() {
-        state.voice_agent.update_state(Some(app), |s| {
-            s.active_harness = kind;
-            s.last_action = Some(format!("Switched to {}", kind.display_name()));
-        });
-        voice_agent::send_desktop_notification(
-            "LM Code Default Harness",
-            &format!("Active harness: {}", kind.display_name()),
-        );
-    }
 }
 
 pub fn show_main_window(app: &AppHandle) {
@@ -58,19 +28,13 @@ pub fn show_main_window(app: &AppHandle) {
 }
 
 pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
-    let talk = MenuItemBuilder::with_id("voice_toggle", "Talk now (Voice Agent)")
-        .build(app)
-        .map_err(|e| e.to_string())?;
     let show = MenuItemBuilder::with_id("show_main", "Open LM Code")
         .build(app)
         .map_err(|e| e.to_string())?;
-    let agy = MenuItemBuilder::with_id("harness_antigravity", "Default: Antigravity")
+    let voice_new = MenuItemBuilder::with_id("voice_new_task", "Voice Agent: New task")
         .build(app)
         .map_err(|e| e.to_string())?;
-    let codex = MenuItemBuilder::with_id("harness_codex", "Default: ChatGPT")
-        .build(app)
-        .map_err(|e| e.to_string())?;
-    let native = MenuItemBuilder::with_id("harness_native", "Default: LM Code Native")
+    let voice_settings = MenuItemBuilder::with_id("voice_settings", "Voice Agent settings")
         .build(app)
         .map_err(|e| e.to_string())?;
     let quit = MenuItemBuilder::with_id("quit_app", "Quit LM Code")
@@ -78,12 +42,10 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
 
     let menu = MenuBuilder::new(app)
-        .item(&talk)
         .item(&show)
         .separator()
-        .item(&agy)
-        .item(&codex)
-        .item(&native)
+        .item(&voice_new)
+        .item(&voice_settings)
         .separator()
         .item(&quit)
         .build()
@@ -91,19 +53,21 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
 
     let mut builder = TrayIconBuilder::with_id("locallm-tray")
         .menu(&menu)
-        .tooltip("LM Code · Providers & Voice Agent")
+        .tooltip("LM Code")
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            "voice_toggle" => {
-                let app_clone = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = voice_agent::handle_trigger_command(&app_clone, "toggle").await;
-                });
-            }
             "show_main" => show_main_window(app),
-            "harness_antigravity" => switch_default_harness_from_tray(app, HarnessKind::Antigravity),
-            "harness_codex" => switch_default_harness_from_tray(app, HarnessKind::Codex),
-            "harness_native" => switch_default_harness_from_tray(app, HarnessKind::Native),
+            "voice_new_task" => {
+                app.state::<crate::voice_agent::VoiceAgentManager>()
+                    .trigger_manual(app, crate::voice_agent::shortcuts::VoiceAction::NewTask);
+            }
+            "voice_settings" => {
+                show_main_window(app);
+                let _ = app.emit(
+                    "locallm://open-settings",
+                    serde_json::json!({ "page": "voice-agent" }),
+                );
+            }
             "quit_app" => {
                 let state = app.state::<AppState>();
                 state.quitting.store(true, Ordering::SeqCst);

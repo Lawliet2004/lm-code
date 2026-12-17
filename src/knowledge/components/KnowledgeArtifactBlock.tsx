@@ -1,4 +1,4 @@
-// Lazy-loaded orchestrator mapping any Knowledge Work fenced block inside chat
+// Lazy-loaded orchestrator mapping any inline visual block inside chat
 // or CanvasPanel to its validated engine wrapped in ArtifactCard with live
 // streaming placeholders, local repair, SQLite saving, and AI modification prompts.
 
@@ -11,6 +11,7 @@ import '../knowledge.css';
 
 type KnowledgeArtifactKind = KnowledgeArtifactSpec['kind'];
 
+const InteractiveVisual = lazy(() => import('../engines/InteractiveVisual'));
 const MermaidDiagram = lazy(() => import('../engines/MermaidDiagram'));
 const EChartArtifact = lazy(() => import('../engines/EChartArtifact'));
 const FlowGraphArtifact = lazy(() => import('../engines/FlowGraphArtifact'));
@@ -34,6 +35,7 @@ export interface KnowledgeArtifactBlockProps {
 }
 
 const STREAM_LABELS: Record<string, string> = {
+  visual: 'Preparing interactive visual…',
   mermaid: 'Building diagram…',
   chart: 'Building interactive chart…',
   flow: 'Laying out interactive graph…',
@@ -45,6 +47,7 @@ const STREAM_LABELS: Record<string, string> = {
 };
 
 const KIND_LABELS: Record<KnowledgeArtifactKind, string> = {
+  visual: 'Visual',
   mermaid: 'Diagram',
   chart: 'Chart',
   flow: 'Interactive graph',
@@ -107,7 +110,7 @@ export function KnowledgeArtifactBlock({
     setSaved(false);
     onArtifactChange?.(next);
     setOverrideArtifact(next);
-    if (next.kind !== 'mermaid') {
+    if (next.kind !== 'mermaid' && next.kind !== 'visual') {
       setOverrideSource(JSON.stringify(next, null, 2));
     }
   }, [onArtifactChange]);
@@ -176,7 +179,7 @@ export function KnowledgeArtifactBlock({
     (errText: string) => {
       if (!onFollowUp) return;
       onFollowUp(
-        `Fix the syntax error in the ${language} artifact (${errText}) and emit only the corrected \`\`\`${language}\`\`\` block:\n\`\`\`${language}\n${activeSource.slice(0, 4000)}\n\`\`\``,
+        `Fix the error in the inline ${language} artifact (${errText}) and emit only the corrected \`\`\`${language}\`\`\` block:\n\`\`\`${language}\n${activeSource.slice(0, 4000)}\n\`\`\``,
       );
     },
     [activeSource, language, onFollowUp],
@@ -238,6 +241,9 @@ export function KnowledgeArtifactBlock({
 
   const renderEngine = (isExpanded: boolean) => {
     switch (activeArtifact.kind) {
+      case 'visual':
+        return <InteractiveVisual key={activeArtifact.source} artifact={activeArtifact} conversationId={conversationId}
+          onRepair={onFollowUp ? handleRepairRequest : undefined} />;
       case 'mermaid':
         return (
           <MermaidDiagram

@@ -107,28 +107,63 @@ describe('audit regressions', () => {
   });
 });
 describe('home composer surface', () => {
-  it('keeps a screen-reader heading but renders no visible welcome text or suggestions', () => {
-    const { container } = render(<Chat {...props} messages={[]} projectName="My project" />);
-    expect(screen.getByRole('heading', { name: 'New conversation' })).toBeInTheDocument();
-    expect(container.querySelector('.home-starters')).toBeNull();
-    expect(screen.queryByText('Suggestions')).not.toBeInTheDocument();
-    expect(screen.queryByText('What would you like to work on?')).not.toBeInTheDocument();
+  it('keeps secondary actions in the plus menu and preserves existing drafts', () => {
+    const onSend = vi.fn();
+    const live = vi.fn();
+    render(<Chat {...props} messages={[]} projectPath="/work" onSend={onSend} onLiveVoice={live} />);
+    const trigger = screen.getByRole('button', { name: 'Add files and tools' });
+    const input = screen.getByRole('textbox', { name: 'Message' });
+    expect(screen.queryByRole('button', { name: 'Live voice' })).toBeNull();
+    fireEvent.click(trigger);
+    const add = screen.getByRole('button', { name: 'Add files' });
+    expect(add).toHaveFocus();
+    fireEvent.keyDown(add, { key: 'Escape' });
+    expect(trigger).toHaveFocus();
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('button', { name: 'Live voice' }));
+    expect(live).toHaveBeenCalledOnce();
+    fireEvent.change(input, { target: { value: 'Check' } });
+    fireEvent.click(trigger);
+    expect(screen.queryByRole('button', { name: 'Commands' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Mention a file' }));
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue('Check @');
+    expect(screen.queryByRole('dialog', { name: 'Files and tools' })).toBeNull();
+    expect(onSend).not.toHaveBeenCalled();
   });
-  it('shows the project name in the context tray on home and opens model settings from it', () => {
-    const onConfigure = vi.fn();
-    const { container } = render(<Chat {...props} onConfigure={onConfigure} messages={[]} projectName="My project" projectPath="/work/my-project" />);
+  it('keeps the project in the footer and permissions immediately before the model', () => {
+    const { container } = render(
+      <Chat
+        {...props}
+        messages={[]}
+        projectName="My project"
+        projectPath="/work/my-project"
+        composerPermissions={<button type="button">Permissions</button>}
+      />,
+    );
     const metaBar = container.querySelector('.composer-meta-bar');
     expect(metaBar).toHaveAttribute('data-has-workspace', 'true');
     expect(screen.getByText('My project')).toBeInTheDocument();
     expect(container.querySelector('.composer-meta-item')).toHaveAttribute('title', '/work/my-project');
-    fireEvent.click(screen.getByRole('button', { name: 'Model settings' }));
-    expect(onConfigure).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('button', { name: 'Model settings' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Permissions' }).nextElementSibling).toHaveClass('composer-model-group');
   });
   it('removes the context tray while working inside a conversation and keeps plan mode in transcript status', () => {
     const msg: Message = { id: 'm1', conversationId: 'c1', role: 'user', content: 'Inspect files', reasoning: '', status: 'complete', createdAt: 1 };
-    const { container, rerender } = render(<Chat {...props} conversationKey="c1" messages={[msg]} projectName="agent test" planMode />);
+    const { container, rerender } = render(
+      <Chat
+        {...props}
+        conversationKey="c1"
+        messages={[msg]}
+        projectName="agent test"
+        planMode
+        composerPermissions={<button type="button">Permissions</button>}
+      />,
+    );
     expect(container.querySelector('.composer-meta-bar')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Model settings' })).not.toBeInTheDocument();
+    expect(container.querySelector('.composer-footer-bar-compact')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Permissions' }).nextElementSibling).toHaveClass('composer-model-group');
     expect(within(screen.getByRole('contentinfo', { name: 'Transcript status' })).getByText('Plan before acting')).toBeInTheDocument();
 
     rerender(<Chat {...props} conversationKey="new" messages={[]} generating projectName="agent test" />);
@@ -151,13 +186,14 @@ describe('chat action reporting and submission', () => {
       { id: 'a', conversationId: 'c1', role: 'assistant', status: 'complete', content: 'Inspecting.Fixed.', reasoning: '', createdAt: 3 },
     ];
     render(<Chat {...props} conversationKey="c1" messages={messages} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Work details' }));
     const update = await screen.findByRole('article', { name: 'Assistant update' });
-    expect(within(update).getByText('Update')).toBeVisible();
+    expect(within(update).queryByText('Update')).toBeNull();
     expect(within(update).getByText('Inspecting.')).toBeVisible();
     expect(within(update).queryByRole('button', { name: 'Copy message' })).not.toBeInTheDocument();
     const answer = screen.getByRole('article', { name: 'assistant message' });
     expect(within(answer).getByText('Fixed.')).toBeVisible();
-    expect(within(answer).getByRole('button', { name: 'Copy message' })).toHaveTextContent('Copy answer');
+    expect(within(answer).getByRole('button', { name: 'Copy message' })).toBeInTheDocument();
   });
   it('shows a journal-backed approval as awaiting rather than a running edit', async () => {
     apiMocks.getSessionEvents.mockResolvedValue([
@@ -235,8 +271,8 @@ describe('chat action reporting and submission', () => {
     const assistant: Message = {...user,id:'a',role:'assistant',content:'Updated the styles.'};
     const tool: Message = {...user,id:'t',role:'tool',content:JSON.stringify({request:{connector:'Workspace',name:'edit_file',arguments:{path:'styles.css'}},result:{diff:'--- a/styles.css\n+++ b/styles.css\n@@ -1 +1 @@\n-old\n+new'}})};
     render(<Chat {...props} messages={[user,assistant,tool]} />);
-    expect(screen.getByText('Changed 1 file')).toBeVisible();
-    expect(screen.getByRole('button', { name: 'View diffs' })).toBeVisible();
+    expect(screen.getByText('Edited 1 file')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'View changes' })).toBeVisible();
   });
   it('shows send failures before the first message is saved', () => {
     render(<Chat {...props} messages={[]} chatError="Connector parallel-web is not connected." />);
@@ -514,12 +550,13 @@ it('hands off the backend tool status to the matching live transcript row', () =
     contextUsage={{ inputTokens: 512, responseReserve: 256, contextLength: 4096, outputTokens: 120 }} />);
   expect(screen.queryByText('Running execute_command')).not.toBeInTheDocument();
   expect(screen.getByTestId('status-running')).toHaveTextContent('Running npm test');
-  expect(screen.getByLabelText('Transcript status')).toHaveTextContent('tokens 120tools 1');
+  expect(screen.getByLabelText('Transcript status')).not.toHaveTextContent(/tokens|tools/i);
+  expect(screen.getByRole('button', { name: 'Interrupt response' })).toBeInTheDocument();
   fireEvent.keyDown(screen.getByRole('region', { name: 'Conversation transcript' }), { key: 'Escape' });
   expect(onCancel).toHaveBeenCalledOnce();
 });
 
-it('keeps one writing cue once answer text is on screen', () => {
+it('shows no writing indicator once answer text is on screen, while keeping tool status', () => {
   const messages: Message[] = [
     { id: 'user-1', conversationId: 'chat', role: 'user', content: 'Hello', reasoning: '', status: 'complete', createdAt: 0 },
     { id: 'assistant-1', conversationId: 'chat', role: 'assistant', content: 'Here is the answer', reasoning: '', status: 'streaming', createdAt: 1 },
@@ -527,11 +564,12 @@ it('keeps one writing cue once answer text is on screen', () => {
   const view = render(<Chat {...props} messages={messages} generating liveActivity={{ activity: 'Generating response…' }} />);
   const answer = screen.getByRole('article', { name: 'assistant message' });
   expect(within(answer).getByText('Here is the answer')).toBeInTheDocument();
-  expect(within(answer).getByRole('status')).toHaveTextContent('Writing');
+  expect(within(answer).queryByRole('status')).not.toBeInTheDocument();
+  expect(screen.queryByText('Writing')).not.toBeInTheDocument();
   expect(screen.queryByText('Writing the answer')).not.toBeInTheDocument();
   expect(within(answer).queryByRole('button', { name: 'Copy message' })).not.toBeInTheDocument();
   view.rerender(<Chat {...props} messages={messages} generating activeHarness="antigravity" liveActivity={{ state: 'running', activity: 'Running antigravity…' }} />);
-  expect(screen.getByRole('status')).toHaveTextContent('Writing');
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
   expect(view.container.querySelector('.activity-live')).toBeNull();
   view.rerender(<Chat {...props} messages={messages} generating liveActivity={{ state: 'ExecutingTools', activity: 'Reading src/App.tsx' }} />);
   expect(screen.getByText('Reading src/App.tsx').closest('[role="status"]')).toBeInTheDocument();
@@ -629,10 +667,9 @@ it('opens model popover and triggers onSelectModel for local and remote models',
   fireEvent.click(screen.getByRole('button', { name: /gpt-4o-mini/ }));
   expect(onSelectModel).toHaveBeenCalledWith({ providerId: 'prov-openai', modelId: 'gpt-4o-mini' });
 
-  // Re-open and select local model
+  // Disabled built-in local GGUF model option is not offered in the picker
   fireEvent.click(modelTrigger);
-  fireEvent.click(screen.getByRole('button', { name: /^Local model\b/ }));
-  expect(onSelectModel).toHaveBeenCalledWith({ providerId: null, modelId: '' });
+  expect(screen.queryByRole('button', { name: /^Local model\b/ })).not.toBeInTheDocument();
 });
 
 it('disables unconfigured or uncredentialed provider models in the picker', async () => {
@@ -799,7 +836,7 @@ it('navigates completed answer sections using canonical rendered headings', asyn
     fireEvent.click(within(navigation).getByRole('button', { name: 'Evidence' }));
     expect(screen.getByRole('heading', { name: 'Evidence' })).toHaveFocus();
     expect(scroll).toHaveBeenCalledWith(expect.objectContaining({ block: 'start' }));
-    expect(screen.getByRole('button', { name: 'Copy message' })).toHaveTextContent('Copy answer');
+    expect(screen.getByRole('button', { name: 'Copy message' })).toBeInTheDocument();
   } finally {
     if (original) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', original);
     else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
@@ -820,8 +857,8 @@ it('folds successful work when the answer arrives and retains the inspected tabs
   expect(view.container.querySelectorAll('.activity-sweep')).toHaveLength(1);
   expect(view.container.querySelectorAll('.terminal-cursor')).toHaveLength(1);
   const answer: Message = { ...base, role: 'assistant', id: 'answer', status: 'streaming', content: 'All tests passed.' };
-  view.rerender(<Chat {...props} messages={[base, read, run('complete'), answer]} generating />);
-  const group = screen.getByRole('button', { name: 'Read 1 file, ran 1 command' });
+  view.rerender(<Chat {...props} messages={[base, read, run('complete'), { ...run('complete'), id: 'second-command', content: JSON.stringify({ request: { name: 'shell_run', arguments: { command: 'npm run build' } }, result: { exitCode: 0 } }) }, answer]} generating />);
+  const group = screen.getByRole('button', { name: 'Ran 2 commands' });
   const steps = document.getElementById(group.getAttribute('aria-controls')!)!;
   expect(group).toHaveAttribute('aria-expanded', 'false');
   expect(steps).toHaveAttribute('inert');
@@ -863,4 +900,206 @@ it('keeps a file open when a running read hands off to file contents', () => {
   view.rerender(<Chat {...props} messages={[{ ...reading, status: 'complete', content: JSON.stringify({ request, result: { content: 'Ready' } }) }]} />);
   expect(screen.getByLabelText('Read file info.txt').closest('details')).toHaveAttribute('open');
   expect(screen.getByLabelText('Contents of info.txt')).toHaveTextContent('Ready');
+});
+
+it('collapses finished turn work behind a single inline toggle, shows copy and fork icons, and opens mentioned files', async () => {
+  const onOpenFile = vi.fn();
+  const onOpenReview = vi.fn();
+  const onForkMessage = vi.fn();
+  apiMocks.getSessionEvents.mockResolvedValue([
+    { id: 'e1', conversationId: 'c1', runId: 'r1', seq: 1, eventType: 'turn_start', payload: {}, createdAt: 1000, ignorable: false },
+    { id: 'e2', conversationId: 'c1', runId: 'r1', seq: 2, eventType: 'turn_end', payload: { status: 'completed' }, createdAt: 121000, ignorable: false },
+  ]);
+  const messages: Message[] = [
+    { id: 'u1', conversationId: 'c1', role: 'user', status: 'complete', content: 'Clean up Chat.tsx', reasoning: '', createdAt: 1000 },
+    {
+      id: 't1', conversationId: 'c1', role: 'tool', status: 'complete', reasoning: '', createdAt: 2000,
+      content: JSON.stringify({
+        request: { connector: 'Workspace', name: 'edit_file', arguments: { path: 'src/components/Chat.tsx' } },
+        result: { diff: '--- a/src/components/Chat.tsx\n+++ b/src/components/Chat.tsx\n@@ -1 +1 @@\n-old\n+new' },
+      }),
+    },
+    {
+      id: 'a1', conversationId: 'c1', role: 'assistant', status: 'complete', reasoning: '', createdAt: 121000,
+      content: 'Updated `Chat.tsx` and [transcript.css](file:///repo/src/transcript.css#L107) and verified `Chat.test.tsx`.',
+    },
+  ];
+
+  render(
+    <Chat
+      {...props}
+      conversationKey="c1"
+      projectPath="/repo"
+      messages={messages}
+      onOpenFile={onOpenFile}
+      onOpenReview={onOpenReview}
+      onForkMessage={onForkMessage}
+    />,
+  );
+
+  // Unified inline "Worked for 2m >" disclosure above the answer, with no redundant bottom summary line.
+  const workToggle = await screen.findByRole('button', { name: 'Worked for 2m' });
+  expect(workToggle).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.queryByLabelText('Recorded work summary')).toBeNull();
+  fireEvent.click(workToggle);
+  expect(workToggle).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.getByTitle('src/components/Chat.tsx')).toBeVisible();
+
+  // Post-message Copy + Fork icon duo on the finished assistant answer.
+  const answer = screen.getByRole('article', { name: 'assistant message' });
+  expect(within(answer).getByRole('button', { name: 'Copy message' })).toBeVisible();
+  const forkBtn = within(answer).getByRole('button', { name: 'Fork conversation from here' });
+  expect(forkBtn).toBeVisible();
+  fireEvent.click(forkBtn);
+  expect(onForkMessage).toHaveBeenCalledWith('a1');
+
+  // Inline file links render with file-type logos and open on the right side.
+  const chatFileBtn = within(answer).getByRole('button', { name: 'Chat.tsx' });
+  expect(chatFileBtn.querySelector('[data-file-icon="react"]')).not.toBeNull();
+  fireEvent.click(chatFileBtn);
+  expect(onOpenFile).toHaveBeenCalledWith('src/components/Chat.tsx', undefined);
+
+  const cssFileBtn = within(answer).getByRole('button', { name: 'transcript.css' });
+  expect(cssFileBtn.querySelector('[data-file-icon="css"]')).not.toBeNull();
+  fireEvent.click(cssFileBtn);
+  expect(onOpenFile).toHaveBeenCalledWith('src/transcript.css', 107);
+
+  // Compact bottom file-changes bar wires Review to the workspace panel.
+  fireEvent.click(screen.getByRole('button', { name: 'View changes' }));
+  expect(onOpenReview).toHaveBeenCalledOnce();
+});
+
+it('omits the LM Code message byline when running and when idle', () => {
+  const user: Message = { id: 'u1', role: 'user', conversationId: 'chat', status: 'complete', content: 'hi', reasoning: '', createdAt: 0 };
+  const streaming: Message = { id: 'a1', role: 'assistant', conversationId: 'chat', status: 'streaming', content: 'Working on it', reasoning: '', createdAt: 1 };
+  const view = render(<Chat {...props} generating messages={[user, streaming]} />);
+  expect(view.container.querySelector('.message-byline')).toBeNull();
+  expect(screen.queryByText('LM Code')).toBeNull();
+
+  view.rerender(<Chat {...props} messages={[user, { ...streaming, status: 'error', error: 'Unauthorized.' }]} />);
+  expect(view.container.querySelector('.message-byline')).toBeNull();
+  expect(screen.queryByText('LM Code')).toBeNull();
+});
+
+it('shows provider logo, multi-account badge, compact model name, and thinking level in the composer model pill', () => {
+  const harnesses = [
+    {
+      id: 'antigravity',
+      driver: 'antigravity' as const,
+      name: 'Antigravity',
+      installed: true,
+      resolvedPath: '/usr/bin/agy',
+      version: '1.5.24',
+      authDetected: true,
+      connected: true,
+      authLabel: 'Google AI Pro',
+      authHint: 'Google AI Pro',
+      protocol: 'ACP',
+      safetyNote: '',
+      enabled: true,
+      isDefault: true,
+      models: [
+        {
+          id: 'gemini-4-hydrogen',
+          name: 'Gemini 4 Hydrogen',
+          description: '',
+          isDefault: true,
+          isCustom: false,
+          hidden: false,
+          supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+          defaultEffort: 'high',
+        },
+      ],
+      supportedModes: ['default'],
+      error: null,
+    },
+    {
+      id: 'antigravity-2',
+      driver: 'antigravity' as const,
+      name: 'Antigravity 2',
+      installed: true,
+      resolvedPath: '/usr/bin/agy',
+      version: '1.5.24',
+      authDetected: true,
+      connected: true,
+      authLabel: 'Google AI Ultra',
+      authHint: 'Google AI Ultra',
+      protocol: 'ACP',
+      safetyNote: '',
+      enabled: true,
+      isDefault: false,
+      models: [],
+      supportedModes: ['default'],
+      error: null,
+    },
+  ];
+
+  render(
+    <Chat
+      {...props}
+      messages={[]}
+      externalHarnesses={harnesses}
+      activeHarness="antigravity"
+      activeHarnessModel="gemini-4-hydrogen"
+      activeHarnessEffort="high"
+      modelLabel="Antigravity · Gemini 4 Hydrogen"
+      onSelectHarnessSelection={vi.fn(async () => {})}
+    />,
+  );
+
+  const trigger = screen.getByRole('button', { name: 'Antigravity · Gemini 4 Hydrogen' });
+  expect(trigger.querySelector('.ph-driver-antigravity')).toBeInTheDocument();
+  expect(trigger.querySelector('.ph-icon-badge')).toHaveTextContent('AN');
+  expect(trigger).toHaveTextContent('4 Hydrogen');
+  expect(trigger).toHaveTextContent('High');
+});
+
+it('shows one thinking indicator before and during reasoning, then clears it for writing and approval', () => {
+  const user: Message = { id: 'question', conversationId: 'chat', role: 'user', content: 'Hello', reasoning: '', status: 'complete', createdAt: 0 };
+  const answer: Message = { id: 'answer', conversationId: 'chat', role: 'assistant', content: '', reasoning: 'Checking the project.', status: 'streaming', createdAt: 1 };
+  const view = render(<Chat {...props} messages={[user]} generating liveActivity={{ activity: 'Thinking…' }} />);
+  const markers = () => view.container.querySelectorAll<HTMLElement>('.thinking-indicator');
+  expect(screen.getByRole('status')).toHaveTextContent('Thinking');
+  expect(markers()).toHaveLength(1);
+  expect(markers()[0]).toHaveAttribute('aria-hidden', 'true');
+  expect(markers()[0].querySelector('svg')).toBeInTheDocument();
+  view.rerender(<Chat {...props} messages={[user, answer]} generating liveActivity={{ activity: 'Thinking…' }} />);
+  expect(markers()).toHaveLength(1);
+  expect(screen.getByLabelText('Reasoning in progress')).toContainElement(markers()[0]);
+  view.rerender(<Chat {...props} messages={[user, { ...answer, content: 'Hello!' }]} generating liveActivity={{ activity: 'Streaming response…' }} />);
+  expect(markers()).toHaveLength(0);
+  view.rerender(<Chat {...props} messages={[user, answer]} generating liveActivity={{ state: 'awaiting_approval' }} />);
+  expect(markers()).toHaveLength(0);
+  view.rerender(<Chat {...props} messages={[user]} generating activeHarness="antigravity" liveActivity={{ activity: 'Running antigravity…' }} />);
+  expect(markers()).toHaveLength(1);
+  view.rerender(<Chat {...props} messages={[user]} />);
+  expect(markers()).toHaveLength(0);
+});
+
+it('keeps image previews and grouped edits in order when a completed turn is reopened', async () => {
+  const user: Message = { id: 'u1', conversationId: 'chat', role: 'user', status: 'complete', content: 'Update the layout', reasoning: '', createdAt: 0 };
+  const tool = (id: string, name: string, path: string, result: object): Message => ({
+    ...user, role: 'tool', id, content: JSON.stringify({ request: { name, arguments: { path } }, result }),
+  });
+  const image = (id: string) => tool(id, 'workspace_view_image', id + '.png', { _screenshotArtifactIds: ['art_' + id.repeat(32)] });
+  const edit = (id: string) => tool(id, 'edit_file', 'src/' + id + '.ts', { diff: '@@ -1 +1 @@\n-a\n+b' });
+  const assistant: Message = { ...user, id: 'answer', role: 'assistant', content: 'Updated the layout.', reasoning: '**Checking the design**\n\nLooking at the examples.' };
+  apiMocks.getArtifact.mockClear().mockResolvedValue({ conversationId: 'chat', mimeType: 'image/png', content: 'data:image/png;base64,abc' });
+  const view = render(<Chat {...props} messages={[user, image('a'), image('b'), edit('one'), edit('two'), assistant]} />);
+  expect(screen.getByText('Updated the layout.')).toBeVisible();
+  expect(screen.getByText('Edited 2 files')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Worked · 4 steps' }));
+  expect(screen.getByText('Checking the design')).toBeVisible();
+  expect(view.container.querySelector('.trace-icon-thought .lucide-book-open')).toBeInTheDocument();
+  const images = screen.getByRole('button', { name: 'Viewed 2 images' });
+  const edits = screen.getByRole('button', { name: 'Edited files' });
+  expect(images.compareDocumentPosition(edits) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(apiMocks.getArtifact).not.toHaveBeenCalled();
+  fireEvent.click(images);
+  expect(await screen.findByAltText('a.png')).toHaveAttribute('src', 'data:image/png;base64,abc');
+  expect(await screen.findByAltText('b.png')).toBeVisible();
+  fireEvent.click(edits);
+  const steps = within(document.getElementById(edits.getAttribute('aria-controls')!)!);
+  expect(steps.getByTitle('src/one.ts')).toHaveTextContent('one.ts');
+  expect(steps.getByTitle('src/two.ts')).toHaveTextContent('two.ts');
 });

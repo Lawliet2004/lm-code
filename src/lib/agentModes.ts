@@ -58,7 +58,7 @@ export const NATIVE_ACCESS_OPTIONS: AgentModeOption[] = [
 ];
 
 const DEFAULT_DRIVER_MODES: Record<string, string[]> = {
-  antigravity: ['default', 'plan', 'accept-edits', 'auto'],
+  antigravity: ['default', 'auto', 'turbo'],
   codex: ['default', 'plan', 'auto-edit', 'full-auto'],
   'claude-code': ['default', 'plan', 'acceptEdits', 'dontAsk', 'bypassPermissions'],
   claude: ['default', 'plan', 'acceptEdits', 'dontAsk', 'bypassPermissions'],
@@ -67,12 +67,12 @@ const DEFAULT_DRIVER_MODES: Record<string, string[]> = {
 };
 
 const MODE_ALIAS_GROUPS: string[][] = [
-  ['default', 'ask', 'on-request'],
+  ['default', 'request-review', 'ask', 'on-request'],
   ['plan', 'read-only'],
   ['accept-edits', 'auto-edit', 'acceptEdits', 'workspace-write'],
   ['auto'],
   ['dontAsk'],
-  ['full-auto', 'bypassPermissions', 'bypass-permissions', 'danger-full-access'],
+  ['turbo', 'full-auto', 'bypassPermissions', 'bypass-permissions', 'danger-full-access'],
 ];
 
 function formatUnknownModeLabel(id: string): string {
@@ -87,53 +87,35 @@ function describeDriverMode(driver: string, id: string): AgentModeOption {
   if (driver === 'antigravity') {
     switch (norm) {
       case 'default':
+      case 'request-review':
       case 'ask':
         return {
           id: norm,
-          label: 'Default',
-          shortLabel: 'Default',
-          badge: 'Ask',
-          desc: 'Prompt for confirmation before workspace edits and terminal commands.',
+          label: 'Request Review',
+          shortLabel: 'Request Review',
+          badge: 'Sandbox',
+          desc: 'Run commands in sandbox; ask before sensitive operations.',
           tone: 'safe',
-        };
-      case 'plan':
-        return {
-          id: norm,
-          label: 'Plan',
-          shortLabel: 'Plan',
-          badge: 'Read-only',
-          desc: 'Inspect and outline a plan without applying file edits.',
-          tone: 'plan',
-        };
-      case 'accept-edits':
-      case 'auto-edit':
-      case 'acceptEdits':
-        return {
-          id: norm,
-          label: 'Accept edits',
-          shortLabel: 'Accept edits',
-          badge: 'Auto edits',
-          desc: 'Auto-approve file edits; ask before running shell commands.',
-          tone: 'edits',
         };
       case 'auto':
         return {
           id: norm,
           label: 'Auto',
           shortLabel: 'Auto',
-          badge: 'Autonomous',
-          desc: 'Allow Antigravity to run tools without asking first.',
+          badge: 'Auto',
+          desc: 'Automatically decide if commands run.',
           tone: 'auto',
         };
+      case 'turbo':
       case 'full-auto':
       case 'bypassPermissions':
       case 'bypass-permissions':
         return {
           id: norm,
-          label: 'Bypass prompts',
-          shortLabel: 'Bypass',
+          label: 'Turbo',
+          shortLabel: 'Turbo',
           badge: 'Unrestricted',
-          desc: 'Skip all permission prompts (`--dangerously-skip-permissions`).',
+          desc: 'Run all commands without restrictions.',
           tone: 'danger',
         };
       default:
@@ -142,7 +124,7 @@ function describeDriverMode(driver: string, id: string): AgentModeOption {
           label: formatUnknownModeLabel(norm),
           shortLabel: formatUnknownModeLabel(norm),
           badge: 'ACP',
-          desc: `Antigravity ACP execution mode (${norm}).`,
+          desc: `Antigravity execution mode (${norm}).`,
           tone: 'auto',
         };
     }
@@ -400,17 +382,23 @@ export function getDriverModeOptions(
   driver: ProviderDriverKind | string,
   supportedModes?: string[],
 ): AgentModeOption[] {
+  const effectiveDriver =
+    driver === 'antigravity' || driver.startsWith('antigravity-')
+      ? 'antigravity'
+      : driver;
   const rawList =
-    supportedModes && supportedModes.length > 0
-      ? supportedModes
-      : DEFAULT_DRIVER_MODES[driver] ?? ['default', 'plan', 'auto-edit', 'full-auto'];
+    effectiveDriver === 'antigravity'
+      ? DEFAULT_DRIVER_MODES.antigravity
+      : supportedModes && supportedModes.length > 0
+        ? supportedModes
+        : DEFAULT_DRIVER_MODES[effectiveDriver] ?? ['default', 'plan', 'auto-edit', 'full-auto'];
   const seen = new Set<string>();
   const deduped: AgentModeOption[] = [];
   for (const id of rawList) {
     const trimmed = id.trim();
     if (!trimmed || seen.has(trimmed)) continue;
     seen.add(trimmed);
-    deduped.push(describeDriverMode(driver, trimmed));
+    deduped.push(describeDriverMode(effectiveDriver, trimmed));
   }
   return deduped;
 }
@@ -448,7 +436,12 @@ export function resolveAgentModeContext({
   }
 
   const status = externalHarnesses?.find(h => h.id === activeHarness);
-  const driver = (status?.driver ?? activeHarness) as ProviderDriverKind;
+  const rawDriver = status?.driver ?? activeHarness;
+  const driver = (
+    rawDriver === 'antigravity' || rawDriver.startsWith('antigravity-')
+      ? 'antigravity'
+      : rawDriver
+  ) as ProviderDriverKind;
   const displayName = formatInstanceDisplayName(activeHarness, externalHarnesses);
   const options = getDriverModeOptions(driver, status?.supportedModes);
   const activeId = resolveEffectiveModeId(approvalMode, options);

@@ -31,13 +31,27 @@ export function closeTerminalForTab(tabKey: string) {
   if (entry) void Promise.resolve(entry).then(id => api.terminalClose(id)).catch(() => {});
 }
 
-export function TerminalPanel({ tabKey, root }: { tabKey: string; root?: string }) {
+export function TerminalPanel({ tabKey, root, agentId, queuedCommand }: { tabKey: string; root?: string; agentId?: string; queuedCommand?: { command: string; seq: number } | null }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const liveIdRef = useRef<string | null>(null);
+  const pendingCommandRef = useRef<{ command: string; seq: number } | null>(null);
+  const executedSeqRef = useRef<number>(0);
   const [exited, setExited] = useState(false);
   const [error, setError] = useState('');
   const [nonce, setNonce] = useState(0);
   const terminalRef = useRef<Terminal | null>(null);
+
+  useEffect(() => {
+    if (!queuedCommand || queuedCommand.seq <= executedSeqRef.current) return;
+    const id = liveIdRef.current;
+    if (id) {
+      executedSeqRef.current = queuedCommand.seq;
+      pendingCommandRef.current = null;
+      void api.terminalInput(id, `${queuedCommand.command}\r`).catch(e => setError(errorMessage(e)));
+    } else {
+      pendingCommandRef.current = queuedCommand;
+    }
+  }, [queuedCommand]);
 
   useEffect(() => {
     if (!nativeAvailable || !hostRef.current) return;
@@ -72,7 +86,7 @@ export function TerminalPanel({ tabKey, root }: { tabKey: string; root?: string 
     const attach = async (retry: boolean): Promise<void> => {
       let id: string;
       try {
-        id = await ensureSession(tabKey, term.cols, term.rows, root);
+        id = agentId ?? await ensureSession(tabKey, term.cols, term.rows, root);
       } catch (e) {
         if (!cancelled) setError(errorMessage(e));
         return;
@@ -97,12 +111,20 @@ export function TerminalPanel({ tabKey, root }: { tabKey: string; root?: string 
         liveIdRef.current = result.exited || didExit ? null : result.id;
         setExited(result.exited || didExit);
         fit.fit();
-        if (liveIdRef.current) void api.terminalResize(id, term.cols, term.rows).catch(e => { if (!cancelled) setError(errorMessage(e)); });
+        if (liveIdRef.current) {
+          void api.terminalResize(id, term.cols, term.rows).catch(e => { if (!cancelled) setError(errorMessage(e)); });
+          const pending = pendingCommandRef.current;
+          if (pending && pending.seq > executedSeqRef.current) {
+            executedSeqRef.current = pending.seq;
+            pendingCommandRef.current = null;
+            void api.terminalInput(id, `${pending.command}\r`).catch(e => { if (!cancelled) setError(errorMessage(e)); });
+          }
+        }
         term.focus();
       } catch (e) {
         // A remembered id can point at a shell killed while the tab was
         // inactive; drop it and respawn once.
-        if (retry) {
+        if (retry && !agentId) {
           if (sessionsByTab.get(tabKey) === id) sessionsByTab.delete(tabKey);
           return attach(false);
         }
@@ -136,7 +158,7 @@ export function TerminalPanel({ tabKey, root }: { tabKey: string; root?: string 
       if (id) void api.terminalResize(id, term.cols, term.rows).catch(() => {});
     };
     const appearanceObserver = new MutationObserver(updateAppearance);
-    appearanceObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-motion', 'style'] });
+    appearanceObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-motion', 'data-code-font', 'style'] });
     const motionQuery = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
     motionQuery?.addEventListener('change', updateAppearance);
     return () => {
@@ -151,7 +173,7 @@ export function TerminalPanel({ tabKey, root }: { tabKey: string; root?: string 
     };
     // nonce restarts the shell; a tabKey change re-attaches the selected tab.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nonce, tabKey, root]);
+  }, [nonce, tabKey, root, agentId]);
 
   function restart() {
     liveIdRef.current = null;
@@ -165,11 +187,11 @@ export function TerminalPanel({ tabKey, root }: { tabKey: string; root?: string 
   }
 
   return <div className="terminal-shell">
-    <div className="terminal-toolbar"><span title={root}>{root || 'System shell'}</span><button className="icon-button" aria-label="Clear terminal" title="Clear terminal" onClick={() => { terminalRef.current?.clear(); terminalRef.current?.focus(); }}><Eraser size={14} /></button><button className="icon-button" aria-label="Restart terminal" title="Restart terminal" onClick={restart}><RotateCcw size={14} /></button></div>
+    {!agentId && <div className="terminal-toolbar"><span title={root}>{root || 'System shell'}</span><button className="icon-button" aria-label="Clear terminal" title="Clear terminal" onClick={() => { terminalRef.current?.clear(); terminalRef.current?.focus(); }}><Eraser size={14} /></button><button className="icon-button" aria-label="Restart terminal" title="Restart terminal" onClick={restart}><RotateCcw size={14} /></button></div>}
     <div className="terminal-host" ref={hostRef} />
     {(exited || error) && <div className="terminal-status">
       <span>{error || 'Shell exited.'}</span>
-      <button type="button" onClick={restart}><RotateCcw size={13} /> New shell</button>
+      {!agentId && <button type="button" onClick={restart}><RotateCcw size={13} /> New shell</button>}
     </div>}
   </div>;
 }

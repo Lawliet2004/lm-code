@@ -802,13 +802,16 @@ mod tests {
         let denied = crate::harness::execute(
             &ctx,
             "ptc_run",
-            json!({"plan":{"body":[{"call":{"tool":stale_alias,"args":{}}}]}}),
+            json!({"steps":[{"tool":stale_alias,"args":{}}]}),
         )
         .await
         .unwrap();
         let denied =
             crate::tool_envelope::normalize(denied.value, crate::tool_envelope::Family::Harness);
-        assert!(crate::tool_envelope::failed(&denied));
+        assert!(
+            crate::tool_envelope::failed(&denied) || denied["data"]["results"][0]["status"] == "error",
+            "{denied}"
+        );
         assert!(
             denied.to_string().contains("mcp_resources_prompts"),
             "{denied}"

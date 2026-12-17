@@ -17,7 +17,7 @@ export function SecuritySettings({ accessMode, onAccessMode, busy, scope }: { ac
   }, []);
   async function saveOffline(value: boolean) {
     setSaving(true); setError(''); setNotice('');
-    try { await api.setOfflineMode(value); setOffline(value); setNotice(value ? 'External research and weather retrieval disabled.' : 'External retrieval enabled for selected tools.'); }
+    try { await api.setOfflineMode(value); setOffline(value); setNotice(value ? 'Offline mode enabled. Web research, remote connectors, skill installs, and browser automation are blocked.' : 'External retrieval enabled for selected tools.'); }
     catch (e) { setError(errorMessage(e)); } finally { setSaving(false); }
   }
   const approvalDisabled = busy || !nativeAvailable;
@@ -33,7 +33,7 @@ export function SecuritySettings({ accessMode, onAccessMode, busy, scope }: { ac
           </div>
           <ApprovalSegmented value={accessMode} onChange={onAccessMode} disabled={approvalDisabled} name="security-access" labelledBy="security-access-label" />
         </div>
-        <div className="settings-note"><p>{approvalNotes[accessMode]} Bash and Python can require approval even in Full access. Browser and computer use start disabled and must be enabled per conversation.</p></div>
+        <div className="settings-note"><p>{approvalNotes[accessMode]} Bash and Python can require approval even in Full access. Browser automation starts disabled and must be enabled per conversation.</p></div>
       </div>
     </section>
     <section className="preference-section" aria-labelledby="security-retrieval-heading">
@@ -41,12 +41,12 @@ export function SecuritySettings({ accessMode, onAccessMode, busy, scope }: { ac
       <div className="preference-group">
         <div className="preference-row preference-toggle">
           <div className="preference-copy">
-            <label htmlFor="security-offline">Offline research mode</label>
-            <p id="security-offline-desc">Block new web research, page retrieval, and weather requests.</p>
+            <label htmlFor="security-offline">Offline mode</label>
+            <p id="security-offline-desc">Block web research, remote MCP connectors, skill installs, browser automation, and Gemini Live voice.</p>
           </div>
           <input id="security-offline" className="switch" type="checkbox" aria-describedby="security-offline-desc" checked={offline} disabled={!nativeAvailable || !loaded || busy || saving} onChange={event => void saveOffline(event.target.checked)} />
         </div>
-        <div className="settings-note"><p>Saved research stays readable. This does not isolate shell or MCP networking, and does not block an explicitly selected API model.</p></div>
+        <div className="settings-note"><p>Saved research stays readable. This does not isolate local shell commands or an explicitly selected API model.</p></div>
       </div>
     </section>
     <section className="preference-section" aria-labelledby="security-data-heading">

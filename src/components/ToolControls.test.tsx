@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { ApprovalDialog, PermissionSelector, ToolsSettings } from './ToolControls';
@@ -27,16 +27,15 @@ describe('tool controls', () => {
     expect(await screen.findByText(/28 selected source tools/)).toBeInTheDocument();
     expect(screen.getByText('Read, search, and edit files in the workspace folder.')).toBeVisible();
   });
-  it('routes automation setup to its dedicated settings pages', async () => {
+  it('routes browser automation setup to its dedicated settings page', async () => {
     const onNavigate = vi.fn();
     render(<ToolsSettings selected={[]} onChange={vi.fn()} busy={false} onNavigate={onNavigate} />);
     await userEvent.click(await screen.findByRole('button', { name: 'Configure browser use' }));
     expect(onNavigate).toHaveBeenLastCalledWith('browser-use');
-    await userEvent.click(screen.getByRole('button', { name: 'Configure computer use' }));
-    expect(onNavigate).toHaveBeenLastCalledWith('computer-use');
+    expect(screen.queryByRole('button', { name: 'Configure computer use' })).not.toBeInTheDocument();
   });
-  it('offers enabled automation as persisted source selections with explicit source counts', async () => {
-    fixtures.automation = { browserEnabled: true, computerEnabled: true };
+  it('offers enabled browser automation as persisted source selection with explicit source count', async () => {
+    fixtures.automation = { browserEnabled: true, computerEnabled: false };
     function AutomationPicker() {
       const [selected, setSelected] = useState<string[]>([]);
       return <><ToolsSettings selected={selected} onChange={setSelected} busy={false} /><output data-testid="automation-sources">{JSON.stringify(selected)}</output></>;
@@ -47,9 +46,7 @@ describe('tool controls', () => {
       await userEvent.click(browser);
       expect(browser).toBeChecked();
       expect(screen.getByText('Tools · 1 source')).toBeInTheDocument();
-      await userEvent.click(screen.getByRole('checkbox', { name: 'Computer use' }));
-      expect(screen.getByText('Tools · 2 sources')).toBeInTheDocument();
-      expect(screen.getByTestId('automation-sources')).toHaveTextContent('["__browser","__computer"]');
+      expect(screen.getByTestId('automation-sources')).toHaveTextContent('["__browser"]');
     } finally { fixtures.automation = { browserEnabled: false, computerEnabled: false }; }
   });
 
@@ -186,7 +183,7 @@ describe('tool controls', () => {
       expect(onResolveAskUser).toHaveBeenCalledExactlyOnceWith('tomorrow');
     } finally { if (original) Object.defineProperty(HTMLDialogElement.prototype, 'showModal', original); else Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal'); }
   });
-  it('renders beautiful permission selector and toggles options', async () => {
+  it('renders segmented permission selector and toggles options', async () => {
     const onAccessModeChange = vi.fn();
     const { rerender } = render(<PermissionSelector accessMode="ask" onAccessModeChange={onAccessModeChange} />);
     const trigger = screen.getByRole('button', { name: /Permission mode: Ask for approval/ });
@@ -196,11 +193,13 @@ describe('tool controls', () => {
     await userEvent.click(trigger);
     const popover = screen.getByRole('dialog', { name: 'Select permission mode' });
     expect(popover).toBeInTheDocument();
-    expect(screen.getByText('Safe')).toBeInTheDocument();
-    expect(screen.getByText('Reads only')).toBeInTheDocument();
-    expect(screen.getByText('Unrestricted')).toBeInTheDocument();
+    expect(within(popover).getByText('Permissions')).toBeInTheDocument();
+    expect(within(popover).getByText('Ask for approval')).toBeInTheDocument();
+    expect(within(popover).getByText('Every tool action asks first. Review and approve before any tool runs.')).toBeInTheDocument();
 
-    const fullAccessOption = screen.getByRole('button', { name: /Full access/ });
+    const fullAccessOption = within(popover).getByRole('button', { name: 'Full access' });
+    await userEvent.hover(fullAccessOption);
+    expect(within(popover).getByText('Full access')).toBeInTheDocument();
     await userEvent.click(fullAccessOption);
     expect(onAccessModeChange).toHaveBeenCalledWith('fullAccess');
     expect(screen.queryByRole('dialog', { name: 'Select permission mode' })).not.toBeInTheDocument();
@@ -215,7 +214,7 @@ describe('tool controls', () => {
     expect(screen.queryByRole('dialog', { name: 'Select permission mode' })).not.toBeInTheDocument();
   });
 
-  it('adapts permission modes per coding agent (Antigravity 4 ACP modes, Codex, Claude Code, Grok, OpenCode, OpenAI API)', async () => {
+  it('adapts permission modes per coding agent (Antigravity 3 modes across all accounts, Codex, Claude Code, Grok, OpenCode, OpenAI API)', async () => {
     const onApprovalModeChange = vi.fn();
     const baseHarness = {
       installed: true,
@@ -240,6 +239,22 @@ describe('tool controls', () => {
         name: 'Antigravity',
         protocol: 'ACP',
         supportedModes: ['default', 'accept-edits', 'auto', 'plan'],
+      },
+      {
+        ...baseHarness,
+        id: 'antigravity-2',
+        driver: 'antigravity' as const,
+        name: 'Antigravity 2',
+        protocol: 'ACP',
+        supportedModes: ['default', 'plan'],
+      },
+      {
+        ...baseHarness,
+        id: 'antigravity-custom',
+        driver: 'antigravity' as const,
+        name: 'Antigravity Work',
+        protocol: 'ACP',
+        supportedModes: ['default', 'auto', 'turbo'],
       },
       {
         ...baseHarness,
@@ -275,7 +290,7 @@ describe('tool controls', () => {
       },
     ];
 
-    // 1. Antigravity: adapts to its 4 parameters
+    // 1. Antigravity: always strictly Request Review, Auto, Turbo across every account (no Plan mode)
     const { rerender } = render(
       <PermissionSelector
         activeHarness="antigravity"
@@ -284,11 +299,40 @@ describe('tool controls', () => {
         onApprovalModeChange={onApprovalModeChange}
       />,
     );
-    await userEvent.click(screen.getByRole('button', { name: /Permission mode: Default/ }));
-    expect(screen.getByText('4 modes')).toBeInTheDocument();
-    expect(screen.getByText('Antigravity syncs this choice with the current session.')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Accept edits' }));
-    expect(onApprovalModeChange).toHaveBeenCalledWith('accept-edits');
+    await userEvent.click(screen.getByRole('button', { name: /Permission mode: Request Review/ }));
+    let dialog = screen.getByRole('dialog', { name: 'Select permission mode' });
+    expect(within(dialog).getAllByRole('button')).toHaveLength(3);
+    expect(within(dialog).getByRole('button', { name: 'Request Review' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Auto' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Turbo' })).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Plan' })).not.toBeInTheDocument();
+    expect(within(dialog).getByText('Run commands in sandbox; ask before sensitive operations.')).toBeInTheDocument();
+    await userEvent.hover(within(dialog).getByRole('button', { name: 'Auto' }));
+    expect(within(dialog).getByText('Automatically decide if commands run.')).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Turbo' }));
+    expect(onApprovalModeChange).toHaveBeenCalledWith('turbo');
+
+    // Second & future Antigravity accounts get the exact same 3 modes
+    for (const accountId of ['antigravity-2', 'antigravity-custom']) {
+      rerender(
+        <PermissionSelector
+          iconOnly
+          activeHarness={accountId}
+          externalHarnesses={harnesses}
+          approvalMode="turbo"
+          onApprovalModeChange={onApprovalModeChange}
+        />,
+      );
+      const turbo = screen.getByRole('button', { name: /Permission mode: Turbo/ });
+      expect(turbo).toHaveTextContent(/^$/);
+      expect(turbo.title).toContain('Turbo');
+      await userEvent.click(turbo);
+      dialog = screen.getByRole('dialog', { name: 'Select permission mode' });
+      expect(within(dialog).getAllByRole('button')).toHaveLength(3);
+      expect(within(dialog).getByText('Run all commands without restrictions.')).toBeInTheDocument();
+      expect(within(dialog).queryByRole('button', { name: 'Plan' })).not.toBeInTheDocument();
+      await userEvent.keyboard('{Escape}');
+    }
 
     // 2. Codex: sandbox & approval modes
     rerender(
@@ -300,10 +344,10 @@ describe('tool controls', () => {
       />,
     );
     await userEvent.click(screen.getByRole('button', { name: /Permission mode: Workspace auto/ }));
-    expect(screen.getByText('Choose when to ask for permission')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Read-only' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Full access' })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Close permission menu' }));
+    dialog = screen.getByRole('dialog', { name: 'Select permission mode' });
+    expect(within(dialog).getByRole('button', { name: 'Read-only' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Full access' })).toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
 
     // 3. Claude Code: 5 permission modes including Don't ask & Bypass permissions
     rerender(
@@ -315,9 +359,9 @@ describe('tool controls', () => {
       />,
     );
     await userEvent.click(screen.getByRole('button', { name: /Permission mode: Don't ask/ }));
-    expect(screen.getByText('5 modes')).toBeInTheDocument();
-    expect(screen.getByText('Applies when the next session starts.')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Bypass permissions' }));
+    dialog = screen.getByRole('dialog', { name: 'Select permission mode' });
+    expect(within(dialog).getAllByRole('button')).toHaveLength(5);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Bypass permissions' }));
     expect(onApprovalModeChange).toHaveBeenCalledWith('bypassPermissions');
 
     // 4. Grok: 6 CLI permission modes
@@ -330,9 +374,9 @@ describe('tool controls', () => {
       />,
     );
     await userEvent.click(screen.getByRole('button', { name: /Permission mode: Auto/ }));
-    expect(screen.getByText('6 modes')).toBeInTheDocument();
-    expect(screen.getByText('Applies when the next session starts.')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Close permission menu' }));
+    dialog = screen.getByRole('dialog', { name: 'Select permission mode' });
+    expect(within(dialog).getAllByRole('button')).toHaveLength(6);
+    await userEvent.keyboard('{Escape}');
 
     // 5. OpenCode: 2 modes
     rerender(
@@ -344,8 +388,9 @@ describe('tool controls', () => {
       />,
     );
     await userEvent.click(screen.getByRole('button', { name: /Permission mode: Default/ }));
-    expect(screen.getByText('2 modes')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Auto-approve' }));
+    dialog = screen.getByRole('dialog', { name: 'Select permission mode' });
+    expect(within(dialog).getAllByRole('button')).toHaveLength(2);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Auto-approve' }));
     expect(onApprovalModeChange).toHaveBeenCalledWith('auto');
 
     // 6. OpenAI HTTP API provider under locallm
@@ -367,8 +412,9 @@ describe('tool controls', () => {
       />,
     );
     await userEvent.click(screen.getByRole('button', { name: /Permission mode: Ask for approval/ }));
-    expect(screen.getByText('OpenAI · Permissions')).toBeInTheDocument();
-    expect(screen.getByText('Tool approval policy for OpenAI')).toBeInTheDocument();
+    dialog = screen.getByRole('dialog', { name: 'Select permission mode' });
+    expect(within(dialog).getByText('Permissions')).toBeInTheDocument();
+    expect(within(dialog).getAllByRole('button')).toHaveLength(3);
   });
 
   it('supports keyboard navigation inside the permission popover', async () => {
@@ -381,18 +427,18 @@ describe('tool controls', () => {
       />,
     );
 
-    const trigger = screen.getByRole('button', { name: /Permission mode: Default/ });
+    const trigger = screen.getByRole('button', { name: /Permission mode: Request Review/ });
     await userEvent.click(trigger);
 
-    const defaultBtn = screen.getByRole('button', { name: 'Default' });
-    const planBtn = screen.getByRole('button', { name: 'Plan' });
-    expect(defaultBtn).toHaveFocus();
+    const requestReviewBtn = screen.getByRole('button', { name: 'Request Review' });
+    const autoBtn = screen.getByRole('button', { name: 'Auto' });
+    expect(requestReviewBtn).toHaveFocus();
 
-    await userEvent.keyboard('{ArrowDown}');
-    expect(planBtn).toHaveFocus();
+    await userEvent.keyboard('{ArrowRight}');
+    expect(autoBtn).toHaveFocus();
 
     await userEvent.keyboard('{End}');
-    expect(screen.getByRole('button', { name: 'Auto' })).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Turbo' })).toHaveFocus();
 
     await userEvent.keyboard('{Escape}');
     expect(screen.queryByRole('dialog', { name: 'Select permission mode' })).not.toBeInTheDocument();
@@ -417,7 +463,7 @@ describe('tool controls', () => {
     await userEvent.click(chatRadio);
     expect(onPresetChange).toHaveBeenCalledWith('chat');
   });
-  it.each([['code', /^Code \(PTC\)/], ['minimal', /^Minimal/], ['creator', /^Creator/]] as const)('selects and reflects the advanced %s preset without changing sources', async (id, name) => {
+  it.each([['minimal', /^Minimal/], ['creator', /^Creator/]] as const)('selects and reflects the advanced %s preset without changing sources', async (id, name) => {
     const onChange = vi.fn();
     const onPresetChange = vi.fn();
     const { rerender } = render(<ToolsSettings selected={['__workspace']} onChange={onChange} preset="standard" onPresetChange={onPresetChange} busy={false} />);

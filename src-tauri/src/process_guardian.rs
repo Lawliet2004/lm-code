@@ -1,7 +1,7 @@
 //! Linux crash ownership for a managed process group.
 //!
 //! A separate, minimal process anchors the group before any workload starts.
-//! Its stdin is a close-on-exec pipe owned only by LocalLM. Owner death closes
+//! Its stdin is a close-on-exec pipe owned only by LM Code. Owner death closes
 //! that pipe and the guardian kills the entire group, including itself. The
 //! group id cannot be recycled while its guardian is alive. This also covers
 //! grandchildren; PR_SET_PDEATHSIG alone covers only the direct child.

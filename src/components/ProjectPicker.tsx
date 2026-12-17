@@ -1,7 +1,21 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Folder, FolderOpen, FolderPlus, Plus, Search } from 'lucide-react';
+import { Check, ChevronDown, Folder, FolderOpen, FolderPlus, Plus, Search, X } from 'lucide-react';
 import type { Project } from '../lib/types';
+
+function formatProjectHint(path: string, name: string): string | null {
+  const trimmed = path.trim().replace(/[\\/]+$/, '');
+  if (!trimmed) return null;
+  const normalized = trimmed.replace(/\\/g, '/');
+  const homeShortened = normalized.replace(/^\/(?:home|Users)\/[^/]+(?=\/|$)/, '~');
+  const parts = homeShortened.split('/').filter(Boolean);
+  if (parts.length <= 1) return homeShortened === name ? null : homeShortened;
+  const last = parts[parts.length - 1];
+  const parentParts = last.toLowerCase() === name.toLowerCase() ? parts.slice(0, -1) : parts;
+  if (parentParts.length === 0) return null;
+  const prefix = homeShortened.startsWith('/') ? '/' : '';
+  return `${prefix}${parentParts.join('/')}`;
+}
 
 function FolderOffIcon({ size = 15 }: { size?: number }) {
   return (
@@ -166,35 +180,65 @@ export function ProjectPicker({
       {menuOpen && (
         <div className="project-picker-popover" role="dialog" aria-label="Select project">
           <div className="project-picker-search">
-            <Search size={14} className="project-picker-search-icon" aria-hidden="true" />
-            <input
-              ref={searchRef}
-              type="text"
-              value={query}
-              onChange={event => setQuery(event.target.value)}
-              placeholder="Search Projects"
-              aria-label="Search Projects"
-              className="project-picker-search-input"
-            />
+            <div className="project-picker-search-field">
+              <Search size={14} className="project-picker-search-icon" aria-hidden="true" />
+              <input
+                ref={searchRef}
+                type="text"
+                value={query}
+                onChange={event => setQuery(event.target.value)}
+                placeholder="Search Projects"
+                aria-label="Search Projects"
+                className="project-picker-search-input"
+              />
+              {query && (
+                <button
+                  type="button"
+                  className="project-picker-search-clear"
+                  aria-label="Clear search"
+                  onClick={() => {
+                    setQuery('');
+                    searchRef.current?.focus();
+                  }}
+                >
+                  <X size={12} strokeWidth={2} aria-hidden="true" />
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="project-picker-list" role="listbox" aria-label="Projects">
             {filteredProjects.length > 0 ? (
               filteredProjects.map(project => {
                 const isSelected = resolvedActiveId === project.id;
+                const pathHint = formatProjectHint(project.path, project.name);
                 return (
                   <button
                     key={project.id}
                     type="button"
                     role="option"
                     aria-selected={isSelected}
+                    aria-label={project.name}
                     className={`project-picker-item${isSelected ? ' is-selected' : ''}`}
                     title={project.path}
                     onClick={() => void handleSelect(project.id)}
                   >
-                    <Folder size={15} strokeWidth={1.75} className="project-picker-item-icon" aria-hidden="true" />
-                    <span className="project-picker-item-name">{project.name}</span>
-                    {isSelected && <Check size={14} strokeWidth={2} className="project-picker-check" aria-hidden="true" />}
+                    <span className="project-picker-item-icon" aria-hidden="true">
+                      {isSelected ? (
+                        <FolderOpen size={15} strokeWidth={1.9} />
+                      ) : (
+                        <Folder size={15} strokeWidth={1.75} />
+                      )}
+                    </span>
+                    <span className="project-picker-item-copy">
+                      <span className="project-picker-item-name">{project.name}</span>
+                      {pathHint && (
+                        <span className="project-picker-item-path" aria-hidden="true">
+                          {pathHint}
+                        </span>
+                      )}
+                    </span>
+                    {isSelected && <Check size={14} strokeWidth={2.2} className="project-picker-check" aria-hidden="true" />}
                   </button>
                 );
               })
@@ -205,30 +249,30 @@ export function ProjectPicker({
             )}
           </div>
 
-          <div className="project-picker-section">
+          <div className="project-picker-footer">
             <button
               type="button"
-              className="project-picker-action"
+              className="project-picker-action project-picker-action-new"
               onClick={openNewProjectModal}
             >
-              <FolderPlus size={15} strokeWidth={1.75} className="project-picker-item-icon" aria-hidden="true" />
+              <span className="project-picker-item-icon" aria-hidden="true">
+                <FolderPlus size={15} strokeWidth={1.8} />
+              </span>
               <span className="project-picker-item-name">New Project</span>
             </button>
-          </div>
 
-          <div className="project-picker-section">
             <button
               type="button"
-              className={`project-picker-action${!resolvedActiveId && !projectName ? ' is-selected' : ''}`}
+              className={`project-picker-action project-picker-action-none${!resolvedActiveId && !projectName ? ' is-selected' : ''}`}
               aria-pressed={!resolvedActiveId && !projectName}
               onClick={() => void handleSelect(null)}
             >
-              <span className="project-picker-item-icon">
+              <span className="project-picker-item-icon" aria-hidden="true">
                 <FolderOffIcon size={15} />
               </span>
               <span className="project-picker-item-name">No Project</span>
               {!resolvedActiveId && !projectName && (
-                <Check size={14} strokeWidth={2} className="project-picker-check" aria-hidden="true" />
+                <Check size={14} strokeWidth={2.2} className="project-picker-check" aria-hidden="true" />
               )}
             </button>
           </div>

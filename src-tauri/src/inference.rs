@@ -397,7 +397,7 @@ impl Backend {
             controls.validate_endpoint(&provider.api_format, &provider.base_url, &model.id)?;
         }
         let base_url = crate::providers::validate_base_url(&provider.base_url)?;
-        let context_length = model.context_length.ok_or_else(|| format!("Set a context capacity for remote model '{}' before sending a message. LocalLM will not invent a provider limit.", model.id))?;
+        let context_length = model.context_length.ok_or_else(|| format!("Set a context capacity for remote model '{}' before sending a message. LM Code will not invent a provider limit.", model.id))?;
         let client = crate::providers::client()?;
         Ok(Self::OpenAi {
             responses: provider.api_format == crate::providers::OPENAI_RESPONSES,
@@ -432,7 +432,7 @@ impl Backend {
             return Err("Save an API key for the Claude provider before sending a message. Consumer subscriptions do not provide supported API access.".into());
         }
         let base_url = crate::providers::validate_base_url(&provider.base_url)?;
-        let context_length = model.context_length.ok_or_else(|| format!("Set a context capacity for remote model '{}' before sending a message. LocalLM will not invent a provider limit.", model.id))?;
+        let context_length = model.context_length.ok_or_else(|| format!("Set a context capacity for remote model '{}' before sending a message. LM Code will not invent a provider limit.", model.id))?;
         let client = crate::providers::client()?;
         Ok(Self::Claude {
             client,
@@ -962,7 +962,7 @@ impl InferenceProvider for Backend {
                         "anthropic-version",
                         crate::claude_adapter::ANTHROPIC_VERSION,
                     )
-                    .header("User-Agent", "LocalLM-Desktop/0.1")
+                    .header("User-Agent", "LM-Code-Desktop/0.1")
                     .json(payload);
                 let response = crate::inference_retry::send(request)
                     .await
@@ -1002,7 +1002,7 @@ impl InferenceProvider for Backend {
                 let mut req = client
                     .post(crate::providers::endpoint(base_url, "chat/completions"))
                     .bearer_auth(access_token)
-                    .header("User-Agent", "LocalLM-Desktop/0.1")
+                    .header("User-Agent", "LM-Code-Desktop/0.1")
                     .json(payload);
 
                 if let Some(acct) = account_id {
