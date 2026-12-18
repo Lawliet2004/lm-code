@@ -24,6 +24,7 @@ mod editor;
 pub mod error;
 mod edit_match;
 mod execution;
+mod package_install;
 mod export;
 mod external_editors;
 pub mod external_harnesses;

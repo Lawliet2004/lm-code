@@ -1196,7 +1196,12 @@ async fn assemble_turn_for_task(
                 Ok(execution) => {
                     let exec = std::sync::Arc::new(execution);
                     if preset.id != crate::presets::MINIMAL && exec.code_available() && !preset.harness.iter().any(|name| name == "run_code") { tools.push(exec.clone().tool()); }
-                    if preset.id != crate::presets::MINIMAL && exec.command_available() { tools.push(exec.clone().command_tool()); }
+                    if preset.id != crate::presets::MINIMAL && exec.command_available() {
+                        tools.push(exec.clone().command_tool());
+                        if crate::package_install::available(&*state.database()?) {
+                            tools.push(crate::package_install::tool(exec.clone()));
+                        }
+                    }
                     local_execution = Some(exec);
                 }
                 Err(_) if path.trim().is_empty() => add_tool_notice(
@@ -1703,6 +1708,9 @@ async fn assemble_turn_for_task(
         crate::tool_discovery::attach_for_turn(&mut tools, compact_workspace, rules.as_ref())?;
     let compact_coding_catalog = compact_workspace && discovery;
     let offers = |alias: &str| tools.iter().any(|tool| tool.alias == alias);
+    if tools.iter().any(|tool| tool.is_package_install()) {
+        injections.push(("system_install".into(), "For system package installs use local_install_package (via tool_search if deferred). Never request passwords, invoke sudo or pkexec, or bypass a denied or failed installation.".into()));
+    }
     let arex_tools = arex_tools && offers("finish");
     if arex_tools && offers("search") && offers("visit") && offers("update_context") {
         injections.push((
@@ -3155,6 +3163,10 @@ impl<'a> TurnRounds<'a> {
                     continue;
                 }
             };
+            // Freeze the exact target before approval. Never pass a model
+            // command or mutable post-hook arguments to the privileged runner.
+            let install = tool.is_package_install().then(|| crate::package_install::Install::parse(&call.arguments)).transpose()?;
+            let automatic_reason = if install.is_some() { None } else { automatic_reason };
             let blocked_by_denial = tool_use_denied;
             let allow = if blocked_by_denial { false } else if automatic_reason.is_some() { true } else {
                 let _ = run.transition_to(crate::agent_run::RunState::AwaitingApproval);
@@ -3175,7 +3187,7 @@ impl<'a> TurnRounds<'a> {
                     "",
                     "",
                     None,
-                    Some(json!({"id":approval_id,"connector":tool.connector,"localServerName":tool.local_server_name(),"name":tool.tool.name,"arguments":call.arguments,"purpose":purpose})),
+                    Some(json!({"id":approval_id,"installCommand":install.as_ref().map(|request| request.preview()),"connector":tool.connector,"localServerName":tool.local_server_name(),"name":tool.tool.name,"arguments":call.arguments,"purpose":purpose})),
                 ));
                 if sent.is_err() { state.approvals.remove(&approval_id); return Err("The approval interface disconnected.".into()); }
                 let approval_started = Instant::now();
@@ -3351,7 +3363,7 @@ impl<'a> TurnRounds<'a> {
                     if !was_prefetched {
                         let workspace_write = call.name.strip_prefix("workspace_").is_some_and(crate::workspace::is_write_call)
                             || matches!(call.name.as_str(), "file_write" | "format_paths" | "lsp_rename" | "lsp_apply_edit");
-                        if workspace_write || matches!(call.name.as_str(), "shell_run" | "process_start" | "process_write" | "ptc_run" | "run_code" | "local_run_code" | "local_execute_command" | "lsp_execute_command") {
+                        if workspace_write || matches!(call.name.as_str(), "shell_run" | "process_start" | "process_write" | "ptc_run" | "run_code" | "local_run_code" | "local_execute_command" | "local_install_package" | "lsp_execute_command") {
                             crate::snapshots::capture_before_tool(state, &conversation_id, round, &snapshot.workspace_path,
                                 workspace_write.then_some(&call.arguments));
                         }
@@ -3433,7 +3445,12 @@ impl<'a> TurnRounds<'a> {
                     tokio::select! {
                         _ = cancellation.changed() => None,
                         result = tokio::time::timeout(tool.call_deadline(execution_budget, true), async {
-                            if tool.is_harness() {
+                            if let Some(request) = install {
+                                if !approval_was_granted || automatic_reason.is_some() || was_prefetched {
+                                    return Err("Missing one-time package approval.".into());
+                                }
+                                request.run(state).await
+                            } else if tool.is_harness() {
                                 let emit_run = run.id.clone();
                                 let emit_step = step_id.clone();
                                 let emit_message = assistant.id.clone();

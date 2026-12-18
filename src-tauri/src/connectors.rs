@@ -261,6 +261,9 @@ pub fn tool_alias(connector: &str, name: &str) -> String {
     if connector == "Local execution" && name == "run_code" {
         return "local_run_code".into();
     }
+    if connector == "Local execution" && name == "install_package" {
+        return "local_install_package".into();
+    }
     if connector == "Local execution" && name == "execute_command" {
         return "local_execute_command".into();
     }
@@ -490,8 +493,12 @@ impl AgentTool {
             && !crate::git_tools::owns(&self.alias)
             && !matches!(self.alias.as_str(), "finish" | "update_context")
     }
+    pub(crate) fn is_package_install(&self) -> bool {
+        matches!(self.backend, ToolBackend::Execution(_)) && self.tool.name == "install_package"
+    }
     pub fn requires_approval(&self, arguments: &Value) -> bool {
-        self.tool.input_schema["x-locallm-always-ask"] == true
+        self.is_package_install()
+            || self.tool.input_schema["x-locallm-always-ask"] == true
             || (matches!(self.alias.as_str(), "lsp_apply_edit" | "lsp_rename")
                 && arguments["confirmed_annotations"]
                     .as_array()
@@ -512,17 +519,17 @@ impl AgentTool {
             align_workspace_arguments(&self.tool.name, &self.tool.input_schema, &mut arguments);
         }
         crate::tool_validation::validate(&self.tool.input_schema, &arguments)?;
+        if self.is_package_install() {
+            crate::package_install::Install::parse(&arguments)?;
+            return Ok(arguments);
+        }
         if let ToolBackend::Execution(execution) = &self.backend {
             return execution.prepare_arguments(&self.tool.name, arguments);
         }
         Ok(arguments)
     }
     pub fn execution(execution: Arc<crate::execution::LocalExecution>, tool: ToolView) -> Self {
-        let alias = if tool.name == "execute_command" {
-            "local_execute_command".into()
-        } else {
-            "local_run_code".into()
-        };
+        let alias = tool_alias("Local execution", &tool.name);
         Self {
             connector: "Local execution".into(),
             alias,
@@ -610,6 +617,9 @@ impl AgentTool {
                     .map_err(|_| "Skill read failed unexpectedly.")?
             }
             ToolBackend::Execution(execution) => {
+                if self.is_package_install() {
+                    return Err("Package installation requires one-time approval in the parent chat.".into());
+                }
                 if self.tool.name == "execute_command" {
                     return execution.run_command_with_stream(arguments, on_chunk).await;
                 } else {

@@ -1,6 +1,6 @@
 [package]
 name = "lm-code"
-version = "0.1.0"
+version = "1.1.0"
 description = "Desktop workspace for coding agents, APIs and local models"
 authors = ["LM Code contributors"]
 edition = "2021"

@@ -490,6 +490,8 @@ pub fn classify(alias: &str, args: &Value) -> (Action, String) {
         "shell_run" | "process_start" | "check_run" | "verification_run" => {
             (Action::Command, string_arg(args, &["command"]))
         }
+        "local_install_package" => (Action::Command, crate::package_install::Install::parse(args)
+            .map(|install| install.preview()).unwrap_or_default()),
         "run_code" => (Action::Command, string_arg(args, &["code"])),
         // A terminal receives the shell line it is asked to run.
         "terminal_send" => (Action::Command, string_arg(args, &["command", "input"])),

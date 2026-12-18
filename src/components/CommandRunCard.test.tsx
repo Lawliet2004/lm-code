@@ -29,8 +29,8 @@ it('renders web search as a compact searched-the-web card with sources', () => {
   );
   expect(screen.getByText('Searched the web')).toBeInTheDocument();
   expect(screen.getByText('fusion yield 2024')).toBeInTheDocument();
-  expect(screen.getByText('2 results')).toBeInTheDocument();
   fireEvent.click(screen.getByText('fusion yield 2024'));
+  expect(screen.getByText('2 results')).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'NIF result' })).toHaveAttribute('href', 'https://example.com/nif');
   expect(document.querySelector('.web-answer-excerpt')).toHaveTextContent('scientific yield above one');
 });
@@ -44,13 +44,16 @@ it('shows one running title with the command and real output', () => {
       stdout="Compiling test..."
     />
   );
-  expect(screen.getByTestId('status-running')).toHaveTextContent('Running cargo test');
-  expect(screen.getByText('Running')).toHaveClass('activity-sweep');
+  expect(screen.getByTestId('status-running')).toHaveTextContent(/^cargo test$/);
+  expect(screen.getByTestId('status-running')).toHaveClass('activity-sweep');
   expect(screen.getByText('cargo test')).toBeInTheDocument();
+  expect(screen.queryByText('Compiling test...')).toBeNull();
+  expect(screen.getByLabelText('Running cargo test').querySelector('.trace-chevron')).toBeInTheDocument();
+  openInspector();
   expect(screen.getByText('Compiling test...')).toBeInTheDocument();
 });
 
-it('shows live logs inline until the full inspector is opened and removes the sweep on completion', () => {
+it('keeps live logs inside the inspector and removes the sweep on completion', () => {
   const props = { toolName: 'shell_run', command: 'npm test', arguments: { command: 'npm test' } };
   const view = render(<CommandRunCard {...props} status="running" />);
   const row = screen.getByTestId('command-run-card');
@@ -59,7 +62,7 @@ it('shows live logs inline until the full inspector is opened and removes the sw
 
   view.rerender(<CommandRunCard {...props} status="running" stdout="Running unit tests" />);
   expect(row).not.toHaveAttribute('open');
-  expect(screen.getByLabelText('Recent command output')).toHaveTextContent('Running unit tests');
+  expect(screen.queryByText('Running unit tests')).toBeNull();
   openInspector();
   expect(row).toHaveAttribute('open');
   expect(screen.getByTestId('terminal-viewport')).toHaveTextContent('Running unit tests');
@@ -146,9 +149,23 @@ it('renders unified diff view with add and delete lines highlighted', async () =
     />
   );
   openInspector();
+  expect(screen.getByText('+1')).toHaveClass('diff-added');
+  expect(screen.getByText('−1')).toHaveClass('diff-removed');
   expect(screen.getByTestId('diff-viewport')).toBeInTheDocument();
   expect(screen.getByTestId('diff-viewport').querySelector('.diff-line.del .diff-content')).toHaveTextContent('-old line');
   expect(screen.getByTestId('diff-viewport').querySelector('.diff-line.add .diff-content')).toHaveTextContent('+new line');
+});
+
+it('totals multi-file changes and keeps the individual counts in the expanded row', () => {
+  render(<CommandRunCard toolName="apply_patch" status="completed" edits={[
+    { path: 'a.ts', kind: 'edit', diff: '@@ -1 +1 @@\n-before\n+after' },
+    { path: 'b.ts', kind: 'edit', diff: '@@ -1 +1 @@\n-old\n+new' },
+  ]} />);
+  expect(screen.getByText('+2')).toHaveClass('diff-added');
+  expect(screen.getByText('−2')).toHaveClass('diff-removed');
+  openInspector();
+  expect(screen.getAllByText('+1')).toHaveLength(2);
+  expect(screen.getAllByText('−1')).toHaveLength(2);
 });
 
 it('supports folding long outputs exceeding 30 lines', () => {
@@ -444,10 +461,9 @@ it('shows the most recent 2000 lines when expanded and keeps the full copy avail
   fireEvent.click(screen.getByTitle('Copy terminal output'));
   expect(writeText).toHaveBeenCalledWith(output);
 });
-it('reveals failures after a running row was collapsed and keeps stop actionable', () => {
-  const stop = vi.fn();
-  const view = render(<CommandRunCard toolName="execute_command" command="test" status="running" onStop={stop} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Stop response' })); expect(stop).toHaveBeenCalledOnce();
+it('reveals failures after a running row was collapsed without a duplicate stop control', () => {
+  const view = render(<CommandRunCard toolName="execute_command" command="test" status="running" />);
+  expect(screen.queryByRole('button', { name: /Stop/ })).toBeNull();
   const row = screen.getByTestId('command-run-card');
   (row as HTMLDetailsElement).open = false;
   fireEvent(row, new Event('toggle'));
@@ -482,16 +498,16 @@ it('defers completed command contents until inspection and preserves them on col
   const stdout = `hidden start\n${'record\n'.repeat(3000)}Progress: 10%\rProgress: 80%\n\x1b[32mTESTS PASSED\x1b[0m\n`;
   const view = render(<CommandRunCard toolName="execute_command" command="cargo test" status="completed" stdout={stdout} stderr="warning: slow test" />);
   expect(screen.queryByTestId('terminal-viewport')).toBeNull();
-  const excerpt = screen.getByLabelText('Recent command output');
-  expect(excerpt.querySelectorAll('code')).toHaveLength(6);
-  expect(excerpt).toHaveTextContent('Progress: 80%');
-  expect(excerpt).toHaveTextContent('TESTS PASSED');
-  expect(excerpt).not.toHaveTextContent(/hidden start|Progress: 10%|\[32m/);
-  expect(screen.getByLabelText('Recent stderr')).toHaveTextContent('warning: slow test');
+  expect(screen.queryByText('TESTS PASSED')).toBeNull();
+  expect(screen.queryByText('warning: slow test')).toBeNull();
   const summary = screen.getByTestId('command-run-card').querySelector('summary')!;
   fireEvent.click(summary);
   const viewport = screen.getByTestId('terminal-viewport');
-  expect(screen.queryByLabelText('Recent command output')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /Show all/ }));
+  expect(viewport).toHaveTextContent('TESTS PASSED');
+  expect(viewport).toHaveTextContent('Progress: 80%');
+  expect(viewport).toHaveTextContent('warning: slow test');
+  expect(viewport).not.toHaveTextContent(/hidden start|Progress: 10%|\[32m/);
   fireEvent.click(summary);
   view.rerender(<CommandRunCard toolName="execute_command" command="cargo test" status="completed" stdout={stdout} stderr="warning: slow test" />);
   expect(screen.getByTestId('terminal-viewport')).toBe(viewport);
@@ -513,8 +529,8 @@ it('renders Codex web actions with deduplicated, validated source links and read
       { url: 'https://example.com/docs#start' }, { url: 'javascript:alert(0)' },
     ] })} />);
   expect(screen.getByText('A · B')).toBeInTheDocument();
-  expect(screen.getByText('1 result')).toBeInTheDocument();
   openInspector();
+  expect(screen.getByText('1 result')).toBeInTheDocument();
   expect(screen.getAllByRole('link')).toHaveLength(1);
   expect(screen.getByRole('link', { name: 'Guide' })).toHaveAttribute('href', 'https://example.com/docs#start');
   expect(screen.getByText('Release notes')).toBeVisible();
@@ -531,14 +547,13 @@ it('reports copy failures outside a closed command disclosure', async () => {
 it('keeps terminal lines stable across chunk boundaries, rewrites, and a moving tail', () => {
   const props = { status: 'running' as const, toolName: 'Bash', command: 'build' };
   const view = render(<CommandRunCard {...props} stdout={'one\ntwo\nthree\nfour\nfive\n10%'} />);
+  openInspector();
   const second = screen.getByText('two');
   const progress = screen.getByText('10%');
   view.rerender(<CommandRunCard {...props} stdout={'one\ntwo\nthree\nfour\nfive\n10%\r80%\ndone'} />);
   expect(screen.getByText('two')).toBe(second);
   expect(screen.getByText('80%')).toBe(progress);
-  expect(screen.queryByText('one')).toBeNull();
-  expect(view.container.querySelectorAll('.terminal-cursor')).toHaveLength(1);
-  openInspector();
+  expect(screen.getByText('one')).toBeInTheDocument();
   expect(screen.getByTestId('terminal-viewport').querySelectorAll('.terminal-cursor')).toHaveLength(1);
   view.rerender(<CommandRunCard {...props} status="interrupted" stdout="partial log" />);
   expect(view.container.querySelector('.terminal-cursor, .activity-sweep')).toBeNull();
@@ -554,7 +569,7 @@ it('pauses only the live motion offscreen and detaches observers at completion',
   });
   try {
     const view = render(<CommandRunCard status="running" toolName="Edit" arguments={{ file_path: 'src/main.ts' }} />);
-    const label = screen.getByText('Editing');
+    const label = screen.getByTestId('status-running');
     expect(screen.getByText('src/main.ts')).toBeVisible();
     callbacks[0]([{ isIntersecting: false }]);
     expect(label.style.animationPlayState).toBe('paused');

@@ -93,6 +93,7 @@ describe('response audit regressions', () => {
       onSend={async () => {}} onCancel={() => {}} onConfigure={() => {}} />);
     expect(screen.queryByTestId('status-finished')).not.toBeInTheDocument();
     expect(screen.getByTestId('status-running')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('command-run-card').querySelector('summary')!);
     expect(screen.getByText('starting')).toBeInTheDocument();
   });
 

@@ -265,13 +265,15 @@ function ToolDraftRow({ item, generating }: { item: TurnItem; generating: boolea
   const label = item.status === 'interrupted' ? 'Tool request incomplete · not run'
     : !generating ? 'Tool request interrupted · check activity'
     : kind === 'edit' ? 'Preparing edit request' : kind === 'command' ? 'Preparing command' : kind === 'read' ? 'Preparing read' : kind === 'search' ? 'Preparing search' : 'Preparing tool request';
-  return <div className="activity-draft" aria-live="off">
-    <TraceIcon kind={kind} size={14} />
-    <div>
-      <ActivityLabel active={generating && item.status === 'running'}>{label}</ActivityLabel>
-      {target && <> <code title={target}>{target.length > 160 ? `${target.slice(0, 160)}…` : target}</code></>}
-    </div>
-  </div>;
+  return <details className="live-tool-details" aria-live="off">
+    <summary>
+      <TraceIcon kind={kind} size={17} />
+      <ActivityLabel active={generating && item.status === 'running'}>
+        {label}{target && <> <code>{target}</code></>}
+      </ActivityLabel>
+      <ChevronRight size={14} aria-hidden="true" />
+    </summary>
+  </details>;
 }
 
 export function ActivityTimeline({ events, messages, renderMessage, renderTool, generating = false, waiting = false, workLabel, collapseWork = false }: {

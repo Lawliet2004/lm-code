@@ -3,9 +3,9 @@ import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { memo, useState, useEffect, useMemo, useRef } from 'react';
 import { ArrowDown, Check, Copy, ChevronRight, AlertCircle, XCircle } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
-import { AccumulatedAnsiParser, parseAnsi, type AnsiLine } from '../lib/ansi';
+import { AccumulatedAnsiParser, type AnsiLine } from '../lib/ansi';
 import { TraceIcon, toolKindOf } from './TraceIcon';
-import { ActivityLabel, TerminalCursor } from './ActivityIndicator';
+import { pauseHiddenMotion, TerminalCursor } from './ActivityIndicator';
 import { CodeBlock } from './CodeBlock';
 import type { ChangedFile } from '../lib/toolActivity';
 import { DiffLines, diffCounts } from './DiffView';
@@ -40,8 +40,7 @@ export interface CommandRunCardProps {
   originalBytes?: number | null;
   authorization?: string;
   onInspect?: (open: boolean) => void;
-  onStop?: () => void;
-  stopLabel?: string;
+  onStopProcess?: () => void;
 }
 
 type ResultView = 'terminal' | 'diff' | 'code' | 'raw' | 'result' | 'command';
@@ -63,38 +62,6 @@ function parseJson(value?: string | null): unknown {
 function objectRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
-
-const CommandOutputExcerpt = memo(function CommandOutputExcerpt({ output, stderr = false, cursor }: {
-  output: string; stderr?: boolean; cursor: boolean;
-}) {
-  // The full inspector uses the incremental parser. A closed row only needs a
-  // few lines and should never parse all of a large saved log.
-  const limit = 8192;
-  let start = Math.max(0, output.length - limit);
-  if (start > 0) {
-    const boundary = output.indexOf('\n', start);
-    if (boundary >= 0 && boundary < output.length - 1) start = boundary + 1;
-  }
-  // Absolute offsets keep existing lines in place when the tail advances.
-  // A carriage-return rewrite or a partial chunk updates the same line.
-  let offset = start;
-  const lines = parseAnsi(output.slice(start)).flatMap(line => {
-    const key = offset;
-    offset = output.indexOf('\n', offset) + 1;
-    const text = line.spans.map(span => span.text).join('').trimEnd();
-    return text ? [{ text, key }] : [];
-  }).slice(stderr ? -2 : -6);
-  if (!lines.length && !cursor) return null;
-  return <div className="command-output-excerpt">
-    {stderr && <span className="excerpt-channel">stderr</span>}
-    <pre aria-label={stderr ? 'Recent stderr' : 'Recent command output'}>
-      {lines.map(({ text, key }) => <code className={/^\s*[✓✔]/.test(text) ? 'output-check' : undefined} key={key}>
-        {text.length > 200 ? `${text.slice(0, 200)}…` : text}
-      </code>)}
-      {cursor && <TerminalCursor />}
-    </pre>
-  </div>;
-});
 
 /** Normalize CLI argument aliases without stringifying unknown values. */
 function textArg(...values: unknown[]) {
@@ -202,8 +169,7 @@ export function CommandRunCard({
   originalBytes,
   authorization,
   onInspect,
-  onStop,
-  stopLabel = 'Stop response',
+  onStopProcess,
 }: CommandRunCardProps) {
   const [selectedView, setSelectedView] = useState<ResultView>();
   const { copied, copyError, copyText } = useCopyFeedback();
@@ -230,7 +196,17 @@ export function CommandRunCard({
   const startLine = args?.StartLine ?? args?.startLine ?? args?.start;
   const endLine = args?.EndLine ?? args?.endLine ?? args?.end;
   const lineRange = typeof startLine === 'number' && typeof endLine === 'number' ? `${startLine}–${endLine}` : undefined;
-  const { added: addedCount, removed: removedCount } = useMemo(() => diff ? diffCounts(diff) : { added: 0, removed: 0 }, [diff]);
+  const counts = useMemo(() => {
+    if (diff) return diffCounts(diff);
+    const totals = { added: 0, removed: 0 };
+    for (const edit of edits ?? []) {
+      if (!edit.diff) continue;
+      const file = diffCounts(edit.diff);
+      totals.added += file.added;
+      totals.removed += file.removed;
+    }
+    return totals.added || totals.removed ? totals : null;
+  }, [diff, edits]);
   const summaryTitle = textArg(args?.toolSummary, args?.taskName, args?.prompt, args?.Prompt, args?.Description, args?.description, args?.toolAction);
 
   const category = toolKindOf(toolName, { ...args, ...(command ? { command } : {}), ...(code ? { code } : {}) }, diff ? { diff } : { changes: edits });
@@ -307,9 +283,9 @@ export function CommandRunCard({
   const target = isCommand && command ? command
     : displayTitle === operation ? ''
     : displayTitle === toolTitle && operation === toolName ? environment : displayTitle;
-  const actionLabel = isCommand && command ? displayVerb
+  const actionLabel = isCommand && command ? null
     : isEdit || isRead || isSearch || category === 'image' ? displayVerb
-    : running && !localLabel ? `Running ${operation}` : operation;
+    : operation;
   const accessibleTarget = category === 'tool' && operation === toolName ? `${operation}${target ? ` ${target}` : ''}` : target || operation;
 
   const targetName = isEdit && status === 'completed' && path === target ? target.split(/[\\/]/).pop() || target : target;
@@ -329,7 +305,7 @@ export function CommandRunCard({
   const duration = formatDuration(durationMs);
   const hasMetadata = Boolean(environment !== 'Local' || localServerId || authorization || cwd || resultStatus || envelopeStatus || errorCode || localLabel || diagnosticResult);
   const hasResultDetails = views.length > 0 || Boolean(artifactId);
-  const hasDetails = hasResultDetails || hasMetadata || Boolean(error || (path && path !== displayTitle) || webAnswer || webSources.length);
+  const hasDetails = Boolean(onStopProcess) || hasResultDetails || hasMetadata || Boolean(error || (path && path !== displayTitle) || webAnswer || webSources.length);
   const detailsOpen = expanded && hasDetails;
   // Channels parse independently so ANSI state never bleeds across streams.
   const terminalVisible = detailsOpen && activeTab === 'terminal';
@@ -400,7 +376,6 @@ export function CommandRunCard({
 
   const hasWebSummary = isWeb && Boolean(webAnswer || webSources.length);
   const ResultDetails = hasWebSummary ? 'details' : 'div';
-  const showDiffExcerpt = (running || status === 'completed') && diff && (addedCount > 0 || removedCount > 0);
   const searchSummary = isSearch && status === 'completed' && searchResultCount !== undefined
     ? `${searchResultCount} ${searchResultCount === 1 ? 'result' : 'results'}${partialSearch ? ' shown' : ''}` : null;
   return <>
@@ -419,24 +394,18 @@ export function CommandRunCard({
       }}>
         <div className="header-left">
           <TraceIcon kind={category} size={17} live={running && isCommand} />
-          <span className="activity-entry-label" data-testid={running ? 'status-running' : undefined}>
-            <strong className="activity-kind" role={running ? 'status' : undefined}><ActivityLabel active={running}>{actionLabel}</ActivityLabel></strong>
-            {target && <> <span className="tool-target"><code className={command ? 'command-preview' : 'cmd-title'} title={target}>{preview}</code></span></>}
-
+          <span ref={running ? pauseHiddenMotion : undefined}
+            className={running ? 'activity-entry-label activity-sweep' : 'activity-entry-label'}
+            role={running ? 'status' : undefined} data-testid={running ? 'status-running' : undefined}>
+            {actionLabel && <strong className="activity-kind">{actionLabel}</strong>}
+            {target && <>{actionLabel && ' '}<span className="tool-target"><code className={command ? 'command-preview' : 'cmd-title'} title={target}>{preview}</code></span></>}
           </span>
         </div>
 
         <div className="header-right">
           {lineRange && <span className="trace-line-range">#L{lineRange}</span>}
-          {(diff || addedCount > 0 || removedCount > 0) && (
-            <span className="trace-diff-counts">
-              <span className="diff-added">+{addedCount}</span>{' '}
-              <span className="diff-removed">−{removedCount}</span>
-            </span>
-          )}
+          {counts && <DiffCounts {...counts} />}
           {renderStatusBadge()}
-          {running && onStop && <button type="button" className="icon-action-btn stop-tool" aria-label={stopLabel} onClick={e => { e.preventDefault(); e.stopPropagation(); onStop(); }}>Stop</button>}
-
           {duration && (
             <span className="duration-pill" title="Execution duration">
               {duration}
@@ -453,6 +422,16 @@ export function CommandRunCard({
       </summary>
 
       {hasDetails && (detailsOpen || inspected) && <div className="card-body">
+        {running && onStopProcess && <button type="button" className="icon-action-btn stop-tool" onClick={onStopProcess}>Stop process</button>}
+        {searchSummary && <div className="activity-excerpt">
+          <p className="transcript-branch">{searchSummary}</p>
+          {searchTargets.length > 0 && <ul className="search-excerpt" aria-label="Result excerpt">
+            {searchTargets.map((target, index) => {
+              const label = target.length > 240 ? `${target.slice(0, 240)}…` : target;
+              return <li key={index}>{isWeb ? label : <code>{label}</code>}</li>;
+            })}
+          </ul>}
+        </div>}
         {error && <p className="tool-error" role="alert"><AlertCircle size={15} aria-hidden="true" /><span>{error}</span></p>}
         {path && path !== displayTitle && <p className="muted">{path}</p>}
         {hasWebSummary && (
@@ -598,27 +577,16 @@ export function CommandRunCard({
       </div>}
     </details>
     {copyError && <p role="alert" className="code-block-copy-error">Could not copy. Select the text and copy it manually.</p>}
-    {!detailsOpen && showDiffExcerpt && <div className="diff-tail">
-      <div><div className="activity-excerpt diff-excerpt"><DiffLines diff={diff} path={path} excerpt /></div></div>
-    </div>}
-    {!detailsOpen && searchSummary && <div className="activity-excerpt">
-      <p className="transcript-branch">{searchSummary}</p>
-      {searchTargets.length > 0 && <ul className="search-excerpt" aria-label="Result excerpt">
-        {searchTargets.map((target, index) => {
-          const label = target.length > 240 ? `${target.slice(0, 240)}…` : target;
-          return <li key={index}>{isWeb ? label : <code>{label}</code>}</li>;
-        })}
-      </ul>}
-    </div>}
-    {!detailsOpen && isCommand && hasOutput && <div className="command-tail" data-live={running}>
-      <div><div className="activity-excerpt transcript-branch">
-        {stdout && <CommandOutputExcerpt output={stdout} cursor={running && !stderr} />}
-        {stderr && <CommandOutputExcerpt output={stderr} cursor={running} stderr />}
-      </div></div>
-    </div>}
   </>;
 }
 
+
+function DiffCounts({ added, removed }: { added: number; removed: number }) {
+  return <span className="trace-diff-counts">
+    <span className="diff-added">+{added}</span>{' '}
+    <span className="diff-removed">−{removed}</span>
+  </span>;
+}
 
 function PatchEdit({ edit }: { edit: ChangedFile }) {
   const [open, setOpen] = useState(false);
@@ -628,7 +596,7 @@ function PatchEdit({ edit }: { edit: ChangedFile }) {
     <summary>
       <TraceIcon kind="edit" size={16} />
       <span>Edited <span className="patch-name" title={path}>{path.split(/[\\/]/).pop()}</span></span>
-      {counts && <span className="trace-diff-counts">+{counts.added} −{counts.removed}</span>}
+      {counts && <DiffCounts {...counts} />}
     </summary>
     {open && <div className="diff-viewport">{edit.diff ? <DiffLines diff={edit.diff} path={path} /> : <p>{edit.kind} · {path}</p>}</div>}
   </details>;

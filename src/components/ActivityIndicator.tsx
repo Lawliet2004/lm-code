@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import './ThinkingIndicator.css';
 
 /** React ref shared by live markers, tool labels and the terminal caret. Avoid a render per
@@ -46,7 +47,7 @@ export function isModelActivity(activity?: string, accountName?: string) {
     Boolean(accountName && activity === `Running ${accountName}…`);
 }
 
-export function ActivityLabel({ active = true, children }: { active?: boolean; children: string }) {
+export function ActivityLabel({ active = true, children }: { active?: boolean; children: ReactNode }) {
   return <span ref={active ? pauseHiddenMotion : undefined} className={active ? 'activity-sweep' : undefined}>{children}</span>;
 }
 

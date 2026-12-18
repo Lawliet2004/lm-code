@@ -95,18 +95,6 @@
 }
 .activity-feed > * { animation: none; }
 .activity-feed .message-assistant { padding-block: 8px 16px; }
-.activity-draft {
-  display: flex;
-  align-items: start;
-  gap: 10px;
-  min-height: 34px;
-  padding-block: 6px;
-  color: var(--secondary);
-  font-size: 13px;
-  line-height: 22px;
-  overflow-wrap: anywhere;
-}
-.activity-draft code { color: var(--code-fg); white-space: pre-wrap; }
 .activity-feed details.trace-thought-details {
   border: 0;
   border-radius: 0;
@@ -157,20 +145,6 @@
   white-space: pre-line;
   font: 13px/1.6 var(--chat-font);
 }
-.command-output-excerpt pre {
-  margin: 0;
-  color: var(--code-fg);
-  font: var(--code-font-size, 13px)/1.55 var(--font-mono);
-}
-.command-output-excerpt code {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: pre;
-  font: inherit;
-}
-.command-output-excerpt + .command-output-excerpt { margin-block-start: 5px; }
-.excerpt-channel { font: 11px/1.4 var(--font-sans); color: var(--warn); }
 .search-excerpt {
   display: grid;
   gap: 2px;
@@ -178,9 +152,6 @@
   font-size: 13px;
 }
 .search-excerpt li { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.diff-excerpt .diff-lines { margin: 0; font: var(--code-font-size, 13px)/1.55 var(--font-mono); }
-.diff-excerpt .diff-line { padding-inline: 6px 10px; border-radius: var(--radius-xs); }
-.diff-excerpt .diff-content { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 .desktop-app .assistant-work > .work-summary { margin: 8px 0 16px; padding-bottom: 8px; border-bottom: 1px solid var(--border); font-size: 14px; }
 .desktop-app .assistant-work > .work-summary > summary { padding: 3px 0; flex-direction: row-reverse; color: var(--secondary); }
 .desktop-app .assistant-work > .work-summary > summary::before { margin-inline: 5px 0; transform: rotate(45deg); }

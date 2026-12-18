@@ -126,7 +126,7 @@ export interface McpInputField {
   minItems?: number; maxItems?: number;
 }
 export interface McpInputForm { message: string; fields: McpInputField[] }
-export interface ToolApproval { purpose?: string | null; id: string; kind?: 'tool' | 'ask_user' | 'mcp_input' | 'plan_approval'; connector: string; localServerName?: string | null; name: string; arguments: Record<string, unknown>; form?: McpInputForm | null; closed?: boolean }
+export interface ToolApproval { installCommand?: string | null; purpose?: string | null; id: string; kind?: 'tool' | 'ask_user' | 'mcp_input' | 'plan_approval'; connector: string; localServerName?: string | null; name: string; arguments: Record<string, unknown>; form?: McpInputForm | null; closed?: boolean }
 export interface ActiveRunSnapshot {
   conversationId: string;
   instanceId: string;

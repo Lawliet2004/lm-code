@@ -407,18 +407,18 @@ describe('chat action reporting and submission', () => {
     render(<Chat {...props} messages={[message]} />);
     expect(screen.getByText('Searched the web')).toBeInTheDocument();
     expect(screen.getByText('fusion yield')).toBeInTheDocument();
-    expect(screen.getByText('1 result')).toBeInTheDocument();
     fireEvent.click(screen.getByText('fusion yield'));
+    expect(screen.getByText('1 result')).toBeInTheDocument();
     expect(within(screen.getByTestId('command-run-card')).getByRole('link', { name: 'NIF' })).toHaveAttribute('href', 'https://example.com/nif');
   });
   it('shows a reviewable unified diff for workspace edits', () => {
     const message: Message = { id:'edit', conversationId:'chat', role:'tool', reasoning:'', createdAt:0, status:'complete', content:JSON.stringify({request:{connector:'Workspace',name:'edit_file',arguments:{path:'note.txt'},decision:'allowed'},result:{replacements:1,diff:'--- a/note.txt\n+++ b/note.txt\n@@ -1,2 +1,2 @@\n-old\n+new\n'}}) };
     render(<Chat {...props} messages={[message]} />);
-    const excerpt = screen.getByLabelText('File changes excerpt');
-    expect(excerpt).toHaveTextContent('-old');
-    expect(excerpt).toHaveTextContent('+new');
+    expect(screen.queryByLabelText('File changes excerpt')).toBeNull();
     fireEvent.click(screen.getAllByText('note.txt')[0]);
     expect(screen.getByText('Diff')).toBeVisible();
+    expect(screen.getByTestId('diff-viewport')).toHaveTextContent('-old');
+    expect(screen.getByTestId('diff-viewport')).toHaveTextContent('+new');
     expect(screen.getAllByText(/--- a\/note\.txt/, { exact: false })[0]).toBeVisible();
   });
 
@@ -433,6 +433,7 @@ describe('chat action reporting and submission', () => {
       }),
     };
     render(<Chat {...props} messages={[message]} />);
+    fireEvent.click(screen.getByTestId('command-run-card').querySelector('summary')!);
     expect(screen.getByText('2 results shown')).toBeVisible();
     expect(screen.getByText('src/App.tsx:24')).toBeVisible();
     expect(screen.getByText('src/Chat.tsx:92')).toBeVisible();
@@ -534,7 +535,7 @@ it('renders live activity timeline during generation', () => {
     />
   );
   expect(screen.getByRole('status')).toHaveTextContent('Querying system_time…');
-  expect(screen.getByText('Using tools')).toBeInTheDocument();
+  expect(screen.queryByText('Using tools')).toBeNull();
 });
 
 it('hands off the backend tool status to the matching live transcript row', () => {
@@ -545,11 +546,17 @@ it('hands off the backend tool status to the matching live transcript row', () =
   const activity = { state: 'ExecutingTools', activity: 'Running execute_command' };
   const onCancel = vi.fn();
   const view = render(<Chat {...props} messages={[]} generating liveActivity={activity} onCancel={onCancel} />);
-  expect(screen.getByRole('status')).toHaveTextContent('Running execute_command');
-  view.rerender(<Chat {...props} messages={[message]} generating liveActivity={activity} onCancel={onCancel}
+  expect(screen.getByRole('status')).toHaveTextContent(/^execute_command$/);
+  const shellActivity = { state: 'executing_tools', activity: 'PYTHONPATH=. python -c "print(1)"' };
+  view.rerender(<Chat {...props} messages={[]} generating liveActivity={shellActivity} onCancel={onCancel} />);
+  expect(view.container.querySelector('.activity-marker')).toBeNull();
+  expect(view.container.querySelector('.activity-sweep')).toHaveTextContent(shellActivity.activity);
+  expect(view.container.querySelector('.trace-icon-command')).toBeInTheDocument();
+  view.rerender(<Chat {...props} messages={[message]} generating liveActivity={shellActivity} onCancel={onCancel} composerPermissions={<button>Permissions</button>}
     contextUsage={{ inputTokens: 512, responseReserve: 256, contextLength: 4096, outputTokens: 120 }} />);
-  expect(screen.queryByText('Running execute_command')).not.toBeInTheDocument();
-  expect(screen.getByTestId('status-running')).toHaveTextContent('Running npm test');
+  expect(view.container.querySelector('.activity-live')).toBeNull();
+  expect(screen.getByTestId('status-running')).toHaveTextContent(/^npm test$/);
+  expect(screen.queryByRole('button', { name: /Stop response|Permissions/ })).toBeNull();
   expect(screen.getByLabelText('Transcript status')).not.toHaveTextContent(/tokens|tools/i);
   expect(screen.getByRole('button', { name: 'Interrupt response' })).toBeInTheDocument();
   fireEvent.keyDown(screen.getByRole('region', { name: 'Conversation transcript' }), { key: 'Escape' });
@@ -573,7 +580,7 @@ it('shows no writing indicator once answer text is on screen, while keeping tool
   expect(view.container.querySelector('.activity-live')).toBeNull();
   view.rerender(<Chat {...props} messages={messages} generating liveActivity={{ state: 'ExecutingTools', activity: 'Reading src/App.tsx' }} />);
   expect(screen.getByText('Reading src/App.tsx').closest('[role="status"]')).toBeInTheDocument();
-  expect(screen.getByText('Using tools')).toBeInTheDocument();
+  expect(screen.queryByText('Using tools')).toBeNull();
 });
 
 it('names the answer while the model has not written yet', () => {
@@ -855,7 +862,7 @@ it('folds successful work when the answer arrives and retains the inspected tabs
   expect(screen.getByText('timer.ts')).toBeVisible();
   expect(screen.queryByText('Running ChatGPT…')).toBeNull();
   expect(view.container.querySelectorAll('.activity-sweep')).toHaveLength(1);
-  expect(view.container.querySelectorAll('.terminal-cursor')).toHaveLength(1);
+  expect(view.container.querySelector('.terminal-cursor')).toBeNull();
   const answer: Message = { ...base, role: 'assistant', id: 'answer', status: 'streaming', content: 'All tests passed.' };
   view.rerender(<Chat {...props} messages={[base, read, run('complete'), { ...run('complete'), id: 'second-command', content: JSON.stringify({ request: { name: 'shell_run', arguments: { command: 'npm run build' } }, result: { exitCode: 0 } }) }, answer]} generating />);
   const group = screen.getByRole('button', { name: 'Ran 2 commands' });

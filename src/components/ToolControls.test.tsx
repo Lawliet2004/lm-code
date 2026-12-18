@@ -58,6 +58,17 @@ describe('tool controls', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Remove offline · their_tool' }));
     expect(onToolsChange).toHaveBeenCalledWith([]);
   });
+  it.each([['Allow once', true], ['Cancel', false]] as const)('requests only a decision for Linux installation via %s', async (button, decision) => {
+    const onResolve = vi.fn().mockResolvedValue(undefined);
+    const installCommand = '/usr/bin/pkexec --disable-internal-agent /usr/bin/apt-get install -- git';
+    const { container } = render(<ApprovalDialog request={{ id: 'install', connector: 'Local execution', name: 'install_package', arguments: { package: 'git' }, installCommand }} onResolve={onResolve} />);
+    expect(screen.getByRole('heading')).toHaveTextContent('Install git as administrator?');
+    expect(screen.getByText(installCommand)).toBeVisible();
+    expect(screen.getByText(/only in the Linux authentication dialog/)).toBeVisible();
+    expect(container.querySelector('input, textarea')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: button }));
+    expect(onResolve).toHaveBeenCalledExactlyOnceWith(decision);
+  });
   it.each([['Allow once', true], ['Deny', false]] as const)('identifies a local server before %s', async (button, decision) => {
     const original = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal');
     Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable:true, value:function(this: HTMLDialogElement) { this.open = true; } });

@@ -813,8 +813,8 @@ it('streams tool-local channels and reconciles completion to persisted history',
     emit({ type: 'outputChunk', toolCallId: 'fixture', stream: 'stdout', chunk: 'test passed' });
     emit({ type: 'outputChunk', toolCallId: 'fixture', stream: 'stderr', chunk: 'warning only' });
   });
-  expect(await screen.findByLabelText('Recent command output')).toHaveTextContent('test passed');
-  expect(screen.getByLabelText('Recent stderr')).toHaveTextContent('warning only');
+  expect(await screen.findByTestId('status-running')).toHaveTextContent(/^npm test$/);
+  expect(screen.queryByTestId('terminal-viewport')).toBeNull();
   fireEvent.click(screen.getByTestId('command-run-card').querySelector('summary')!);
   expect(screen.getByTestId('terminal-viewport')).toHaveTextContent('test passed');
   expect(screen.getByTestId('terminal-viewport')).toHaveTextContent('warning only');

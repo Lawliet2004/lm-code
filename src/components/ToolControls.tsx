@@ -643,6 +643,20 @@ export function ApprovalDialog({ request, sessionLabel, onResolve, onResolveAskU
   const sourceSnapshot = request.arguments.approved_source;
   const sourceCode = typeof request.arguments.code === 'string' ? request.arguments.code
     : sourceSnapshot && typeof sourceSnapshot === 'object' && 'code' in sourceSnapshot && typeof sourceSnapshot.code === 'string' ? sourceSnapshot.code : null;
+  if (request.connector === 'Local execution' && request.name === 'install_package' && request.installCommand) {
+    return <dialog ref={dialog} className="tool-approval" aria-labelledby="approval-title" onCancel={event => { event.preventDefault(); if (!busy) void resolve(false); }}>
+      <h2 id="approval-title">Install <code>{String(request.arguments.package)}</code> as administrator?</h2>
+      {sessionLabel && <p className="approval-session">Conversation: {sessionLabel}</p>}
+      <p>APT will use your system’s configured repositories. It may install dependencies, update software and run package scripts as root.</p>
+      <pre className="approval-arguments">{request.installCommand}</pre>
+      <p>Enter your password only in the Linux authentication dialog from Polkit. LocalLM never needs your password.</p>
+      {error && <p role="alert">{error}</p>}
+      <div className="connector-actions">
+        <button type="button" autoFocus className="secondary" disabled={busy} onClick={() => void resolve(false)}>Cancel</button>
+        <button type="button" className="primary" disabled={busy} onClick={() => void resolve(true)}>Allow once</button>
+      </div>
+    </dialog>;
+  }
   if (isPlanApproval) {
     const plan = typeof request.arguments.plan === 'string' ? request.arguments.plan : '';
     const summary = typeof request.arguments.summary === 'string' ? request.arguments.summary : '';

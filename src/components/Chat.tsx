@@ -21,7 +21,7 @@ import { MessageCopyIcon } from './MessageCopyIcon';
 import { TraceIcon } from './TraceIcon';
 import { ScreenshotPreview } from './ScreenshotPreview';
 import { type Dispatch, type SetStateAction, type ReactNode, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Clock, FileText, GitBranch, GitFork, Mic, Pencil, Play, Square, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronRight, Clock, FileText, GitBranch, GitFork, Mic, Pencil, Play, Square, X } from 'lucide-react';
 import { collectKnownFiles, sameFileMap } from '../lib/fileLinks';
 import { computeWorkMeta } from '../lib/workSummary';
 import {
@@ -59,7 +59,7 @@ import { ResponseMetrics } from './ResponseMetrics';
 import { ToolResultExtras } from './ToolResultExtras';
 import type { InstalledModel } from '../lib/types';
 import { ActivityTimeline, activityTools, useSessionActivity } from './ActivityTimeline';
-import { ActivityMarker, isModelActivity, ThinkingIndicator } from './ActivityIndicator';
+import { ActivityLabel, isModelActivity, ThinkingIndicator } from './ActivityIndicator';
 import { ReasoningDisclosure } from './ReasoningDisclosure';
 import { ContextControl } from './ContextControl';
 import { CommandRunCard } from './CommandRunCard';
@@ -171,7 +171,7 @@ interface Props {
   forkBusy?: boolean;
 }
 
-const ToolMessage = memo(function ToolMessage({ message, onStop }: { message: Message; onStop?: () => void }) {
+const ToolMessage = memo(function ToolMessage({ message }: { message: Message }) {
   const output = useToolOutput(message.conversationId, message.id);
   const inspectingRead = useRef(false);
   const record: Record<string, unknown> = toolRecord(message);
@@ -277,8 +277,7 @@ const ToolMessage = memo(function ToolMessage({ message, onStop }: { message: Me
       {ownedProcess.snapshot?.truncated && <p className="process-notice">Earlier output was truncated. Showing retained process output.</p>}
       <CommandRunCard
         onInspect={open => { inspectingRead.current = open; }}
-        onStop={processId && nativeProcess && nativeAvailable && !ownedProcess.notice ? () => void ownedProcess.stop() : message.status === 'streaming' ? onStop : undefined}
-        stopLabel={processId ? 'Stop process' : 'Stop response'}
+        onStopProcess={processId && nativeProcess && nativeAvailable && !ownedProcess.notice ? () => void ownedProcess.stop() : undefined}
         toolName={name}
         command={command}
         code={code}
@@ -447,12 +446,12 @@ const MessageBody = memo(function MessageBody({ message, suppressReasoning = fal
   );
 });
 
-const ConversationTurn = memo(function ConversationTurn({ messages, events, run, latest, generating, waiting, canAct, canFork, forkBusy, workspacePath, knownFiles, onSendPrompt, onOpenCanvas, onOpenFile, onOpenReview, onForkMessage, onStop, onResume }: {
+const ConversationTurn = memo(function ConversationTurn({ messages, events, run, latest, generating, waiting, canAct, canFork, forkBusy, workspacePath, knownFiles, onSendPrompt, onOpenCanvas, onOpenFile, onOpenReview, onForkMessage, onResume }: {
   messages: Message[]; events: SessionEvent[]; run?: RunRecord | null; latest: boolean; generating: boolean; waiting: boolean; canAct: boolean; canFork: boolean; forkBusy: boolean;
   workspacePath?: string; knownFiles?: ReadonlyMap<string, string>;
   onSendPrompt: (text: string) => void; onOpenCanvas: (code: string, language: string) => void;
   onOpenFile?: (path: string, line?: number) => void; onOpenReview?: () => void; onForkMessage?: (messageId: string) => void;
-  onStop: () => void; onResume?: (taskId?: string) => void;
+  onResume?: (taskId?: string) => void;
 }) {
   const evidence = useAnswerEvidence(messages, events);
   const sourceLinks = useMemo(() => answerSourceLinks(evidence.sources), [evidence.sources]);
@@ -488,7 +487,7 @@ const ConversationTurn = memo(function ConversationTurn({ messages, events, run,
       canFork={canFork}
     />
   ), [sourceLinks, onSendPrompt, onOpenCanvas, onOpenFile, workspacePath, knownFiles, onForkMessage, forkBusy, canAct, canFork]);
-  const renderTool = useCallback((message: Message) => <ToolMessage message={message} onStop={onStop} />, [onStop]);
+  const renderTool = useCallback((message: Message) => <ToolMessage message={message} />, []);
   return <div className="conversation-turn">
     {user && <MessageBody message={user} onSendPrompt={onSendPrompt} canAct={canAct} />}
     <ResearchContext.Provider value={research}>
@@ -997,10 +996,9 @@ export function Chat({
     const artifact = findArtifact(canvasArtifactsRef.current, code, language);
     if (artifact) setCanvasSel({ group: artifact.groupKey, version: artifact.version });
   }, []);
-  const transcriptActions = useRef({ sendFromUi, onCancel });
-  transcriptActions.current = { sendFromUi, onCancel };
+  const transcriptActions = useRef({ sendFromUi });
+  transcriptActions.current = { sendFromUi };
   const sendTranscriptPrompt = useCallback((text: string) => transcriptActions.current.sendFromUi(text), []);
-  const stopTranscriptResponse = useCallback(() => transcriptActions.current.onCancel(), []);
 
   async function retry() {
     if (!lastPrompt || !ready || generating || loading || disabled || submitting.current.has(draftOwner)) return;
@@ -1183,21 +1181,25 @@ export function Chat({
   // Keep the status available until the corresponding transcript row arrives.
   const toolStatus = /^(Executing|Running|Finished) (\S+)$/.exec(liveActivity?.activity ?? '');
   const toolIsActive = toolStatus?.[1] !== 'Finished';
-  const runningCommand = !waiting && toolIsActive && toolStatus && toolKindOf(toolStatus[2].replace(/[… .]+$/, '')) === 'command';
+  const toolPhase = /^executing[ _]?tools$/i.test(liveActivity?.state ?? '');
+  const runningCommand = !waiting && toolIsActive && (toolStatus
+    ? toolKindOf(toolStatus[2].replace(/[… .]+$/, '')) === 'command'
+    : toolPhase || /^Running /i.test(liveActivity?.activity ?? ''));
+  const toolInProgress = generating && !isHome && !waiting && (working || toolPhase || runningCommand);
   const toolStatusCovered = toolStatus && !isPlanStateTool(toolStatus[2]) && currentTools.some(message => {
     if ((message.status === 'streaming') !== toolIsActive) return false;
     const record = toolRecord(message);
     return (record.request ?? record).name === toolStatus[2];
   });
   const showLiveStatus = generating && !toolStatusCovered && !awaitingApproval &&
-    !(working && (genericActivity || liveActivity?.state === 'ExecutingTools' || liveActivity?.activity?.startsWith('Running '))) &&
+    !(working && (genericActivity || toolPhase || runningCommand || liveActivity?.activity?.startsWith('Running '))) &&
     !(genericActivity && (answerHasText || reasoningIsVisible));
   const betweenTools = genericActivity && currentTools.length > 0;
   const phase = !genericActivity && liveActivity?.state ? activityStateLabel(liveActivity.state) : '';
   const liveLabel = waiting ? liveActivity?.activity || phase
     : betweenTools ? 'Working'
     : heartbeat || liveActivity?.activity?.startsWith('Thinking') ? 'Thinking'
-    : genericActivity ? 'Writing the answer' : liveActivity?.activity || 'Working';
+    : genericActivity ? 'Writing the answer' : liveActivity?.activity?.replace(/^(Running|Executing)\s+/i, '') || 'Working';
 
   return (
     <div
@@ -1263,7 +1265,7 @@ export function Chat({
               const latest = turnIndex === turns.length - 1;
               const events = turnActivity[turnIndex];
               const canResume = !generating && !pendingTurn && (latest || events.some(event => event.eventType === 'turn_end' && resumableRuns.has(event.runId)));
-              return <ConversationTurn key={turn[0].id} messages={turn} events={events} run={latest ? latestRun : undefined} latest={latest} generating={generating && latest} waiting={latest && (waiting || awaitingApproval)} canAct={ready && !generating && !loading && !disabled} canFork={!generating && !loading && !disabled} forkBusy={forkBusy} workspacePath={projectPath} knownFiles={knownFiles} onSendPrompt={sendTranscriptPrompt} onOpenCanvas={openCanvas} onOpenFile={onOpenFile} onOpenReview={onOpenReview} onForkMessage={onForkMessage} onStop={stopTranscriptResponse} onResume={canResume ? onResume : undefined} />;
+              return <ConversationTurn key={turn[0].id} messages={turn} events={events} run={latest ? latestRun : undefined} latest={latest} generating={generating && latest} waiting={latest && (waiting || awaitingApproval)} canAct={ready && !generating && !loading && !disabled} canFork={!generating && !loading && !disabled} forkBusy={forkBusy} workspacePath={projectPath} knownFiles={knownFiles} onSendPrompt={sendTranscriptPrompt} onOpenCanvas={openCanvas} onOpenFile={onOpenFile} onOpenReview={onOpenReview} onForkMessage={onForkMessage} onResume={canResume ? onResume : undefined} />;
             })}
             {pendingTurn && !generating && <section className="saved-request" aria-label="Saved unsent request">
               <h2>Unsent request saved</h2>
@@ -1276,9 +1278,17 @@ export function Chat({
             </section>}
             {showLiveStatus && (
               <div className="activity-live" data-between-tools={betweenTools} role="status">
-                {genericActivity ? <ThinkingIndicator /> : runningCommand ? <TraceIcon kind="command" size={17} live /> : <ActivityMarker active={!waiting} />}
-                <span className="activity-live-text">{liveLabel}</span>
-                {phase && !liveLabel.toLowerCase().startsWith(phase.toLowerCase()) && <span className="activity-badge">{phase}</span>}
+                {genericActivity || waiting || !(toolPhase || toolStatus || runningCommand) ? <>
+                  {genericActivity && <ThinkingIndicator />}
+                  <span className="activity-live-text">{liveLabel}</span>
+                  {waiting && phase && !liveLabel.toLowerCase().startsWith(phase.toLowerCase()) && <span className="activity-badge">{phase}</span>}
+                </> : <details className="live-tool-details" key={liveLabel}>
+                  <summary>
+                    <TraceIcon kind={runningCommand ? 'command' : 'tool'} size={17} />
+                    <ActivityLabel>{liveLabel}</ActivityLabel>
+                    <ChevronRight size={14} aria-hidden="true" />
+                  </summary>
+                </details>}
               </div>
             )}
           </div>
@@ -1636,7 +1646,7 @@ export function Chat({
               />}
             </div>
             <div className="composer-actions composer-send">
-              {composerPermissions}
+              {!toolInProgress && composerPermissions}
               <div className="composer-model-group">
                 <button
                   type="button"
@@ -1682,7 +1692,7 @@ export function Chat({
                       <Clock size={15} />
                     </button>
                   )}
-                  <button type="button" className="send-button send-stop" aria-label="Stop response" onClick={onCancel}><Square size={15} fill="currentColor" /></button>
+                  {!toolInProgress && <button type="button" className="send-button send-stop" aria-label="Stop response" onClick={onCancel}><Square size={15} fill="currentColor" /></button>}
                 </>
               ) : (
                 <button
