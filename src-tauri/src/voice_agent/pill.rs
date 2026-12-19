@@ -18,7 +18,7 @@ pub struct PillConfig {
     pub position: String, // "bottom" | "top"
     #[serde(default = "default_pill_style")]
     pub style: String, // "minimal" | "standard" | "transcript"
-    pub size: String, // "compact" | "regular" | "large"
+    pub size: String,     // "compact" | "regular" | "large"
     pub surface: String, // "charcoal" | "obsidian" | "slate" | "cobalt" | "paper" | "frosted" | "theme"
     pub waveform: String, // "bars" | "ribbon" | "ink" | "dots"
     pub live_transcript: bool,

@@ -38,7 +38,7 @@ it('follows asynchronous size changes only at the bottom, and pauses for disclos
     Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 2000 });
     Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 400 });
     await act(async () => { callbacks[callbacks.length - 1](); });
-    expect(viewport.scrollTop).toBe(2000);
+    expect(viewport.scrollTop).toBe(viewport.scrollHeight - viewport.clientHeight);
     viewport.scrollTop = 100;
     const { fireEvent } = await import('@testing-library/react');
     fireEvent.scroll(viewport);
@@ -46,6 +46,7 @@ it('follows asynchronous size changes only at the bottom, and pauses for disclos
     expect(viewport.scrollTop).toBe(100);
     viewport.scrollTop = 1600; fireEvent.scroll(viewport);
     fireEvent.click(container.querySelector('.command-run-card > summary')!);
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 2400 });
     await act(async () => { callbacks[callbacks.length - 1](); });
     expect(viewport.scrollTop).toBe(1600);
   } finally { vi.unstubAllGlobals(); }

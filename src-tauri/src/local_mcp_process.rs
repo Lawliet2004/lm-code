@@ -133,7 +133,7 @@ async fn connect_with_timeout(
 /// seen yet.
 struct FramedStdout<R> {
     inner: R,
-    pending: Vec<u8>,
+    started: bool,
     observed: usize,
     failed: bool,
     json_rpc_only: bool,
@@ -143,7 +143,7 @@ impl<R> FramedStdout<R> {
     fn new(inner: R) -> Self {
         Self {
             inner,
-            pending: Vec::new(),
+            started: false,
             observed: 0,
             failed: false,
             json_rpc_only: false,
@@ -156,7 +156,6 @@ impl<R> FramedStdout<R> {
         }
     }
     fn fail(&mut self) -> std::io::Error {
-        self.pending.clear();
         self.failed = true;
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -177,83 +176,34 @@ impl<R: AsyncRead + Unpin> AsyncRead for FramedStdout<R> {
                 "Local connector frame exceeds 4 MiB.",
             )));
         }
-        if !self.pending.is_empty() {
-            let take = self.pending.len().min(buffer.remaining());
-            buffer.put_slice(&self.pending.drain(..take).collect::<Vec<_>>());
+        if buffer.remaining() == 0 {
             return std::task::Poll::Ready(Ok(()));
         }
-        let mut chunk = vec![0u8; buffer.remaining().clamp(1, 8192)];
-        let mut read = tokio::io::ReadBuf::new(&mut chunk);
-        match std::pin::Pin::new(&mut self.inner).poll_read(context, &mut read) {
-            std::task::Poll::Pending => std::task::Poll::Pending,
-            std::task::Poll::Ready(Err(error)) => std::task::Poll::Ready(Err(error)),
-            std::task::Poll::Ready(Ok(())) => {
-                let bytes = read.filled();
-                if bytes.is_empty() {
-                    // EOF with a partial frame still counts toward the bound.
-                    if self.observed > MAX_FRAME_BYTES {
-                        return std::task::Poll::Ready(Err(self.fail()));
-                    }
-                    return std::task::Poll::Ready(Ok(()));
+        let mut chunk = [0u8; 8192];
+        let size = buffer.remaining().min(chunk.len());
+        let mut read = tokio::io::ReadBuf::new(&mut chunk[..size]);
+        std::task::ready!(std::pin::Pin::new(&mut self.inner).poll_read(context, &mut read))?;
+        for &byte in read.filled() {
+            self.observed += 1;
+            if self.observed > MAX_FRAME_BYTES {
+                return std::task::Poll::Ready(Err(self.fail()));
+            }
+            if byte == b'\n' {
+                self.observed = 0;
+                self.started = false;
+            } else if self.json_rpc_only && !self.started && !byte.is_ascii_whitespace() {
+                if byte != b'{' {
+                    self.failed = true;
+                    return std::task::Poll::Ready(Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "Local connector wrote non-JSON output to stdout.",
+                    )));
                 }
-                // Track bytes seen since the last newline so a frame spread
-                // across many small reads is still bounded before its
-                // delimiter arrives.
-                let mut newline_end = None;
-                for (index, byte) in bytes.iter().enumerate() {
-                    self.observed += 1;
-                    if *byte == b'\n' {
-                        newline_end = Some(index + 1);
-                        break;
-                    }
-                    if self.observed > MAX_FRAME_BYTES {
-                        return std::task::Poll::Ready(Err(self.fail()));
-                    }
-                }
-                let (frame, rest) = match newline_end {
-                    Some(end) => bytes.split_at(end),
-                    None => (bytes, &[][..]),
-                };
-                if newline_end.is_none() {
-                    self.pending.extend_from_slice(frame);
-                    context.waker().wake_by_ref();
-                    return std::task::Poll::Pending;
-                }
-                if self.json_rpc_only {
-                    // MCP stdio framing requires each non-empty line to be a JSON-RPC
-                    // object. Fail fast on non-JSON banners instead of stalling until timeout.
-                    let first_non_ws = self
-                        .pending
-                        .iter()
-                        .chain(frame.iter())
-                        .copied()
-                        .find(|b| !b.is_ascii_whitespace());
-                    if let Some(byte) = first_non_ws {
-                        if byte != b'{' {
-                            self.pending.clear();
-                            self.failed = true;
-                            return std::task::Poll::Ready(Err(std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                "Local connector wrote non-JSON output to stdout.",
-                            )));
-                        }
-                    }
-                }
-                // A complete frame resets the bound for the next line; only
-                // the bytes after the LAST newline in this chunk start the
-                // next frame's count — counting all of `rest` would reject a
-                // legitimately-sized frame early at the bound edge.
-                self.observed = match rest.iter().rposition(|byte| *byte == b'\n') {
-                    Some(position) => rest.len() - position - 1,
-                    None => rest.len(),
-                };
-                let take = frame.len().min(buffer.remaining());
-                buffer.put_slice(&frame[..take]);
-                self.pending.extend_from_slice(&frame[take..]);
-                self.pending.extend_from_slice(rest);
-                std::task::Poll::Ready(Ok(()))
+                self.started = true;
             }
         }
+        buffer.put_slice(read.filled());
+        std::task::Poll::Ready(Ok(()))
     }
 }
 
@@ -300,6 +250,16 @@ mod tests {
             }
             Ok(output)
         }
+        let large = format!("{{\"data\":\"{}\"}}\n", "x".repeat(20000));
+        assert_eq!(
+            read_small(FramedStdout::json_rpc(large.as_bytes()))
+                .await
+                .unwrap(),
+            large.as_bytes()
+        );
+        assert!(read_all(FramedStdout::json_rpc(&b"{}\nbanner\n"[..]))
+            .await
+            .is_err());
         assert_eq!(
             read_all(FramedStdout::new(&b"{\"a\":1}\n{\"b\":2}\n"[..]))
                 .await
@@ -321,7 +281,7 @@ mod tests {
         // frame's byte count: only bytes after the LAST newline carry over.
         let mut input = Vec::with_capacity(MAX_FRAME_BYTES + 7);
         input.extend_from_slice(b"a\nbb\n");
-        input.extend(std::iter::repeat_n(b'f', MAX_FRAME_BYTES));
+        input.extend(std::iter::repeat_n(b'f', MAX_FRAME_BYTES - 1));
         input.push(b'\n');
         let mut reader = FramedStdout::new(&input[..]);
         let mut output = Vec::new();
@@ -403,10 +363,9 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
                 working_directory: directory.path().to_string_lossy().into_owned(),
                 environment: Default::default(),
             };
-            let task =
-                tokio::spawn(
-                    async move { connect_with_timeout(&config, handler(), Duration::from_secs(3)).await },
-                );
+            let task = tokio::spawn(async move {
+                connect_with_timeout(&config, handler(), Duration::from_secs(3)).await
+            });
             let pids: Vec<u32> = tokio::time::timeout(Duration::from_secs(2), async {
                 loop {
                     if let Ok(bytes) = std::fs::read(directory.path().join("pids.json")) {

@@ -40,11 +40,21 @@ pub(crate) struct WorkspacePin {
 
 impl WorkspacePin {
     pub(crate) fn open(path: &Path) -> Result<(Self, Dir), String> {
-        let path = std::fs::canonicalize(path).map_err(|error| format!("Cannot open the workspace: {error}"))?;
+        let path = std::fs::canonicalize(path)
+            .map_err(|error| format!("Cannot open the workspace: {error}"))?;
         let directory = Dir::open_ambient_dir(&path, cap_std::ambient_authority())
             .map_err(|error| format!("Cannot open the workspace: {error}"))?;
-        let metadata = directory.dir_metadata().map_err(|error| error.to_string())?;
-        Ok((Self { path, device: metadata.dev(), inode: metadata.ino() }, directory))
+        let metadata = directory
+            .dir_metadata()
+            .map_err(|error| error.to_string())?;
+        Ok((
+            Self {
+                path,
+                device: metadata.dev(),
+                inode: metadata.ino(),
+            },
+            directory,
+        ))
     }
 
     pub(crate) fn verify(&self, root: &Path) -> Result<Dir, String> {
@@ -70,7 +80,11 @@ impl TargetVersion {
         if sha256.is_empty() {
             return Err("The current file is too large to review for undo.".into());
         }
-        Ok(Self { device: metadata.dev(), inode: metadata.ino(), sha256 })
+        Ok(Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            sha256,
+        })
     }
 }
 
@@ -219,7 +233,11 @@ impl From<Snapshot> for SnapshotView {
             conversation_id: snapshot.conversation_id,
             step: snapshot.step,
             created_at: snapshot.created_at,
-            files: snapshot.files.into_iter().map(SnapshotFileView::from).collect(),
+            files: snapshot
+                .files
+                .into_iter()
+                .map(SnapshotFileView::from)
+                .collect(),
             skipped: snapshot.skipped,
         }
     }
@@ -279,10 +297,10 @@ fn validate_path(path: &str) -> Result<(), String> {
     if path.is_empty() || path.len() > 4096 {
         return Err("Snapshot paths must name a file inside the workspace.".into());
     }
-    if path.contains(['\0', '\\', ':']) || path.split('/').any(|part| matches!(part, "" | "." | "..")) {
-        return Err(
-            "Snapshot paths use forward slashes and cannot contain backslashes.".into(),
-        );
+    if path.contains(['\0', '\\', ':'])
+        || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+    {
+        return Err("Snapshot paths use forward slashes and cannot contain backslashes.".into());
     }
     let mut count = 0usize;
     for component in Path::new(path).components() {
@@ -370,10 +388,7 @@ fn with_transaction<T>(
         .map_err(db_error)?;
     match body(&store.connection) {
         Ok(value) => {
-            store
-                .connection
-                .execute_batch("COMMIT")
-                .map_err(db_error)?;
+            store.connection.execute_batch("COMMIT").map_err(db_error)?;
             Ok(value)
         }
         Err(error) => {
@@ -414,24 +429,46 @@ pub fn tracked_paths(store: &crate::store::Store, conversation_id: &str) -> Vec<
 /// Snapshot immediately before a mutation or executable hook. Known paths
 /// take precedence so a first edit is covered without a prior tool audit.
 pub(crate) fn capture_before_tool(
-    state: &crate::AppState, conversation_id: &str, round: usize, root: &str, args: Option<&Value>,
+    state: &crate::AppState,
+    conversation_id: &str,
+    round: usize,
+    root: &str,
+    args: Option<&Value>,
 ) {
-    if root.is_empty() { return; }
-    let Ok(store) = state.database() else { return; };
+    if root.is_empty() {
+        return;
+    }
+    let Ok(store) = state.database() else {
+        return;
+    };
     let mut paths = Vec::new();
     if let Some(args) = args {
-        collect_paths(&json!({"request":{"arguments":args}}), &mut paths, &mut Default::default());
+        collect_paths(
+            &json!({"request":{"arguments":args}}),
+            &mut paths,
+            &mut Default::default(),
+        );
     }
     if paths.is_empty() {
         paths = tracked_paths(&store, conversation_id);
     }
     if !paths.is_empty() {
-        let _ = capture(&store, conversation_id, round as i64, Path::new(root), &paths);
+        let _ = capture(
+            &store,
+            conversation_id,
+            round as i64,
+            Path::new(root),
+            &paths,
+        );
     }
 }
 
 /// Pull workspace-relative paths out of one tool audit row.
-fn collect_paths(audit: &Value, paths: &mut Vec<String>, seen: &mut std::collections::BTreeSet<String>) {
+fn collect_paths(
+    audit: &Value,
+    paths: &mut Vec<String>,
+    seen: &mut std::collections::BTreeSet<String>,
+) {
     let Some(arguments) = audit
         .get("request")
         .and_then(|request| request.get("arguments"))
@@ -468,7 +505,9 @@ fn collect_paths(audit: &Value, paths: &mut Vec<String>, seen: &mut std::collect
         push(source);
     }
     if let Some(items) = arguments.get("paths").and_then(Value::as_array) {
-        for path in items.iter().filter_map(Value::as_str) { push(path); }
+        for path in items.iter().filter_map(Value::as_str) {
+            push(path);
+        }
     }
 }
 
@@ -611,8 +650,12 @@ fn absent_file(path: &str) -> SnapshotFile {
 }
 
 fn persist(store: &crate::store::Store, snapshot: &Snapshot) -> Result<(), String> {
-    let workspace = snapshot.workspace.as_ref().map(serde_json::to_string)
-        .transpose().map_err(|error| error.to_string())?;
+    let workspace = snapshot
+        .workspace
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|error| error.to_string())?;
     with_transaction(store, |connection| {
         connection
             .execute(
@@ -644,10 +687,7 @@ fn persist(store: &crate::store::Store, snapshot: &Snapshot) -> Result<(), Strin
     })
 }
 
-fn load_files(
-    store: &crate::store::Store,
-    snapshot_id: &str,
-) -> Result<Vec<SnapshotFile>, String> {
+fn load_files(store: &crate::store::Store, snapshot_id: &str) -> Result<Vec<SnapshotFile>, String> {
     let mut statement = store
         .connection
         .prepare("SELECT path,sha256,size,deleted FROM snapshot_files WHERE snapshot_id=?1 ORDER BY path")
@@ -665,10 +705,7 @@ fn load_files(
     rows.map(|row| row.map_err(db_error)).collect()
 }
 
-fn load_snapshot(
-    store: &crate::store::Store,
-    id: &str,
-) -> Result<Option<Snapshot>, String> {
+fn load_snapshot(store: &crate::store::Store, id: &str) -> Result<Option<Snapshot>, String> {
     let row = store
         .connection
         .query_row(
@@ -697,7 +734,10 @@ fn load_snapshot(
         files,
         created_at,
         skipped: Vec::new(),
-        workspace: workspace.as_deref().map(serde_json::from_str).transpose()
+        workspace: workspace
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
             .map_err(|error| format!("Invalid snapshot workspace: {error}"))?,
     }))
 }
@@ -714,17 +754,22 @@ pub fn stage(
     if conversation_id.trim().is_empty() {
         return Err("A staged revert needs a conversation.".into());
     }
-    let snapshot = load_snapshot(store, snapshot_id)?
-        .ok_or("That snapshot no longer exists.".to_string())?;
+    let snapshot =
+        load_snapshot(store, snapshot_id)?.ok_or("That snapshot no longer exists.".to_string())?;
     if snapshot.conversation_id != conversation_id {
         return Err("That snapshot belongs to another conversation.".into());
     }
-    let workspace = snapshot.workspace.as_ref()
-        .ok_or("This older snapshot has no verified workspace identity and cannot be restored safely.")?;
+    let workspace = snapshot.workspace.as_ref().ok_or(
+        "This older snapshot has no verified workspace identity and cannot be restored safely.",
+    )?;
     let lock = crate::workspace::patch::root_lock(&workspace.path)?;
-    let _guard = lock.read().map_err(|_| "Workspace transaction lock unavailable.")?;
+    let _guard = lock
+        .read()
+        .map_err(|_| "Workspace transaction lock unavailable.")?;
     let directory = workspace.verify(&workspace.path)?;
-    let targets: Vec<ReviewedTarget> = snapshot.files.iter()
+    let targets: Vec<ReviewedTarget> = snapshot
+        .files
+        .iter()
         .map(|file| match review_target(&directory, &file.path) {
             Ok(Some(version)) => ReviewedTarget::Present(version),
             Ok(None) => ReviewedTarget::Absent,
@@ -804,8 +849,12 @@ pub fn staged_revert(
         snapshot_id,
         paths,
         created_at,
-        targets: targets.map(|json| serde_json::from_str(&json)
-            .map_err(|error| format!("Invalid staged targets: {error}"))).transpose()?,
+        targets: targets
+            .map(|json| {
+                serde_json::from_str(&json)
+                    .map_err(|error| format!("Invalid staged targets: {error}"))
+            })
+            .transpose()?,
     }))
 }
 
@@ -861,29 +910,41 @@ pub fn commit(
     root: &std::path::Path,
     staged_id: &str,
 ) -> Result<RevertReport, String> {
-    let canonical = std::fs::canonicalize(root).map_err(|e| format!("Cannot open the workspace: {e}"))?;
+    let canonical =
+        std::fs::canonicalize(root).map_err(|e| format!("Cannot open the workspace: {e}"))?;
     if !crate::workspace::same_canonical_path(&canonical, root) {
         return Err("The workspace path changed; the revert remains staged.".into());
     }
     let root = canonical;
     let lock = crate::workspace::patch::root_lock(&root)?;
-    let _guard = lock.write().map_err(|_| "Workspace transaction lock unavailable.")?;
-    let staged = staged_revert(store, staged_id)?
-        .ok_or("No staged revert with that id.".to_string())?;
+    let _guard = lock
+        .write()
+        .map_err(|_| "Workspace transaction lock unavailable.")?;
+    let staged =
+        staged_revert(store, staged_id)?.ok_or("No staged revert with that id.".to_string())?;
     let snapshot = load_snapshot(store, &staged.snapshot_id)?
         .ok_or("The snapshot for that revert is no longer available.".to_string())?;
-    let workspace = snapshot.workspace.as_ref()
-        .ok_or("This older snapshot has no verified workspace identity and cannot be restored safely.")?;
+    let workspace = snapshot.workspace.as_ref().ok_or(
+        "This older snapshot has no verified workspace identity and cannot be restored safely.",
+    )?;
     let directory = workspace.verify(&root)?;
-    let targets = staged.targets.as_ref().filter(|targets| targets.len() == snapshot.files.len())
+    let targets = staged
+        .targets
+        .as_ref()
+        .filter(|targets| targets.len() == snapshot.files.len())
         .ok_or("The reviewed target versions are unavailable. Stage the revert again.")?;
     let blobs = content_root(store);
     let mut report = RevertReport::default();
     for (file, reviewed) in snapshot.files.iter().zip(targets) {
         let outcome = match reviewed {
             ReviewedTarget::Absent => restore(&directory, workspace, &blobs, file, None),
-            ReviewedTarget::Present(version) => restore(&directory, workspace, &blobs, file, Some(version)),
-            ReviewedTarget::Unavailable => Err("The target could not be reviewed. Stage the revert again after resolving it.".into()),
+            ReviewedTarget::Present(version) => {
+                restore(&directory, workspace, &blobs, file, Some(version))
+            }
+            ReviewedTarget::Unavailable => Err(
+                "The target could not be reviewed. Stage the revert again after resolving it."
+                    .into(),
+            ),
         };
         match outcome {
             Ok(Restored::Written { overwritten }) => {
@@ -900,8 +961,12 @@ pub fn commit(
     if report.failed.is_empty() {
         // The revert is done. A revert with failures stays staged so the user
         // can retry it after fixing the cause.
-        store.connection.execute("DELETE FROM staged_reverts WHERE id=?1", [staged_id])
-            .map_err(|error| format!("Files were restored, but the staged revert could not be cleared: {error}"))?;
+        store
+            .connection
+            .execute("DELETE FROM staged_reverts WHERE id=?1", [staged_id])
+            .map_err(|error| {
+                format!("Files were restored, but the staged revert could not be cleared: {error}")
+            })?;
     }
     Ok(report)
 }
@@ -912,17 +977,27 @@ pub fn commit(
 fn review_target(root: &Dir, path: &str) -> Result<Option<TargetVersion>, String> {
     match crate::workspace::parent_no_links(root, path) {
         Ok((parent, leaf)) => open_restore_target(&parent, &leaf)?
-            .as_ref().map(TargetVersion::read).transpose(),
+            .as_ref()
+            .map(TargetVersion::read)
+            .transpose(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("Cannot review '{path}': {error}")),
     }
 }
 
-fn restore(root: &Dir, workspace: &WorkspacePin, blobs: &Path, file: &SnapshotFile, reviewed: Option<&TargetVersion>) -> Result<Restored, String> {
+fn restore(
+    root: &Dir,
+    workspace: &WorkspacePin,
+    blobs: &Path,
+    file: &SnapshotFile,
+    reviewed: Option<&TargetVersion>,
+) -> Result<Restored, String> {
     validate_path(&file.path)?;
     crate::sandbox::check_fs_path("", &file.path, true)?;
     let current = review_target(root, &file.path)?;
-    if current.as_ref().map(|target| target.sha256.as_str()) == (!file.deleted).then_some(file.sha256.as_str()) {
+    if current.as_ref().map(|target| target.sha256.as_str())
+        == (!file.deleted).then_some(file.sha256.as_str())
+    {
         return Ok(Restored::Unchanged);
     }
     if current.as_ref() != reviewed {
@@ -955,7 +1030,11 @@ fn restore(root: &Dir, workspace: &WorkspacePin, blobs: &Path, file: &SnapshotFi
                 };
             }
         }
-        Err(error) => return Err(format!("Cannot open restore parent without following links: {error}")),
+        Err(error) => {
+            return Err(format!(
+                "Cannot open restore parent without following links: {error}"
+            ))
+        }
     };
     let target = open_restore_target(&parent, &leaf)?;
     let verify_target = || -> Result<(), String> {
@@ -967,7 +1046,13 @@ fn restore(root: &Dir, workspace: &WorkspacePin, blobs: &Path, file: &SnapshotFi
         if (expected.dev(), expected.ino()) != (current.dev(), current.ino()) {
             return Err("Restore parent changed; the target was preserved.".into());
         }
-        if open_restore_target(&parent, &leaf)?.as_ref().map(TargetVersion::read).transpose()?.as_ref() != reviewed {
+        if open_restore_target(&parent, &leaf)?
+            .as_ref()
+            .map(TargetVersion::read)
+            .transpose()?
+            .as_ref()
+            != reviewed
+        {
             return Err("The restore target changed during commit; it was preserved.".into());
         }
         Ok(())
@@ -977,11 +1062,16 @@ fn restore(root: &Dir, workspace: &WorkspacePin, blobs: &Path, file: &SnapshotFi
             return Ok(Restored::Unchanged);
         }
         verify_target()?;
-        parent.remove_file(&leaf).map_err(|e| format!("Cannot delete '{}': {e}", file.path))?;
+        parent
+            .remove_file(&leaf)
+            .map_err(|e| format!("Cannot delete '{}': {e}", file.path))?;
         return Ok(Restored::Removed);
     }
-    let permissions = target.as_ref().map(|f| f.metadata().map(|m| m.permissions()))
-        .transpose().map_err(|e| e.to_string())?;
+    let permissions = target
+        .as_ref()
+        .map(|f| f.metadata().map(|m| m.permissions()))
+        .transpose()
+        .map_err(|e| e.to_string())?;
     let overwritten = current.is_some();
     let bytes = read_blob(blobs, &file.sha256)?;
     write_atomic(&parent, &leaf, &bytes, permissions, verify_target)?;
@@ -992,13 +1082,16 @@ fn open_restore_target(parent: &Dir, leaf: &str) -> Result<Option<File>, String>
     match crate::workspace::open_file_no_links(parent, leaf, OpenOptions::new().read(true)) {
         Ok(file) => Ok(Some(file)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("Cannot open '{leaf}' as a regular file without following symbolic links: {error}")),
+        Err(error) => Err(format!(
+            "Cannot open '{leaf}' as a regular file without following symbolic links: {error}"
+        )),
     }
 }
 
 fn current_digest(file: &File) -> Result<String, String> {
     let mut data = Vec::new();
-    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut data)
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut data)
         .map_err(|e| format!("Cannot read the current file: {e}"))?;
     Ok(if data.len() as u64 > MAX_FILE_BYTES {
         String::new()
@@ -1015,13 +1108,15 @@ fn write_atomic(
     verify_target: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let temporary = format!(".lmcode-snap-{}.tmp", uuid::Uuid::new_v4());
-    let mut file = parent.open_with(&temporary, OpenOptions::new().write(true).create_new(true))
+    let mut file = parent
+        .open_with(&temporary, OpenOptions::new().write(true).create_new(true))
         .map_err(|e| format!("Cannot stage restored file: {e}"))?;
     let replace = permissions.is_some();
     let result = (|| {
         file.write_all(bytes).map_err(|e| e.to_string())?;
         if let Some(permissions) = permissions {
-            file.set_permissions(permissions).map_err(|e| e.to_string())?;
+            file.set_permissions(permissions)
+                .map_err(|e| e.to_string())?;
         }
         file.sync_all().map_err(|e| e.to_string())?;
         drop(file);
@@ -1039,13 +1134,12 @@ fn write_atomic(
 }
 
 /// The snapshots for a conversation, newest first.
-pub fn list(
-    store: &crate::store::Store,
-    conversation_id: &str,
-) -> Result<Vec<Snapshot>, String> {
+pub fn list(store: &crate::store::Store, conversation_id: &str) -> Result<Vec<Snapshot>, String> {
     let mut statement = store
         .connection
-        .prepare("SELECT id FROM snapshots WHERE conversation_id=?1 ORDER BY created_at DESC,rowid DESC")
+        .prepare(
+            "SELECT id FROM snapshots WHERE conversation_id=?1 ORDER BY created_at DESC,rowid DESC",
+        )
         .map_err(db_error)?;
     let ids: Vec<String> = statement
         .query_map([conversation_id], |row| row.get::<_, String>(0))
@@ -1072,7 +1166,9 @@ pub fn prune(
 ) -> Result<usize, String> {
     let mut statement = store
         .connection
-        .prepare("SELECT id FROM snapshots WHERE conversation_id=?1 ORDER BY created_at DESC,rowid DESC")
+        .prepare(
+            "SELECT id FROM snapshots WHERE conversation_id=?1 ORDER BY created_at DESC,rowid DESC",
+        )
         .map_err(db_error)?;
     let ids: Vec<String> = statement
         .query_map([conversation_id], |row| row.get::<_, String>(0))
@@ -1139,10 +1235,7 @@ fn referenced(store: &crate::store::Store, sha256: &str) -> Result<bool, String>
 
 /// The workspace a conversation's files live in: the project the task is
 /// filed under, or the global workspace when it is not filed.
-fn workspace_root(
-    store: &crate::store::Store,
-    conversation_id: &str,
-) -> Result<PathBuf, String> {
+fn workspace_root(store: &crate::store::Store, conversation_id: &str) -> Result<PathBuf, String> {
     let project = crate::workspace_ui::task_workspace(store, conversation_id)?;
     let root = match project {
         Some(path) if !path.trim().is_empty() => path,
@@ -1155,7 +1248,7 @@ fn workspace_root(
 }
 
 /// List the snapshots for a conversation.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_snapshots(
     state: tauri::State<'_, crate::AppState>,
     conversation_id: String,
@@ -1168,7 +1261,7 @@ pub fn list_snapshots(
 }
 
 /// Return the latest pending staged revert for a conversation, if any.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_staged_revert(
     state: tauri::State<'_, crate::AppState>,
     conversation_id: String,
@@ -1178,7 +1271,7 @@ pub fn get_staged_revert(
 }
 
 /// Stage a revert of a snapshot.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn stage_revert(
     state: tauri::State<'_, crate::AppState>,
     conversation_id: String,
@@ -1186,9 +1279,15 @@ pub fn stage_revert(
 ) -> Result<StagedRevertView, String> {
     let store = state.database()?;
     let root = workspace_root(&store, &conversation_id)?;
-    let snapshot = load_snapshot(&store, &snapshot_id)?.filter(|snapshot| snapshot.conversation_id == conversation_id)
+    let snapshot = load_snapshot(&store, &snapshot_id)?
+        .filter(|snapshot| snapshot.conversation_id == conversation_id)
         .ok_or("That snapshot is unavailable in this conversation.")?;
-    snapshot.workspace.as_ref().ok_or("This older snapshot has no verified workspace identity and cannot be restored safely.")?
+    snapshot
+        .workspace
+        .as_ref()
+        .ok_or(
+            "This older snapshot has no verified workspace identity and cannot be restored safely.",
+        )?
         .verify(&root)?;
     Ok(StagedRevertView::from(stage(
         &store,
@@ -1198,7 +1297,7 @@ pub fn stage_revert(
 }
 
 /// Discard a staged revert.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn discard_revert(
     state: tauri::State<'_, crate::AppState>,
     staged_id: String,
@@ -1208,20 +1307,20 @@ pub fn discard_revert(
 }
 
 /// Commit a staged revert.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn commit_revert(
     state: tauri::State<'_, crate::AppState>,
     staged_id: String,
 ) -> Result<RevertReportView, String> {
     let store = state.database()?;
-    let staged = staged_revert(&store, &staged_id)?
-        .ok_or("No staged revert with that id.".to_string())?;
+    let staged =
+        staged_revert(&store, &staged_id)?.ok_or("No staged revert with that id.".to_string())?;
     let root = workspace_root(&store, &staged.conversation_id)?;
     Ok(RevertReportView::from(commit(&store, &root, &staged_id)?))
 }
 
 /// Capture a snapshot of the workspace.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn capture_snapshot(
     state: tauri::State<'_, crate::AppState>,
     conversation_id: String,
@@ -1431,7 +1530,14 @@ mod tests {
         let path = original.path().join("main.rs");
         let other_path = other.path().join("main.rs");
         std::fs::write(&path, "original").unwrap();
-        let snapshot = capture(&store, &conversation, 0, original.path(), &["main.rs".into()]).unwrap();
+        let snapshot = capture(
+            &store,
+            &conversation,
+            0,
+            original.path(),
+            &["main.rs".into()],
+        )
+        .unwrap();
         std::fs::write(&path, "agent change").unwrap();
         std::fs::write(&other_path, "agent change").unwrap();
         let staged = stage(&store, &conversation, &snapshot.id).unwrap();
@@ -1442,7 +1548,10 @@ mod tests {
         assert!(report.failed[0].1.contains("changed after review"));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "later user edit");
         let reviewed = stage(&store, &conversation, &snapshot.id).unwrap();
-        assert!(commit(&store, original.path(), &reviewed.id).unwrap().failed.is_empty());
+        assert!(commit(&store, original.path(), &reviewed.id)
+            .unwrap()
+            .failed
+            .is_empty());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "original");
     }
 
@@ -1460,7 +1569,10 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("main.rs"), "replacement").unwrap();
         assert!(commit(&store, &root, &staged.id).is_err());
-        assert_eq!(std::fs::read_to_string(root.join("main.rs")).unwrap(), "replacement");
+        assert_eq!(
+            std::fs::read_to_string(root.join("main.rs")).unwrap(),
+            "replacement"
+        );
     }
 
     #[test]
@@ -1680,8 +1792,14 @@ mod tests {
         let nested = root.path().join("nested");
         std::fs::create_dir(&nested).unwrap();
         std::fs::write(nested.join("restore.txt"), "captured").unwrap();
-        let snapshot = capture(&store, &owner, 1, root.path(),
-            &["nested/restore.txt".into(), "nested/delete.txt".into()]).unwrap();
+        let snapshot = capture(
+            &store,
+            &owner,
+            1,
+            root.path(),
+            &["nested/restore.txt".into(), "nested/delete.txt".into()],
+        )
+        .unwrap();
         let staged = stage(&store, &owner, &snapshot.id).unwrap();
         std::fs::rename(&nested, root.path().join("previous")).unwrap();
         std::fs::write(outside.path().join("restore.txt"), "outside").unwrap();
@@ -1689,8 +1807,13 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), nested).unwrap();
         let report = commit(&store, root.path(), &staged.id).unwrap();
         assert_eq!(report.failed.len(), 2, "{report:?}");
-        assert_eq!(std::fs::read_to_string(outside.path().join("restore.txt")).unwrap(), "outside");
-        assert_eq!(std::fs::read_to_string(outside.path().join("delete.txt")).unwrap(), "preserve");
+        assert_eq!(
+            std::fs::read_to_string(outside.path().join("restore.txt")).unwrap(),
+            "outside"
+        );
+        assert_eq!(
+            std::fs::read_to_string(outside.path().join("delete.txt")).unwrap(),
+            "preserve"
+        );
     }
-
 }

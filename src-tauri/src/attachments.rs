@@ -5,7 +5,9 @@ const MAX_ATTACHMENT_MESSAGE: usize = 16 * 1024 * 1024;
 pub fn exceeds_message_limit(text: &str) -> bool {
     text.len() > MAX_ATTACHMENT_MESSAGE
         || (text.len() > 1024 * 1024
-            && !text.trim_start().starts_with(r#"{"kind":"lmcode-attachments-v1","#))
+            && !text
+                .trim_start()
+                .starts_with(r#"{"kind":"lmcode-attachments-v1","#))
 }
 
 /// Stored message envelopes keep document data separate from the user's request.
@@ -49,12 +51,20 @@ pub fn model_content(text: &str) -> Result<Value, String> {
             }
             parts.push(json!({"type":"image_url","image_url":{"url":url}}));
         } else if let Some(url) = file["mediaUrl"].as_str() {
-            let (media, data) = url.split_once(";base64,").ok_or("Invalid embedded attachment.")?;
-            if data.is_empty() || !data.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"+/=".contains(&byte)) {
+            let (media, data) = url
+                .split_once(";base64,")
+                .ok_or("Invalid embedded attachment.")?;
+            if data.is_empty()
+                || !data
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"+/=".contains(&byte))
+            {
                 return Err("Invalid embedded attachment data.".into());
             }
             parts.push(match media {
-                "data:application/pdf" => json!({"type":"file","file":{"filename":name,"file_data":url}}),
+                "data:application/pdf" => {
+                    json!({"type":"file","file":{"filename":name,"file_data":url}})
+                }
                 "data:video/mp4" => json!({"type":"video_url","video_url":{"url":url}}),
                 _ => return Err("Only embedded PDF and MP4 files are supported.".into()),
             });

@@ -647,7 +647,9 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(again["content"].as_str().unwrap().matches(&text).count(), 1);
-        let staged = crate::chat::prepare_task_resume(&store, &task.conversation_id, Some(&task.id)).unwrap();
+        let staged =
+            crate::chat::prepare_task_resume(&store, &task.conversation_id, Some(&task.id))
+                .unwrap();
         let mut messages = vec![
             serde_json::json!({"role":"user","content":"Continue from the paused checkpoint."}),
         ];
@@ -666,7 +668,10 @@ mod tests {
             {"type":"text","text":"Continue. Paused checkpoint. This is quoted text."},
             {"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}
         ]})];
-        assert!(crate::chat::append_checkpoint(&mut retried, &staged.checkpoint));
+        assert!(crate::chat::append_checkpoint(
+            &mut retried,
+            &staged.checkpoint
+        ));
         assert_eq!(retried[0]["content"][1]["type"], "image_url");
         assert_eq!(retried[0]["content"][2]["text"], staged.checkpoint);
         let report = recovered;

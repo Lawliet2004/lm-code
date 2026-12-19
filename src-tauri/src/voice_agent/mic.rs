@@ -105,31 +105,33 @@ pub fn audio_capture_candidates(device: &str) -> Vec<CaptureCandidate> {
         let is_alsa = device.starts_with("alsa:");
         let alsa_dev = device.strip_prefix("alsa:").unwrap_or("");
         let pw_bin = resolve_binary(Some("pw-record"), "");
-        let pw_candidate = (!is_alsa).then(|| {
-            pw_bin.as_ref().map(|bin| {
-                let mut args = vec![
-                    "--rate".into(),
-                    RATE.to_string(),
-                    "--channels".into(),
-                    "1".into(),
-                    "--format".into(),
-                    "s16".into(),
-                    "--latency".into(),
-                    "40ms".into(),
-                    "--media-role".into(),
-                    "Communication".into(),
-                ];
-                if !device.is_empty() {
-                    args.push(format!("--target={device}"));
-                }
-                args.push("-".into());
-                CaptureCandidate {
-                    backend: "pw-record".into(),
-                    program: bin.to_string_lossy().into_owned(),
-                    args,
-                }
+        let pw_candidate = (!is_alsa)
+            .then(|| {
+                pw_bin.as_ref().map(|bin| {
+                    let mut args = vec![
+                        "--rate".into(),
+                        RATE.to_string(),
+                        "--channels".into(),
+                        "1".into(),
+                        "--format".into(),
+                        "s16".into(),
+                        "--latency".into(),
+                        "40ms".into(),
+                        "--media-role".into(),
+                        "Communication".into(),
+                    ];
+                    if !device.is_empty() {
+                        args.push(format!("--target={device}"));
+                    }
+                    args.push("-".into());
+                    CaptureCandidate {
+                        backend: "pw-record".into(),
+                        program: bin.to_string_lossy().into_owned(),
+                        args,
+                    }
+                })
             })
-        }).flatten();
+            .flatten();
 
         if pipewire_running() {
             if let Some(pw) = pw_candidate.clone() {
@@ -210,7 +212,11 @@ pub fn audio_capture_candidates(device: &str) -> Vec<CaptureCandidate> {
             });
         }
         if let Some(bin) = resolve_binary(Some("ffmpeg"), "") {
-            let input = if device.is_empty() { ":default".to_string() } else { format!(":{device}") };
+            let input = if device.is_empty() {
+                ":default".to_string()
+            } else {
+                format!(":{device}")
+            };
             candidates.push(CaptureCandidate {
                 backend: "ffmpeg".into(),
                 program: bin.to_string_lossy().into_owned(),
@@ -427,8 +433,10 @@ where
                         continue;
                     }
                 }
-                capture_error =
-                    Some("The microphone stopped unexpectedly. Check your input device in Settings.".into());
+                capture_error = Some(
+                    "The microphone stopped unexpectedly. Check your input device in Settings."
+                        .into(),
+                );
                 break;
             }
             Ok(Ok(n)) => {
@@ -451,8 +459,10 @@ where
             }
             Ok(Err(_)) => {
                 if !stop_flag.load(Ordering::Acquire) {
-                    capture_error =
-                        Some("Could not read audio from microphone. Check your input in Settings.".into());
+                    capture_error = Some(
+                        "Could not read audio from microphone. Check your input in Settings."
+                            .into(),
+                    );
                 }
                 break;
             }

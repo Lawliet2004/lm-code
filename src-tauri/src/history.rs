@@ -45,7 +45,8 @@ pub fn assistant_from_saved(content: &Value) -> Result<Value, String> {
         let message = &content["message"];
         if message["role"] != "assistant"
             || !message.is_object()
-            || crate::artifacts::serialized_len(content) > 2 * crate::tool_spec::MAX_ROUND_ARGUMENT_BYTES
+            || crate::artifacts::serialized_len(content)
+                > 2 * crate::tool_spec::MAX_ROUND_ARGUMENT_BYTES
         {
             return Err("Saved native assistant context is invalid or oversized.".into());
         }
@@ -217,7 +218,11 @@ fn parse_pending(message: &Message) -> Result<PendingCall, String> {
     let alias = crate::connectors::tool_alias(connector, name);
     let uncertain = |code, text, extra| {
         let mut value = crate::tool_envelope::failure_notice(
-            code, text, false, crate::tool_envelope::SIDE_UNKNOWN, &extra,
+            code,
+            text,
+            false,
+            crate::tool_envelope::SIDE_UNKNOWN,
+            &extra,
         );
         value["status"] = json!(crate::tool_envelope::Status::Unknown.as_str());
         value
@@ -232,8 +237,11 @@ fn parse_pending(message: &Message) -> Result<PendingCall, String> {
             "The user denied this previous tool request. Do not repeat it without a new instruction.",
             false, crate::tool_envelope::SIDE_NONE, &json!({"denied":true}))
     } else {
-        uncertain("missing-tool-result", "No result was saved for this previous action. Do not automatically repeat it.",
-            json!({"outcome":"unknown"}))
+        uncertain(
+            "missing-tool-result",
+            "No result was saved for this previous action. Do not automatically repeat it.",
+            json!({"outcome":"unknown"}),
+        )
     };
     Ok(PendingCall {
         call_id,
@@ -613,9 +621,12 @@ mod native_history_tests {
             &store.model_contents(&fork.id).unwrap(),
         )
         .unwrap();
-        assert!(forked.iter().any(
-            |message| message["lmcode_responses_output"] == native["lmcode_responses_output"]
-        ));
+        assert!(
+            forked
+                .iter()
+                .any(|message| message["lmcode_responses_output"]
+                    == native["lmcode_responses_output"])
+        );
         store
             .update_message(
                 &tool.id,

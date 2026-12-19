@@ -11,7 +11,12 @@ use crate::provider_hub::process::{expand_tilde, user_home_dir};
 use std::path::{Path, PathBuf};
 
 /// Entries that MUST remain private per Codex account instance.
-const PRIVATE_ENTRIES: &[&str] = &["auth.json", "auth.lock", "auth.json.lock", "models_cache.json"];
+const PRIVATE_ENTRIES: &[&str] = &[
+    "auth.json",
+    "auth.lock",
+    "auth.json.lock",
+    "models_cache.json",
+];
 
 /// Entries kept local to the shadow home rather than symlinked.
 const SHADOW_LOCAL_ENTRIES: &[&str] = &["log", "memories", "tmp", ".DS_Store"];
@@ -242,11 +247,8 @@ mod tests {
         std::fs::write(shared.join("models_cache.json"), "{}").unwrap();
         std::fs::write(shared.join("models_cache.t3.json"), "{}").unwrap();
 
-        let layout = resolve_codex_home_layout(
-            shared.to_str().unwrap(),
-            shadow.to_str().unwrap(),
-            None,
-        );
+        let layout =
+            resolve_codex_home_layout(shared.to_str().unwrap(), shadow.to_str().unwrap(), None);
         assert!(layout.is_shadow_overlay);
         materialize_codex_shadow_home(&layout).unwrap();
 
@@ -262,18 +264,14 @@ mod tests {
 
         #[cfg(unix)]
         {
-            assert!(
-                std::fs::symlink_metadata(shadow.join("skills"))
-                    .unwrap()
-                    .file_type()
-                    .is_symlink()
-            );
-            assert!(
-                std::fs::symlink_metadata(shadow.join("config.toml"))
-                    .unwrap()
-                    .file_type()
-                    .is_symlink()
-            );
+            assert!(std::fs::symlink_metadata(shadow.join("skills"))
+                .unwrap()
+                .file_type()
+                .is_symlink());
+            assert!(std::fs::symlink_metadata(shadow.join("config.toml"))
+                .unwrap()
+                .file_type()
+                .is_symlink());
         }
     }
 

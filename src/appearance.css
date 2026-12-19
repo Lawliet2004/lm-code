@@ -245,3 +245,21 @@
 :root[data-glass]:not([data-home-wallpaper=none]) .desktop-app .setup-hint { margin-block: 8px; }
 :root[data-glass] .desktop-app .setup-hint button { color: var(--accent-strong); }
 :root[data-glass] .desktop-app .workspace-empty button:hover { background: var(--crystal-field); }
+
+/* WebKitGTK otherwise re-samples the scrolling surface behind the fixed
+   chrome on every hover. Keep the glass tint and rim on a static backing. */
+:root[data-webkit-gtk][data-glass] {
+  --crystal-blur: none;
+  --gloss-blur: none;
+  --crystal-panel: color-mix(in srgb, var(--sidebar) 94%, transparent);
+  --crystal-field: color-mix(in srgb, var(--input) 94%, transparent);
+}
+:root[data-webkit-gtk][data-glass] .desktop-app .conversation-topbar::before {
+  -webkit-mask-image: none;
+  mask-image: none;
+  inset-block-end: 0;
+}
+:root[data-webkit-gtk][data-glass] .desktop-app .chat-home :is(.composer-meta-item, .composer-meta-bar .composer-plan-label, .welcome) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}

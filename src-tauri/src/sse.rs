@@ -9,7 +9,10 @@ pub struct SseDecoder {
 }
 impl SseDecoder {
     pub(crate) fn inference() -> Self {
-        Self { event_limit: Some(2 * crate::tool_spec::MAX_ROUND_ARGUMENT_BYTES), ..Self::default() }
+        Self {
+            event_limit: Some(2 * crate::tool_spec::MAX_ROUND_ARGUMENT_BYTES),
+            ..Self::default()
+        }
     }
 
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>, String> {
@@ -138,7 +141,9 @@ impl ModelStream {
                     "content_block_start" | "content_block_delta" | "content_block_stop"
                 )
             {
-                return Err("Claude changed content after the finish reason; no tool was executed.".into());
+                return Err(
+                    "Claude changed content after the finish reason; no tool was executed.".into(),
+                );
             }
             self.native_content.observe(&value)?;
             if kind == "message_stop" {
@@ -157,7 +162,8 @@ impl ModelStream {
                     .as_object()
                     .ok_or("Claude tool input must be a JSON object.")?;
                 let has_input = !input_object.is_empty();
-                self.claude_tools.insert(block, ClaudeToolBlock { index, has_input });
+                self.claude_tools
+                    .insert(block, ClaudeToolBlock { index, has_input });
                 let arguments = if has_input {
                     input.to_string()
                 } else {
@@ -171,9 +177,11 @@ impl ModelStream {
                     .as_u64()
                     .ok_or("Claude content block has no index.")?;
                 if let Some(tool) = self.claude_tools.get(&block) {
-                    (!tool.has_input).then(|| json!({"choices":[{"delta":{"tool_calls":[
+                    (!tool.has_input).then(|| {
+                        json!({"choices":[{"delta":{"tool_calls":[
                             {"index":tool.index,"function":{"arguments":"{}"}}
-                        ]}}]}))
+                        ]}}]})
+                    })
                 } else {
                     None
                 }
@@ -182,7 +190,9 @@ impl ModelStream {
                     let block = value["index"]
                         .as_u64()
                         .ok_or("Claude tool delta has no index.")?;
-                    let tool = self.claude_tools.get_mut(&block)
+                    let tool = self
+                        .claude_tools
+                        .get_mut(&block)
                         .ok_or("Claude tool delta arrived before its tool block.")?;
                     let fragment = value["delta"]["partial_json"]
                         .as_str()
@@ -205,15 +215,28 @@ impl ModelStream {
                         .and_then(|choice| choice.get("index"))
                         .is_some_and(|index| index.as_u64() != Some(0))
                 {
-                    return Err("Expected a single model choice at index zero; no tool was executed.".into());
+                    return Err(
+                        "Expected a single model choice at index zero; no tool was executed."
+                            .into(),
+                    );
                 }
             }
-            if let Some(refusal) = value["choices"][0]["delta"]["refusal"].as_str().filter(|text| !text.is_empty()) {
+            if let Some(refusal) = value["choices"][0]["delta"]["refusal"]
+                .as_str()
+                .filter(|text| !text.is_empty())
+            {
                 self.saw_refusal = true;
-                let content = value["choices"][0]["delta"]["content"].as_str().unwrap_or("");
+                let content = value["choices"][0]["delta"]["content"]
+                    .as_str()
+                    .unwrap_or("");
                 value["choices"][0]["delta"]["content"] = json!(format!("{content}{refusal}"));
             }
-            if self.saw_refusal && matches!(value["choices"][0]["finish_reason"].as_str(), Some("stop" | "tool_calls")) {
+            if self.saw_refusal
+                && matches!(
+                    value["choices"][0]["finish_reason"].as_str(),
+                    Some("stop" | "tool_calls")
+                )
+            {
                 value["choices"][0]["finish_reason"] = json!("refusal");
             }
             // Replay only the compatible protocol fields actually supplied by
@@ -238,13 +261,21 @@ impl ModelStream {
         if let Some(value) = &normalized {
             let choice = &value["choices"][0];
             let delta = &choice["delta"];
-            let has_tools = delta["tool_calls"].as_array().is_some_and(|calls| !calls.is_empty());
-            let finish = choice["finish_reason"].as_str().filter(|reason| !reason.is_empty());
+            let has_tools = delta["tool_calls"]
+                .as_array()
+                .is_some_and(|calls| !calls.is_empty());
+            let finish = choice["finish_reason"]
+                .as_str()
+                .filter(|reason| !reason.is_empty());
             if let Some(previous) = &self.finish {
-                let has_text = ["content", "reasoning_content", "reasoning"].iter()
+                let has_text = ["content", "reasoning_content", "reasoning"]
+                    .iter()
                     .any(|key| delta[*key].as_str().is_some_and(|text| !text.is_empty()));
                 if has_tools || has_text || finish.is_some_and(|reason| reason != previous) {
-                    return Err("Model changed its response after the finish reason; no tool was executed.".into());
+                    return Err(
+                        "Model changed its response after the finish reason; no tool was executed."
+                            .into(),
+                    );
                 }
             }
             self.saw_tools |= has_tools;
@@ -253,7 +284,9 @@ impl ModelStream {
                 self.finish = Some(reason.into());
             }
             if self.saw_refusal && self.saw_tools {
-                return Err("Model returned a refusal with tool calls; no tool was executed.".into());
+                return Err(
+                    "Model returned a refusal with tool calls; no tool was executed.".into(),
+                );
             }
         }
         Ok(normalized)
@@ -271,12 +304,16 @@ impl ModelStream {
             return Err("Model stream completed without a finish reason; unfinished tools were not executed.".into());
         }
         self.native_content.ensure_closed()?;
-        if self.claude && match self.finish.as_deref() {
-            Some("tool_calls") => self.claude_tools.is_empty(),
-            Some("stop") => !self.claude_tools.is_empty(),
-            _ => false,
-        } {
-            return Err("Claude stop reason does not match its tool blocks; no tool was executed.".into());
+        if self.claude
+            && match self.finish.as_deref() {
+                Some("tool_calls") => self.claude_tools.is_empty(),
+                Some("stop") => !self.claude_tools.is_empty(),
+                _ => false,
+            }
+        {
+            return Err(
+                "Claude stop reason does not match its tool blocks; no tool was executed.".into(),
+            );
         }
         self.done = true;
         Ok(None)
@@ -514,21 +551,32 @@ mod tests {
             r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
         ] {
             let mut stream = ModelStream::new(false);
-            stream.push(r#"{"choices":[{"delta":{"content":"Finished."},"finish_reason":"stop"}]}"#).unwrap();
-            assert!(stream.push(tail).unwrap_err().contains("after the finish reason"));
+            stream
+                .push(r#"{"choices":[{"delta":{"content":"Finished."},"finish_reason":"stop"}]}"#)
+                .unwrap();
+            assert!(stream
+                .push(tail)
+                .unwrap_err()
+                .contains("after the finish reason"));
         }
     }
 
     #[test]
     fn a_native_refusal_cannot_authorize_a_sibling_function_call() {
-        let mut stream = ModelStream { responses: Some(Default::default()), ..ModelStream::new(false) };
+        let mut stream = ModelStream {
+            responses: Some(Default::default()),
+            ..ModelStream::new(false)
+        };
         let event = serde_json::json!({"type":"response.completed","response":{
             "status":"completed","output":[
                 {"type":"message","id":"refusal","role":"assistant","content":[{"type":"refusal","refusal":"I cannot do that."}]},
                 {"type":"function_call","id":"item","call_id":"write","name":"workspace_create_file","arguments":"{}"}
             ]
         }});
-        assert!(stream.push(&event.to_string()).unwrap_err().contains("refusal with tool calls"));
+        assert!(stream
+            .push(&event.to_string())
+            .unwrap_err()
+            .contains("refusal with tool calls"));
     }
 
     #[test]
@@ -679,12 +727,10 @@ mod responses_tests {
     fn gemini_thought_signature_extra_content_survives_stream_and_native_replay() {
         let mut protocol = ModelStream::new(false);
         let mut calls = crate::tool_calls::ToolCalls::default();
-        let events = [
-            json!({"choices":[{"delta":{
+        let events = [json!({"choices":[{"delta":{
                 "extra_content":{"google":{"thought_signature":"msg-sig"}},
                 "tool_calls":[{"index":0,"id":"call_g1","type":"function","extra_content":{"google":{"thought_signature":"tool-sig"}},"function":{"name":"workspace_read_file","arguments":"{\"path\":\"a.rs\"}"}}]
-            },"finish_reason":"tool_calls"}]}),
-        ];
+            },"finish_reason":"tool_calls"}]})];
         for event in events {
             let normalized = protocol.push(&event.to_string()).unwrap().unwrap();
             calls.push(&normalized["choices"][0]["delta"]).unwrap();
@@ -692,8 +738,14 @@ mod responses_tests {
         protocol.push("[DONE]").unwrap();
         let finished = calls.finish().unwrap();
         let assistant = protocol.assistant_message("", &finished);
-        assert_eq!(assistant["extra_content"]["google"]["thought_signature"], "msg-sig");
-        assert_eq!(assistant["tool_calls"][0]["extra_content"]["google"]["thought_signature"], "tool-sig");
+        assert_eq!(
+            assistant["extra_content"]["google"]["thought_signature"],
+            "msg-sig"
+        );
+        assert_eq!(
+            assistant["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+            "tool-sig"
+        );
         assert!(crate::history::saved_native_message(&assistant).is_some());
     }
 
@@ -706,9 +758,13 @@ mod responses_tests {
             let start = json!({"type":"content_block_start","index":index,"content_block":{"type":"tool_use","id":format!("c_{offset}"),"name":"workspace_read_file","input":{"path":format!("f{offset}.rs")}}});
             let normalized = protocol.push(&start.to_string()).unwrap().unwrap();
             calls.push(&normalized["choices"][0]["delta"]).unwrap();
-            protocol.push(&json!({"type":"content_block_stop","index":index}).to_string()).unwrap();
+            protocol
+                .push(&json!({"type":"content_block_stop","index":index}).to_string())
+                .unwrap();
         }
-        protocol.push(r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"}}"#).unwrap();
+        protocol
+            .push(r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"}}"#)
+            .unwrap();
         protocol.push(r#"{"type":"message_stop"}"#).unwrap();
         assert_eq!(calls.finish().unwrap().len(), 16);
     }

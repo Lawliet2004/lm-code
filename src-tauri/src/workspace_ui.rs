@@ -33,8 +33,8 @@ pub struct WorkspaceIndex {
 }
 
 fn touch_project(data: &mut WorkspaceIndex, project_id: &str) {
-    let next = crate::store::now()
-        .max(data.project_used_at.values().copied().max().unwrap_or(0) + 1);
+    let next =
+        crate::store::now().max(data.project_used_at.values().copied().max().unwrap_or(0) + 1);
     data.project_used_at.insert(project_id.to_string(), next);
 }
 
@@ -66,26 +66,38 @@ fn removal_reservations(store: &crate::store::Store) -> Result<BTreeMap<String, 
 
 fn resolve_workspace_path(path: &std::path::Path) -> std::path::PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| {
-        path.parent().and_then(|parent| std::fs::canonicalize(parent).ok())
-            .zip(path.file_name()).map(|(parent, name)| parent.join(name))
+        path.parent()
+            .and_then(|parent| std::fs::canonicalize(parent).ok())
+            .zip(path.file_name())
+            .map(|(parent, name)| parent.join(name))
             .unwrap_or_else(|| path.to_path_buf())
     })
 }
 
 fn path_is_reserved(path: &std::path::Path, reservations: &BTreeMap<String, String>) -> bool {
-    if reservations.is_empty() { return false; }
+    if reservations.is_empty() {
+        return false;
+    }
     let resolved = resolve_workspace_path(path);
     reservations.keys().any(|root| resolved.starts_with(root))
 }
 
-pub(crate) fn ensure_workspace_available(store: &crate::store::Store, path: &str) -> Result<(), String> {
+pub(crate) fn ensure_workspace_available(
+    store: &crate::store::Store,
+    path: &str,
+) -> Result<(), String> {
     if path_is_reserved(std::path::Path::new(path), &removal_reservations(store)?) {
-        return Err("This worktree is being removed or needs recovery; choose another folder.".into());
+        return Err(
+            "This worktree is being removed or needs recovery; choose another folder.".into(),
+        );
     }
     Ok(())
 }
 
-pub(crate) fn ensure_project_available(store: &crate::store::Store, project_id: Option<&str>) -> Result<(), String> {
+pub(crate) fn ensure_project_available(
+    store: &crate::store::Store,
+    project_id: Option<&str>,
+) -> Result<(), String> {
     if let Some(id) = project_id {
         let data = index(store)?;
         if let Some(project) = data.projects.iter().find(|project| project.id == id) {
@@ -104,7 +116,11 @@ pub(crate) fn index(store: &crate::store::Store) -> Result<WorkspaceIndex, Strin
     // missing or points at a deleted project is healed into the first project
     // on the next index read (covers script-created and otherwise unfiled rows).
     let reservations = removal_reservations(store)?;
-    if let Some(project) = data.projects.iter().find(|project| !path_is_reserved(std::path::Path::new(&project.path), &reservations)) {
+    if let Some(project) = data
+        .projects
+        .iter()
+        .find(|project| !path_is_reserved(std::path::Path::new(&project.path), &reservations))
+    {
         let mut healed = false;
         for conversation in store.list_conversations()? {
             let filed = data
@@ -170,14 +186,21 @@ pub fn file_task(
                 return None;
             }
             data.last_project_id.as_deref().filter(|pid| {
-                data.projects
-                    .iter()
-                    .any(|p| p.id == *pid && !path_is_reserved(std::path::Path::new(&p.path), &reservations))
+                data.projects.iter().any(|p| {
+                    p.id == *pid && !path_is_reserved(std::path::Path::new(&p.path), &reservations)
+                })
             })
         })
-        .or_else(|| data.projects.iter().find(|p| !path_is_reserved(std::path::Path::new(&p.path), &reservations)).map(|p| p.id.as_str()));
+        .or_else(|| {
+            data.projects
+                .iter()
+                .find(|p| !path_is_reserved(std::path::Path::new(&p.path), &reservations))
+                .map(|p| p.id.as_str())
+        });
     if let Some(project) = project {
-        if let Some(folder) = data.projects.iter().find(|p| p.id == project) { ensure_workspace_available(store, &folder.path)?; }
+        if let Some(folder) = data.projects.iter().find(|p| p.id == project) {
+            ensure_workspace_available(store, &folder.path)?;
+        }
         let project = project.to_string();
         data.tasks.entry(id.to_string()).or_default().project_id = Some(project.clone());
         touch_project(&mut data, &project);
@@ -203,9 +226,17 @@ pub fn inherit_task_meta(
         .is_some_and(|id| data.projects.iter().any(|p| &p.id == id));
     if !valid {
         let reservations = removal_reservations(store)?;
-        meta.project_id = data.projects.iter().find(|p| !path_is_reserved(std::path::Path::new(&p.path), &reservations)).map(|p| p.id.clone());
+        meta.project_id = data
+            .projects
+            .iter()
+            .find(|p| !path_is_reserved(std::path::Path::new(&p.path), &reservations))
+            .map(|p| p.id.clone());
     }
-    if let Some(project) = data.projects.iter().find(|p| Some(&p.id) == meta.project_id.as_ref()) {
+    if let Some(project) = data
+        .projects
+        .iter()
+        .find(|p| Some(&p.id) == meta.project_id.as_ref())
+    {
         ensure_workspace_available(store, &project.path)?;
     }
     if let Some(project_id) = meta.project_id.clone() {
@@ -304,11 +335,16 @@ pub(crate) fn registered_projects(store: &crate::store::Store) -> Result<Vec<Pro
     Ok(index(store)?.projects)
 }
 
-pub(crate) fn project_workspace(store: &crate::store::Store, id: Option<&str>) -> Result<Option<String>, String> {
+pub(crate) fn project_workspace(
+    store: &crate::store::Store,
+    id: Option<&str>,
+) -> Result<Option<String>, String> {
     let Some(id) = id else {
         return Ok(None);
     };
-    Ok(index(store)?.projects.into_iter()
+    Ok(index(store)?
+        .projects
+        .into_iter()
         .find(|project| project.id == id)
         .map(|project| project.path))
 }
@@ -321,10 +357,16 @@ pub(crate) fn reserve_worktree_removal(
     owner: &str,
 ) -> Result<(), String> {
     let data = index(store)?;
-    let worktree = std::fs::canonicalize(path).map_err(|e| format!("Cannot verify worktree location: {e}"))?;
+    let worktree =
+        std::fs::canonicalize(path).map_err(|e| format!("Cannot verify worktree location: {e}"))?;
     for (id, task) in &data.tasks {
-        if id == owner { continue; }
-        let project = data.projects.iter().find(|project| Some(&project.id) == task.project_id.as_ref());
+        if id == owner {
+            continue;
+        }
+        let project = data
+            .projects
+            .iter()
+            .find(|project| Some(&project.id) == task.project_id.as_ref());
         if let Some(project) = project {
             let selected = match std::fs::canonicalize(&project.path) {
                 Ok(path) => path,
@@ -340,7 +382,10 @@ pub(crate) fn reserve_worktree_removal(
     }
     let path = worktree.to_string_lossy().into_owned();
     let mut reservations = removal_reservations(store)?;
-    if reservations.iter().any(|(root, existing_owner)| (worktree.starts_with(root) || std::path::Path::new(root).starts_with(&worktree)) && existing_owner != owner) {
+    if reservations.iter().any(|(root, existing_owner)| {
+        (worktree.starts_with(root) || std::path::Path::new(root).starts_with(&worktree))
+            && existing_owner != owner
+    }) {
         return Err("Another worktree removal overlaps this folder.".into());
     }
     reservations.insert(path, owner.to_string());
@@ -348,27 +393,51 @@ pub(crate) fn reserve_worktree_removal(
     Ok(())
 }
 
-pub(crate) fn release_worktree_removal(store: &crate::store::Store, path: &str, owner: &str) -> Result<(), String> {
+pub(crate) fn release_worktree_removal(
+    store: &crate::store::Store,
+    path: &str,
+    owner: &str,
+) -> Result<(), String> {
     let mut reservations = removal_reservations(store)?;
     let resolved = resolve_workspace_path(std::path::Path::new(path));
     let key = resolved.to_string_lossy();
-    if reservations.get(key.as_ref()).is_some_and(|existing| existing == owner) {
+    if reservations
+        .get(key.as_ref())
+        .is_some_and(|existing| existing == owner)
+    {
         reservations.remove(key.as_ref());
         store.save_setting(WORKTREE_REMOVALS, &reservations)?;
     }
     Ok(())
 }
 
-pub(crate) fn project_at_path(store: &crate::store::Store, path: &str) -> Result<Option<Project>, String> {
-    Ok(index(store)?.projects.into_iter().find(|project| project.path == path))
+pub(crate) fn project_at_path(
+    store: &crate::store::Store,
+    path: &str,
+) -> Result<Option<Project>, String> {
+    Ok(index(store)?
+        .projects
+        .into_iter()
+        .find(|project| project.path == path))
 }
 
 /// Only remove the specific entry that this isolation operation created, and
 /// only if no conversation still references it. The files are handled by Git.
-pub(crate) fn prune_isolation_project(store: &crate::store::Store, id: &str, path: &str) -> Result<(), String> {
+pub(crate) fn prune_isolation_project(
+    store: &crate::store::Store,
+    id: &str,
+    path: &str,
+) -> Result<(), String> {
     let mut data = index(store)?;
-    if !data.projects.iter().any(|project| project.id == id && project.path == path)
-        || data.tasks.values().any(|task| task.project_id.as_deref() == Some(id)) {
+    if !data
+        .projects
+        .iter()
+        .any(|project| project.id == id && project.path == path)
+        || data
+            .tasks
+            .values()
+            .any(|task| task.project_id.as_deref() == Some(id))
+    {
         return Ok(());
     }
     crate::document_index::forget_project(store, path)?;
@@ -376,7 +445,7 @@ pub(crate) fn prune_isolation_project(store: &crate::store::Store, id: &str, pat
     store.save_setting("workspace_index_v1", &data)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn workspace_index(state: tauri::State<'_, crate::AppState>) -> Result<WorkspaceIndex, String> {
     index(&*state.database()?)
 }
@@ -395,7 +464,11 @@ pub async fn project_branches(
         }
         if let Ok(output) = git(&project.path, &["branch", "--show-current"]).await {
             let branch = output.trim();
-            let label = if branch.is_empty() { "Detached HEAD" } else { branch };
+            let label = if branch.is_empty() {
+                "Detached HEAD"
+            } else {
+                branch
+            };
             branches.insert(project.id, label.to_owned());
         }
     }
@@ -490,7 +563,10 @@ pub async fn set_task_workspace(
         .operation
         .try_shared()
         .map_err(|_| "Wait for the active operation.")?;
-    let _turn = conversation_id.as_deref().map(|id| state.turns.acquire(id)).transpose()?;
+    let _turn = conversation_id
+        .as_deref()
+        .map(|id| state.turns.acquire(id))
+        .transpose()?;
     select_task_workspace(&*state.database()?, &path, conversation_id.as_deref())
 }
 
@@ -596,13 +672,19 @@ pub async fn save_task_meta(
     }
     let mut data = index(&store)?;
     if let Some(project) = &meta.project_id {
-        let folder = data.projects.iter().find(|p| &p.id == project).ok_or("Project no longer exists.")?;
+        let folder = data
+            .projects
+            .iter()
+            .find(|p| &p.id == project)
+            .ok_or("Project no longer exists.")?;
         ensure_workspace_available(&store, &folder.path)?;
     }
     let previous_project = data.tasks.get(&id).and_then(|t| t.project_id.clone());
     let next_project = meta.project_id.clone();
     data.tasks.insert(id, meta);
-    if let Some(project) = next_project.filter(|pid| previous_project.as_deref() != Some(pid.as_str())) {
+    if let Some(project) =
+        next_project.filter(|pid| previous_project.as_deref() != Some(pid.as_str()))
+    {
         touch_project(&mut data, &project);
         data.last_project_id = Some(project);
     }
@@ -624,11 +706,15 @@ pub(crate) fn record_last_project_for_path(
     let mut data = index(store)?;
     let resolved = resolve_workspace_path(std::path::Path::new(path));
     let normalized = normalize_root(path);
-    let matched_id = data.projects.iter().find(|p| {
-        p.path == path
-            || normalize_root(&p.path) == normalized
-            || resolve_workspace_path(std::path::Path::new(&p.path)) == resolved
-    }).map(|p| p.id.clone());
+    let matched_id = data
+        .projects
+        .iter()
+        .find(|p| {
+            p.path == path
+                || normalize_root(&p.path) == normalized
+                || resolve_workspace_path(std::path::Path::new(&p.path)) == resolved
+        })
+        .map(|p| p.id.clone());
     if let Some(project_id) = matched_id {
         let changed = data.last_project_id.as_deref() != Some(&project_id)
             || !data.project_used_at.contains_key(&project_id);
@@ -705,7 +791,7 @@ fn stamp(mut value: Value, id: &str, root: &str, revision: u64) -> Value {
     value
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn workspace_inspect(
     state: tauri::State<'_, crate::AppState>,
     path: String,
@@ -730,7 +816,7 @@ pub fn workspace_inspect(
     Ok(stamp(value, &id, &bound, revision))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn workspace_search(
     state: tauri::State<'_, crate::AppState>,
     query: String,
@@ -1049,10 +1135,7 @@ async fn run_gh_with_options(
         r2.map_err(|e| e.to_string())?;
         let status = child.wait().await.map_err(|e| e.to_string())?;
         if !status.success() {
-            return Err(String::from_utf8_lossy(&err)
-                .chars()
-                .take(2000)
-                .collect());
+            return Err(String::from_utf8_lossy(&err).chars().take(2000).collect());
         }
         Ok(String::from_utf8_lossy(&out)
             .chars()
@@ -1162,9 +1245,13 @@ async fn run_gh_graphql(root: &str, query: &str, variables: Value) -> Result<Val
         "variables": variables,
     }))
     .map_err(|e| format!("Could not encode GraphQL query: {e}"))?;
-    let output =
-        run_gh_with_options(root, &["api", "graphql", "--input", "-"], Some(&payload), 1_000_000)
-            .await?;
+    let output = run_gh_with_options(
+        root,
+        &["api", "graphql", "--input", "-"],
+        Some(&payload),
+        1_000_000,
+    )
+    .await?;
     let parsed: Value = serde_json::from_str(&output)
         .map_err(|e| format!("Could not parse GitHub GraphQL output: {e}"))?;
     if let Some(errors) = parsed.get("errors").and_then(|e| e.as_array()) {
@@ -1241,8 +1328,14 @@ fn normalize_graphql_reactions(groups: Option<&Value>) -> Vec<Value> {
         .map(|arr| {
             arr.iter()
                 .filter_map(|g| {
-                    let count = g.pointer("/reactors/totalCount").and_then(Value::as_u64).unwrap_or(0);
-                    let viewer_has = g.get("viewerHasReacted").and_then(Value::as_bool).unwrap_or(false);
+                    let count = g
+                        .pointer("/reactors/totalCount")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let viewer_has = g
+                        .get("viewerHasReacted")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     if count == 0 && !viewer_has {
                         return None;
                     }
@@ -1318,7 +1411,10 @@ fn normalize_graphql_timeline_item(node: &Value) -> Option<Value> {
         })),
         "CrossReferencedEvent" => {
             let source = node.get("source")?;
-            let repo_name = source.pointer("/repository/nameWithOwner").and_then(Value::as_str).unwrap_or("");
+            let repo_name = source
+                .pointer("/repository/nameWithOwner")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             Some(json!({
                 "kind": "crossReferenced",
                 "actor": actor,
@@ -1331,9 +1427,18 @@ fn normalize_graphql_timeline_item(node: &Value) -> Option<Value> {
             }))
         }
         "ReferencedEvent" => {
-            let commit_msg = node.pointer("/commit/messageHeadline").and_then(Value::as_str).unwrap_or("");
-            let commit_oid = node.pointer("/commit/abbreviatedOid").and_then(Value::as_str).unwrap_or("");
-            let commit_url = node.pointer("/commit/url").and_then(Value::as_str).unwrap_or("");
+            let commit_msg = node
+                .pointer("/commit/messageHeadline")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let commit_oid = node
+                .pointer("/commit/abbreviatedOid")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let commit_url = node
+                .pointer("/commit/url")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             Some(json!({
                 "kind": "referenced",
                 "actor": actor,
@@ -1484,7 +1589,11 @@ pub(crate) async fn perform_git_action(root: &str, request: GitAction) -> Result
             if has_head {
                 git(root, &["restore", "--staged", "--", "."]).await?;
             } else {
-                git(root, &["rm", "-r", "--cached", "--ignore-unmatch", "--", "."]).await?;
+                git(
+                    root,
+                    &["rm", "-r", "--cached", "--ignore-unmatch", "--", "."],
+                )
+                .await?;
             }
         }
         GitAction::Discard { paths, confirmed } => {
@@ -1609,10 +1718,7 @@ pub(crate) async fn perform_git_action(root: &str, request: GitAction) -> Result
             if include_untracked {
                 args.push("-u");
             }
-            let trimmed = message
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
+            let trimmed = message.as_deref().map(str::trim).filter(|s| !s.is_empty());
             if let Some(msg) = trimmed {
                 if msg.len() > 240 || msg.contains('\0') {
                     return Err("Stash message must be 1–240 characters.".into());
@@ -1719,12 +1825,13 @@ pub(crate) async fn perform_git_action(root: &str, request: GitAction) -> Result
                 return Err("Confirm worktree removal first.".into());
             }
             let trimmed_path = path.trim();
-            if trimmed_path.is_empty() || trimmed_path.starts_with('-') || trimmed_path.contains('\0') {
+            if trimmed_path.is_empty()
+                || trimmed_path.starts_with('-')
+                || trimmed_path.contains('\0')
+            {
                 return Err("Invalid worktree path.".into());
             }
-            let existing = parse_worktrees(
-                &git(root, &["worktree", "list", "--porcelain"]).await?,
-            );
+            let existing = parse_worktrees(&git(root, &["worktree", "list", "--porcelain"]).await?);
             let target_canon = std::fs::canonicalize(trimmed_path).ok();
             let matched = existing.iter().find(|entry| {
                 let p = entry["path"].as_str().unwrap_or("");
@@ -1953,7 +2060,11 @@ query($owner: String!, $name: String!, $number: Int!) {
             let events: Vec<Value> = node
                 .pointer("/timelineItems/nodes")
                 .and_then(Value::as_array)
-                .map(|arr| arr.iter().filter_map(normalize_graphql_timeline_item).collect())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(normalize_graphql_timeline_item)
+                        .collect()
+                })
                 .unwrap_or_default();
             return Ok(json!({
                 "issue": {
@@ -2033,7 +2144,8 @@ query($owner: String!, $name: String!) {
             labels,
         } => {
             let trimmed_title = title.trim();
-            if trimmed_title.is_empty() || trimmed_title.len() > 256 || trimmed_title.contains('\0') {
+            if trimmed_title.is_empty() || trimmed_title.len() > 256 || trimmed_title.contains('\0')
+            {
                 return Err("Issue title is required.".into());
             }
             if body.len() > 65_536 {
@@ -2368,16 +2480,19 @@ pub(crate) async fn inspect_git(root: &str, branch: Option<&str>) -> Result<Valu
     .map(|value| value.trim().to_string())
     .filter(|value| !value.is_empty());
     let (ahead, behind) = if upstream.is_some() {
-        git(root, &["rev-list", "--left-right", "--count", "HEAD...@{u}"])
-            .await
-            .ok()
-            .and_then(|out| {
-                let mut parts = out.split_whitespace();
-                let a = parts.next()?.parse::<u32>().ok()?;
-                let b = parts.next()?.parse::<u32>().ok()?;
-                Some((a, b))
-            })
-            .unwrap_or((0, 0))
+        git(
+            root,
+            &["rev-list", "--left-right", "--count", "HEAD...@{u}"],
+        )
+        .await
+        .ok()
+        .and_then(|out| {
+            let mut parts = out.split_whitespace();
+            let a = parts.next()?.parse::<u32>().ok()?;
+            let b = parts.next()?.parse::<u32>().ok()?;
+            Some((a, b))
+        })
+        .unwrap_or((0, 0))
     } else {
         (0, 0)
     };
@@ -2458,7 +2573,7 @@ pub fn resolve_bound_workspace_target(
     Ok(canonical)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn open_workspace_path(
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
@@ -2849,8 +2964,14 @@ mod tests {
     fn operation_gate_allows_adding_a_project_while_a_turn_holds_a_shared_lease() {
         let gate = crate::OperationGate::default();
         let _active_turn = gate.try_shared().expect("active turn holds shared lease");
-        assert!(gate.try_shared().is_ok(), "save_project uses shared lease so it succeeds alongside an active turn");
-        assert!(gate.try_lock().is_err(), "destructive operations still wait for active turns");
+        assert!(
+            gate.try_shared().is_ok(),
+            "save_project uses shared lease so it succeeds alongside an active turn"
+        );
+        assert!(
+            gate.try_lock().is_err(),
+            "destructive operations still wait for active turns"
+        );
     }
 
     #[tokio::test]
@@ -2891,7 +3012,9 @@ mod tests {
             .iter()
             .all(|f| f["status"] == "A "));
 
-        let unstaged = perform_git_action(root, GitAction::UnstageAll).await.unwrap();
+        let unstaged = perform_git_action(root, GitAction::UnstageAll)
+            .await
+            .unwrap();
         assert!(unstaged["files"]
             .as_array()
             .unwrap()
@@ -2982,12 +3105,19 @@ mod tests {
         let work_str = work.to_str().unwrap();
         let wt_str = wt_dir.to_str().unwrap();
 
-        git(bare_str, &["init", "--bare", "-b", "main"]).await.unwrap();
-        git(work_str, &["init", "-b", "main"]).await.unwrap();
-        git(work_str, &["config", "user.name", "Tester"]).await.unwrap();
-        git(work_str, &["config", "user.email", "tester@example.invalid"])
+        git(bare_str, &["init", "--bare", "-b", "main"])
             .await
             .unwrap();
+        git(work_str, &["init", "-b", "main"]).await.unwrap();
+        git(work_str, &["config", "user.name", "Tester"])
+            .await
+            .unwrap();
+        git(
+            work_str,
+            &["config", "user.email", "tester@example.invalid"],
+        )
+        .await
+        .unwrap();
         git(work_str, &["remote", "add", "origin", bare_str])
             .await
             .unwrap();
@@ -3160,18 +3290,30 @@ mod tests {
         std::fs::create_dir(&second_dir).unwrap();
 
         let first = select_task_workspace(&store, first_dir.to_str().unwrap(), None).unwrap();
-        assert_eq!(first.workspace.last_project_id.as_deref(), Some(first.project.id.as_str()));
+        assert_eq!(
+            first.workspace.last_project_id.as_deref(),
+            Some(first.project.id.as_str())
+        );
 
         let second = select_task_workspace(&store, second_dir.to_str().unwrap(), None).unwrap();
-        assert_eq!(second.workspace.last_project_id.as_deref(), Some(second.project.id.as_str()));
+        assert_eq!(
+            second.workspace.last_project_id.as_deref(),
+            Some(second.project.id.as_str())
+        );
 
         // Selecting an unfiled/empty path does not erase the last used project,
         // while selecting a registered project path updates it.
         record_last_project_for_path(&store, "").unwrap();
-        assert_eq!(index(&store).unwrap().last_project_id.as_deref(), Some(second.project.id.as_str()));
+        assert_eq!(
+            index(&store).unwrap().last_project_id.as_deref(),
+            Some(second.project.id.as_str())
+        );
 
         record_last_project_for_path(&store, &first.project.path).unwrap();
-        assert_eq!(index(&store).unwrap().last_project_id.as_deref(), Some(first.project.id.as_str()));
+        assert_eq!(
+            index(&store).unwrap().last_project_id.as_deref(),
+            Some(first.project.id.as_str())
+        );
 
         record_last_project_for_path(&store, &second.project.path).unwrap();
         let unpreferred_chat = store.create_conversation().unwrap().id;
@@ -3229,11 +3371,22 @@ mod tests {
         std::fs::create_dir(&dir_a).unwrap();
         std::fs::create_dir(&dir_b).unwrap();
 
-        let mut a = Project { id: String::new(), name: "A".into(), path: dir_a.to_string_lossy().into_owned() };
-        let mut b = Project { id: String::new(), name: "B".into(), path: dir_b.to_string_lossy().into_owned() };
+        let mut a = Project {
+            id: String::new(),
+            name: "A".into(),
+            path: dir_a.to_string_lossy().into_owned(),
+        };
+        let mut b = Project {
+            id: String::new(),
+            name: "B".into(),
+            path: dir_b.to_string_lossy().into_owned(),
+        };
         save_project_record(&store, &mut a).unwrap();
         let idx_after_b = save_project_record(&store, &mut b).unwrap();
-        assert!(idx_after_b.project_used_at.get(&b.id).unwrap() > idx_after_b.project_used_at.get(&a.id).unwrap());
+        assert!(
+            idx_after_b.project_used_at.get(&b.id).unwrap()
+                > idx_after_b.project_used_at.get(&a.id).unwrap()
+        );
 
         let chat_a = store.create_conversation().unwrap().id;
         file_task(&store, &chat_a, Some(&a.id)).unwrap();
@@ -3256,13 +3409,8 @@ mod tests {
 
         let existing = select_task_workspace(&store, existing_dir.to_str().unwrap(), None).unwrap();
         let conv1 = store.create_conversation().unwrap().id;
-        bind_background_task_workspace(
-            &store,
-            &conv1,
-            None,
-            Some(default_dir.to_str().unwrap()),
-        )
-        .unwrap();
+        bind_background_task_workspace(&store, &conv1, None, Some(default_dir.to_str().unwrap()))
+            .unwrap();
 
         let canonical_default = std::fs::canonicalize(&default_dir)
             .unwrap()
@@ -3285,17 +3433,15 @@ mod tests {
             Some(canonical_default.as_str())
         );
         // Main window's active project stays untouched.
-        assert_eq!(idx.last_project_id.as_deref(), Some(existing.project.id.as_str()));
+        assert_eq!(
+            idx.last_project_id.as_deref(),
+            Some(existing.project.id.as_str())
+        );
 
         // A second background task in the same folder reuses the registered project.
         let conv2 = store.create_conversation().unwrap().id;
-        bind_background_task_workspace(
-            &store,
-            &conv2,
-            None,
-            Some(default_dir.to_str().unwrap()),
-        )
-        .unwrap();
+        bind_background_task_workspace(&store, &conv2, None, Some(default_dir.to_str().unwrap()))
+            .unwrap();
         let idx2 = index(&store).unwrap();
         assert_eq!(idx2.projects.len(), 2);
         assert_eq!(

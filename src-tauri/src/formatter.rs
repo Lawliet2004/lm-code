@@ -11,13 +11,13 @@
 //! candidate formatter, the project decides whether that formatter is the one
 //! in use, and an installed binary decides whether it can run at all.
 
+use crate::execution::{capture_command, CaptureError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
-use crate::execution::{capture_command, CaptureError};
 
 /// Files larger than this are left alone. Reformatting a huge generated file
 /// costs more than it is worth and can stall a tool call.
@@ -265,8 +265,9 @@ async fn format_file_async(
     let Some(formatter) = detect(&target, &root) else {
         return Ok(None);
     };
-    let metadata = std::fs::metadata(&target)
-        .map_err(|error| FormatFailure::InvalidTarget(format!("{relative} cannot be inspected: {error}")))?;
+    let metadata = std::fs::metadata(&target).map_err(|error| {
+        FormatFailure::InvalidTarget(format!("{relative} cannot be inspected: {error}"))
+    })?;
     if metadata.len() > MAX_FORMAT_BYTES {
         return Ok(Some(DetailedOutcome {
             outcome: FormatOutcome {
@@ -286,7 +287,8 @@ async fn format_file_async(
         &root,
         &target,
         Duration::from_secs(timeout_seconds.max(1)),
-    ).await;
+    )
+    .await;
     match outcome {
         RunOutcome::NotInstalled => Ok(Some(DetailedOutcome {
             outcome: FormatOutcome {
@@ -312,10 +314,15 @@ async fn format_file_async(
             detail: format!("{detail} The file may already have changed."),
         }),
         RunOutcome::Finished { detail } => {
-            let after = file_sha256(&root, relative).map_err(|error| FormatFailure::FormatterFailed {
-                formatter: formatter.name.to_string(),
-                detail: format!("{} finished, but its file changes could not be verified: {}", formatter.name, error.message()),
-            })?;
+            let after =
+                file_sha256(&root, relative).map_err(|error| FormatFailure::FormatterFailed {
+                    formatter: formatter.name.to_string(),
+                    detail: format!(
+                        "{} finished, but its file changes could not be verified: {}",
+                        formatter.name,
+                        error.message()
+                    ),
+                })?;
             let changed = before != after;
             Ok(Some(DetailedOutcome {
                 outcome: FormatOutcome {
@@ -347,8 +354,12 @@ pub fn format_file_detailed(
     cancel: Option<&tokio::sync::watch::Receiver<()>>,
 ) -> Result<Option<DetailedOutcome>, FormatFailure> {
     let run = || {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
-            .map_err(|error| FormatFailure::InvalidTarget(format!("Formatter runtime unavailable: {error}")))?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| {
+                FormatFailure::InvalidTarget(format!("Formatter runtime unavailable: {error}"))
+            })?;
         runtime.block_on(async {
             if let Some(cancel) = cancel {
                 let mut cancel = cancel.clone();
@@ -365,8 +376,9 @@ pub fn format_file_detailed(
         })
     };
     if tokio::runtime::Handle::try_current().is_ok() {
-        std::thread::scope(|scope| scope.spawn(run).join())
-            .map_err(|_| FormatFailure::InvalidTarget("Formatter worker stopped unexpectedly.".into()))?
+        std::thread::scope(|scope| scope.spawn(run).join()).map_err(|_| {
+            FormatFailure::InvalidTarget("Formatter worker stopped unexpectedly.".into())
+        })?
     } else {
         run()
     }
@@ -433,10 +445,9 @@ fn file_sha256(root: &Path, relative: &str) -> Result<String, FormatFailure> {
         })?;
     let mut options = cap_std::fs::OpenOptions::new();
     options.read(true);
-    let file = crate::workspace::open_file_no_links(&directory, relative, &mut options)
-        .map_err(|error| {
-            FormatFailure::InvalidTarget(format!("{relative} cannot be read: {error}"))
-        })?;
+    let file = crate::workspace::open_file_no_links(&directory, relative, &mut options).map_err(
+        |error| FormatFailure::InvalidTarget(format!("{relative} cannot be read: {error}")),
+    )?;
     let mut bytes = Vec::new();
     file.take(MAX_FORMAT_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -464,24 +475,39 @@ enum RunOutcome {
 }
 
 /// Run one formatter over one file, with a hard timeout.
-async fn run_formatter(formatter: &Formatter, root: &Path, target: &Path, timeout: Duration) -> RunOutcome {
+async fn run_formatter(
+    formatter: &Formatter,
+    root: &Path,
+    target: &Path,
+    timeout: Duration,
+) -> RunOutcome {
     let deadline = tokio::time::Instant::now() + timeout;
     let mut command = tokio::process::Command::new(formatter.command);
-    command.args(formatter.args).arg(target).current_dir(root)
-        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let (status, stdout, stderr) = match capture_command(command, None, deadline, MAX_CAPTURE_BYTES).await {
-        Ok(output) => output,
-        Err(CaptureError::Spawn(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            return RunOutcome::NotInstalled;
-        }
-        Err(CaptureError::Spawn(error)) => return RunOutcome::Failed {
-            detail: format!("The formatter could not be started: {error}"),
-        },
-        Err(CaptureError::Io(error)) => return RunOutcome::Failed {
-            detail: format!("Could not collect the formatter result: {error}"),
-        },
-        Err(CaptureError::Timeout) => return RunOutcome::TimedOut,
-    };
+    command
+        .args(formatter.args)
+        .arg(target)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let (status, stdout, stderr) =
+        match capture_command(command, None, deadline, MAX_CAPTURE_BYTES).await {
+            Ok(output) => output,
+            Err(CaptureError::Spawn(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                return RunOutcome::NotInstalled;
+            }
+            Err(CaptureError::Spawn(error)) => {
+                return RunOutcome::Failed {
+                    detail: format!("The formatter could not be started: {error}"),
+                }
+            }
+            Err(CaptureError::Io(error)) => {
+                return RunOutcome::Failed {
+                    detail: format!("Could not collect the formatter result: {error}"),
+                }
+            }
+            Err(CaptureError::Timeout) => return RunOutcome::TimedOut,
+        };
     if status.success() {
         let detail = if stderr.trim().is_empty() {
             stdout.trim().to_string()
@@ -569,9 +595,14 @@ fn package_json_has_prettier(path: &Path) -> bool {
     let Ok(package) = serde_json::from_slice::<Value>(&bytes) else {
         return false;
     };
-    ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]
-        .iter()
-        .any(|section| package[section].get("prettier").is_some())
+    [
+        "dependencies",
+        "devDependencies",
+        "peerDependencies",
+        "optionalDependencies",
+    ]
+    .iter()
+    .any(|section| package[section].get("prettier").is_some())
 }
 
 /// Model-facing tool definitions.
@@ -655,9 +686,7 @@ pub async fn execute(
     // workspace fails the whole call rather than half-formatting a batch.
     let mut targets = Vec::with_capacity(paths.len());
     for path in paths {
-        let path = path
-            .as_str()
-            .ok_or("Every path must be a string.")?;
+        let path = path.as_str().ok_or("Every path must be a string.")?;
         if path.is_empty() || path.len() > 4096 {
             return Err("Every path must be 1–4096 bytes.".into());
         }
@@ -676,7 +705,12 @@ pub async fn execute(
     for path in targets {
         let outcome = format_file_async(&root, &path, TOOL_TIMEOUT_SECONDS).await;
         match outcome {
-            Ok(None) => skipped.push(outcome_json(&path, None, false, "No formatter applies to this file.")),
+            Ok(None) => skipped.push(outcome_json(
+                &path,
+                None,
+                false,
+                "No formatter applies to this file.",
+            )),
             Ok(Some(detailed)) if detailed.applied => {
                 formatted.push(outcome_json(
                     &path,
@@ -709,18 +743,35 @@ pub async fn execute(
 }
 
 fn format_result(formatted: Vec<Value>, skipped: Vec<Value>, failed: Vec<Value>) -> Value {
-    use crate::tool_envelope::{error_object, make, merge_compat, Status, SIDE_APPLIED, SIDE_NONE, SIDE_UNKNOWN};
+    use crate::tool_envelope::{
+        error_object, make, merge_compat, Status, SIDE_APPLIED, SIDE_NONE, SIDE_UNKNOWN,
+    };
     let (status, side_effects) = if failed.is_empty() {
-        (Status::Success, if formatted.iter().any(|file| file["changed"] == true) { SIDE_APPLIED } else { SIDE_NONE })
+        (
+            Status::Success,
+            if formatted.iter().any(|file| file["changed"] == true) {
+                SIDE_APPLIED
+            } else {
+                SIDE_NONE
+            },
+        )
     } else if formatted.is_empty() {
         (Status::Failure, SIDE_UNKNOWN)
     } else {
         (Status::Partial, SIDE_UNKNOWN)
     };
-    let message = "Some paths could not be formatted. Inspect the per-file outcomes before retrying.";
-    let error = (status == Status::Failure).then(|| error_object("format-failed", message, false, side_effects));
+    let message =
+        "Some paths could not be formatted. Inspect the per-file outcomes before retrying.";
+    let error = (status == Status::Failure)
+        .then(|| error_object("format-failed", message, false, side_effects));
     let data = json!({"formatted":formatted,"skipped":skipped,"failed":failed});
-    let mut result = make(status, data.clone(), Vec::new(), error, json!({"sideEffects":side_effects}));
+    let mut result = make(
+        status,
+        data.clone(),
+        Vec::new(),
+        error,
+        json!({"sideEffects":side_effects}),
+    );
     merge_compat(&mut result, &data);
     if status == Status::Failure {
         result["isError"] = json!(true);
@@ -772,21 +823,36 @@ mod tests {
             "shfmt",
             "ruff-check-fix",
         ] {
-            assert!(table.iter().any(|formatter| formatter.name == name), "{name}");
+            assert!(
+                table.iter().any(|formatter| formatter.name == name),
+                "{name}"
+            );
         }
     }
 
     #[test]
     fn extensions_pick_the_expected_formatter() {
-        assert_eq!(candidate(Path::new("main.rs")).map(|f| f.name), Some("rustfmt"));
-        assert_eq!(candidate(Path::new("app.ts")).map(|f| f.name), Some("prettier"));
-        assert_eq!(candidate(Path::new("app.tsx")).map(|f| f.name), Some("prettier"));
+        assert_eq!(
+            candidate(Path::new("main.rs")).map(|f| f.name),
+            Some("rustfmt")
+        );
+        assert_eq!(
+            candidate(Path::new("app.ts")).map(|f| f.name),
+            Some("prettier")
+        );
+        assert_eq!(
+            candidate(Path::new("app.tsx")).map(|f| f.name),
+            Some("prettier")
+        );
         // ruff wins over black for python files.
         assert_eq!(candidate(Path::new("a.py")).map(|f| f.name), Some("ruff"));
         assert_eq!(candidate(Path::new("a.pyi")).map(|f| f.name), Some("ruff"));
         assert_eq!(candidate(Path::new("a.go")).map(|f| f.name), Some("gofmt"));
         assert_eq!(candidate(Path::new("a.sh")).map(|f| f.name), Some("shfmt"));
-        assert_eq!(candidate(Path::new("a.c")).map(|f| f.name), Some("clang-format"));
+        assert_eq!(
+            candidate(Path::new("a.c")).map(|f| f.name),
+            Some("clang-format")
+        );
         // Nothing claims a plain text file, and the match is case-sensitive.
         assert!(candidate(Path::new("notes.txt")).is_none());
         assert!(candidate(Path::new("main.RS")).is_none());
@@ -874,11 +940,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("secret.rs"), "fn main() {}\n").unwrap();
-        for path in [
-            "../escape.rs",
-            "/etc/passwd",
-            "sub/../../escape.rs",
-        ] {
+        for path in ["../escape.rs", "/etc/passwd", "sub/../../escape.rs"] {
             assert!(
                 format_file_detailed(root.path(), path, 10, None).is_err(),
                 "{path} was not refused"
@@ -897,16 +959,17 @@ mod tests {
         symlink(&target, root.path().join("link.rs")).unwrap();
         let error = format_file_detailed(root.path(), "link.rs", 10, None).unwrap_err();
         let message = error.message();
-        assert!(message.contains("link") || message.contains("symbolic"), "{message}");
-        // The file outside the workspace is untouched.
-        assert_eq!(
-            std::fs::read_to_string(&target).unwrap(),
-            "fn main() {}\n"
+        assert!(
+            message.contains("link") || message.contains("symbolic"),
+            "{message}"
         );
+        // The file outside the workspace is untouched.
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "fn main() {}\n");
     }
 
     #[test]
-    fn the_tool_validates_its_arguments_and_its_result_contract() {        let spec = registry()
+    fn the_tool_validates_its_arguments_and_its_result_contract() {
+        let spec = registry()
             .into_iter()
             .find(|spec| spec.name == "format_paths")
             .unwrap();
@@ -914,7 +977,9 @@ mod tests {
         assert!(crate::tool_validation::validate(&spec.input, &json!({"paths":[]})).is_err());
         assert!(crate::tool_validation::validate(&spec.input, &json!({})).is_err());
         assert!(crate::tool_validation::validate(&spec.input, &json!({"paths":"a.rs"})).is_err());
-        assert!(crate::tool_validation::validate(&spec.input, &json!({"paths":[""],"x":1})).is_err());
+        assert!(
+            crate::tool_validation::validate(&spec.input, &json!({"paths":[""],"x":1})).is_err()
+        );
         let result = format_result(
             vec![outcome_json("a.rs", Some("rustfmt"), true, "rewrote")],
             vec![outcome_json("b.txt", None, false, "no formatter")],
@@ -972,7 +1037,9 @@ mod tests {
             .unwrap();
         assert!(spec.validate_output(&result).is_ok());
         // A path outside the workspace fails the whole call.
-        assert!(execute(&ctx, json!({"paths":["../escape.rs"]})).await.is_err());
+        assert!(execute(&ctx, json!({"paths":["../escape.rs"]}))
+            .await
+            .is_err());
         assert!(execute(&ctx, json!({"paths":[]})).await.is_err());
     }
 
@@ -981,9 +1048,15 @@ mod tests {
     async fn inherited_formatter_pipes_obey_the_deadline() {
         let root = tempfile::tempdir().unwrap();
         let target = root.path().join("fixture.rs");
-        let formatter = Formatter { name: "fixture", extensions: &["rs"], command: "sh", args: &["-c", "(sleep 2) & exit 0"] };
+        let formatter = Formatter {
+            name: "fixture",
+            extensions: &["rs"],
+            command: "sh",
+            args: &["-c", "(sleep 2) & exit 0"],
+        };
         let start = std::time::Instant::now();
-        let outcome = run_formatter(&formatter, root.path(), &target, Duration::from_millis(100)).await;
+        let outcome =
+            run_formatter(&formatter, root.path(), &target, Duration::from_millis(100)).await;
         assert!(matches!(outcome, RunOutcome::TimedOut));
         assert!(start.elapsed() < Duration::from_secs(1));
     }
@@ -994,11 +1067,11 @@ mod tests {
         let formatted = outcome_json("b.rs", Some("rustfmt"), true, "formatted");
         for (files, expected) in [(vec![], "failure"), (vec![formatted], "partial")] {
             let value = format_result(files, vec![], vec![failed.clone()]);
-            let normalized = crate::tool_envelope::normalize(value, crate::tool_envelope::Family::Harness);
+            let normalized =
+                crate::tool_envelope::normalize(value, crate::tool_envelope::Family::Harness);
             assert_eq!(normalized["status"], expected);
             assert_eq!(normalized["metadata"]["sideEffects"], "unknown");
             assert_eq!(normalized["data"]["failed"][0]["path"], "a.rs");
         }
     }
-
 }

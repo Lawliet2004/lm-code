@@ -338,26 +338,43 @@ mod regressions {
     #[tokio::test]
     async fn inline_answers_keep_the_original_program_without_a_formatting_round() {
         let (_root, state, plan, conversation, message) = fixture("http://127.0.0.1:1").await;
-        assert!(plan.injections.iter().any(|(key, hint)|
-            key == "knowledge_intent" && hint.contains("lm-chart")));
+        assert!(plan
+            .injections
+            .iter()
+            .any(|(key, hint)| key == "knowledge_intent" && hint.contains("lm-chart")));
         let (_sender, mut cancel) = tokio::sync::watch::channel(false);
         for mode in [Mode::Auto, Mode::Visual] {
             let result = generate(
-                &state, &plan,
+                &state,
+                &plan,
                 FinalAnswer {
                     answer: "```lm-visual\n// Graph\nplot(Math.cos);\n```",
                     mode,
                     ..final_answer(&conversation, &message)
                 },
-                &Channel::new(|_| Ok(())), &mut cancel,
-            ).await.unwrap();
+                &Channel::new(|_| Ok(())),
+                &mut cancel,
+            )
+            .await
+            .unwrap();
             assert!(result.is_none());
         }
         let ordinary = crate::chat::assemble_turn(
-            &state, &conversation, "Compare two algorithms", vec![], Some(vec![]), None, None,
-        ).await.unwrap();
+            &state,
+            &conversation,
+            "Compare two algorithms",
+            vec![],
+            Some(vec![]),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert!(!eligible(&state, &ordinary, Mode::Auto));
-        assert!(!ordinary.injections.iter().any(|(key, _)| key == "knowledge_intent"));
+        assert!(!ordinary
+            .injections
+            .iter()
+            .any(|(key, _)| key == "knowledge_intent"));
     }
 
     #[tokio::test]
@@ -588,20 +605,42 @@ mod regressions {
     }
     #[tokio::test]
     async fn rich_profile_downgrades_to_core_without_expanding_the_context_budget() {
-        let sse=format!("data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",json!({"choices":[{"delta":{"content":"root = Response([Text(\"Authoritative answer\")])"}}]}),json!({"choices":[{"delta":{},"finish_reason":"stop"}]}));
-        let (base,requests,server)=crate::test_support::scripted_sse(vec![sse]).await;
-        let (_root,state,mut plan,c,m)=fixture(&base).await;
-        plan.preferences.max_tokens=512;
-        let core_minimum=plan.backend.count_tokens(&json!({"messages":[{"role":"user","content":spec("core")}]})).await.unwrap();
-        let capacity=core_minimum as u32+1024;
-        if let crate::inference::Backend::OpenAi{context_length,..}=&mut plan.backend{*context_length=capacity;}
-        let (_sender,mut cancellation)=tokio::sync::watch::channel(false);
-        let mut input=final_answer(&c,&m);input.question="Compare the values";
-        let result=generate(&state,&plan,input,&Channel::new(|_|Ok(())),&mut cancellation).await.unwrap().unwrap();
-        server.await.unwrap();assert!(result.complete);assert_eq!(plan.backend.context_capacity(),capacity);
-        let store=state.database().unwrap();
+        let sse = format!(
+            "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            json!({"choices":[{"delta":{"content":"root = Response([Text(\"Authoritative answer\")])"}}]}),
+            json!({"choices":[{"delta":{},"finish_reason":"stop"}]})
+        );
+        let (base, requests, server) = crate::test_support::scripted_sse(vec![sse]).await;
+        let (_root, state, mut plan, c, m) = fixture(&base).await;
+        plan.preferences.max_tokens = 512;
+        let core_minimum = plan
+            .backend
+            .count_tokens(&json!({"messages":[{"role":"user","content":spec("core")}]}))
+            .await
+            .unwrap();
+        let capacity = core_minimum as u32 + 1024;
+        if let crate::inference::Backend::OpenAi { context_length, .. } = &mut plan.backend {
+            *context_length = capacity;
+        }
+        let (_sender, mut cancellation) = tokio::sync::watch::channel(false);
+        let mut input = final_answer(&c, &m);
+        input.question = "Compare the values";
+        let result = generate(
+            &state,
+            &plan,
+            input,
+            &Channel::new(|_| Ok(())),
+            &mut cancellation,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        server.await.unwrap();
+        assert!(result.complete);
+        assert_eq!(plan.backend.context_capacity(), capacity);
+        let store = state.database().unwrap();
         let profile:String=store.connection.query_row("SELECT json_extract(payload,'$.profile') FROM session_events WHERE event_type='presentation_start'",[],|row|row.get(0)).unwrap();
-        assert_eq!(profile,"core");assert_eq!(requests.lock().unwrap().len(),1);
+        assert_eq!(profile, "core");
+        assert_eq!(requests.lock().unwrap().len(), 1);
     }
-
 }

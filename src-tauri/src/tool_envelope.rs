@@ -144,7 +144,9 @@ pub fn failed(result: &Value) -> bool {
 
 /// An excerpt may be partial while its underlying operation is confirmed.
 pub fn operation_status(result: &Value) -> Option<&str> {
-    result.pointer("/metadata/outcomeStatus").and_then(Value::as_str)
+    result
+        .pointer("/metadata/outcomeStatus")
+        .and_then(Value::as_str)
         .or_else(|| result["status"].as_str())
 }
 
@@ -349,7 +351,9 @@ fn normalize_inner(result: Value, family: Family) -> Value {
         let status = if status == Status::Success && metadata["truncated"] == true {
             metadata["outcomeStatus"] = json!("success");
             Status::Partial
-        } else { status };
+        } else {
+            status
+        };
         let mut envelope = make(status, result.clone(), Vec::new(), error, metadata);
         merge_compat(&mut envelope, &result);
         return envelope;
@@ -605,9 +609,12 @@ pub fn legacy_execution_to_envelope(legacy: &Value, duration_ms: u128) -> Value 
         .unwrap_or(true);
     let message = legacy.get("error").and_then(Value::as_str).unwrap_or("");
     let process_state = legacy["processState"].as_str();
-    let truncated = legacy["truncated"].as_bool().unwrap_or_else(|| process_state.is_none() && (message.contains("exceeded")
-        || message.contains("truncated")
-        || message.contains("Truncated")));
+    let truncated = legacy["truncated"].as_bool().unwrap_or_else(|| {
+        process_state.is_none()
+            && (message.contains("exceeded")
+                || message.contains("truncated")
+                || message.contains("Truncated"))
+    });
     let (status, error) = if is_error {
         let code = if process_state == Some("timed_out") || message.contains("timed out") {
             "timeout"
@@ -628,11 +635,16 @@ pub fn legacy_execution_to_envelope(legacy: &Value, duration_ms: u128) -> Value 
                 Some("unknown") => Status::Unknown,
                 _ => Status::Failure,
             },
-            Some(error_object(code, if message.is_empty() {
-                "Execution failed without a diagnostic message."
-            } else {
-                message
-            }, false, SIDE_UNKNOWN)),
+            Some(error_object(
+                code,
+                if message.is_empty() {
+                    "Execution failed without a diagnostic message."
+                } else {
+                    message
+                },
+                false,
+                SIDE_UNKNOWN,
+            )),
         )
     } else if truncated {
         (Status::Partial, None)
@@ -640,7 +652,9 @@ pub fn legacy_execution_to_envelope(legacy: &Value, duration_ms: u128) -> Value 
         (Status::Success, None)
     };
     let mut metadata = json!({"durationMs": duration_ms, "truncated": truncated});
-    if status == Status::Partial { metadata["outcomeStatus"] = json!("success"); }
+    if status == Status::Partial {
+        metadata["outcomeStatus"] = json!("success");
+    }
     let mut envelope = make(
         status,
         json!({
@@ -773,7 +787,10 @@ mod tests {
 
     #[test]
     fn a_clipped_successful_command_keeps_its_exit_and_lifecycle() {
-        let result = normalize(json!({"processId":"proc-owned","processState":"exited","exitCode":0,"stdout":"out","stderr":"","isError":false,"truncated":true}), Family::Harness);
+        let result = normalize(
+            json!({"processId":"proc-owned","processState":"exited","exitCode":0,"stdout":"out","stderr":"","isError":false,"truncated":true}),
+            Family::Harness,
+        );
         assert_eq!(validate_envelope(&result).unwrap(), Status::Partial);
         assert_eq!(operation_status(&result), Some("success"));
         assert_eq!(result["data"]["processId"], "proc-owned");

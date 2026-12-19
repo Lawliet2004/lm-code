@@ -1,16 +1,13 @@
 pub mod agent_run;
-pub mod session_runs;
-pub mod turn_items;
 pub mod approval;
 mod arex;
 pub mod artifacts;
 mod attachments;
+mod authoring;
 mod automation;
 pub mod capabilities;
 mod chat;
 mod check_tools;
-mod authoring;
-mod verification_progress;
 mod claude_adapter;
 mod clipboard_image;
 mod commands;
@@ -18,32 +15,34 @@ pub mod compaction;
 mod connectors;
 mod context;
 pub mod continuation;
+mod conversation_title;
 mod development_tools;
 mod document_index;
 mod drop_intake;
-mod editor;
-mod file_preview;
-pub mod error;
 mod edit_match;
+mod editor;
+pub mod error;
 mod execution;
-mod package_install;
 mod export;
 mod external_editors;
 pub mod external_harnesses;
-pub mod provider_hub;
-mod formatter;
+mod file_preview;
 mod findings;
+mod formatter;
 mod git_tools;
 pub mod harness;
 mod history;
 mod hooks;
 mod html_preview;
 mod http_client;
-mod instructions;
 mod inference;
 mod inference_retry;
 mod inspector_browser;
 mod install_recovery;
+mod instructions;
+pub mod knowledge;
+mod knowledge_store;
+mod live_voice;
 pub mod local_mcp_config;
 pub mod local_mcp_process;
 pub mod local_only;
@@ -52,31 +51,30 @@ mod mcp_input;
 mod mcp_protocol;
 pub mod memory;
 mod oauth;
+mod package_install;
 mod permission_rules;
 mod permissions;
 pub mod plans;
 mod plugins;
-mod presets;
-mod process_tools;
-#[cfg(target_os = "linux")]
-mod process_guardian;
-mod workspace_preview;
-mod prompt;
 mod presentation;
 mod presentation_store;
-pub mod knowledge;
-mod knowledge_store;
+mod presets;
+#[cfg(target_os = "linux")]
+mod process_guardian;
+mod process_tools;
+mod prompt;
 mod provider_capabilities;
+pub mod provider_hub;
 mod providers;
 mod research_tasks;
-mod task_goal;
 mod responses_adapter;
 mod runtime;
 mod runtime_config;
 pub mod sandbox;
+pub mod session_runs;
+pub mod session_tools;
 pub mod sessions;
 pub mod skills;
-pub mod session_tools;
 pub mod snapshots;
 mod source_inventory;
 mod sse;
@@ -84,11 +82,12 @@ mod store;
 pub mod subagents;
 pub mod subscription_auth;
 pub mod system_tools;
+mod task_goal;
+pub mod tasks;
+pub mod taste;
 mod terminal_ui;
 #[cfg(test)]
 mod test_support;
-pub mod tasks;
-pub mod taste;
 mod tool_calls;
 #[cfg(test)]
 mod tool_contract_regressions;
@@ -97,13 +96,15 @@ mod tool_envelope;
 pub mod tool_spec;
 mod tool_validation;
 pub mod tray;
+pub mod turn_items;
 mod vault;
 mod verification_observer;
+mod verification_progress;
 mod verification_tools;
-mod live_voice;
 pub mod voice_agent;
 pub mod web_search;
 mod workspace;
+mod workspace_preview;
 mod workspace_ui;
 
 use std::sync::Mutex;
@@ -156,7 +157,8 @@ impl Default for OperationGate {
 /// The per-conversation entry is removed when the turn ends, so the map does
 /// not grow with the number of conversations ever used.
 pub struct TurnLocks {
-    locks: std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+    locks:
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Default for TurnLocks {
@@ -276,7 +278,10 @@ impl AppState {
     pub fn cancel_signal(&self) -> tokio::sync::watch::Sender<bool> {
         session_runs::cancellation(&self.cancel)
     }
-    pub fn with_run_control<T>(&self, f: impl FnOnce(&mut agent_run::RunControl) -> T) -> Result<T, String> {
+    pub fn with_run_control<T>(
+        &self,
+        f: impl FnOnce(&mut agent_run::RunControl) -> T,
+    ) -> Result<T, String> {
         session_runs::with_control(&self.run_control, f)
     }
 }
@@ -317,6 +322,134 @@ fn crash_log_path() -> Option<std::path::PathBuf> {
     None
 }
 
+fn append_crash_log(message: &str) {
+    if let Some(path) = crash_log_path() {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        // Keep the log bounded: a repeating panic or renderer crash must not fill the disk.
+        let append_allowed = std::fs::metadata(&path)
+            .map(|m| m.len() < 64 * 1024)
+            .unwrap_or(false);
+        if append_allowed {
+            if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(&path) {
+                use std::io::Write as _;
+                let _ = file.write_all(format!("---\n{message}").as_bytes());
+            } else {
+                let _ = std::fs::write(&path, message);
+            }
+        } else {
+            let _ = std::fs::write(&path, message);
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Default)]
+struct WebProcessRecovery {
+    recent: Vec<std::time::Instant>,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl WebProcessRecovery {
+    const MAX_AUTO_RELOADS: usize = 3;
+    const WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+
+    fn record_termination(
+        &mut self,
+        now: std::time::Instant,
+        is_api_termination: bool,
+    ) -> Option<std::time::Duration> {
+        if is_api_termination {
+            return None;
+        }
+        self.recent
+            .retain(|timestamp| now.saturating_duration_since(*timestamp) <= Self::WINDOW);
+        if self.recent.len() >= Self::MAX_AUTO_RELOADS {
+            return None;
+        }
+        self.recent.push(now);
+        let delay_ms = match self.recent.len() {
+            1 => 250,
+            2 => 1000,
+            _ => 3000,
+        };
+        Some(std::time::Duration::from_millis(delay_ms))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn install_web_process_recovery(app: &tauri::App) -> tauri::Result<()> {
+    use webkit2gtk::glib::object::ObjectExt;
+    use webkit2gtk::{glib, HardwareAccelerationPolicy, SettingsExt, WebProcessTerminationReason, WebViewExt};
+
+    let Some(main) = app.get_webview_window("main") else {
+        return Ok(());
+    };
+    let app_handle = app.handle().clone();
+    main.with_webview(move |webview| {
+        let view = webview.inner();
+        let recovery = std::cell::RefCell::new(WebProcessRecovery::default());
+        view.connect_web_process_terminated(move |view, reason| {
+            if app_handle
+                .state::<AppState>()
+                .quitting
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return;
+            }
+            let is_api_termination =
+                matches!(reason, WebProcessTerminationReason::TerminatedByApi);
+            let delay = recovery
+                .borrow_mut()
+                .record_termination(std::time::Instant::now(), is_api_termination);
+            let message = match delay {
+                Some(delay) => format!(
+                    "[LM Code WebView] WebKitWebProcess terminated ({reason:?}); reloading in {}ms\nTime: {:?}\n",
+                    delay.as_millis(),
+                    std::time::SystemTime::now(),
+                ),
+                None if is_api_termination => format!(
+                    "[LM Code WebView] WebKitWebProcess terminated by API ({reason:?}); skipping reload\nTime: {:?}\n",
+                    std::time::SystemTime::now(),
+                ),
+                None => format!(
+                    "[LM Code WebView] WebKitWebProcess terminated ({reason:?}); auto-reload paused after {} crashes in 60s\nTime: {:?}\n",
+                    WebProcessRecovery::MAX_AUTO_RELOADS,
+                    std::time::SystemTime::now(),
+                ),
+            };
+            eprintln!("{message}");
+            append_crash_log(&message);
+            let Some(delay) = delay else {
+                return;
+            };
+            let weak_view = view.downgrade();
+            let app_handle = app_handle.clone();
+            // Defer reload past WebKit's termination signal callback.
+            glib::timeout_add_local_once(delay, move || {
+                if app_handle
+                    .state::<AppState>()
+                    .quitting
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    return;
+                }
+                if let Some(view) = weak_view.upgrade() {
+                    // Recover from compositor failures without forcing software
+                    // rendering for healthy sessions or overriding a GPU opt-in.
+                    if std::env::var_os("WEBKIT_FORCE_DMABUF_RENDERER").is_none() {
+                        if let Some(settings) = view.settings() {
+                            settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
+                        }
+                    }
+                    view.reload();
+                }
+            });
+        });
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     std::panic::set_hook(Box::new(|info| {
@@ -335,25 +468,7 @@ pub fn run() {
         // Library logs directory, and Linux follows XDG_STATE_HOME. The
         // previous version only wrote on Windows, so two of the three
         // supported platforms produced no diagnostics at all.
-        if let Some(path) = crash_log_path() {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            // Keep the log bounded: a repeating panic must not fill the disk.
-            let append_allowed = std::fs::metadata(&path)
-                .map(|m| m.len() < 64 * 1024)
-                .unwrap_or(false);
-            if append_allowed {
-                if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(&path) {
-                    use std::io::Write as _;
-                    let _ = file.write_all(format!("---\n{message}").as_bytes());
-                } else {
-                    let _ = std::fs::write(&path, &message);
-                }
-            } else {
-                let _ = std::fs::write(&path, &message);
-            }
-        }
+        append_crash_log(&message);
     }));
     tauri::Builder::default()
         .manage(html_preview::HtmlPreviewStore::default())
@@ -444,6 +559,8 @@ pub fn run() {
                 db_path: data.join("lm-code.sqlite"),
                 data_dir: data.clone(),
             });
+            #[cfg(target_os = "linux")]
+            install_web_process_recovery(app)?;
             match tray::setup_tray(app.handle()) {
                 Ok(_) => {
                     app.state::<AppState>()
@@ -479,7 +596,9 @@ pub fn run() {
             let handle = app.handle().clone();
             let connector_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
-                if let Err(error) = connectors::restore_connections(&connector_handle.state::<AppState>()).await {
+                if let Err(error) =
+                    connectors::restore_connections(&connector_handle.state::<AppState>()).await
+                {
                     eprintln!("Could not restore saved connector selections: {error}");
                 }
             });
@@ -497,243 +616,255 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler({
-          let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
-            automation::get_automation_config,
-            automation::save_automation_config,
-            automation::automation_diagnostics,
-            automation::reset_automation,
-            automation::install_browser_engine,
-            commands::bootstrap,
-            clipboard_image::read_clipboard_image,
-            drop_intake::read_dropped_paths,
-            execution::get_execution_config,
-            process_tools::get_owned_process,
-            process_tools::stop_owned_process,
-            artifacts::preview_execution_artifact,
-            artifacts::save_artifact_copy,
-            compaction::compact_conversation_cmd,
-            compaction::compaction_status,
-            permission_rules::list_permission_rules,
-            permission_rules::save_permission_rules,
-            snapshots::list_snapshots,
-            snapshots::get_staged_revert,
-            snapshots::stage_revert,
-            snapshots::discard_revert,
-            snapshots::commit_revert,
-            snapshots::capture_snapshot,
-            plugins::list_plugins,
-            plugins::save_plugin,
-            plugins::remove_plugin,
-            execution::save_execution_config,
-            execution::detect_interpreters,
-            execution::test_interpreter,
-            workspace_ui::open_workspace_path,
-            external_editors::detect_editors,
-            external_editors::open_in_editor,
-            workspace::get_workspace,
-            workspace::set_workspace,
-            workspace_ui::set_task_workspace,
-            skills::list_skills,
-            skills::install_skill,
-            skills::remove_skill,
-            skills::set_skill_active,
-            skills::read_skill_file,
-            skills::skill_update_status,
-            skills::skill_dependencies,
-            commands::create_conversation,
-            commands::fork_conversation,
-            commands::rename_conversation,
-            commands::delete_conversation,
-            commands::usage_history,
-            commands::get_messages,
-            export::export_conversation,
-            commands::get_conversation_tools,
-            commands::save_conversation_tools,
-            commands::get_remembered_tools,
-            commands::save_remembered_tools,
-            commands::save_provider,
-            commands::list_providers,
-            commands::delete_provider,
-            commands::delete_provider_api_key,
-            commands::test_provider,
-            commands::test_provider_draft,
-            commands::list_provider_models,
-            commands::list_provider_models_draft,
-            commands::preferred_model,
-            commands::save_preferred_model,
-            commands::save_conversation_model,
-            commands::save_runtime_config,
-            commands::save_preferences,
-            commands::load_model,
-            commands::unload_model,
-            commands::runtime_status,
-            commands::test_provider_inference,
-            commands::get_run,
-            commands::get_conversation_run,
-            commands::get_pending_turn,
-            commands::discard_pending_turn,
-            commands::list_active_runs,
-            commands::get_run_events,
-            capabilities::list_capabilities,
-            capabilities::set_capability_enabled,
-            presets::list_presets,
-            presets::get_preset,
-            presets::set_preset,
-            sessions::get_session_events,
-            sessions::search_sessions,
-            plans::get_todos,
-            plans::get_goal,
-            plans::clear_todos,
-            subagents::list_subagent_runs,
-            subagents::interrupt_subagent,
-            memory::list_facts,
-            memory::teach_fact_cmd,
-            memory::forget_fact,
-            workspace_ui::workspace_index,
-            workspace_ui::project_branches,
-            workspace_ui::project_repositories,
-            workspace_ui::save_project,
-            workspace_ui::remove_project,
-            workspace_ui::save_task_meta,
-            workspace_ui::workspace_inspect,
-            workspace_ui::workspace_search,
-            workspace_ui::workspace_git,
-            workspace_ui::workspace_git_action,
-            editor::editor_read,
-            editor::editor_read_media,
-            editor::editor_read_pdf_text,
-            editor::editor_save,
-            editor::editor_mutate,
-            file_preview::editor_preview_file,
-            html_preview::register_html_preview,
-            html_preview::release_html_preview,
-            terminal_ui::terminal_open,
-            terminal_ui::terminal_attach,
-            terminal_ui::terminal_ack,
-            terminal_ui::terminal_input,
-            terminal_ui::terminal_resize,
-            terminal_ui::terminal_close,
-            inspector_browser::browser_show,
-            inspector_browser::browser_hide,
-            inspector_browser::browser_close,
-            inspector_browser::browser_navigate,
-            inspector_browser::browser_reload,
-            inspector_browser::browser_go_back,
-            inspector_browser::browser_go_forward,
-            inspector_browser::browser_url,
-            inspector_browser::browser_hard_reload,
-            inspector_browser::browser_open_devtools,
-            inspector_browser::browser_find,
-            inspector_browser::browser_set_zoom,
-            inspector_browser::browser_clear_cookies,
-            inspector_browser::browser_clear_cache,
-            inspector_browser::browser_open_window,
-            inspector_browser::browser_screenshot,
-            web_search::web_search_health,
-            web_search::get_web_search_config,
-            web_search::clear_web_cache,
-            local_only::get_offline_mode,
-            local_only::set_offline_mode,
-            web_search::save_web_search_config,
-            commands::get_artifact,
-            chat::send_message,
-            presentation::get_presentation_mode, presentation::set_presentation_mode,
-            presentation::get_presentations, presentation::save_visual_state, presentation::reject_presentation,
-            knowledge::list_knowledge_artifacts, knowledge::save_knowledge_artifact, knowledge::delete_knowledge_artifact,
-            knowledge::get_learning_progress, knowledge::save_learning_progress,
-            knowledge::list_custom_templates, knowledge::save_custom_template, knowledge::delete_custom_template,
-            document_index::document_index_status,
-            document_index::save_document_index,
-            document_index::search_document_index,
-            chat::context_preflight,
-            chat::cancel_generation,
-            chat::pause_generation,
-            chat::resume_generation,
-            chat::restart_generation,
-            approval::resolve_tool_approval,
-            approval::resolve_ask_user,
-            hooks::get_hooks,
-            hooks::save_hooks,
-            provider_capabilities::probe_model_tools_command,
-            git_tools::conversation_worktree,
-            git_tools::enter_conversation_worktree,
-            git_tools::exit_conversation_worktree,
-            mcp_input::resolve_mcp_input,
-            connectors::list_connectors,
-            connectors::list_local_connectors,
-            connectors::read_local_connector,
-            connectors::save_local_connector,
-            connectors::remove_local_connector,
-            connectors::connect_connector,
-            connectors::disconnect_connector,
-            connectors::sign_in_connector,
-            connectors::cancel_connector_sign_in,
-            external_harnesses::get_external_harness_config,
-            external_harnesses::save_external_harness_config,
-            external_harnesses::detect_external_harnesses,
-            external_harnesses::list_harness_models,
-            external_harnesses::test_external_harness,
-            external_harnesses::launch_harness_login,
-            external_harnesses::get_conversation_harness,
-            external_harnesses::set_conversation_harness,
-            external_harnesses::clear_harness_session,
-            provider_hub::list_provider_drivers,
-            provider_hub::get_provider_hub_snapshot,
-            provider_hub::save_provider_hub_config,
-            provider_hub::create_provider_instance,
-            provider_hub::upsert_provider_instance,
-            provider_hub::remove_provider_instance,
-            provider_hub::set_project_provider_override,
-            provider_hub::probe_provider_instance,
-            provider_hub::list_provider_instance_models,
-            provider_hub::test_provider_instance,
-            provider_hub::start_provider_auth,
-            provider_hub::open_provider_auth_terminal,
-            provider_hub::submit_provider_auth_input,
-            provider_hub::cancel_provider_auth,
-            provider_hub::get_provider_auth_state,
-            provider_hub::logout_provider_instance,
-            live_voice::live_voice_options,
-            live_voice::live_voice_save,
-            live_voice::live_voice_start,
-            live_voice::live_voice_audio,
-            live_voice::live_voice_control,
-            live_voice::live_voice_text,
-            live_voice::live_voice_stop,
-            voice_agent::voice_agent_get_config,
-            voice_agent::voice_agent_save_config,
-            voice_agent::voice_agent_get_state,
-            voice_agent::voice_agent_auth_status,
-            voice_agent::voice_agent_start_auth,
-            voice_agent::voice_agent_disconnect_auth,
-            voice_agent::voice_agent_list_microphones,
-            voice_agent::voice_agent_test_microphone,
-            voice_agent::voice_agent_set_shortcut_capture,
-            voice_agent::voice_agent_trigger,
-            voice_agent::voice_agent_cancel,
-            voice_agent::voice_agent_clear_last_session,
-            voice_agent::voice_agent_pill_ready,
-            voice_agent::voice_agent_pill_action,
-            tray::quit_app,
-          ];
-          move |invoke| {
-            // Inspector pages are untrusted browsing surfaces. They must not
-            // invoke application commands, regardless of their URL or scripts.
-            let label = invoke.message.webview_ref().label();
-            if label == "main" {
-              handler(invoke)
-            } else if label == voice_agent::pill::PILL_LABEL
-              && matches!(
-                invoke.message.command(),
-                "voice_agent_pill_ready" | "voice_agent_pill_action"
-              )
-            {
-              handler(invoke)
-            } else {
-              invoke.resolver.reject("Web pages cannot use LM Code native commands.");
-              true
+            let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+                automation::get_automation_config,
+                automation::save_automation_config,
+                automation::automation_diagnostics,
+                automation::reset_automation,
+                automation::install_browser_engine,
+                commands::bootstrap,
+                clipboard_image::read_clipboard_image,
+                drop_intake::read_dropped_paths,
+                execution::get_execution_config,
+                process_tools::get_owned_process,
+                process_tools::stop_owned_process,
+                artifacts::preview_execution_artifact,
+                artifacts::save_artifact_copy,
+                compaction::compact_conversation_cmd,
+                compaction::compaction_status,
+                permission_rules::list_permission_rules,
+                permission_rules::save_permission_rules,
+                snapshots::list_snapshots,
+                snapshots::get_staged_revert,
+                snapshots::stage_revert,
+                snapshots::discard_revert,
+                snapshots::commit_revert,
+                snapshots::capture_snapshot,
+                plugins::list_plugins,
+                plugins::save_plugin,
+                plugins::remove_plugin,
+                execution::save_execution_config,
+                execution::detect_interpreters,
+                execution::test_interpreter,
+                workspace_ui::open_workspace_path,
+                external_editors::detect_editors,
+                external_editors::open_in_editor,
+                workspace::get_workspace,
+                workspace::set_workspace,
+                workspace_ui::set_task_workspace,
+                skills::list_skills,
+                skills::install_skill,
+                skills::remove_skill,
+                skills::set_skill_active,
+                skills::read_skill_file,
+                skills::skill_update_status,
+                skills::skill_dependencies,
+                commands::create_conversation,
+                commands::fork_conversation,
+                commands::rename_conversation,
+                commands::delete_conversation,
+                commands::usage_history,
+                commands::get_messages,
+                export::export_conversation,
+                commands::get_conversation_tools,
+                commands::save_conversation_tools,
+                commands::get_remembered_tools,
+                commands::save_remembered_tools,
+                commands::save_provider,
+                commands::list_providers,
+                commands::delete_provider,
+                commands::delete_provider_api_key,
+                commands::test_provider,
+                commands::test_provider_draft,
+                commands::list_provider_models,
+                commands::list_provider_models_draft,
+                commands::preferred_model,
+                commands::save_preferred_model,
+                commands::save_conversation_model,
+                commands::save_runtime_config,
+                commands::save_preferences,
+                commands::load_model,
+                commands::unload_model,
+                commands::runtime_status,
+                commands::test_provider_inference,
+                commands::get_run,
+                commands::get_conversation_run,
+                commands::get_pending_turn,
+                commands::discard_pending_turn,
+                commands::list_active_runs,
+                commands::get_run_events,
+                capabilities::list_capabilities,
+                capabilities::set_capability_enabled,
+                presets::list_presets,
+                presets::get_preset,
+                presets::set_preset,
+                sessions::get_session_events,
+                sessions::search_sessions,
+                plans::get_todos,
+                plans::get_goal,
+                plans::clear_todos,
+                subagents::list_subagent_runs,
+                subagents::interrupt_subagent,
+                memory::list_facts,
+                memory::teach_fact_cmd,
+                memory::forget_fact,
+                workspace_ui::workspace_index,
+                workspace_ui::project_branches,
+                workspace_ui::project_repositories,
+                workspace_ui::save_project,
+                workspace_ui::remove_project,
+                workspace_ui::save_task_meta,
+                workspace_ui::workspace_inspect,
+                workspace_ui::workspace_search,
+                workspace_ui::workspace_git,
+                workspace_ui::workspace_git_action,
+                editor::editor_read,
+                editor::editor_read_media,
+                editor::editor_read_pdf_text,
+                editor::editor_save,
+                editor::editor_mutate,
+                file_preview::editor_preview_file,
+                html_preview::register_html_preview,
+                html_preview::release_html_preview,
+                terminal_ui::terminal_open,
+                terminal_ui::terminal_attach,
+                terminal_ui::terminal_ack,
+                terminal_ui::terminal_input,
+                terminal_ui::terminal_resize,
+                terminal_ui::terminal_close,
+                inspector_browser::browser_show,
+                inspector_browser::browser_hide,
+                inspector_browser::browser_close,
+                inspector_browser::browser_navigate,
+                inspector_browser::browser_reload,
+                inspector_browser::browser_go_back,
+                inspector_browser::browser_go_forward,
+                inspector_browser::browser_url,
+                inspector_browser::browser_hard_reload,
+                inspector_browser::browser_open_devtools,
+                inspector_browser::browser_find,
+                inspector_browser::browser_set_zoom,
+                inspector_browser::browser_clear_cookies,
+                inspector_browser::browser_clear_cache,
+                inspector_browser::browser_open_window,
+                inspector_browser::browser_screenshot,
+                web_search::web_search_health,
+                web_search::get_web_search_config,
+                web_search::clear_web_cache,
+                local_only::get_offline_mode,
+                local_only::set_offline_mode,
+                web_search::save_web_search_config,
+                commands::get_artifact,
+                chat::send_message,
+                chat::generate_conversation_title,
+                presentation::get_presentation_mode,
+                presentation::set_presentation_mode,
+                presentation::get_presentations,
+                presentation::save_visual_state,
+                presentation::reject_presentation,
+                knowledge::list_knowledge_artifacts,
+                knowledge::save_knowledge_artifact,
+                knowledge::delete_knowledge_artifact,
+                knowledge::get_learning_progress,
+                knowledge::save_learning_progress,
+                knowledge::list_custom_templates,
+                knowledge::save_custom_template,
+                knowledge::delete_custom_template,
+                document_index::document_index_status,
+                document_index::save_document_index,
+                document_index::search_document_index,
+                chat::context_preflight,
+                chat::cancel_generation,
+                chat::pause_generation,
+                chat::resume_generation,
+                chat::restart_generation,
+                approval::resolve_tool_approval,
+                approval::resolve_ask_user,
+                hooks::get_hooks,
+                hooks::save_hooks,
+                provider_capabilities::probe_model_tools_command,
+                git_tools::conversation_worktree,
+                git_tools::enter_conversation_worktree,
+                git_tools::exit_conversation_worktree,
+                mcp_input::resolve_mcp_input,
+                connectors::list_connectors,
+                connectors::list_local_connectors,
+                connectors::read_local_connector,
+                connectors::save_local_connector,
+                connectors::remove_local_connector,
+                connectors::connect_connector,
+                connectors::disconnect_connector,
+                connectors::sign_in_connector,
+                connectors::cancel_connector_sign_in,
+                external_harnesses::get_external_harness_config,
+                external_harnesses::save_external_harness_config,
+                external_harnesses::detect_external_harnesses,
+                external_harnesses::list_harness_models,
+                external_harnesses::test_external_harness,
+                external_harnesses::launch_harness_login,
+                external_harnesses::get_conversation_harness,
+                external_harnesses::set_conversation_harness,
+                external_harnesses::clear_harness_session,
+                provider_hub::list_provider_drivers,
+                provider_hub::get_provider_hub_snapshot,
+                provider_hub::save_provider_hub_config,
+                provider_hub::create_provider_instance,
+                provider_hub::upsert_provider_instance,
+                provider_hub::remove_provider_instance,
+                provider_hub::set_project_provider_override,
+                provider_hub::probe_provider_instance,
+                provider_hub::antigravity_usage_limits,
+                provider_hub::list_provider_instance_models,
+                provider_hub::test_provider_instance,
+                provider_hub::start_provider_auth,
+                provider_hub::open_provider_auth_terminal,
+                provider_hub::submit_provider_auth_input,
+                provider_hub::cancel_provider_auth,
+                provider_hub::get_provider_auth_state,
+                provider_hub::logout_provider_instance,
+                live_voice::live_voice_options,
+                live_voice::live_voice_save,
+                live_voice::live_voice_start,
+                live_voice::live_voice_audio,
+                live_voice::live_voice_control,
+                live_voice::live_voice_text,
+                live_voice::live_voice_stop,
+                voice_agent::voice_agent_get_config,
+                voice_agent::voice_agent_save_config,
+                voice_agent::voice_agent_get_state,
+                voice_agent::voice_agent_auth_status,
+                voice_agent::voice_agent_start_auth,
+                voice_agent::voice_agent_disconnect_auth,
+                voice_agent::voice_agent_list_microphones,
+                voice_agent::voice_agent_test_microphone,
+                voice_agent::voice_agent_set_shortcut_capture,
+                voice_agent::voice_agent_trigger,
+                voice_agent::voice_agent_cancel,
+                voice_agent::voice_agent_clear_last_session,
+                voice_agent::voice_agent_pill_ready,
+                voice_agent::voice_agent_pill_action,
+                tray::quit_app,
+            ];
+            move |invoke| {
+                // Inspector pages are untrusted browsing surfaces. They must not
+                // invoke application commands, regardless of their URL or scripts.
+                let label = invoke.message.webview_ref().label();
+                if label == "main" {
+                    handler(invoke)
+                } else if label == voice_agent::pill::PILL_LABEL
+                    && matches!(
+                        invoke.message.command(),
+                        "voice_agent_pill_ready" | "voice_agent_pill_action"
+                    )
+                {
+                    handler(invoke)
+                } else {
+                    invoke
+                        .resolver
+                        .reject("Web pages cannot use LM Code native commands.");
+                    true
+                }
             }
-          }
         })
         .build(tauri::generate_context!())
         .expect("Unable to initialize LM Code")
@@ -756,7 +887,9 @@ pub fn run() {
                 // children outlive the app, reparented to init and unreachable
                 // through the tool that started them.
                 tauri::async_runtime::block_on(async {
-                    if let Err(error) = state.processes.shutdown().await { eprintln!("{error}"); }
+                    if let Err(error) = state.processes.shutdown().await {
+                        eprintln!("{error}");
+                    }
                     state.automation.stop_all().await;
                     state.previews.stop_all();
                     if let Err(error) = state.runtime.lock().await.stop().await {
@@ -779,8 +912,12 @@ mod tests {
     #[test]
     fn two_turns_can_hold_the_gate_at_once() {
         let gate = OperationGate::default();
-        let first = gate.try_shared().expect("first turn takes the shared lease");
-        let second = gate.try_shared().expect("second turn takes the shared lease");
+        let first = gate
+            .try_shared()
+            .expect("first turn takes the shared lease");
+        let second = gate
+            .try_shared()
+            .expect("second turn takes the shared lease");
         drop(first);
         drop(second);
     }
@@ -832,14 +969,51 @@ mod tests {
             .unwrap_or_default();
         assert_eq!(remaining, 0);
     }
+
+    #[test]
+    fn web_process_recovery_backs_off_and_caps_rapid_crashes() {
+        let mut recovery = WebProcessRecovery::default();
+        let start = std::time::Instant::now();
+
+        assert_eq!(
+            recovery.record_termination(start, false),
+            Some(std::time::Duration::from_millis(250))
+        );
+        assert_eq!(
+            recovery.record_termination(start + std::time::Duration::from_secs(5), false),
+            Some(std::time::Duration::from_millis(1000))
+        );
+        assert_eq!(
+            recovery.record_termination(start + std::time::Duration::from_secs(10), false),
+            Some(std::time::Duration::from_millis(3000))
+        );
+        assert_eq!(
+            recovery.record_termination(start + std::time::Duration::from_secs(15), false),
+            None
+        );
+        // After the 60s window expires, automatic recovery resumes.
+        assert_eq!(
+            recovery.record_termination(start + std::time::Duration::from_secs(75), false),
+            Some(std::time::Duration::from_millis(250))
+        );
+    }
+
+    #[test]
+    fn web_process_recovery_skips_api_termination() {
+        let mut recovery = WebProcessRecovery::default();
+        assert_eq!(
+            recovery.record_termination(std::time::Instant::now(), true),
+            None
+        );
+    }
 }
 
 #[cfg(test)]
 mod audit_fixes_tests;
 
 #[cfg(test)]
-mod harness_reliability_tests;
+mod harness_comparison_tests;
 #[cfg(test)]
 mod harness_endurance_tests;
 #[cfg(test)]
-mod harness_comparison_tests;
+mod harness_reliability_tests;

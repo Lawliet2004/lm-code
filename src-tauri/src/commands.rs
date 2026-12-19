@@ -24,8 +24,10 @@ pub struct Bootstrap {
 
 /// Reports live registry ownership only. Persisted run details and approvals
 /// have separate APIs; this snapshot does not reconnect a stream.
-#[tauri::command]
-pub fn list_active_runs(state: State<'_, AppState>) -> Result<Vec<crate::session_runs::ActiveRun>, String> {
+#[tauri::command(async)]
+pub fn list_active_runs(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::session_runs::ActiveRun>, String> {
     state.session_runs.snapshots()
 }
 
@@ -44,7 +46,9 @@ pub async fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> 
     }
     let mut pending_conversation_ids = Vec::new();
     for id in store.pending_turn_conversations()? {
-        if !state.session_runs.is_active(&id)? { pending_conversation_ids.push(id); }
+        if !state.session_runs.is_active(&id)? {
+            pending_conversation_ids.push(id);
+        }
     }
     Ok(Bootstrap {
         conversations: store.list_conversations()?,
@@ -58,25 +62,44 @@ pub async fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> 
     })
 }
 
-fn subscription_provider_kind(provider: &ProviderConnection) -> Option<(&'static str, &'static str)> {
-    if provider.id == "chatgpt-subscription" || provider.api_format == providers::CHATGPT_SUBSCRIPTION {
+fn subscription_provider_kind(
+    provider: &ProviderConnection,
+) -> Option<(&'static str, &'static str)> {
+    if provider.id == "chatgpt-subscription"
+        || provider.api_format == providers::CHATGPT_SUBSCRIPTION
+    {
         Some(("chatgpt", crate::subscription_auth::VAULT_CHATGPT_SUB))
-    } else if provider.id == "grok-subscription" || provider.api_format == providers::GROK_SUBSCRIPTION {
+    } else if provider.id == "grok-subscription"
+        || provider.api_format == providers::GROK_SUBSCRIPTION
+    {
         Some(("grok", crate::subscription_auth::VAULT_GROK_SUB))
     } else {
         None
     }
 }
 
-fn provider_has_key(vault: &crate::vault::Vault, provider: &ProviderConnection) -> Result<bool, String> {
+fn provider_has_key(
+    vault: &crate::vault::Vault,
+    provider: &ProviderConnection,
+) -> Result<bool, String> {
     match subscription_provider_kind(provider) {
         Some((_, key)) => vault.contains(key),
         None => vault.contains(&providers::credential_id(&provider.id)),
     }
 }
 
-fn provider_views(store: &crate::store::Store, vault: &crate::vault::Vault) -> Result<Vec<ProviderConnection>, String> {
-    store.providers()?.into_iter().map(|mut p| { p.has_api_key = provider_has_key(vault, &p)?; Ok(p) }).collect()
+fn provider_views(
+    store: &crate::store::Store,
+    vault: &crate::vault::Vault,
+) -> Result<Vec<ProviderConnection>, String> {
+    store
+        .providers()?
+        .into_iter()
+        .map(|mut p| {
+            p.has_api_key = provider_has_key(vault, &p)?;
+            Ok(p)
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -91,7 +114,7 @@ pub async fn save_provider(
     providers::save_connection(&*state.database()?, &state.vault, draft)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_providers(state: State<'_, AppState>) -> Result<Vec<ProviderConnection>, String> {
     let store = state.database()?;
     provider_views(&store, &state.vault)
@@ -115,11 +138,20 @@ pub async fn delete_provider_api_key(state: State<'_, AppState>, id: String) -> 
     providers::delete_api_key(&*state.database()?, &state.vault, &id)
 }
 
-async fn resolve_provider_key(state: &State<'_, AppState>, provider: &ProviderConnection) -> Result<String, String> {
+async fn resolve_provider_key(
+    state: &State<'_, AppState>,
+    provider: &ProviderConnection,
+) -> Result<String, String> {
     if let Some((kind, _)) = subscription_provider_kind(provider) {
         crate::subscription_auth::get_valid_access_token(&state.vault, kind).await
     } else {
-        providers::resolve_api_key(provider, state.vault.load_blocking(&providers::credential_id(&provider.id)).await?)
+        providers::resolve_api_key(
+            provider,
+            state
+                .vault
+                .load_blocking(&providers::credential_id(&provider.id))
+                .await?,
+        )
     }
 }
 
@@ -231,7 +263,7 @@ pub async fn list_provider_models(
     Ok(updated)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn preferred_model(state: State<'_, AppState>) -> Result<ModelSelection, String> {
     state.database()?.preferred_model()
 }
@@ -261,7 +293,7 @@ pub async fn save_conversation_model(
     let _turn = state.turns.acquire(&id)?;
     state.database()?.save_conversation_model(&id, &selection)
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn create_conversation(
     state: State<'_, AppState>,
     project_id: Option<String>,
@@ -275,7 +307,11 @@ pub fn create_conversation(
     // project) or stale.
     crate::workspace_ui::file_task(&store, &conversation.id, project_id.as_deref())?;
     if let Some(agent) = agent {
-        crate::provider_hub::config::set_conversation_override(&store, &conversation.id, Some(agent))?;
+        crate::provider_hub::config::set_conversation_override(
+            &store,
+            &conversation.id,
+            Some(agent),
+        )?;
     }
     Ok(conversation)
 }
@@ -301,18 +337,29 @@ fn fork_conversation_impl(
         .map_err(|_| "Wait for the active response to finish before forking.")?;
     let store = state.database()?;
     let conversation = store.fork_conversation(conversation_id, through_message_id)?;
-    if let Err(err) = crate::workspace_ui::inherit_task_meta(&store, conversation_id, &conversation.id) {
+    if let Err(err) =
+        crate::workspace_ui::inherit_task_meta(&store, conversation_id, &conversation.id)
+    {
         let _ = store.delete_conversation(&conversation.id);
         return Err(err);
     }
-    if let Ok(Some(override_cfg)) = crate::provider_hub::config::conversation_override(&store, conversation_id) {
-        let _ = crate::provider_hub::config::set_conversation_override(&store, &conversation.id, Some(override_cfg));
+    if let Ok(Some(override_cfg)) =
+        crate::provider_hub::config::conversation_override(&store, conversation_id)
+    {
+        let _ = crate::provider_hub::config::set_conversation_override(
+            &store,
+            &conversation.id,
+            Some(override_cfg),
+        );
     }
     let workspace = crate::workspace_ui::index(&store)?;
-    Ok(ForkedConversation { conversation, workspace })
+    Ok(ForkedConversation {
+        conversation,
+        workspace,
+    })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn fork_conversation(
     state: State<'_, AppState>,
     conversation_id: String,
@@ -321,13 +368,13 @@ pub fn fork_conversation(
     fork_conversation_impl(&state, &conversation_id, &through_message_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn rename_conversation(
     state: State<'_, AppState>,
     id: String,
     title: String,
 ) -> Result<(), String> {
-    state.database()?.rename_conversation(&id, &title)
+    state.database()?.rename_conversation_manually(&id, &title)
 }
 #[tauri::command]
 pub async fn delete_conversation(state: State<'_, AppState>, id: String) -> Result<(), String> {
@@ -349,10 +396,17 @@ pub async fn delete_conversation(state: State<'_, AppState>, id: String) -> Resu
     crate::workspace_ui::remove_task_meta(&store, &id)
 }
 
-fn acquire_conversation_delete<'a>(state: &'a AppState, id: &str) -> Result<(tokio::sync::RwLockReadGuard<'a, ()>, crate::TurnGuard<'a>), String> {
-    let operation = state.operation.try_shared()
+fn acquire_conversation_delete<'a>(
+    state: &'a AppState,
+    id: &str,
+) -> Result<(tokio::sync::RwLockReadGuard<'a, ()>, crate::TurnGuard<'a>), String> {
+    let operation = state
+        .operation
+        .try_shared()
         .map_err(|_| "Wait for the active operation before deleting a conversation.")?;
-    let turn = state.turns.acquire(id)
+    let turn = state
+        .turns
+        .acquire(id)
         .map_err(|_| "Stop the active response in this conversation before deleting it.")?;
     Ok((operation, turn))
 }
@@ -369,7 +423,8 @@ mod conversation_delete_tests {
         let turn = state.turns.acquire("active").unwrap();
         assert!(acquire_conversation_delete(&state, "active").is_err());
         assert!(acquire_conversation_delete(&state, "other").is_ok());
-        drop(turn); drop(active);
+        drop(turn);
+        drop(active);
         let exclusive = state.operation.try_lock().unwrap();
         assert!(acquire_conversation_delete(&state, "other").is_err());
         drop(exclusive);
@@ -384,7 +439,9 @@ mod conversation_delete_tests {
         std::fs::create_dir_all(&project_dir).unwrap();
         let store = state.database().unwrap();
         let source = store.create_conversation().unwrap();
-        store.rename_conversation(&source.id, "Original chat").unwrap();
+        store
+            .rename_conversation(&source.id, "Original chat")
+            .unwrap();
         let selection = crate::workspace_ui::select_task_workspace(
             &store,
             &project_dir.to_string_lossy(),
@@ -403,10 +460,18 @@ mod conversation_delete_tests {
             }),
         )
         .unwrap();
-        let u1 = store.append_message(&source.id, "user", "First", "complete").unwrap();
-        let a1 = store.append_message(&source.id, "assistant", "Reply 1", "complete").unwrap();
-        let _u2 = store.append_message(&source.id, "user", "Second", "complete").unwrap();
-        let _a2 = store.append_message(&source.id, "assistant", "Reply 2", "complete").unwrap();
+        let u1 = store
+            .append_message(&source.id, "user", "First", "complete")
+            .unwrap();
+        let a1 = store
+            .append_message(&source.id, "assistant", "Reply 1", "complete")
+            .unwrap();
+        let _u2 = store
+            .append_message(&source.id, "user", "Second", "complete")
+            .unwrap();
+        let _a2 = store
+            .append_message(&source.id, "assistant", "Reply 2", "complete")
+            .unwrap();
         drop(store);
 
         // Active turn blocks forking until the turn completes.
@@ -418,7 +483,11 @@ mod conversation_delete_tests {
         assert_ne!(forked.conversation.id, source.id);
         assert_eq!(forked.conversation.title, "Fork of Original chat");
         assert_eq!(
-            forked.workspace.tasks.get(&forked.conversation.id).and_then(|m| m.project_id.as_deref()),
+            forked
+                .workspace
+                .tasks
+                .get(&forked.conversation.id)
+                .and_then(|m| m.project_id.as_deref()),
             Some(project_id.as_str())
         );
 
@@ -427,9 +496,19 @@ mod conversation_delete_tests {
         assert_eq!(copied.len(), 2);
         assert_eq!(copied[0].content, u1.content);
         assert_eq!(copied[1].content, a1.content);
-        let inherited_override = crate::provider_hub::config::conversation_override(&store, &forked.conversation.id).unwrap();
-        assert_eq!(inherited_override.as_ref().map(|o| o.instance_id.as_str()), Some("lmcode"));
-        assert_eq!(inherited_override.as_ref().and_then(|o| o.reasoning_effort.as_deref()), Some("high"));
+        let inherited_override =
+            crate::provider_hub::config::conversation_override(&store, &forked.conversation.id)
+                .unwrap();
+        assert_eq!(
+            inherited_override.as_ref().map(|o| o.instance_id.as_str()),
+            Some("lmcode")
+        );
+        assert_eq!(
+            inherited_override
+                .as_ref()
+                .and_then(|o| o.reasoning_effort.as_deref()),
+            Some("high")
+        );
     }
 
     #[test]
@@ -440,42 +519,111 @@ mod conversation_delete_tests {
         let store = state.database().unwrap();
         let orphan = store.create_conversation().unwrap().id;
         let live = store.create_conversation().unwrap().id;
-        for (id, status) in [(&orphan, RunState::ExecutingTools), (&live, RunState::Generating)] {
-            store.save_run(&RunRecord { id: format!("run-{id}"), conversation_id: id.clone(), status,
-                model_provider: None, model_id: None, checkpoint: None, error: None, created_at: 1, updated_at: 1 }).unwrap();
+        for (id, status) in [
+            (&orphan, RunState::ExecutingTools),
+            (&live, RunState::Generating),
+        ] {
+            store
+                .save_run(&RunRecord {
+                    id: format!("run-{id}"),
+                    conversation_id: id.clone(),
+                    status,
+                    model_provider: None,
+                    model_id: None,
+                    checkpoint: None,
+                    error: None,
+                    created_at: 1,
+                    updated_at: 1,
+                })
+                .unwrap();
         }
-        store.save_run(&RunRecord { id: "child".into(), conversation_id: orphan.clone(), status: RunState::Generating,
-            model_provider: None, model_id: None, checkpoint: Some("subagent".into()), error: None, created_at: 2, updated_at: 2 }).unwrap();
-        let assistant = store.append_message(&orphan, "assistant", "partial", "streaming").unwrap();
-        let tool = store.append_message(&orphan, "tool", "{}", "streaming").unwrap();
-        let live_message = store.append_message(&live, "assistant", "live", "streaming").unwrap();
+        store
+            .save_run(&RunRecord {
+                id: "child".into(),
+                conversation_id: orphan.clone(),
+                status: RunState::Generating,
+                model_provider: None,
+                model_id: None,
+                checkpoint: Some("subagent".into()),
+                error: None,
+                created_at: 2,
+                updated_at: 2,
+            })
+            .unwrap();
+        let assistant = store
+            .append_message(&orphan, "assistant", "partial", "streaming")
+            .unwrap();
+        let tool = store
+            .append_message(&orphan, "tool", "{}", "streaming")
+            .unwrap();
+        let live_message = store
+            .append_message(&live, "assistant", "live", "streaming")
+            .unwrap();
         drop(store);
         let registration = state.session_runs.register(&live).unwrap();
         reconcile_orphaned_turn(&state, &live).unwrap();
         reconcile_orphaned_turn(&state, &orphan).unwrap();
         let store = state.database().unwrap();
-        assert_eq!(store.latest_run(&orphan).unwrap().unwrap().status, RunState::OutcomeUnknown);
-        assert_eq!(store.run("child").unwrap().unwrap().status, RunState::Generating);
-        assert_eq!(store.message_status(&assistant.id).unwrap().as_deref(), Some("interrupted"));
-        assert_eq!(store.message_status(&tool.id).unwrap().as_deref(), Some("streaming"));
-        assert_eq!(store.latest_run(&live).unwrap().unwrap().status, RunState::Generating);
-        assert_eq!(store.message_status(&live_message.id).unwrap().as_deref(), Some("streaming"));
+        assert_eq!(
+            store.latest_run(&orphan).unwrap().unwrap().status,
+            RunState::OutcomeUnknown
+        );
+        assert_eq!(
+            store.run("child").unwrap().unwrap().status,
+            RunState::Generating
+        );
+        assert_eq!(
+            store.message_status(&assistant.id).unwrap().as_deref(),
+            Some("interrupted")
+        );
+        assert_eq!(
+            store.message_status(&tool.id).unwrap().as_deref(),
+            Some("streaming")
+        );
+        assert_eq!(
+            store.latest_run(&live).unwrap().unwrap().status,
+            RunState::Generating
+        );
+        assert_eq!(
+            store.message_status(&live_message.id).unwrap().as_deref(),
+            Some("streaming")
+        );
         drop(store);
         drop(registration);
         let turn = state.turns.acquire(&live).unwrap();
         reconcile_orphaned_turn(&state, &live).unwrap();
-        assert_eq!(state.database().unwrap().message_status(&live_message.id).unwrap().as_deref(), Some("streaming"));
+        assert_eq!(
+            state
+                .database()
+                .unwrap()
+                .message_status(&live_message.id)
+                .unwrap()
+                .as_deref(),
+            Some("streaming")
+        );
         drop(turn);
         reconcile_orphaned_turn(&state, &live).unwrap();
-        assert_eq!(state.database().unwrap().latest_run(&live).unwrap().unwrap().status, RunState::Cancelled);
+        assert_eq!(
+            state
+                .database()
+                .unwrap()
+                .latest_run(&live)
+                .unwrap()
+                .unwrap()
+                .status,
+            RunState::Cancelled
+        );
     }
 }
-#[tauri::command]
-pub fn usage_history(state: State<'_, AppState>, since: i64) -> Result<Vec<serde_json::Value>, String> {
+#[tauri::command(async)]
+pub fn usage_history(
+    state: State<'_, AppState>,
+    since: i64,
+) -> Result<Vec<serde_json::Value>, String> {
     state.database()?.usage_history(since)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_messages(state: State<'_, AppState>, id: String) -> Result<Vec<Message>, String> {
     reconcile_orphaned_turn(&state, &id)?;
     state.database()?.messages(&id)
@@ -484,17 +632,26 @@ pub fn get_messages(state: State<'_, AppState>, id: String) -> Result<Vec<Messag
 /// A registration precedes acquisition of the turn lock. Checking again while
 /// holding that lock protects both that handoff and unrelated operations that
 /// own the same conversation without a registry entry.
-pub(crate) fn reconcile_orphaned_turn(state: &AppState, conversation_id: &str) -> Result<(), String> {
-    if state.session_runs.is_active(conversation_id)? { return Ok(()); }
+pub(crate) fn reconcile_orphaned_turn(
+    state: &AppState,
+    conversation_id: &str,
+) -> Result<(), String> {
+    if state.session_runs.is_active(conversation_id)? {
+        return Ok(());
+    }
     let _turn = match state.turns.acquire(conversation_id) {
         Ok(turn) => turn,
-        Err(error) if error == "Another model operation is in progress in this conversation." => return Ok(()),
+        Err(error) if error == "Another model operation is in progress in this conversation." => {
+            return Ok(())
+        }
         Err(error) => return Err(error),
     };
-    if state.session_runs.is_active(conversation_id)? { return Ok(()); }
+    if state.session_runs.is_active(conversation_id)? {
+        return Ok(());
+    }
     state.database()?.recover_orphaned_turn(conversation_id)
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_conversation_tools(
     state: State<'_, AppState>,
     id: String,
@@ -514,20 +671,20 @@ pub async fn save_conversation_tools(
     let _turn = state.turns.acquire(&id)?;
     state.database()?.save_conversation_tools(&id, &tools)
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_remembered_tools(
     state: State<'_, AppState>,
 ) -> Result<crate::store::RememberedTools, String> {
     Ok(state.database()?.remembered_tools()?.unwrap_or_default())
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_remembered_tools(
     state: State<'_, AppState>,
     tools: crate::store::RememberedTools,
 ) -> Result<(), String> {
     state.database()?.save_remembered_tools(&tools)
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_runtime_config(
     state: State<'_, AppState>,
     config: RuntimeConfig,
@@ -545,7 +702,7 @@ pub fn save_runtime_config(
     }
     Ok(())
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_preferences(
     state: State<'_, AppState>,
     mut preferences: Preferences,
@@ -665,7 +822,7 @@ pub async fn test_provider_inference(
     Ok(result)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_run(
     state: State<'_, AppState>,
     id: String,
@@ -673,7 +830,7 @@ pub fn get_run(
     state.database()?.run(&id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_conversation_run(
     state: State<'_, AppState>,
     conversation_id: String,
@@ -682,20 +839,33 @@ pub fn get_conversation_run(
     state.database()?.latest_run(&conversation_id)
 }
 
-#[tauri::command]
-pub fn get_pending_turn(state: State<'_, AppState>, conversation_id: String) -> Result<Option<crate::store::PendingTurn>, String> {
-    if state.session_runs.is_active(&conversation_id)? { return Ok(None); }
+#[tauri::command(async)]
+pub fn get_pending_turn(
+    state: State<'_, AppState>,
+    conversation_id: String,
+) -> Result<Option<crate::store::PendingTurn>, String> {
+    if state.session_runs.is_active(&conversation_id)? {
+        return Ok(None);
+    }
     state.database()?.pending_turn(&conversation_id)
 }
 
-#[tauri::command]
-pub fn discard_pending_turn(state: State<'_, AppState>, conversation_id: String, id: String) -> Result<(), String> {
-    if state.session_runs.is_active(&conversation_id)? { return Err("Stop the active response before discarding its saved request.".into()); }
+#[tauri::command(async)]
+pub fn discard_pending_turn(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    id: String,
+) -> Result<(), String> {
+    if state.session_runs.is_active(&conversation_id)? {
+        return Err("Stop the active response before discarding its saved request.".into());
+    }
     let _turn = state.turns.acquire(&conversation_id)?;
-    state.database()?.discard_pending_turn(&conversation_id, &id)
+    state
+        .database()?
+        .discard_pending_turn(&conversation_id, &id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_run_events(
     state: State<'_, AppState>,
     run_id: String,
@@ -703,7 +873,7 @@ pub fn get_run_events(
     state.database()?.run_events(&run_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_artifact(
     state: State<'_, AppState>,
     id: String,

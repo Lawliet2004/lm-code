@@ -159,9 +159,8 @@ pub fn send_notification(
         tauri::async_runtime::spawn(async move {
             let safe_title = title.replace(['"', '\\'], " ");
             let safe_body = body.replace(['"', '\\'], " ");
-            let script = format!(
-                "display notification \"{safe_body}\" with title \"{safe_title}\""
-            );
+            let script =
+                format!("display notification \"{safe_body}\" with title \"{safe_title}\"");
             let _ = tokio::process::Command::new("osascript")
                 .args(["-e", &script])
                 .output()

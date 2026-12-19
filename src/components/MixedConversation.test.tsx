@@ -114,7 +114,10 @@ describe('mixed conversation fixture', () => {
     fireEvent.click(reasoning[0].querySelector('summary')!);
     expect(reasoning[0]).toHaveTextContent('constant');
 
-    // Every tool call is immediately listed without nested batch toggles.
+    // Only the three successful steps are grouped. Failure details stay in view.
+    expect(screen.getByTestId('status-exit-101')).toBeVisible();
+    expect(screen.queryByText('Searched the web')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^3 steps/ }));
     expect(screen.getByText('Searched the web')).toBeInTheDocument();
     const links = screen.getAllByRole('link', { name: 'Vitest docs' });
     expect(links[0]).toHaveAttribute('href', 'https://vitest.dev/guide/');
@@ -136,6 +139,7 @@ describe('mixed conversation fixture', () => {
     render(<Chat {...props} messages={fixture} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Worked · 7 steps' }));
+    fireEvent.click(screen.getByRole('button', { name: /^3 steps/ }));
     // File read renders through the dedicated path card.
     expect(document.querySelector('.file-result > summary')).toHaveAccessibleName('Read file src/timer.ts (lines 1–3)');
     expect(screen.getByText('lines 1–3')).toBeInTheDocument();

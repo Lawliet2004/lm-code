@@ -543,7 +543,8 @@ mod tests {
         messages.push(json!({"role":"assistant","tool_calls":[{"id":"last"}]}));
         messages.push(json!({"role":"tool","tool_call_id":"last","content":"last result"}));
         if let Some(plan) = crate::compaction::plan_compaction(&messages, 0) {
-            crate::compaction::commit_plan(&store, &conversation, &mut messages, plan, 0, false).unwrap();
+            crate::compaction::commit_plan(&store, &conversation, &mut messages, plan, 0, false)
+                .unwrap();
         }
         assert!(messages.iter().any(|m| m["content"]
             .as_str()

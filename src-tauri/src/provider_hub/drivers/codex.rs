@@ -551,7 +551,8 @@ async fn run_codex_app_server_turn(
                 }
             }
             "thread/tokenUsage/updated" => {
-                if matches!((turn_id.as_deref(), params["turnId"].as_str()), (Some(a), Some(b)) if a != b) {
+                if matches!((turn_id.as_deref(), params["turnId"].as_str()), (Some(a), Some(b)) if a != b)
+                {
                     continue;
                 }
                 if let Some(usage) = request_usage(&params["tokenUsage"], &mut last_total) {

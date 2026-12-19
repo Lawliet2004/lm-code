@@ -4,10 +4,10 @@
 //! may veto a call (exit 2), `post_tool_use` may attach a note to the
 //! model-visible result, and `run_finished` is fire-and-forget.
 
+use crate::execution::{capture_command, CaptureError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::process::Stdio;
-use crate::execution::{capture_command, CaptureError};
 use std::time::Duration;
 
 pub const HOOKS_KEY: &str = "hooks_v1";
@@ -98,8 +98,9 @@ fn matching<'a>(
 
 /// Shell hooks have opaque side effects, including hooks with empty stdout.
 fn has_tool_hook(state: &crate::AppState, workspace: &str, alias: &str, event: &str) -> bool {
-    workspace_available(workspace) && hook_context(state).is_ok_and(|(hooks, _)|
-        matching(&hooks, event, alias).next().is_some())
+    workspace_available(workspace)
+        && hook_context(state)
+            .is_ok_and(|(hooks, _)| matching(&hooks, event, alias).next().is_some())
 }
 pub fn has_post_use(state: &crate::AppState, workspace: &str, alias: &str) -> bool {
     has_tool_hook(state, workspace, alias, EVENT_POST_TOOL)
@@ -156,13 +157,22 @@ async fn run_hook(
         }
     }
     let payload = stdin_json.to_string();
-    let (status, stdout, stderr) = capture_command(process, Some(payload.as_bytes()), deadline, 16 * 1024)
-        .await
-        .map_err(|error| match error {
-            CaptureError::Spawn(error) => format!("Hook command failed to start: {error}"),
-            CaptureError::Io(error) => format!("Hook failed: {error}. Hook side effects may already have occurred."),
-            CaptureError::Timeout => format!("Hook timed out after {timeout_secs}s. Hook side effects may already have occurred."),
-        })?;
+    let (status, stdout, stderr) = capture_command(
+        process,
+        Some(payload.as_bytes()),
+        deadline,
+        16 * 1024,
+    )
+    .await
+    .map_err(|error| match error {
+        CaptureError::Spawn(error) => format!("Hook command failed to start: {error}"),
+        CaptureError::Io(error) => {
+            format!("Hook failed: {error}. Hook side effects may already have occurred.")
+        }
+        CaptureError::Timeout => format!(
+            "Hook timed out after {timeout_secs}s. Hook side effects may already have occurred."
+        ),
+    })?;
     Ok((status.code().unwrap_or(-1), stdout, stderr))
 }
 
@@ -171,7 +181,11 @@ fn hook_context(
 ) -> Result<(Vec<Hook>, crate::execution::ExecutionConfig), String> {
     let store = state.database()?;
     let config = store.execution_config()?;
-    let hooks = if config.bash.enabled { hooks(&store) } else { Vec::new() };
+    let hooks = if config.bash.enabled {
+        hooks(&store)
+    } else {
+        Vec::new()
+    };
     Ok((hooks, config))
 }
 
@@ -180,7 +194,9 @@ fn hook_context(
 fn workspace_available(workspace: &str) -> bool {
     let path = std::path::Path::new(workspace);
     path.is_absolute()
-        && std::fs::canonicalize(path).is_ok_and(|canonical| crate::workspace::same_canonical_path(&canonical, path) && canonical.is_dir())
+        && std::fs::canonicalize(path).is_ok_and(|canonical| {
+            crate::workspace::same_canonical_path(&canonical, path) && canonical.is_dir()
+        })
 }
 
 pub struct PreUse {
@@ -208,21 +224,15 @@ pub async fn pre_use(
     };
     if !workspace_available(workspace) {
         if matching(&hooks, EVENT_PRE_TOOL, alias).next().is_some() {
-            verdict.notices.push("Pre-tool hooks skipped because the execution workspace is unavailable.".into());
+            verdict.notices.push(
+                "Pre-tool hooks skipped because the execution workspace is unavailable.".into(),
+            );
         }
         return verdict;
     }
     let stdin = json!({"event": EVENT_PRE_TOOL, "conversationId": conversation_id, "workspace": workspace, "tool": alias, "arguments": arguments});
     for hook in matching(&hooks, EVENT_PRE_TOOL, alias) {
-        match run_hook(
-            workspace,
-            &config,
-            &hook.command,
-            &stdin,
-            hook.timeout_secs,
-        )
-        .await
-        {
+        match run_hook(workspace, &config, &hook.command, &stdin, hook.timeout_secs).await {
             Ok((2, _, stderr)) => {
                 verdict.blocked = Some(if stderr.trim().is_empty() {
                     format!("Hook '{}' blocked the call.", hook.id)
@@ -263,14 +273,17 @@ pub async fn post_use(
         return None;
     };
     if !workspace_available(workspace) {
-        return matching(&hooks, EVENT_POST_TOOL, alias).next()
-            .map(|_| "Post-tool hooks skipped because the execution workspace is unavailable.".into());
+        return matching(&hooks, EVENT_POST_TOOL, alias).next().map(|_| {
+            "Post-tool hooks skipped because the execution workspace is unavailable.".into()
+        });
     }
     let stdin = json!({"event": EVENT_POST_TOOL, "conversationId": conversation_id, "workspace": workspace, "tool": alias,
         "arguments": arguments, "result": result, "decision": decision});
     let mut note = String::new();
     for hook in matching(&hooks, EVENT_POST_TOOL, alias) {
-        let detail = match run_hook(workspace, &config, &hook.command, &stdin, hook.timeout_secs).await {
+        let detail = match run_hook(workspace, &config, &hook.command, &stdin, hook.timeout_secs)
+            .await
+        {
             Ok((0, stdout, _)) => stdout,
             Ok((code, _, stderr)) => format!("Hook '{}' exited {code}: {}", hook.id, stderr.trim()),
             Err(error) => format!("Hook '{}' failed: {error}", hook.id),
@@ -286,15 +299,19 @@ pub async fn post_use(
 }
 
 /// Fire-and-forget run_finished hooks. Call once per run completion.
-pub fn run_finished(state: &crate::AppState, conversation_id: &str, workspace: &str, detail: Value) {
+pub fn run_finished(
+    state: &crate::AppState,
+    conversation_id: &str,
+    workspace: &str,
+    detail: Value,
+) {
     let Ok((hooks, config)) = hook_context(state) else {
         return;
     };
     if !workspace_available(workspace) {
         return;
     }
-    let stdin =
-        json!({"event": EVENT_RUN_FINISHED, "conversationId": conversation_id, "workspace": workspace, "result": detail});
+    let stdin = json!({"event": EVENT_RUN_FINISHED, "conversationId": conversation_id, "workspace": workspace, "result": detail});
     for hook in hooks
         .iter()
         .filter(|hook| hook.enabled && hook.event == EVENT_RUN_FINISHED)
@@ -303,7 +320,9 @@ pub fn run_finished(state: &crate::AppState, conversation_id: &str, workspace: &
     {
         let (config, workspace, stdin) = (config.clone(), workspace.to_string(), stdin.clone());
         tokio::spawn(async move {
-            if !workspace_available(&workspace) { return; }
+            if !workspace_available(&workspace) {
+                return;
+            }
             let _ = run_hook(
                 &workspace,
                 &config,
@@ -377,7 +396,14 @@ mod tests {
         )
         .unwrap();
         drop(store);
-        let verdict = pre_use(&state, "conv", dir.path().to_str().unwrap(), "workspace_edit_file", &json!({})).await;
+        let verdict = pre_use(
+            &state,
+            "conv",
+            dir.path().to_str().unwrap(),
+            "workspace_edit_file",
+            &json!({}),
+        )
+        .await;
         assert_eq!(
             verdict.blocked.as_deref(),
             Some("no"),
@@ -385,7 +411,14 @@ mod tests {
             verdict.notices
         );
         // Non-matching aliases are untouched.
-        let verdict = pre_use(&state, "conv", dir.path().to_str().unwrap(), "check_report", &json!({})).await;
+        let verdict = pre_use(
+            &state,
+            "conv",
+            dir.path().to_str().unwrap(),
+            "check_report",
+            &json!({}),
+        )
+        .await;
         assert!(verdict.blocked.is_none());
     }
 
@@ -448,7 +481,14 @@ mod tests {
                 ],
             )
             .unwrap();
-        let verdict = pre_use(&state, "conv", dir.path().to_str().unwrap(), "check_run", &json!({})).await;
+        let verdict = pre_use(
+            &state,
+            "conv",
+            dir.path().to_str().unwrap(),
+            "check_run",
+            &json!({}),
+        )
+        .await;
         assert!(verdict.blocked.is_none());
         assert_eq!(verdict.notices.len(), 2, "{:?}", verdict.notices);
     }
@@ -483,18 +523,37 @@ mod tests {
     async fn deadline_covers_stdin_and_stops_descendants_in_the_selected_workspace() {
         let (global, state) = fixture();
         let selected = tempfile::tempdir().unwrap();
-        state.database().unwrap().save_setting(HOOKS_KEY, &vec![Hook {
-            id: "workspace".into(), event: EVENT_PRE_TOOL.into(), matcher: "*".into(),
-            command: "pwd > cwd; (sleep 1.4; touch late) & wait".into(),
-            timeout_secs: 1, enabled: true,
-        }]).unwrap();
+        state
+            .database()
+            .unwrap()
+            .save_setting(
+                HOOKS_KEY,
+                &vec![Hook {
+                    id: "workspace".into(),
+                    event: EVENT_PRE_TOOL.into(),
+                    matcher: "*".into(),
+                    command: "pwd > cwd; (sleep 1.4; touch late) & wait".into(),
+                    timeout_secs: 1,
+                    enabled: true,
+                }],
+            )
+            .unwrap();
         let workspace = selected.path().to_str().unwrap();
-        let verdict = pre_use(&state, "conv", workspace, "write", &json!({"content":"x".repeat(512 * 1024)})).await;
-        assert!(verdict.notices.iter().any(|note| note.contains("timed out")));
+        let verdict = pre_use(
+            &state,
+            "conv",
+            workspace,
+            "write",
+            &json!({"content":"x".repeat(512 * 1024)}),
+        )
+        .await;
+        assert!(verdict
+            .notices
+            .iter()
+            .any(|note| note.contains("timed out")));
         assert!(selected.path().join("cwd").exists());
         assert!(!global.path().join("cwd").exists());
         tokio::time::sleep(Duration::from_millis(550)).await;
         assert!(!selected.path().join("late").exists());
     }
-
 }

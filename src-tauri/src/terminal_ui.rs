@@ -436,10 +436,7 @@ fn emit_meta_if_changed(session: &PtySession, snapshot: TerminalMeta) {
 }
 
 fn refresh_meta(session: &PtySession, emit_event: bool) -> TerminalMeta {
-    let exited = session
-        .exit_code
-        .lock()
-        .is_ok_and(|slot| slot.is_some());
+    let exited = session.exit_code.lock().is_ok_and(|slot| slot.is_some());
     let (proc_cwd, proc_name) = if exited {
         (None, None)
     } else {
@@ -532,13 +529,20 @@ fn spawn_session(
 }
 
 /// Launch a provider directly, never interpolating account settings into a shell.
-pub(crate) fn open_agent(state: &crate::AppState, command: CommandBuilder) -> Result<String, String> {
+pub(crate) fn open_agent(
+    state: &crate::AppState,
+    command: CommandBuilder,
+) -> Result<String, String> {
     let session = spawn_command(command, 96, 20, None, None, String::new())?;
     insert_session(&mut *lock(&state.pty_sessions)?, session)
 }
 
 pub(crate) fn agent_exited(state: &crate::AppState, id: &str) -> bool {
-    state.pty_sessions.lock().ok().and_then(|sessions| sessions.get(id).cloned())
+    state
+        .pty_sessions
+        .lock()
+        .ok()
+        .and_then(|sessions| sessions.get(id).cloned())
         .is_none_or(|s| s.exit_code.lock().map_or(true, |code| code.is_some()))
 }
 
@@ -674,47 +678,45 @@ fn spawn_command(
     // input/output activity and gently while attached, exiting cleanly on close.
     let meta_weak = Arc::downgrade(&session);
     let meta_wake = session.meta_wake.clone();
-    std::thread::spawn(move || {
-        loop {
-            let (dirty, attached, exited) = {
-                let (lock, cvar) = &*meta_wake;
-                let Ok(mut wake) = lock.lock() else {
-                    break;
+    std::thread::spawn(move || loop {
+        let (dirty, attached, exited) = {
+            let (lock, cvar) = &*meta_wake;
+            let Ok(mut wake) = lock.lock() else {
+                break;
+            };
+            if wake.exited {
+                break;
+            }
+            if !wake.attached {
+                wake = match cvar.wait(wake) {
+                    Ok(guard) => guard,
+                    Err(_) => break,
                 };
-                if wake.exited {
-                    break;
-                }
-                if !wake.attached {
-                    wake = match cvar.wait(wake) {
-                        Ok(guard) => guard,
-                        Err(_) => break,
-                    };
-                } else if wake.dirty {
-                    let _ = cvar.wait_timeout(wake, META_SETTLE_DELAY);
-                    wake = match lock.lock() {
-                        Ok(guard) => guard,
-                        Err(_) => break,
-                    };
-                } else {
-                    let (guard, _) = match cvar.wait_timeout(wake, META_POLL_INTERVAL) {
-                        Ok(res) => res,
-                        Err(_) => break,
-                    };
-                    wake = guard;
-                }
-                let dirty = wake.dirty;
-                wake.dirty = false;
-                (dirty, wake.attached, wake.exited)
-            };
-            if exited {
-                break;
+            } else if wake.dirty {
+                let _ = cvar.wait_timeout(wake, META_SETTLE_DELAY);
+                wake = match lock.lock() {
+                    Ok(guard) => guard,
+                    Err(_) => break,
+                };
+            } else {
+                let (guard, _) = match cvar.wait_timeout(wake, META_POLL_INTERVAL) {
+                    Ok(res) => res,
+                    Err(_) => break,
+                };
+                wake = guard;
             }
-            let Some(live) = meta_weak.upgrade() else {
-                break;
-            };
-            if attached || dirty {
-                let _ = refresh_meta(&live, attached);
-            }
+            let dirty = wake.dirty;
+            wake.dirty = false;
+            (dirty, wake.attached, wake.exited)
+        };
+        if exited {
+            break;
+        }
+        let Some(live) = meta_weak.upgrade() else {
+            break;
+        };
+        if attached || dirty {
+            let _ = refresh_meta(&live, attached);
         }
     });
 
@@ -772,7 +774,7 @@ fn resolve_terminal_root(
 
 /// Spawn a fresh shell in the workspace root. Opening is separate from
 /// attaching so a remounted UI can reattach without duplicating sessions.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn terminal_open(
     state: tauri::State<'_, crate::AppState>,
     cols: u16,
@@ -865,7 +867,7 @@ pub fn terminal_ack(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn terminal_input(
     state: tauri::State<'_, crate::AppState>,
     id: String,
@@ -915,7 +917,7 @@ pub fn terminal_resize(
         .map_err(|error| format!("Terminal resize failed: {error}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn terminal_close(state: tauri::State<'_, crate::AppState>, id: String) -> Result<(), String> {
     close_agent(&state, &id)
 }
@@ -1060,11 +1062,9 @@ mod tests {
         );
         // Explicit project root resolves to that open project folder.
         assert_eq!(
-            resolve_terminal_root(
-                Some(project_b.to_string_lossy().into_owned()),
-                bind,
-                || Ok(saved_a.clone()),
-            )
+            resolve_terminal_root(Some(project_b.to_string_lossy().into_owned()), bind, || Ok(
+                saved_a.clone()
+            ),)
             .unwrap(),
             project_b.to_string_lossy()
         );
@@ -1119,10 +1119,7 @@ mod tests {
             vec![OscEvent::Title(Some("Vim — App.tsx".into()))]
         );
         // Empty title clears the OSC title
-        assert_eq!(
-            parser.feed("\x1b]0;\x07"),
-            vec![OscEvent::Title(None)]
-        );
+        assert_eq!(parser.feed("\x1b]0;\x07"), vec![OscEvent::Title(None)]);
         // OSC 7 local path with percent encoding
         assert_eq!(
             parser.feed("\x1b]7;file://localhost/home/papan/my%20project\x07"),
@@ -1160,7 +1157,8 @@ mod tests {
         let sub = temp.path().join("nested-dir");
         std::fs::create_dir_all(&sub).unwrap();
         let expected = std::fs::canonicalize(&sub).unwrap();
-        let session = spawn_session(temp.path().to_str().unwrap(), 80, 24, Some("/bin/sh")).unwrap();
+        let session =
+            spawn_session(temp.path().to_str().unwrap(), 80, 24, Some("/bin/sh")).unwrap();
         let cmd = format!("cd '{}'\n", expected.to_str().unwrap());
         session
             .writer

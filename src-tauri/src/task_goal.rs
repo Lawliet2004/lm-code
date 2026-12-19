@@ -135,7 +135,9 @@ impl Goal {
         &self,
         verification: &crate::verification_progress::Progress,
     ) -> bool {
-        self.criteria.iter().any(|item| matches!(item.result(verification).0, "pending" | "failed"))
+        self.criteria
+            .iter()
+            .any(|item| matches!(item.result(verification).0, "pending" | "failed"))
     }
 
     pub(crate) fn requires_command(&self, command: &str) -> bool {

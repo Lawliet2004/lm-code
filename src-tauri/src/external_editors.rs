@@ -111,10 +111,7 @@ const EDITOR_SPECS: &[EditorSpec] = &[
         desktop_ids: &["windsurf", "com.exafunction.windsurf"],
         desktop_names: &["windsurf"],
         mac_apps: &["Windsurf.app"],
-        windows_subpaths: &[
-            "Programs\\Windsurf\\Windsurf.exe",
-            "Windsurf\\Windsurf.exe",
-        ],
+        windows_subpaths: &["Programs\\Windsurf\\Windsurf.exe", "Windsurf\\Windsurf.exe"],
         os_filter: None,
     },
     EditorSpec {
@@ -256,11 +253,7 @@ const EDITOR_SPECS: &[EditorSpec] = &[
         id: "webstorm",
         name: "WebStorm",
         binaries: &["webstorm", "webstorm64", "webstorm.sh"],
-        desktop_ids: &[
-            "jetbrains-webstorm",
-            "webstorm",
-            "com.jetbrains.webstorm",
-        ],
+        desktop_ids: &["jetbrains-webstorm", "webstorm", "com.jetbrains.webstorm"],
         desktop_names: &["webstorm"],
         mac_apps: &["WebStorm.app"],
         windows_subpaths: &[],
@@ -609,10 +602,7 @@ pub(crate) fn live_detection_env() -> DetectionEnv {
 
     #[cfg(target_os = "linux")]
     {
-        for dir in [
-            "/snap/bin",
-            "/var/lib/flatpak/exports/bin",
-        ] {
+        for dir in ["/snap/bin", "/var/lib/flatpak/exports/bin"] {
             push_unique_dir(&mut search_dirs, &mut search_seen, PathBuf::from(dir));
         }
         for dir in [
@@ -768,7 +758,11 @@ pub(crate) fn build_launch_args(template_args: &[String], target: &Path) -> Vec<
         if matches!(arg.as_str(), "%f" | "%F" | "%u" | "%U") {
             out.push(target_str.to_string());
             replaced_any = true;
-        } else if arg.contains("%f") || arg.contains("%F") || arg.contains("%u") || arg.contains("%U") {
+        } else if arg.contains("%f")
+            || arg.contains("%F")
+            || arg.contains("%u")
+            || arg.contains("%U")
+        {
             let expanded = arg
                 .replace("%f", &target_str)
                 .replace("%F", &target_str)
@@ -930,10 +924,12 @@ fn scan_desktop_matches(env: &DetectionEnv) -> HashMap<&'static str, LaunchComma
                 }
             }
             if let Some(spec) = best_spec {
-                matches.entry(spec.id).or_insert_with(|| LaunchCommand::Binary {
-                    executable: entry.executable,
-                    args: entry.args,
-                });
+                matches
+                    .entry(spec.id)
+                    .or_insert_with(|| LaunchCommand::Binary {
+                        executable: entry.executable,
+                        args: entry.args,
+                    });
             }
         }
     }
@@ -990,11 +986,15 @@ fn scan_mac_app_matches(app_dirs: &[PathBuf]) -> HashMap<&'static str, LaunchCom
         paths.sort();
 
         for path in paths {
-            let Some(file_name) = path.file_name().map(|s| s.to_string_lossy().to_ascii_lowercase())
+            let Some(file_name) = path
+                .file_name()
+                .map(|s| s.to_string_lossy().to_ascii_lowercase())
             else {
                 continue;
             };
-            let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase())
+            let Some(stem) = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_ascii_lowercase())
             else {
                 continue;
             };
@@ -1177,11 +1177,8 @@ pub async fn open_in_editor(
     path: String,
     root: Option<String>,
 ) -> Result<(), String> {
-    let canonical = crate::workspace_ui::resolve_bound_workspace_target(
-        &state,
-        &path,
-        root.as_deref(),
-    )?;
+    let canonical =
+        crate::workspace_ui::resolve_bound_workspace_target(&state, &path, root.as_deref())?;
     let requested_id = editor_id.trim().to_string();
     if requested_id.is_empty() {
         return Err("Select an editor first.".into());
@@ -1231,7 +1228,10 @@ mod tests {
             "webstorm",
             "sublime-text",
         ] {
-            assert!(ids.contains(&expected), "missing expected editor {expected}");
+            assert!(
+                ids.contains(&expected),
+                "missing expected editor {expected}"
+            );
         }
         let unique: std::collections::HashSet<&str> = ids.iter().copied().collect();
         assert_eq!(unique.len(), ids.len(), "duplicate editor ids in catalog");

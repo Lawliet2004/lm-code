@@ -105,7 +105,8 @@ impl StreamContent {
         let index = event["index"]
             .as_u64()
             .ok_or("Claude content delta has no index.")?;
-        let block = self.blocks
+        let block = self
+            .blocks
             .get_mut(&index)
             .ok_or("Claude content delta arrived before its block.")?;
         if block.closed {
@@ -121,7 +122,9 @@ impl StreamContent {
             } else {
                 "content"
             };
-            return Err(format!("Claude completed before closing a {kind} block; no tool was executed."));
+            return Err(format!(
+                "Claude completed before closing a {kind} block; no tool was executed."
+            ));
         }
         Ok(())
     }
@@ -135,7 +138,11 @@ impl StreamContent {
         }) {
             return None;
         }
-        let mut blocks: Vec<Value> = self.blocks.values().map(|block| block.content.clone()).collect();
+        let mut blocks: Vec<Value> = self
+            .blocks
+            .values()
+            .map(|block| block.content.clone())
+            .collect();
         for call in calls {
             if let Some(block) = blocks
                 .iter_mut()
@@ -722,7 +729,10 @@ mod reasoning_tests {
         assert!(req.get("temperature").is_none());
         assert_eq!(req["cache_control"], json!({"type": "ephemeral"}));
         assert!(req["tools"][0].get("cache_control").is_none());
-        assert_eq!(req["tools"][1]["cache_control"], json!({"type": "ephemeral"}));
+        assert_eq!(
+            req["tools"][1]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
         let results = req["messages"][2]["content"].as_array().unwrap();
         assert_eq!(results[0]["tool_use_id"], "c1");
         assert_eq!(results[0]["is_error"], true);

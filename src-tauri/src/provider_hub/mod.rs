@@ -22,8 +22,8 @@ use crate::{
         process::user_home_dir,
         types::{
             is_provider_connected, visible_models_for, CreateProviderInstanceInput,
-            DriverDescriptor, ProviderAuthFlowState, ProviderAuthStatus,
-            ProviderHubConfig, ProviderHubSnapshot, ProviderInstanceConfig, ProviderInstanceStatus,
+            DriverDescriptor, ProviderAuthFlowState, ProviderAuthStatus, ProviderHubConfig,
+            ProviderHubSnapshot, ProviderInstanceConfig, ProviderInstanceStatus,
             ProviderInstanceTestResult, ProviderModelInfo,
         },
     },
@@ -91,7 +91,8 @@ pub async fn probe_instance(
         drivers::codex::select_cli(&mut probe).await;
     }
     if probe.enabled && state.provider_auth.is_active(&instance.id) {
-        let resolved = process::resolve_binary(instance.driver.default_binary(), &probe.binary_path);
+        let resolved =
+            process::resolve_binary(instance.driver.default_binary(), &probe.binary_path);
         return ProviderInstanceStatus {
             verification: None,
             instance_id: instance.id.clone(),
@@ -200,7 +201,12 @@ async fn probe_with_updates(
     .await
 }
 
-fn sync_voice_harness_from_default(_app: &AppHandle, _state: &AppState, _config: &ProviderHubConfig) {}
+fn sync_voice_harness_from_default(
+    _app: &AppHandle,
+    _state: &AppState,
+    _config: &ProviderHubConfig,
+) {
+}
 
 #[tauri::command]
 pub fn list_provider_drivers() -> Vec<DriverDescriptor> {
@@ -335,6 +341,25 @@ pub fn set_project_provider_override(
         }
     }
     save_config(&store, Some(&state.vault), &cfg)
+}
+
+#[tauri::command]
+pub async fn antigravity_usage_limits(
+    state: State<'_, AppState>,
+    instance_id: String,
+) -> Result<Vec<drivers::antigravity::QuotaWindow>, String> {
+    let config = load_config(&*state.database()?, Some(&state.vault))?;
+    let instance = config
+        .instance(&instance_id)
+        .filter(|inst| {
+            inst.driver == types::ProviderDriverKind::Antigravity && config.should_probe(inst)
+        })
+        .ok_or("Antigravity account unavailable.")?;
+    if state.provider_auth.is_active(&instance_id) {
+        return Err("Sign-in in progress.".into());
+    }
+    let env = resolve_instance_env(instance, Some(&state.vault));
+    drivers::antigravity::account_quota(instance, &env).await
 }
 
 #[tauri::command]

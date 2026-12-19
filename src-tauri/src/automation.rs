@@ -666,7 +666,8 @@ pub async fn automation_diagnostics(
             Err("Configure Node.js in Execution settings.".into())
         }
     });
-    let desktop = json!({"available": false, "message": "Desktop computer-use automation is disabled."});
+    let desktop =
+        json!({"available": false, "message": "Desktop computer-use automation is disabled."});
     Ok(
         json!({"browser":{"available":browser.is_ok(),"message":browser.unwrap_or_else(|e|e)},"computer":desktop,"browserVersion":BROWSER_VERSION}),
     )
@@ -839,8 +840,14 @@ mod tests {
     async fn a_browser_target_that_answers_with_a_private_address_is_refused() {
         // A name that resolves to a private address must never reach the
         // browser, even though the literal form is not visible in the call.
-        assert!(vet_browser_target(&json!({"url":"http://127.0.0.1/"})).await.is_err());
-        assert!(vet_browser_target(&json!({"url":"http://169.254.169.254/"})).await.is_err());
+        assert!(vet_browser_target(&json!({"url":"http://127.0.0.1/"}))
+            .await
+            .is_err());
+        assert!(
+            vet_browser_target(&json!({"url":"http://169.254.169.254/"}))
+                .await
+                .is_err()
+        );
         assert!(vet_browser_target(&json!({})).await.is_ok());
     }
     #[test]

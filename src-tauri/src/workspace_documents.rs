@@ -109,8 +109,13 @@ fn zip_kind(bytes: &[u8]) -> Format {
     if archive.len() > MAX_ZIP_MEMBERS {
         return Format::Zip;
     }
-    let Ok(names) = archive.file_names().map(|name| name.map(|name| name.into_owned()))
-        .collect::<Result<Vec<_>, _>>() else { return Format::Zip; };
+    let Ok(names) = archive
+        .file_names()
+        .map(|name| name.map(|name| name.into_owned()))
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return Format::Zip;
+    };
     if names.iter().any(|name| name == "word/document.xml") {
         Format::Docx
     } else if names.iter().any(|name| name == "xl/workbook.xml") {
@@ -279,8 +284,11 @@ fn read_office(bytes: &[u8], format: Format) -> Result<Value, String> {
     if archive.len() > MAX_ZIP_MEMBERS {
         return Err("The office container has too many members.".into());
     }
-    let names = archive.file_names().map(|name| name.map(|name| name.into_owned()))
-        .collect::<Result<Vec<_>, _>>().map_err(|_| "The office container has an invalid member name.")?;
+    let names = archive
+        .file_names()
+        .map(|name| name.map(|name| name.into_owned()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "The office container has an invalid member name.")?;
     let mut sections = Vec::new();
     match format {
         Format::Docx => {
@@ -288,10 +296,7 @@ fn read_office(bytes: &[u8], format: Format) -> Result<Value, String> {
             sections.push(json!({"section": "document", "text": office_text(&xml)}));
         }
         Format::Xlsx => {
-            if names
-                .iter()
-                .any(|name| name == "xl/sharedStrings.xml")
-            {
+            if names.iter().any(|name| name == "xl/sharedStrings.xml") {
                 let xml = member_text(&mut archive, "xl/sharedStrings.xml")?;
                 sections.push(json!({"section": "sharedStrings", "text": office_text(&xml)}));
             }

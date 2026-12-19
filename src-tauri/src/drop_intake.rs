@@ -140,7 +140,11 @@ fn inspect_single_path(raw: &str) -> DroppedPathItem {
     let canonical: PathBuf = match std::fs::canonicalize(candidate) {
         Ok(path) => path,
         Err(e) => {
-            return error_item(raw, fallback_name.clone(), format!("{fallback_name}: cannot access ({e})."));
+            return error_item(
+                raw,
+                fallback_name.clone(),
+                format!("{fallback_name}: cannot access ({e})."),
+            );
         }
     };
     let name = display_name(&canonical);
@@ -149,7 +153,11 @@ fn inspect_single_path(raw: &str) -> DroppedPathItem {
     let meta = match std::fs::metadata(&canonical) {
         Ok(meta) => meta,
         Err(e) => {
-            return error_item(&canon_str, name.clone(), format!("{name}: cannot inspect ({e})."));
+            return error_item(
+                &canon_str,
+                name.clone(),
+                format!("{name}: cannot inspect ({e})."),
+            );
         }
     };
 
@@ -178,14 +186,22 @@ fn inspect_single_path(raw: &str) -> DroppedPathItem {
     let mut header_file = match File::open(&canonical) {
         Ok(file) => file,
         Err(e) => {
-            return error_item(&canon_str, name.clone(), format!("{name}: cannot open ({e})."));
+            return error_item(
+                &canon_str,
+                name.clone(),
+                format!("{name}: cannot open ({e})."),
+            );
         }
     };
     let mut header = vec![0u8; HEADER_SNIFF_BYTES];
     let header_len = match header_file.read(&mut header) {
         Ok(n) => n,
         Err(e) => {
-            return error_item(&canon_str, name.clone(), format!("{name}: cannot read ({e})."));
+            return error_item(
+                &canon_str,
+                name.clone(),
+                format!("{name}: cannot read ({e})."),
+            );
         }
     };
     header.truncate(header_len);
@@ -205,7 +221,11 @@ fn inspect_single_path(raw: &str) -> DroppedPathItem {
             let file = match File::open(&canonical) {
                 Ok(file) => file,
                 Err(e) => {
-                    return error_item(&canon_str, name.clone(), format!("{name}: cannot open ({e})."));
+                    return error_item(
+                        &canon_str,
+                        name.clone(),
+                        format!("{name}: cannot open ({e})."),
+                    );
                 }
             };
             let bytes = match read_bounded_file(file, MAX_MEDIA_BYTES, &name) {
@@ -258,7 +278,11 @@ fn inspect_single_path(raw: &str) -> DroppedPathItem {
     let file = match File::open(&canonical) {
         Ok(file) => file,
         Err(e) => {
-            return error_item(&canon_str, name.clone(), format!("{name}: cannot open ({e})."));
+            return error_item(
+                &canon_str,
+                name.clone(),
+                format!("{name}: cannot open ({e})."),
+            );
         }
     };
     let bytes = match read_bounded_file(file, MAX_TEXT_BYTES, &name) {
@@ -326,7 +350,9 @@ mod tests {
         std::fs::create_dir(&sub).unwrap();
 
         let png_path = dir.path().join("shot.png");
-        let png_bytes = [0x89u8, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 0, 0, 0, 0];
+        let png_bytes = [
+            0x89u8, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 0, 0, 0, 0,
+        ];
         std::fs::write(&png_path, png_bytes).unwrap();
 
         let jpg_path = dir.path().join("photo.JPG");
@@ -345,13 +371,7 @@ mod tests {
         std::fs::write(&text_path, "<script>console.log('hi')</script>\n").unwrap();
 
         let paths = [
-            &sub,
-            &png_path,
-            &jpg_path,
-            &webp_path,
-            &pdf_path,
-            &mp4_path,
-            &text_path,
+            &sub, &png_path, &jpg_path, &webp_path, &pdf_path, &mp4_path, &text_path,
         ]
         .into_iter()
         .map(|p| p.to_string_lossy().into_owned())
@@ -359,13 +379,27 @@ mod tests {
 
         let results = inspect_dropped_paths(&paths);
         assert_eq!(results.len(), 7);
-        assert!(matches!(&results[0], DroppedPathItem::Directory { name, .. } if name == "my-project"));
-        assert!(matches!(&results[1], DroppedPathItem::Image { mime_type, image_url, .. } if mime_type == "image/png" && image_url.starts_with("data:image/png;base64,")));
-        assert!(matches!(&results[2], DroppedPathItem::Image { mime_type, .. } if mime_type == "image/jpeg"));
-        assert!(matches!(&results[3], DroppedPathItem::Image { mime_type, .. } if mime_type == "image/webp"));
-        assert!(matches!(&results[4], DroppedPathItem::Media { mime_type, media_url, .. } if mime_type == "application/pdf" && media_url.starts_with("data:application/pdf;base64,")));
-        assert!(matches!(&results[5], DroppedPathItem::Media { mime_type, .. } if mime_type == "video/mp4"));
-        assert!(matches!(&results[6], DroppedPathItem::Text { name, content, .. } if name == "notes.svelte" && content.contains("console.log")));
+        assert!(
+            matches!(&results[0], DroppedPathItem::Directory { name, .. } if name == "my-project")
+        );
+        assert!(
+            matches!(&results[1], DroppedPathItem::Image { mime_type, image_url, .. } if mime_type == "image/png" && image_url.starts_with("data:image/png;base64,"))
+        );
+        assert!(
+            matches!(&results[2], DroppedPathItem::Image { mime_type, .. } if mime_type == "image/jpeg")
+        );
+        assert!(
+            matches!(&results[3], DroppedPathItem::Image { mime_type, .. } if mime_type == "image/webp")
+        );
+        assert!(
+            matches!(&results[4], DroppedPathItem::Media { mime_type, media_url, .. } if mime_type == "application/pdf" && media_url.starts_with("data:application/pdf;base64,"))
+        );
+        assert!(
+            matches!(&results[5], DroppedPathItem::Media { mime_type, .. } if mime_type == "video/mp4")
+        );
+        assert!(
+            matches!(&results[6], DroppedPathItem::Text { name, content, .. } if name == "notes.svelte" && content.contains("console.log"))
+        );
     }
 
     #[test]
@@ -386,7 +420,8 @@ mod tests {
 
         let large_txt = dir.path().join("huge.txt");
         let mut f = File::create(&large_txt).unwrap();
-        f.write_all(&vec![b'a'; (MAX_TEXT_BYTES + 1) as usize]).unwrap();
+        f.write_all(&vec![b'a'; (MAX_TEXT_BYTES + 1) as usize])
+            .unwrap();
 
         let large_pdf = dir.path().join("huge.pdf");
         let mut pdf = File::create(&large_pdf).unwrap();
@@ -395,7 +430,10 @@ mod tests {
 
         let paths = vec![
             "relative/path.txt".to_string(),
-            dir.path().join("missing.pdf").to_string_lossy().into_owned(),
+            dir.path()
+                .join("missing.pdf")
+                .to_string_lossy()
+                .into_owned(),
             fake_png.to_string_lossy().into_owned(),
             gif_path.to_string_lossy().into_owned(),
             binary_txt.to_string_lossy().into_owned(),
@@ -406,14 +444,30 @@ mod tests {
 
         let results = inspect_dropped_paths(&paths);
         assert_eq!(results.len(), 8);
-        assert!(matches!(&results[0], DroppedPathItem::Error { message, .. } if message.contains("absolute")));
-        assert!(matches!(&results[1], DroppedPathItem::Error { message, .. } if message.contains("cannot access")));
-        assert!(matches!(&results[2], DroppedPathItem::Error { message, .. } if message.contains("not supported")));
-        assert!(matches!(&results[3], DroppedPathItem::Error { message, .. } if message.contains("PNG, JPEG, WebP")));
-        assert!(matches!(&results[4], DroppedPathItem::Error { message, .. } if message.contains("UTF-8 text")));
-        assert!(matches!(&results[5], DroppedPathItem::Error { message, .. } if message.contains("UTF-8 text")));
-        assert!(matches!(&results[6], DroppedPathItem::Error { message, .. } if message.contains("250 KB")));
-        assert!(matches!(&results[7], DroppedPathItem::Error { message, .. } if message.contains("10 MiB")));
+        assert!(
+            matches!(&results[0], DroppedPathItem::Error { message, .. } if message.contains("absolute"))
+        );
+        assert!(
+            matches!(&results[1], DroppedPathItem::Error { message, .. } if message.contains("cannot access"))
+        );
+        assert!(
+            matches!(&results[2], DroppedPathItem::Error { message, .. } if message.contains("not supported"))
+        );
+        assert!(
+            matches!(&results[3], DroppedPathItem::Error { message, .. } if message.contains("PNG, JPEG, WebP"))
+        );
+        assert!(
+            matches!(&results[4], DroppedPathItem::Error { message, .. } if message.contains("UTF-8 text"))
+        );
+        assert!(
+            matches!(&results[5], DroppedPathItem::Error { message, .. } if message.contains("UTF-8 text"))
+        );
+        assert!(
+            matches!(&results[6], DroppedPathItem::Error { message, .. } if message.contains("250 KB"))
+        );
+        assert!(
+            matches!(&results[7], DroppedPathItem::Error { message, .. } if message.contains("10 MiB"))
+        );
     }
 
     #[test]

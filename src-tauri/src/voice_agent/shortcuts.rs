@@ -94,10 +94,30 @@ fn named_qt_key(name: &str) -> Option<(&'static str, i32, bool)> {
     if let Some(num) = lower.strip_prefix('f').and_then(|s| s.parse::<u8>().ok()) {
         if (1..=24).contains(&num) {
             let canonical: &'static str = match num {
-                1 => "F1", 2 => "F2", 3 => "F3", 4 => "F4", 5 => "F5", 6 => "F6",
-                7 => "F7", 8 => "F8", 9 => "F9", 10 => "F10", 11 => "F11", 12 => "F12",
-                13 => "F13", 14 => "F14", 15 => "F15", 16 => "F16", 17 => "F17", 18 => "F18",
-                19 => "F19", 20 => "F20", 21 => "F21", 22 => "F22", 23 => "F23", _ => "F24",
+                1 => "F1",
+                2 => "F2",
+                3 => "F3",
+                4 => "F4",
+                5 => "F5",
+                6 => "F6",
+                7 => "F7",
+                8 => "F8",
+                9 => "F9",
+                10 => "F10",
+                11 => "F11",
+                12 => "F12",
+                13 => "F13",
+                14 => "F14",
+                15 => "F15",
+                16 => "F16",
+                17 => "F17",
+                18 => "F18",
+                19 => "F19",
+                20 => "F20",
+                21 => "F21",
+                22 => "F22",
+                23 => "F23",
+                _ => "F24",
             };
             return Some((canonical, 0x0100_002F + i32::from(num), true));
         }
@@ -161,7 +181,10 @@ pub fn parse_shortcut(raw: &str) -> Result<ParsedShortcut, String> {
                 key_name = Some(canonical.to_string());
                 key_code = code;
                 standalone = allow_standalone;
-            } else if part.len() == 1 && part.is_ascii() && part.chars().next().unwrap().is_ascii_alphanumeric() {
+            } else if part.len() == 1
+                && part.is_ascii()
+                && part.chars().next().unwrap().is_ascii_alphanumeric()
+            {
                 let ch = part.chars().next().unwrap().to_ascii_uppercase();
                 key_name = Some(ch.to_string());
                 key_code = ch as i32;
@@ -248,10 +271,20 @@ enum GestureIntent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GestureCommand {
     None,
-    StartRecording { action: VoiceAction, provisional: bool },
-    ConfirmRecording { action: VoiceAction, tap_window_ms: Option<u64> },
-    LockHandsFree { action: VoiceAction },
-    StopAndSend { action: VoiceAction },
+    StartRecording {
+        action: VoiceAction,
+        provisional: bool,
+    },
+    ConfirmRecording {
+        action: VoiceAction,
+        tap_window_ms: Option<u64>,
+    },
+    LockHandsFree {
+        action: VoiceAction,
+    },
+    StopAndSend {
+        action: VoiceAction,
+    },
     Cancel,
 }
 
@@ -272,7 +305,12 @@ impl GestureEngine {
         self.tap_deadline = None;
     }
 
-    pub fn on_press(&mut self, action: VoiceAction, provisional: bool, now: Instant) -> GestureCommand {
+    pub fn on_press(
+        &mut self,
+        action: VoiceAction,
+        provisional: bool,
+        now: Instant,
+    ) -> GestureCommand {
         if self.capturing_shortcut {
             return GestureCommand::None;
         }
@@ -452,7 +490,12 @@ pub mod wayland_keystate {
     const KEY_ALTGR: u32 = 7;
     const STATE_PRESSED: u32 = 3;
 
-    fn write_msg(stream: &mut UnixStream, obj: u32, opcode: u16, payload: &[u8]) -> std::io::Result<()> {
+    fn write_msg(
+        stream: &mut UnixStream,
+        obj: u32,
+        opcode: u16,
+        payload: &[u8],
+    ) -> std::io::Result<()> {
         let size = (8 + payload.len()) as u32;
         let mut buf = Vec::with_capacity(size as usize);
         buf.extend_from_slice(&obj.to_ne_bytes());
@@ -625,7 +668,10 @@ pub mod wayland_keystate {
         Ok(())
     }
 
-    pub fn spawn_monitor<F>(stop: Arc<AtomicBool>, on_mask: F) -> Option<std::thread::JoinHandle<()>>
+    pub fn spawn_monitor<F>(
+        stop: Arc<AtomicBool>,
+        on_mask: F,
+    ) -> Option<std::thread::JoinHandle<()>>
     where
         F: FnMut(u32) + Send + 'static,
     {
@@ -693,11 +739,9 @@ impl MultiChordTracker {
                 // User lifted one modifier slightly before the other (staggered release).
                 // Stay pending until all modifiers release or KWin confirms.
                 self.releasing_chord = Some((action, chord));
-                if self
-                    .confirmed
-                    .remove(&action)
-                    .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(MODIFIER_CONFIRM_MS))
-                {
+                if self.confirmed.remove(&action).is_some_and(|at| {
+                    now.saturating_duration_since(at) < Duration::from_millis(MODIFIER_CONFIRM_MS)
+                }) {
                     self.releasing_chord = None;
                     return ChordEvent::ConfirmedRelease(action);
                 }
@@ -733,11 +777,9 @@ impl MultiChordTracker {
     }
 
     fn finish_release(&mut self, action: VoiceAction, now: Instant) -> ChordEvent {
-        if self
-            .confirmed
-            .remove(&action)
-            .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(MODIFIER_CONFIRM_MS))
-        {
+        if self.confirmed.remove(&action).is_some_and(|at| {
+            now.saturating_duration_since(at) < Duration::from_millis(MODIFIER_CONFIRM_MS)
+        }) {
             return ChordEvent::ConfirmedRelease(action);
         }
         self.pending_validation = Some((action, now + Duration::from_millis(MODIFIER_CONFIRM_MS)));
@@ -793,8 +835,13 @@ pub struct ShortcutRegistrationReport {
 
 #[derive(Debug, Clone)]
 pub enum ShortcutSignal {
-    Press { action: VoiceAction, provisional: bool },
-    Release { action: VoiceAction },
+    Press {
+        action: VoiceAction,
+        provisional: bool,
+    },
+    Release {
+        action: VoiceAction,
+    },
     Abort,
 }
 
@@ -938,7 +985,8 @@ fn deactivate_kde_shortcuts_sync() -> Result<(), String> {
 
 #[cfg(target_os = "linux")]
 fn check_kwin_supports_modifier_only(conn: &zbus::blocking::Connection) -> bool {
-    let Ok(proxy) = zbus::blocking::Proxy::new(conn, "org.kde.KWin", "/KWin", "org.kde.KWin") else {
+    let Ok(proxy) = zbus::blocking::Proxy::new(conn, "org.kde.KWin", "/KWin", "org.kde.KWin")
+    else {
         return false;
     };
     let Ok(info): Result<String, _> = proxy.call("supportInformation", &()) else {
@@ -1023,7 +1071,10 @@ fn start_linux_shortcuts(
     shortcut_new: String,
     shortcut_followup: String,
     on_signal: Arc<dyn Fn(ShortcutSignal) + Send + Sync>,
-) -> (ShortcutRegistrationReport, Option<tauri::async_runtime::JoinHandle<()>>) {
+) -> (
+    ShortcutRegistrationReport,
+    Option<tauri::async_runtime::JoinHandle<()>>,
+) {
     let mut report = ShortcutRegistrationReport {
         backend: if is_kde_desktop() {
             "KDE Global Shortcuts".into()
@@ -1119,13 +1170,14 @@ fn start_linux_shortcuts(
         return (report, None);
     }
 
-    let component_path: zbus::zvariant::OwnedObjectPath = match accel.call("getComponent", &(APP_ID,)) {
-        Ok(path) => path,
-        Err(err) => {
-            report.new_error = Some(format!("Could not bind KDE shortcut component: {err}"));
-            return (report, None);
-        }
-    };
+    let component_path: zbus::zvariant::OwnedObjectPath =
+        match accel.call("getComponent", &(APP_ID,)) {
+            Ok(path) => path,
+            Err(err) => {
+                report.new_error = Some(format!("Could not bind KDE shortcut component: {err}"));
+                return (report, None);
+            }
+        };
 
     let has_wayland = wayland_keystate::wayland_socket_path().is_some();
     let has_modifier_only = active_bindings.values().any(|p| p.modifier_only);
@@ -1189,7 +1241,8 @@ fn start_linux_shortcuts(
         let Ok(mut pressed_stream) = component.receive_signal("globalShortcutPressed").await else {
             return;
         };
-        let Ok(mut released_stream) = component.receive_signal("globalShortcutReleased").await else {
+        let Ok(mut released_stream) = component.receive_signal("globalShortcutReleased").await
+        else {
             return;
         };
 
@@ -1397,7 +1450,11 @@ mod tests {
         );
         // Staggered release: lift Shift 180ms before lifting Super (must NOT abort!)
         assert_eq!(
-            t.on_modifier_mask(shift | super_key, super_key, t0 + Duration::from_millis(180)),
+            t.on_modifier_mask(
+                shift | super_key,
+                super_key,
+                t0 + Duration::from_millis(180)
+            ),
             ChordEvent::None
         );
         // Lift Super -> starts validation timer; KWin confirms -> ConfirmedRelease
@@ -1420,7 +1477,11 @@ mod tests {
             ChordEvent::ProvisionalPress(VoiceAction::NewTask)
         );
         assert_eq!(
-            t.on_modifier_mask(shift | super_key, shift | super_key | alt, t1 + Duration::from_millis(50)),
+            t.on_modifier_mask(
+                shift | super_key,
+                shift | super_key | alt,
+                t1 + Duration::from_millis(50)
+            ),
             ChordEvent::Abort
         );
     }

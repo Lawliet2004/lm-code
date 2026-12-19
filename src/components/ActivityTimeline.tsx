@@ -6,6 +6,7 @@ import type { Message, SessionEvent } from '../lib/types';
 import { isPlanStateTool } from './PlanChecklist';
 import { ReasoningDisclosure } from './ReasoningDisclosure';
 import { ActivityLabel } from './ActivityIndicator';
+import { ActivityHistory, historyRanges } from './ActivityHistory';
 import { ActivityBatch, batchAction } from './ActivityBatch';
 import { TraceIcon, toolKindOf } from './TraceIcon';
 import { reduceTurnItems, subscribeTurnItems, type TurnItem } from '../lib/turnItems';
@@ -33,7 +34,31 @@ export function useSessionActivity(conversationId: string, generating: boolean) 
     setHistoryError('');
     if (!nativeAvailable || conversationId === 'new' || !api.getSessionEvents) return;
     const pageSize = 500;
-    const merge = (batch: SessionEvent[]) => setEvents(current => [...new Map([...current, ...batch].map(event => [event.seq, event])).values()].sort((a, b) => a.seq - b.seq));
+    // IPC and recovery polling deliver the same immutable journal entries.
+    // Avoid sorting the entire turn for every token or duplicate delivery.
+    const seen = new Set<number>();
+    const merge = (batch: SessionEvent[]) => {
+      const fresh = batch.filter(event => {
+        if (seen.has(event.seq)) return false;
+        seen.add(event.seq);
+        return true;
+      });
+      if (!fresh.length) return;
+      setEvents(current => {
+        const next = current.concat(fresh);
+        return (!current.length || current[current.length - 1].seq < fresh[0].seq)
+          && fresh.every((event, index) => !index || fresh[index - 1].seq < event.seq)
+          ? next : next.sort((a, b) => a.seq - b.seq);
+      });
+    };
+    let flushTimer: ReturnType<typeof setTimeout> | undefined;
+    let notificationTimer: ReturnType<typeof setTimeout> | undefined;
+    const buffered: SessionEvent[] = [];
+    function flush() {
+      clearTimeout(flushTimer);
+      flushTimer = undefined;
+      if (!disposed && buffered.length) merge(buffered.splice(0));
+    }
     const receiveEarlier = (batch: SessionEvent[]) => {
       const first = batch[0]?.seq;
       earlier = batch.length === pageSize && first > 1 ? first : undefined;
@@ -84,7 +109,12 @@ export function useSessionActivity(conversationId: string, generating: boolean) 
     reload.current = () => void load();
     const stopItems = subscribeTurnItems(conversationId, event => {
       if (disposed) return;
-      setEvents(current => current.some(existing => existing.seq === event.seq) ? current : [...current, event].sort((a, b) => a.seq - b.seq));
+      buffered.push(event);
+      if (event.eventType === 'item.delta') {
+        flushTimer ??= setTimeout(flush, 50);
+      } else {
+        flush();
+      }
       const item = (event.payload as { item?: { kind?: unknown } } | null)?.item;
       if (event.eventType === 'item.started' && item?.kind === 'approval') void load();
     });
@@ -92,10 +122,15 @@ export function useSessionActivity(conversationId: string, generating: boolean) 
     // Subscribe before recovery loading. Both paths read the same committed
     // journal; polling also covers missed notifications and older backends.
     if (api.onSessionActivity) void api.onSessionActivity(conversationId, seq => {
-      if (!disposed && seq >= cursor) void load();
+      if (disposed || seq < cursor) return;
+      if (!generatingRef.current) void load();
+      else notificationTimer ??= setTimeout(() => {
+        notificationTimer = undefined;
+        void load();
+      }, 100);
     }).then(stop => { if (disposed) stop(); else unlisten = stop; }).catch(() => { /* Polling remains available. */ });
     void load();
-    return () => { disposed = true; stopItems(); unlisten?.(); clearTimeout(timer); reload.current = null; loadEarlier.current = null; };
+    return () => { disposed = true; clearTimeout(flushTimer); clearTimeout(notificationTimer); stopItems(); unlisten?.(); clearTimeout(timer); reload.current = null; loadEarlier.current = null; };
   }, [conversationId]);
   useEffect(() => {
     if (previousGenerating.current === generating) return;
@@ -123,7 +158,7 @@ const replay = new WeakMap<SessionEvent, { result?: SessionEvent; processId?: st
 export function activityTools(events: SessionEvent[], messages: Message[], items = reduceTurnItems(events), active = true): Message[] {
   const calls = toolCalls(events);
   if (!calls.length) return messages.filter(message => message.role === 'tool' && !isPlanMessage(message));
-  const resultEvents = [...events].sort((a, b) => a.seq - b.seq).filter(event => event.eventType === 'tool_result');
+  const resultEvents = events.filter(event => event.eventType === 'tool_result').sort((a, b) => a.seq - b.seq);
   const results = new Map(resultEvents.map(event => [JSON.stringify([event.runId, event.stepId ?? null, event.toolCallId]), event]));
   const processes = new Map(events.filter(event => event.eventType === 'process_started' && event.toolCallId)
     .map(event => [JSON.stringify([event.runId, event.stepId ?? null, event.toolCallId]), (event.payload as { processId?: string })?.processId]));
@@ -209,10 +244,13 @@ export function activityTools(events: SessionEvent[], messages: Message[], items
 function sequencedTools(events: SessionEvent[], tools: Message[]): Map<number, Message> {
   const calls = toolCalls(events);
   const entries = new Map(calls.map((event, index) => [event.seq, tools[index]]));
-  for (const message of tools.slice(calls.length)) {
+  // A restored long turn may have hundreds of rows before the first loaded
+  // event. Allocate fractional positions once, without probing prior rows.
+  const extra = tools.slice(calls.length);
+  for (const [index, message] of extra.entries()) {
     const next = events.find(event => event.createdAt > message.createdAt);
-    let seq = next ? next.seq - 0.5 : (events[events.length - 1]?.seq ?? 0) + 0.5;
-    while (entries.has(seq)) seq += 0.0001;
+    const before = next?.seq ?? (events[events.length - 1]?.seq ?? 0) + 1;
+    const seq = before - 1 + (index + 1) / (extra.length + 1);
     entries.set(seq, message);
   }
   const owned = new Map<string, { seq: number; message: Message; frames: Map<number, unknown> }>();
@@ -276,21 +314,26 @@ function ToolDraftRow({ item, generating }: { item: TurnItem; generating: boolea
   </details>;
 }
 
-export function ActivityTimeline({ events, messages, renderMessage, renderTool, generating = false, waiting = false, workLabel, collapseWork = false }: {
+export function ActivityTimeline({ events, messages, renderMessage, renderTool, generating = false, waiting = false, workLabel, turnItems, turnTools, fileDetails, completed, collapseWork = false }: {
   events: SessionEvent[]; messages: Message[];
   renderMessage: (message: Message, variant?: 'commentary') => ReactNode; renderTool: (message: Message) => ReactNode;
   generating?: boolean;
   waiting?: boolean;
   workLabel?: string;
+  turnItems?: TurnItem[];
+  turnTools?: Message[];
+  completed?: boolean;
+  fileDetails?: ReactNode;
   collapseWork?: boolean;
 }) {
   const workId = useId();
+  const inspectedRows = useRef(new Set<string>());
   const [turnWorkOpen, setTurnWorkOpen] = useState(false);
   const [turnWorkInspected, setTurnWorkInspected] = useState(false);
   const assistants = messages.filter(m => m.role === 'assistant');
   const assistant = assistants[assistants.length - 1];
-  const typedItems = useMemo(() => reduceTurnItems(events), [events]);
-  const tools = useMemo(() => activityTools(events, messages, typedItems, generating), [events, messages, typedItems, generating]);
+  const typedItems = useMemo(() => turnItems ?? reduceTurnItems(events), [events, turnItems]);
+  const tools = useMemo(() => turnTools ?? activityTools(events, messages, typedItems, generating), [events, messages, typedItems, generating, turnTools]);
   // A turn can contain more than one assistant message (for example after a
   // retry). Prefer the saved/live message text to the journal, which records
   // the same reasoning by model round, and retain all messages in that turn.
@@ -300,6 +343,7 @@ export function ActivityTimeline({ events, messages, renderMessage, renderTool, 
   const measured = durations.length > 0 && durations.every(value => typeof value === 'number' && Number.isFinite(value) && value >= 0);
   const reasoningMs = measured ? (durations as number[]).reduce((sum, value) => sum + value, 0) : undefined;
   const compactions = events.filter(e => e.eventType === 'compaction');
+  const finished = completed ?? events.some(e => e.eventType === 'turn_end');
   const hasAnswer = Boolean(assistant?.content?.trim());
   const reasoningActive = generating && !waiting;
   const executing = tools.some(tool => tool.status === 'streaming') || typedItems.some(item => item.kind === 'tool' && item.status === 'running');
@@ -335,8 +379,8 @@ export function ActivityTimeline({ events, messages, renderMessage, renderTool, 
     if (record.request?.decision === 'pending') return true;
     const data = record.result?.data ?? record.result ?? {};
     const proc = data.process ?? data;
-    return (proc.state ?? data.processState) === 'running';
-  }) || drafts.some(item => item.status === 'running');
+    return !finished && (proc.state ?? data.processState) === 'running';
+  }) || (!finished && drafts.some(item => item.status === 'running'));
 
   const feed: ReactNode[] = [];
   if (!orderedThoughts.length && reasoning) {
@@ -349,10 +393,35 @@ export function ActivityTimeline({ events, messages, renderMessage, renderTool, 
     if (appendLive) pendingThought = '';
     return [thought.seq, { ...thought, text: thought.text + appendLive, index }];
   }));
-  const toolBySeq = sequencedTools(events, tools);
+  const toolBySeq = useMemo(() => sequencedTools(events, tools), [events, tools]);
   const draftBySeq = new Map(drafts.map(item => [item.seq, item]));
   const orderedSeqs = [...new Set([...commentary.keys(), ...thoughtBySeq.keys(), ...toolBySeq.keys(), ...draftBySeq.keys()])].sort((a, b) => a - b);
+  const history = collapseWork
+    ? historyRanges(orderedSeqs, toolBySeq, thoughtBySeq, generating, inspectedRows.current)
+    : undefined;
   for (let index = 0; index < orderedSeqs.length; index++) {
+    const range = history?.get(index);
+    if (range) {
+      const start = index;
+      feed.push(<ActivityHistory key={`history-${range.key}`} range={range} renderRows={limit => {
+        const rows: ReactNode[] = [];
+        let shown = 0;
+        for (let i = start; i <= range.end && shown < limit; i++) {
+          const seq = orderedSeqs[i];
+          const action = toolBySeq.get(seq);
+          const thought = thoughtBySeq.get(seq);
+          if (action) {
+            rows.push(<Fragment key={toolRowKey(action)}>{renderTool(action)}</Fragment>);
+            shown++;
+          } else if (thought) {
+            rows.push(<ReasoningDisclosure key={`thought-${seq}`} text={thought.text} durationMs={thought.durationMs} active={false} />);
+          }
+        }
+        return rows;
+      }} />);
+      index = range.end;
+      continue;
+    }
     const seq = orderedSeqs[index];
     const tool = toolBySeq.get(seq);
     if (tool) {
@@ -362,7 +431,7 @@ export function ActivityTimeline({ events, messages, renderMessage, renderTool, 
       // Keep each group within a single action type and a single run.
       while (first && index + 1 < orderedSeqs.length) {
         const next = toolBySeq.get(orderedSeqs[index + 1]);
-        if (!next || toolRecord(next).request?.runId !== run) break;
+        if (!next || history?.has(index + 1) || toolRecord(next).request?.runId !== run) break;
         const action = batchAction(next);
         if (!action || action !== first) break;
         batch.push(next);
@@ -373,11 +442,11 @@ export function ActivityTimeline({ events, messages, renderMessage, renderTool, 
       const nextSeq = orderedSeqs[index + 1];
       const followedByContent = (nextSeq !== undefined && draftBySeq.get(nextSeq)?.status !== 'running') || pendingThought || remaining.trim();
       const settled = !!first && (!generating || !!followedByContent || first === 'image') && batch.every(row => row.status === 'complete');
-      feed.push(<ActivityBatch key={`tool-${toolRowKey(tool)}`} tools={batch} kind={first} settled={settled} renderTool={renderTool} />);
+      feed.push(<ActivityBatch key={`tool-${toolRowKey(tool)}`} tools={batch} onInspect={() => batch.forEach(row => inspectedRows.current.add(toolRowKey(row)))} kind={first} settled={settled} renderTool={renderTool} />);
       continue;
     }
     const thought = thoughtBySeq.get(seq);
-    if (thought) feed.push(<ReasoningDisclosure key={`thought-${thought.index}`} text={thought.text} durationMs={thought.durationMs} active={thought.thinking} />);
+    if (thought) feed.push(<ReasoningDisclosure onInspect={() => inspectedRows.current.add(String(seq))} key={`thought-${thought.index}`} text={thought.text} durationMs={thought.durationMs} active={thought.thinking} />);
     const draft = draftBySeq.get(seq);
     if (draft) feed.push(<ToolDraftRow key={draft.id} item={draft} generating={generating} />);
     const segment = commentary.get(seq);
@@ -387,6 +456,15 @@ export function ActivityTimeline({ events, messages, renderMessage, renderTool, 
     }
   }
   if (pendingThought) feed.push(<ReasoningDisclosure key={`thought-${orderedThoughts.length}`} text={pendingThought} active={reasoningActive} />);
+  if (compactions.length) {
+    feed.push(<details className="activity-compaction" key="compactions">
+      <summary>Context compacted{compactions.length > 1 ? ` ×${compactions.length}` : ''}</summary>
+      {compactions.map(event => {
+        const artifact = (event.payload as { artifact?: unknown } | null)?.artifact;
+        return <p key={event.id}>{typeof artifact === 'string' ? artifact : 'Older activity was summarized.'}</p>;
+      })}
+    </details>);
+  }
   // Never fold the only copy of a response, even with a partial journal.
   const canCollapseTurnWork = Boolean(collapseWork && !generating && remaining.trim() && feed.length && !hasActiveRequirement);
   const resolvedWorkLabel = workLabel || `Worked · ${tools.length} ${tools.length === 1 ? 'step' : 'steps'}`;
@@ -396,8 +474,12 @@ export function ActivityTimeline({ events, messages, renderMessage, renderTool, 
   return <div className="activity-feed">
     <div className={canCollapseTurnWork ? 'turn-work' : 'activity-live-steps'} data-open={showWork}
       onClickCapture={event => {
-        if (generating && (event.target as Element).closest('summary, .activity-batch-toggle')) {
-          setTurnWorkOpen(true);
+        const toggle = (event.target as Element).closest('summary, .activity-batch-toggle');
+        if (generating && toggle) {
+          // A closed inspector should not pin the whole log at completion.
+          const closing = toggle.getAttribute('aria-expanded') === 'true'
+            || (toggle.tagName === 'SUMMARY' && toggle.closest('details')?.open);
+          setTurnWorkOpen(!closing);
           setTurnWorkInspected(true);
         }
       }}>
@@ -418,10 +500,11 @@ export function ActivityTimeline({ events, messages, renderMessage, renderTool, 
         data-open={showWork} inert={!showWork} id={workId}>
         <div className={canCollapseTurnWork ? 'turn-work-steps' : 'activity-live-steps'}>
           {(showWork || turnWorkInspected) && feed}
+          {showWork && fileDetails}
         </div>
       </div>
     </div>
     {assistants.map(message => <Fragment key={message.id}>{renderMessage(message === assistant && segments.length ? { ...message, content: remaining.trimStart() } : message)}</Fragment>)}
-    {compactions.map(event => <details className="activity-compaction" key={event.id}><summary>Context compacted · continuing</summary><p>{typeof (event.payload as { artifact?: unknown }).artifact === 'string' ? (event.payload as { artifact: string }).artifact : 'Older activity was summarized to make room for the next steps.'}</p></details>)}
+
   </div>;
 }

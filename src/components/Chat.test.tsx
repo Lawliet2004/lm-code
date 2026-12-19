@@ -345,6 +345,8 @@ describe('chat action reporting and submission', () => {
     const assistant: Message = {...user,id:'a',role:'assistant',content:'Updated the styles.'};
     const tool: Message = {...user,id:'t',role:'tool',content:JSON.stringify({request:{connector:'Workspace',name:'edit_file',arguments:{path:'styles.css'}},result:{diff:'--- a/styles.css\n+++ b/styles.css\n@@ -1 +1 @@\n-old\n+new'}})};
     render(<Chat {...props} messages={[user,assistant,tool]} />);
+    expect(screen.queryByText('Edited 1 file')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Worked · 1 step' }));
     expect(screen.getByText('Edited 1 file')).toBeVisible();
     expect(screen.getByRole('button', { name: 'View changes' })).toBeVisible();
   });
@@ -398,6 +400,22 @@ describe('chat action reporting and submission', () => {
     fireEvent.keyDown(input, { key: 'v', ctrlKey: true });
     await screen.findByRole('button', { name: 'Remove screenshot.png' });
     expect(apiMocks.readClipboardImage).toHaveBeenCalledTimes(1);
+  });
+  it('undoes and redoes a paste over selected text without crossing draft owners', () => {
+    const view = render(<Chat {...props} messages={[]} draftOwner="first" />);
+    const input = screen.getByLabelText('Message') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'hello world' } });
+    input.setSelectionRange(6, 11);
+    fireEvent.keyDown(input, { ctrlKey: true, key: 'v' });
+    fireEvent.input(input, { target: { value: 'hello there' }, inputType: 'insertFromPaste' });
+    fireEvent.keyDown(input, { ctrlKey: true, key: 'z' });
+    expect(input.value).toBe('hello world');
+    expect([input.selectionStart, input.selectionEnd]).toEqual([6, 11]);
+    fireEvent.keyDown(input, { ctrlKey: true, shiftKey: true, key: 'Z' });
+    expect(input.value).toBe('hello there');
+    view.rerender(<Chat {...props} messages={[]} draftOwner="second" draft="second draft" />);
+    fireEvent.keyDown(input, { ctrlKey: true, key: 'z' });
+    expect(input.value).toBe('second draft');
   });
   it('does not hijack normal plain-text paste', async () => {
     render(<Chat {...props} messages={[]} />);
@@ -1234,8 +1252,8 @@ it('keeps image previews and grouped edits in order when a completed turn is reo
   apiMocks.getArtifact.mockClear().mockResolvedValue({ conversationId: 'chat', mimeType: 'image/png', content: 'data:image/png;base64,abc' });
   const view = render(<Chat {...props} messages={[user, image('a'), image('b'), edit('one'), edit('two'), assistant]} />);
   expect(screen.getByText('Updated the layout.')).toBeVisible();
-  expect(screen.getByText('Edited 2 files')).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'Worked · 4 steps' }));
+  expect(screen.getByText('Edited 2 files')).toBeVisible();
   expect(screen.getByText('Checking the design')).toBeVisible();
   expect(view.container.querySelector('.trace-icon-thought .lucide-brain')).toBeInTheDocument();
   const images = screen.getByRole('button', { name: 'Viewed 2 images' });
@@ -1330,4 +1348,29 @@ it('keeps non-image attachments inside the user bubble and preserves images when
   const sent = JSON.parse(send.mock.calls[0][0]);
   expect(sent.text).toBe('Updated prompt');
   expect(sent.attachments).toHaveLength(2);
+});
+
+it('does not pull a reader back down on the next token or a late resize', () => {
+  const observers: ResizeObserverCallback[] = [];
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: ResizeObserverCallback) { observers.push(callback); }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+  try {
+    const answer: Message = { id: 'answer', conversationId: 'c', role: 'assistant', content: 'First', reasoning: '', status: 'streaming', createdAt: 1 };
+    const view = render(<Chat {...props} messages={[answer]} generating />);
+    const area = screen.getByRole('region', { name: 'Conversation transcript' });
+    Object.defineProperties(area, {
+      scrollTop: { value: 600, writable: true }, scrollHeight: { value: 1050 }, clientHeight: { value: 400 },
+    });
+    fireEvent.wheel(area, { deltaY: -50 });
+    fireEvent.scroll(area);
+    view.rerender(<Chat {...props} messages={[{ ...answer, content: 'First sentence.' }]} generating />);
+    act(() => observers.forEach(callback => callback([], {} as ResizeObserver)));
+    expect(area.scrollTop).toBe(600);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

@@ -25,12 +25,22 @@ pub(crate) fn source_freshness(root: &str, evidence: &Value) -> Result<Value, St
     if evidence["mode"] == "workspace" {
         let inventory = crate::source_inventory::inventory(root)?;
         let previous: std::collections::BTreeSet<_> = evidence["sources"]["files"]
-            .as_object().into_iter().flatten().map(|(path, _)| path.as_str()).collect();
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(path, _)| path.as_str())
+            .collect();
         let current: std::collections::BTreeSet<_> = inventory["paths"]
-            .as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
         let membership = previous == current && inventory["complete"] == true;
         freshness["membershipMatches"] = json!(membership);
-        if !membership { freshness["matches"] = json!(false); }
+        if !membership {
+            freshness["matches"] = json!(false);
+        }
     }
     Ok(freshness)
 }
@@ -69,10 +79,7 @@ pub async fn execute(
                     (snap, inventory)
                 }
                 "affected" => {
-                    let mut paths = args["source_paths"]
-                        .as_array()
-                        .cloned()
-                        .unwrap_or_default();
+                    let mut paths = args["source_paths"].as_array().cloned().unwrap_or_default();
                     let inventory = crate::source_inventory::inventory(root)?;
                     paths.extend(
                         inventory["paths"]
@@ -170,10 +177,14 @@ pub async fn execute(
                         .as_slice(),
                 );
             let check=crate::check_tools::execute(&ctx.state.processes,owner,root,config.clone(),"check_report",json!({"id":evidence["processId"],"format":evidence["format"],"wait_ms":args["wait_ms"].as_u64().unwrap_or(0)})).await?;
-            if check["report"]["verdict"] == "running" || check["process"]["observationPending"] == true {
-                return Ok(json!({"evidenceId":args["evidence_id"],"processId":evidence["processId"],"check":check,
+            if check["report"]["verdict"] == "running"
+                || check["process"]["observationPending"] == true
+            {
+                return Ok(
+                    json!({"evidenceId":args["evidence_id"],"processId":evidence["processId"],"check":check,
                     "completionPending":true,"verifiedCurrent":false,
-                    "message":"The command or its source observation is still settling. Recheck verification_report for this evidence ID."}));
+                    "message":"The command or its source observation is still settling. Recheck verification_report for this evidence ID."}),
+                );
             }
             let runtime_matches = evidence["runtimeIdentity"]["complete"] == true
                 && evidence["runtimeIdentity"] == dev::runtime_identity(&config);

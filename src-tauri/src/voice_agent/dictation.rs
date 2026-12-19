@@ -21,9 +21,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{
-        client::IntoClientRequest,
-        http::HeaderValue,
-        Error as WsError, Message as WsMessage,
+        client::IntoClientRequest, http::HeaderValue, Error as WsError, Message as WsMessage,
     },
 };
 
@@ -97,9 +95,7 @@ fn http_status_message(status: u16) -> DictationError {
         429 => DictationError::Message(
             "ChatGPT dictation usage limit was reached. Try again later.".into(),
         ),
-        code => DictationError::Message(format!(
-            "The transcription service returned HTTP {code}."
-        )),
+        code => DictationError::Message(format!("The transcription service returned HTTP {code}.")),
     }
 }
 
@@ -168,7 +164,10 @@ impl SessionTracker {
         self.pending_audio.drain(..).map(|(_, pcm)| pcm).collect()
     }
 
-    pub fn handle_event(&mut self, event: &Value) -> Result<TrackerOutcome, (bool, DictationError)> {
+    pub fn handle_event(
+        &mut self,
+        event: &Value,
+    ) -> Result<TrackerOutcome, (bool, DictationError)> {
         let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
         if kind.is_empty() {
             return Ok(TrackerOutcome::None);
@@ -181,7 +180,10 @@ impl SessionTracker {
                 .get("error")
                 .and_then(|e| e.get("code"))
                 .and_then(Value::as_str);
-            if matches!(code, Some("unauthorized" | "invalid_token" | "permission_denied")) {
+            if matches!(
+                code,
+                Some("unauthorized" | "invalid_token" | "permission_denied")
+            ) {
                 return Err((
                     false,
                     DictationError::AuthExpired(
@@ -204,12 +206,17 @@ impl SessionTracker {
             Some(_) => {
                 return Err((
                     false,
-                    DictationError::Message("ChatGPT returned an invalid dictation response.".into()),
+                    DictationError::Message(
+                        "ChatGPT returned an invalid dictation response.".into(),
+                    ),
                 ))
             }
         };
 
-        if matches!(kind, "speech.started" | "transcript.segment" | "transcript.final") {
+        if matches!(
+            kind,
+            "speech.started" | "transcript.segment" | "transcript.final"
+        ) {
             if !self.order.iter().any(|existing| existing == &key) {
                 self.order.push(key.clone());
             }
@@ -248,7 +255,8 @@ impl SessionTracker {
                 return Ok(TrackerOutcome::Finalized(self.current_finals()));
             }
         }
-        if kind == "session.updated" && event.get("status").and_then(Value::as_str) == Some("closed")
+        if kind == "session.updated"
+            && event.get("status").and_then(Value::as_str) == Some("closed")
         {
             self.closed = true;
             return Ok(TrackerOutcome::Closed);
@@ -308,14 +316,16 @@ where
         });
     }
 
-    let mut request = STREAM_URL.into_client_request().map_err(|_| SessionInterrupted {
-        recoverable: false,
-        error: DictationError::Message("Invalid dictation endpoint URL.".into()),
-        finalized_text: String::new(),
-        pending_audio: vec![first_chunk.clone()],
-        finished: false,
-        allow_clean_finish: false,
-    })?;
+    let mut request = STREAM_URL
+        .into_client_request()
+        .map_err(|_| SessionInterrupted {
+            recoverable: false,
+            error: DictationError::Message("Invalid dictation endpoint URL.".into()),
+            finalized_text: String::new(),
+            pending_audio: vec![first_chunk.clone()],
+            finished: false,
+            allow_clean_finish: false,
+        })?;
     let protocol_header = format!("chatgpt-dictation, openai-bearer.{token}");
     let proto_val = HeaderValue::from_str(&protocol_header).map_err(|_| SessionInterrupted {
         recoverable: false,
@@ -535,7 +545,8 @@ where
                                 return Err(SessionInterrupted {
                                     recoverable: true,
                                     error: DictationError::Message(
-                                        "ChatGPT closed the session while you were speaking.".into(),
+                                        "ChatGPT closed the session while you were speaking."
+                                            .into(),
                                     ),
                                     finalized_text: tracker.current_finals(),
                                     pending_audio: tracker.take_unfinalized_audio(),
@@ -656,9 +667,7 @@ where
                 let _ = ws.send(WsMessage::Pong(data)).await;
             }
             Ok(Some(Ok(WsMessage::Close(frame)))) => {
-                let normal = frame
-                    .as_ref()
-                    .is_some_and(|f| u16::from(f.code) == 1000);
+                let normal = frame.as_ref().is_some_and(|f| u16::from(f.code) == 1000);
                 if normal && !tracker.has_active_utterances() {
                     break;
                 }
@@ -880,8 +889,9 @@ where
                     }
                 }
 
-                let backoff = RETRY_BACKOFF_MS
-                    [consecutive_failures.saturating_sub(1).min(RETRY_BACKOFF_MS.len() - 1)];
+                let backoff = RETRY_BACKOFF_MS[consecutive_failures
+                    .saturating_sub(1)
+                    .min(RETRY_BACKOFF_MS.len() - 1)];
                 tokio::time::sleep(Duration::from_millis(backoff)).await;
             }
         }
@@ -921,26 +931,33 @@ mod tests {
             TrackerOutcome::Started
         );
         assert_eq!(
-            t.handle_event(&json!({"type": "speech.started", "utterance_id": "u1"})).unwrap(),
+            t.handle_event(&json!({"type": "speech.started", "utterance_id": "u1"}))
+                .unwrap(),
             TrackerOutcome::None
         );
         assert_eq!(
-            t.handle_event(&json!({"type": "transcript.segment", "utterance_id": "u1", "text": "check my"}))
-                .unwrap(),
+            t.handle_event(
+                &json!({"type": "transcript.segment", "utterance_id": "u1", "text": "check my"})
+            )
+            .unwrap(),
             TrackerOutcome::Partial("check my".into())
         );
         assert!(t.has_active_utterances());
         assert_eq!(
-            t.handle_event(&json!({"type": "transcript.final", "utterance_id": "u1", "text": "Check my PRs"}))
-                .unwrap(),
+            t.handle_event(
+                &json!({"type": "transcript.final", "utterance_id": "u1", "text": "Check my PRs"})
+            )
+            .unwrap(),
             TrackerOutcome::Finalized("Check my PRs".into())
         );
         assert!(!t.has_active_utterances());
         assert!(!t.has_pending_audio());
 
         t.record_chunk(vec![9, 10]);
-        t.handle_event(&json!({"type": "transcript.segment", "utterance_id": "u2", "text": "in dynavec"}))
-            .unwrap();
+        t.handle_event(
+            &json!({"type": "transcript.segment", "utterance_id": "u2", "text": "in dynavec"}),
+        )
+        .unwrap();
         assert_eq!(t.current_preview(), "Check my PRs in dynavec");
         assert_eq!(t.current_finals(), "Check my PRs");
         assert_eq!(t.take_unfinalized_audio(), vec![vec![9, 10]]);
@@ -965,7 +982,10 @@ mod tests {
             clean_transcript("Um, check my, uh, LM Code PRs please."),
             "check my, LM Code PRs please."
         );
-        assert_eq!(clean_transcript("umbrella stays intact"), "umbrella stays intact");
+        assert_eq!(
+            clean_transcript("umbrella stays intact"),
+            "umbrella stays intact"
+        );
     }
 
     #[tokio::test]

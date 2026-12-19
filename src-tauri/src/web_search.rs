@@ -398,19 +398,14 @@ pub fn save_web_search_config(
     // The Google credential is written to the protected vault. The settings
     // table keeps only the presence flag.
     if !google_api_key.is_empty() {
-        state
-            .vault
-            .save(GOOGLE_KEY_ID, google_api_key.as_bytes())?;
+        state.vault.save(GOOGLE_KEY_ID, google_api_key.as_bytes())?;
         store.save_setting(GOOGLE_KEY_PRESENT, &true)?;
     } else if clear_google_api_key == Some(true) {
         state.vault.clear(GOOGLE_KEY_ID)?;
         store.save_setting(GOOGLE_KEY_PRESENT, &false)?;
     } else {
         // An empty field keeps the stored credential.
-        store.save_setting(
-            GOOGLE_KEY_PRESENT,
-            &state.vault.contains(GOOGLE_KEY_ID)?,
-        )?;
+        store.save_setting(GOOGLE_KEY_PRESENT, &state.vault.contains(GOOGLE_KEY_ID)?)?;
     }
     store.save_setting("web_search_provider", &provider)?;
     store.save_setting("searxng_base_url", &searxng_base_url)?;
@@ -522,10 +517,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let state = crate::test_support::app_state(directory.path());
         let secret = "fixture-google-key";
-        state
-            .vault
-            .save(GOOGLE_KEY_ID, secret.as_bytes())
-            .unwrap();
+        state.vault.save(GOOGLE_KEY_ID, secret.as_bytes()).unwrap();
         state
             .database()
             .unwrap()
@@ -549,7 +541,9 @@ mod tests {
         )
         .unwrap();
         assert!(
-            !sealed.windows(secret.len()).any(|part| part == secret.as_bytes()),
+            !sealed
+                .windows(secret.len())
+                .any(|part| part == secret.as_bytes()),
             "the sealed credential must not contain the secret"
         );
         // The vault serves the credential and reports only its presence.

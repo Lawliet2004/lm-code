@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 /// Maximum parallel tool calls accepted in a single model round across
 /// OpenAI Chat Completions, OpenAI Responses, Claude Messages, and text fallback.
@@ -20,20 +20,36 @@ pub(crate) fn without_presentation_fences(text: &str) -> Cow<'_, str> {
     let blank = |masked: &mut Option<Vec<u8>>, start: usize, end: usize| {
         let bytes = masked.get_or_insert_with(|| text.as_bytes().to_vec());
         for byte in &mut bytes[start..end] {
-            if *byte != b'\n' && *byte != b'\r' { *byte = b' '; }
+            if *byte != b'\n' && *byte != b'\r' {
+                *byte = b' ';
+            }
         }
     };
     for line in text.split_inclusive('\n') {
-        if controls.len() >= MAX_CALLS_PER_ROUND + 1 && offset >= control_until { blank(&mut masked, offset, text.len()); break; }
-        if offset < control_until { offset += line.len(); continue; }
+        if controls.len() >= MAX_CALLS_PER_ROUND + 1 && offset >= control_until {
+            blank(&mut masked, offset, text.len());
+            break;
+        }
+        if offset < control_until {
+            offset += line.len();
+            continue;
+        }
         let trimmed = line.trim_start();
         let indented = line.starts_with("    ") || line.starts_with('\t');
         if fence.is_none() && !indented {
-            let closing = if trimmed.starts_with("<tool_call>") { Some("</tool_call>") }
-                else if trimmed.starts_with("<function=") { Some("</function>") } else { None };
+            let closing = if trimmed.starts_with("<tool_call>") {
+                Some("</tool_call>")
+            } else if trimmed.starts_with("<function=") {
+                Some("</function>")
+            } else {
+                None
+            };
             if let Some(closing) = closing {
                 let start = offset + line.len() - trimmed.len();
-                control_until = text[start..].find(closing).map(|end| start + end + closing.len()).unwrap_or(text.len());
+                control_until = text[start..]
+                    .find(closing)
+                    .map(|end| start + end + closing.len())
+                    .unwrap_or(text.len());
                 controls.push((start, control_until));
                 offset += line.len();
                 continue;
@@ -46,35 +62,73 @@ pub(crate) fn without_presentation_fences(text: &str) -> Cow<'_, str> {
             closing = run >= count && trimmed[run..].trim().is_empty();
         } else {
             for (index, marker) in line.bytes().enumerate() {
-                if marker != b'`' && marker != b'~' { continue; }
-                if index > 0 && line.as_bytes()[index - 1] == marker { continue; }
+                if marker != b'`' && marker != b'~' {
+                    continue;
+                }
+                if index > 0 && line.as_bytes()[index - 1] == marker {
+                    continue;
+                }
                 let prefix = &line.as_bytes()[..index];
-                if !prefix.iter().all(|b| b.is_ascii_whitespace() || b.is_ascii_digit() || matches!(b, b'>' | b'-' | b'+' | b'*' | b'.' | b')')) { break; }
-                let count = line[index..].bytes().take_while(|byte| *byte == marker).count();
-                if count >= 3 { fence = Some((marker, count)); break; }
+                if !prefix.iter().all(|b| {
+                    b.is_ascii_whitespace()
+                        || b.is_ascii_digit()
+                        || matches!(b, b'>' | b'-' | b'+' | b'*' | b'.' | b')')
+                }) {
+                    break;
+                }
+                let count = line[index..]
+                    .bytes()
+                    .take_while(|byte| *byte == marker)
+                    .count();
+                if count >= 3 {
+                    fence = Some((marker, count));
+                    break;
+                }
             }
         }
-        if fence.is_some() || indented || trimmed.starts_with('>') { blank(&mut masked, offset, offset + line.len()); }
-        if closing { fence = None; }
+        if fence.is_some() || indented || trimmed.starts_with('>') {
+            blank(&mut masked, offset, offset + line.len());
+        }
+        if closing {
+            fence = None;
+        }
         offset += line.len();
     }
-    let protected = |index: usize| controls.iter().any(|(start, end)| *start <= index && index < *end);
+    let protected = |index: usize| {
+        controls
+            .iter()
+            .any(|(start, end)| *start <= index && index < *end)
+    };
     // Inline code outside genuine control output is inert as well.
     let mut i = 0;
     while i < text.len() {
-        if let Some((_, end)) = controls.iter().find(|(start, end)| *start <= i && i < *end) { i = *end; continue; }
+        if let Some((_, end)) = controls.iter().find(|(start, end)| *start <= i && i < *end) {
+            i = *end;
+            continue;
+        }
         let source = masked.as_deref().unwrap_or(text.as_bytes());
-        if source[i] != b'`' { i += 1; continue; }
+        if source[i] != b'`' {
+            i += 1;
+            continue;
+        }
         let start = i;
-        while i < source.len() && source[i] == b'`' { i += 1; }
+        while i < source.len() && source[i] == b'`' {
+            i += 1;
+        }
         let count = i - start;
         let mut end = i;
         while end < source.len() && !protected(end) {
             if source[end] == b'`' {
                 let closing = end;
-                while end < source.len() && source[end] == b'`' { end += 1; }
-                if end - closing == count { break; }
-            } else { end += 1; }
+                while end < source.len() && source[end] == b'`' {
+                    end += 1;
+                }
+                if end - closing == count {
+                    break;
+                }
+            } else {
+                end += 1;
+            }
         }
         blank(&mut masked, start, end);
         i = end;
@@ -82,7 +136,9 @@ pub(crate) fn without_presentation_fences(text: &str) -> Cow<'_, str> {
     // Quoted/inline tag mentions never constitute a template control record.
     for marker in ["<tool_call>", "<function="] {
         for (index, _) in text.match_indices(marker) {
-            if !protected(index) { blank(&mut masked, index, index + marker.len()); }
+            if !protected(index) {
+                blank(&mut masked, index, index + marker.len());
+            }
         }
     }
     match masked {
@@ -126,16 +182,26 @@ pub struct ToolCallDraft {
 /// Skip one complete JSON value starting at `offset` without allocating a `Value`.
 /// Returns the byte offset immediately after the value, or `None` if incomplete/invalid.
 fn skip_json_value(bytes: &[u8], mut offset: usize) -> Option<usize> {
-    while bytes.get(offset).is_some_and(u8::is_ascii_whitespace) { offset += 1; }
+    while bytes.get(offset).is_some_and(u8::is_ascii_whitespace) {
+        offset += 1;
+    }
     match *bytes.get(offset)? {
         b'"' => {
             offset += 1;
             let mut escaped = false;
             while let Some(&b) = bytes.get(offset) {
                 offset += 1;
-                if escaped { escaped = false; continue; }
-                if b == b'\\' { escaped = true; continue; }
-                if b == b'"' { return Some(offset); }
+                if escaped {
+                    escaped = false;
+                    continue;
+                }
+                if b == b'\\' {
+                    escaped = true;
+                    continue;
+                }
+                if b == b'"' {
+                    return Some(offset);
+                }
             }
             None
         }
@@ -147,9 +213,17 @@ fn skip_json_value(bytes: &[u8], mut offset: usize) -> Option<usize> {
             while let Some(&b) = bytes.get(offset) {
                 offset += 1;
                 if in_string {
-                    if escaped { escaped = false; continue; }
-                    if b == b'\\' { escaped = true; continue; }
-                    if b == b'"' { in_string = false; }
+                    if escaped {
+                        escaped = false;
+                        continue;
+                    }
+                    if b == b'\\' {
+                        escaped = true;
+                        continue;
+                    }
+                    if b == b'"' {
+                        in_string = false;
+                    }
                     continue;
                 }
                 match b {
@@ -157,8 +231,12 @@ fn skip_json_value(bytes: &[u8], mut offset: usize) -> Option<usize> {
                     b'{' => stack.push(b'}'),
                     b'[' => stack.push(b']'),
                     b'}' | b']' => {
-                        if stack.pop() != Some(b) { return None; }
-                        if stack.is_empty() { return Some(offset); }
+                        if stack.pop() != Some(b) {
+                            return None;
+                        }
+                        if stack.is_empty() {
+                            return Some(offset);
+                        }
                     }
                     _ => {}
                 }
@@ -168,7 +246,9 @@ fn skip_json_value(bytes: &[u8], mut offset: usize) -> Option<usize> {
         _ => {
             let start = offset;
             while let Some(&b) = bytes.get(offset) {
-                if matches!(b, b',' | b'}' | b']') || b.is_ascii_whitespace() { break; }
+                if matches!(b, b',' | b'}' | b']') || b.is_ascii_whitespace() {
+                    break;
+                }
                 offset += 1;
             }
             (offset > start).then_some(offset)
@@ -181,31 +261,62 @@ fn skip_json_value(bytes: &[u8], mut offset: usize) -> Option<usize> {
 fn partial_preview(input: &str) -> Option<(&'static str, String)> {
     let mut offset = 0;
     let bytes = input.as_bytes();
-    while bytes.get(offset).is_some_and(u8::is_ascii_whitespace) { offset += 1; }
-    if bytes.get(offset) != Some(&b'{') { return None; }
+    while bytes.get(offset).is_some_and(u8::is_ascii_whitespace) {
+        offset += 1;
+    }
+    if bytes.get(offset) != Some(&b'{') {
+        return None;
+    }
     offset += 1;
     loop {
-        while bytes.get(offset).is_some_and(u8::is_ascii_whitespace) { offset += 1; }
-        if bytes.get(offset) != Some(&b'"') { return None; }
+        while bytes.get(offset).is_some_and(u8::is_ascii_whitespace) {
+            offset += 1;
+        }
+        if bytes.get(offset) != Some(&b'"') {
+            return None;
+        }
         let mut key = serde_json::Deserializer::from_str(&input[offset..]).into_iter::<Value>();
         let key_value = key.next()?.ok()?;
         let name = key_value.as_str()?;
         offset += key.byte_offset();
-        while bytes.get(offset).is_some_and(u8::is_ascii_whitespace) { offset += 1; }
-        if bytes.get(offset) != Some(&b':') { return None; }
+        while bytes.get(offset).is_some_and(u8::is_ascii_whitespace) {
+            offset += 1;
+        }
+        if bytes.get(offset) != Some(&b':') {
+            return None;
+        }
         offset += 1;
-        while bytes.get(offset).is_some_and(u8::is_ascii_whitespace) { offset += 1; }
+        while bytes.get(offset).is_some_and(u8::is_ascii_whitespace) {
+            offset += 1;
+        }
         if matches!(name, "path" | "command") {
-            let mut value = serde_json::Deserializer::from_str(&input[offset..]).into_iter::<Value>();
+            let mut value =
+                serde_json::Deserializer::from_str(&input[offset..]).into_iter::<Value>();
             let decoded = value.next()?.ok()?;
             offset += value.byte_offset();
-            while bytes.get(offset).is_some_and(u8::is_ascii_whitespace) { offset += 1; }
-            if bytes.get(offset).is_some_and(|&byte| !matches!(byte, b',' | b'}')) { return None; }
-            return decoded.as_str().map(|value| (if name == "path" { "path" } else { "command" }, value.to_owned()));
+            while bytes.get(offset).is_some_and(u8::is_ascii_whitespace) {
+                offset += 1;
+            }
+            if bytes
+                .get(offset)
+                .is_some_and(|&byte| !matches!(byte, b',' | b'}'))
+            {
+                return None;
+            }
+            return decoded.as_str().map(|value| {
+                (
+                    if name == "path" { "path" } else { "command" },
+                    value.to_owned(),
+                )
+            });
         }
         offset = skip_json_value(bytes, offset)?;
-        while bytes.get(offset).is_some_and(u8::is_ascii_whitespace) { offset += 1; }
-        if bytes.get(offset) != Some(&b',') { return None; }
+        while bytes.get(offset).is_some_and(u8::is_ascii_whitespace) {
+            offset += 1;
+        }
+        if bytes.get(offset) != Some(&b',') {
+            return None;
+        }
         offset += 1;
     }
 }
@@ -215,12 +326,26 @@ impl ToolCalls {
         self.0.is_empty()
     }
     pub fn drafts(&self) -> Vec<ToolCallDraft> {
-        self.0.iter().filter(|(_, call)| !call.name.is_empty()).map(|(&index, call)| {
-            let preview = partial_preview(&call.arguments);
-            ToolCallDraft { index, id: call.id.clone(), name: call.name.clone(),
-                path: preview.as_ref().filter(|(key, _)| *key == "path").map(|(_, value)| value.clone()),
-                command: preview.as_ref().filter(|(key, _)| *key == "command").map(|(_, value)| value.clone()) }
-        }).collect()
+        self.0
+            .iter()
+            .filter(|(_, call)| !call.name.is_empty())
+            .map(|(&index, call)| {
+                let preview = partial_preview(&call.arguments);
+                ToolCallDraft {
+                    index,
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    path: preview
+                        .as_ref()
+                        .filter(|(key, _)| *key == "path")
+                        .map(|(_, value)| value.clone()),
+                    command: preview
+                        .as_ref()
+                        .filter(|(key, _)| *key == "command")
+                        .map(|(_, value)| value.clone()),
+                }
+            })
+            .collect()
     }
     /// Assemble one OpenAI-compatible streaming delta. Some local runtimes
     /// (AREX-family templates) interleave `content` reasoning prose with tool
@@ -235,7 +360,9 @@ impl ToolCalls {
                 .as_u64()
                 .ok_or("Tool call index is missing.")?;
             if index >= MAX_CALLS_PER_ROUND as u64 {
-                return Err(format!("The model requested more than {MAX_CALLS_PER_ROUND} tools in one round."));
+                return Err(format!(
+                    "The model requested more than {MAX_CALLS_PER_ROUND} tools in one round."
+                ));
             }
             let entry = self.0.entry(index).or_default();
             if let Some(kind) = call.get("type").filter(|kind| !kind.is_null()) {
@@ -257,13 +384,22 @@ impl ToolCalls {
                 return Err("Tool call exceeds its identifier size limit.".into());
             }
             if let Some(text) = call["function"]["arguments"].as_str() {
-                crate::tool_spec::check_argument_bytes(&entry.name, entry.arguments.len().saturating_add(text.len()))?;
+                crate::tool_spec::check_argument_bytes(
+                    &entry.name,
+                    entry.arguments.len().saturating_add(text.len()),
+                )?;
                 entry.arguments.push_str(text);
             } else if !call["function"]["arguments"].is_null() {
                 return Err("Malformed tool call fragment.".into());
             }
             crate::tool_spec::check_argument_bytes(&entry.name, entry.arguments.len())?;
-            if self.0.values().map(|call| call.arguments.len()).sum::<usize>() > crate::tool_spec::MAX_ROUND_ARGUMENT_BYTES {
+            if self
+                .0
+                .values()
+                .map(|call| call.arguments.len())
+                .sum::<usize>()
+                > crate::tool_spec::MAX_ROUND_ARGUMENT_BYTES
+            {
                 return Err("Model tool arguments exceed the per-round byte limit.".into());
             }
         }
@@ -276,9 +412,17 @@ impl ToolCalls {
     /// apart. A malformed call is a real error here, not an empty round.
     pub fn validated(&self) -> Result<Vec<ToolCall>, String> {
         if self.0.len() > MAX_CALLS_PER_ROUND {
-            return Err(format!("The model requested more than {MAX_CALLS_PER_ROUND} tools in one round."));
+            return Err(format!(
+                "The model requested more than {MAX_CALLS_PER_ROUND} tools in one round."
+            ));
         }
-        if self.0.values().map(|call| call.arguments.len()).sum::<usize>() > crate::tool_spec::MAX_ROUND_ARGUMENT_BYTES {
+        if self
+            .0
+            .values()
+            .map(|call| call.arguments.len())
+            .sum::<usize>()
+            > crate::tool_spec::MAX_ROUND_ARGUMENT_BYTES
+        {
             return Err("Model tool arguments exceed the per-round byte limit.".into());
         }
         let mut ids = std::collections::HashSet::new();
@@ -365,7 +509,10 @@ fn merge_identity(target: &mut String, incoming: Option<&str>) -> Result<(), Str
     Err("Tool call identity changed between stream fragments.".into())
 }
 
-pub(crate) fn merge_extra_content(target: &mut Option<Value>, incoming: &Value) -> Result<(), String> {
+pub(crate) fn merge_extra_content(
+    target: &mut Option<Value>,
+    incoming: &Value,
+) -> Result<(), String> {
     if incoming.is_null() {
         return Ok(());
     }
@@ -509,7 +656,8 @@ pub fn parse_text_tool_calls(text: &str) -> Option<Vec<ToolCall>> {
             break;
         }
         let latest = calls.last()?;
-        crate::tool_spec::check_argument_bytes(&latest.name, latest.arguments.to_string().len()).ok()?;
+        crate::tool_spec::check_argument_bytes(&latest.name, latest.arguments.to_string().len())
+            .ok()?;
         if calls.len() > MAX_CALLS_PER_ROUND {
             return None;
         }
@@ -613,10 +761,13 @@ pub fn strip_text_tool_calls(text: &str) -> String {
     let mut rest = text;
     while !rest.is_empty() {
         let visible_rest = &visible[text.len() - rest.len()..];
-        let next = [visible_rest.find("<tool_call>"), visible_rest.find("<function=")]
-            .into_iter()
-            .flatten()
-            .min();
+        let next = [
+            visible_rest.find("<tool_call>"),
+            visible_rest.find("<function="),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         let Some(start) = next else {
             out.push_str(rest);
             break;
@@ -696,7 +847,10 @@ mod tests {
         calls.push(&json!({"tool_calls":[{"index":0,"function":{"arguments":"app\\\".tsx\",\"content\":\"unfinished"}}]})).unwrap();
         assert_eq!(calls.drafts()[0].path.as_deref(), Some("src/app\".tsx"));
         assert!(calls.validated().is_err());
-        assert_eq!(partial_preview("{\"command\":\"echo \\u263a\",\"next\":"), Some(("command", "echo ☺".into())));
+        assert_eq!(
+            partial_preview("{\"command\":\"echo \\u263a\",\"next\":"),
+            Some(("command", "echo ☺".into()))
+        );
         assert_eq!(partial_preview("{\"path\":99,\"other\":"), None);
         assert_eq!(partial_preview("{\"path\":\"x\\\",\"other\":"), None);
     }
@@ -707,12 +861,16 @@ mod tests {
     fn repeated_call_identity_is_replaced_not_appended() {
         let mut calls = ToolCalls::default();
         calls
-            .push(&json!({"tool_calls":[{"index":0,"id":"call_abc","type":"function",
-                "function":{"name":"read","arguments":"{\"path\":"}}]}))
+            .push(
+                &json!({"tool_calls":[{"index":0,"id":"call_abc","type":"function",
+                "function":{"name":"read","arguments":"{\"path\":"}}]}),
+            )
             .unwrap();
         calls
-            .push(&json!({"tool_calls":[{"index":0,"id":"call_abc","type":"function",
-                "function":{"name":"read","arguments":"\"a.txt\"}"}}]}))
+            .push(
+                &json!({"tool_calls":[{"index":0,"id":"call_abc","type":"function",
+                "function":{"name":"read","arguments":"\"a.txt\"}"}}]}),
+            )
             .unwrap();
         let finished = calls.finish().unwrap();
         assert_eq!(finished.len(), 1);
@@ -727,8 +885,10 @@ mod tests {
     fn an_empty_repeated_identity_does_not_erase_the_call() {
         let mut calls = ToolCalls::default();
         calls
-            .push(&json!({"tool_calls":[{"index":0,"id":"call_abc","type":"function",
-                "function":{"name":"read","arguments":"{}"}}]}))
+            .push(
+                &json!({"tool_calls":[{"index":0,"id":"call_abc","type":"function",
+                "function":{"name":"read","arguments":"{}"}}]}),
+            )
             .unwrap();
         calls
             .push(&json!({"tool_calls":[{"index":0,"id":"","type":"function",
@@ -744,12 +904,16 @@ mod tests {
     fn a_conflicting_call_identity_is_rejected() {
         let mut calls = ToolCalls::default();
         calls
-            .push(&json!({"tool_calls":[{"index":0,"id":"call_abc","type":"function",
-                "function":{"name":"read","arguments":"{}"}}]}))
+            .push(
+                &json!({"tool_calls":[{"index":0,"id":"call_abc","type":"function",
+                "function":{"name":"read","arguments":"{}"}}]}),
+            )
             .unwrap();
         assert!(calls
-            .push(&json!({"tool_calls":[{"index":0,"id":"call_other","type":"function",
-                "function":{"name":"read","arguments":""}}]}))
+            .push(
+                &json!({"tool_calls":[{"index":0,"id":"call_other","type":"function",
+                "function":{"name":"read","arguments":""}}]})
+            )
             .is_err());
     }
 
@@ -773,9 +937,11 @@ mod tests {
             arguments: json!({}),
             extra_content: None,
         };
-        assert!(ToolCalls::from_parsed(vec![call.clone(); MAX_CALLS_PER_ROUND + 1])
-            .finish()
-            .is_err());
+        assert!(
+            ToolCalls::from_parsed(vec![call.clone(); MAX_CALLS_PER_ROUND + 1])
+                .finish()
+                .is_err()
+        );
         let mut large = call;
         large.arguments = json!({"code":"x".repeat(65_536)});
         assert!(ToolCalls::from_parsed(vec![large]).finish().is_err());
@@ -905,7 +1071,13 @@ mod tests {
 
     #[test]
     fn presentation_fences_never_become_text_tool_calls() {
-        for opener in ["```openui", "```openui-lang", "~~~~openui", "> ```openui", "- ```openui"] {
+        for opener in [
+            "```openui",
+            "```openui-lang",
+            "~~~~openui",
+            "> ```openui",
+            "- ```openui",
+        ] {
             let code = format!("{opener}\nroot = Response([CodeBlock(\"<tool_call>{{\\\"name\\\":\\\"shell\\\",\\\"arguments\\\":{{}}}}</tool_call>\")])\n");
             // Literal legacy markup, plus Unicode to verify offset masking.
             let source = format!("{code}例 <function=shell>{{}}</function>\n");
@@ -913,7 +1085,8 @@ mod tests {
             assert_eq!(strip_text_tool_calls(&source), source.trim());
         }
         let visual = "```openui\nroot = Response([Text(\"<function=shell>{}</function>\")])\n```";
-        let mixed = format!("{visual}\n<tool_call>{{\"name\":\"clock\",\"arguments\":{{}}}}</tool_call>");
+        let mixed =
+            format!("{visual}\n<tool_call>{{\"name\":\"clock\",\"arguments\":{{}}}}</tool_call>");
         let calls = parse_text_tool_calls(&mixed).unwrap();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "clock");
@@ -974,13 +1147,15 @@ mod tests {
             "name":"workspace_write_file","arguments":json!({"path":"page.html","content":content}).to_string()
         }}]});
         let calls = ToolCalls::from_openai_message(&call).unwrap();
-        assert_eq!(calls[0].arguments["content"].as_str().unwrap().len(), 1024 * 1024);
+        assert_eq!(
+            calls[0].arguments["content"].as_str().unwrap().len(),
+            1024 * 1024
+        );
         let invalid = json!({"tool_calls":[{"id":"bad","function":{
             "name":"workspace_write_file","arguments":"{\"path\":"
         }}]});
         assert!(ToolCalls::from_openai_message(&invalid).is_err());
     }
-
 }
 
 #[cfg(test)]
@@ -989,13 +1164,25 @@ mod quoted_control_regressions {
     #[test]
     fn markdown_examples_are_inert_but_bare_template_control_still_works() {
         let call = "<tool_call>{\"name\":\"clock\",\"arguments\":{}}</tool_call>";
-        for example in [format!("```xml\n{call}\n```"), format!("~~~~json\n{call}\n~~~~"), format!("Example `{call}`"), format!("> {call}"), format!("Example \"{call}\""), format!("    {call}"), format!("- ```xml\n{call}")] {
+        for example in [
+            format!("```xml\n{call}\n```"),
+            format!("~~~~json\n{call}\n~~~~"),
+            format!("Example `{call}`"),
+            format!("> {call}"),
+            format!("Example \"{call}\""),
+            format!("    {call}"),
+            format!("- ```xml\n{call}"),
+        ] {
             assert!(parse_text_tool_calls(&example).is_none(), "{example}");
             assert_eq!(strip_text_tool_calls(&example), example.trim());
         }
-        assert_eq!(parse_text_tool_calls(&format!("Checking the clock.\n{call}")).unwrap()[0].name, "clock");
+        assert_eq!(
+            parse_text_tool_calls(&format!("Checking the clock.\n{call}")).unwrap()[0].name,
+            "clock"
+        );
         let args = json!({"path":"example.md","content":"```rust\nlet x = `literal`;\n```\n<function=not_a_call>"});
-        let control = format!("<tool_call>{{\"name\":\"file_write\",\"arguments\":{args}}}</tool_call>");
+        let control =
+            format!("<tool_call>{{\"name\":\"file_write\",\"arguments\":{args}}}</tool_call>");
         assert_eq!(parse_text_tool_calls(&control).unwrap()[0].arguments, args);
     }
 }

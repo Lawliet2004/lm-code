@@ -276,7 +276,11 @@ impl Editor {
         Ok(bytes)
     }
 
-    fn read_media_bytes(&self, path: &str, max_bytes: u64) -> Result<(Vec<u8>, &'static str), String> {
+    fn read_media_bytes(
+        &self,
+        path: &str,
+        max_bytes: u64,
+    ) -> Result<(Vec<u8>, &'static str), String> {
         let _transaction = self
             .transaction_lock
             .read()
@@ -347,7 +351,12 @@ impl Editor {
         })
     }
 
-    fn read_pdf_text(&self, path: &str, page: u32, count: u32) -> Result<serde_json::Value, String> {
+    fn read_pdf_text(
+        &self,
+        path: &str,
+        page: u32,
+        count: u32,
+    ) -> Result<serde_json::Value, String> {
         let (bytes, mime) = self.read_media_bytes(path, MAX_PDF_BYTES)?;
         if mime != "application/pdf" {
             return Err("This file is not a valid PDF document.".into());
@@ -563,9 +572,11 @@ pub async fn editor_read_pdf_text(
     let root = bound_root(&state, &root)?;
     let start = page.unwrap_or(1);
     let count = count.unwrap_or(4);
-    tauri::async_runtime::spawn_blocking(move || Editor::open(&root)?.read_pdf_text(&path, start, count))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        Editor::open(&root)?.read_pdf_text(&path, start, count)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -832,11 +843,17 @@ mod tests {
             operations: vec![
                 lopdf::content::Operation::new("BT", vec![]),
                 lopdf::content::Operation::new("Tf", vec!["F1".into(), 12.into()]),
-                lopdf::content::Operation::new("Tj", vec![lopdf::Object::string_literal("Sidebar PDF")]),
+                lopdf::content::Operation::new(
+                    "Tj",
+                    vec![lopdf::Object::string_literal("Sidebar PDF")],
+                ),
                 lopdf::content::Operation::new("ET", vec![]),
             ],
         };
-        let content_id = doc.add_object(lopdf::Stream::new(dictionary! {}, content.encode().unwrap()));
+        let content_id = doc.add_object(lopdf::Stream::new(
+            dictionary! {},
+            content.encode().unwrap(),
+        ));
         let page_id = doc.add_object(dictionary! {
             "Type" => "Page",
             "Parent" => pages_id,
@@ -844,11 +861,14 @@ mod tests {
             "Resources" => resources_id,
             "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
         });
-        doc.objects.insert(pages_id, lopdf::Object::Dictionary(dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![page_id.into()],
-            "Count" => 1,
-        }));
+        doc.objects.insert(
+            pages_id,
+            lopdf::Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
         let catalog_id = doc.add_object(dictionary! {
             "Type" => "Catalog",
             "Pages" => pages_id,
@@ -864,6 +884,9 @@ mod tests {
 
         let extracted = editor.read_pdf_text("sample.pdf", 1, 2).unwrap();
         assert_eq!(extracted["totalPages"], 1);
-        assert!(extracted["pages"][0]["text"].as_str().unwrap().contains("Sidebar PDF"));
+        assert!(extracted["pages"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Sidebar PDF"));
     }
 }

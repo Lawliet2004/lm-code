@@ -986,7 +986,10 @@ mod tests {
         store.save_setting(CONFIG_KEY_V2, &initial).unwrap();
 
         let migrated = load_config(&store, Some(&vault)).unwrap();
-        assert_eq!(migrated.instance("codex").unwrap().approval_mode, "full-auto");
+        assert_eq!(
+            migrated.instance("codex").unwrap().approval_mode,
+            "full-auto"
+        );
         assert_eq!(
             migrated.instance("antigravity").unwrap().approval_mode,
             "turbo"

@@ -827,7 +827,8 @@ mod tests {
         let denied =
             crate::tool_envelope::normalize(denied.value, crate::tool_envelope::Family::Harness);
         assert!(
-            crate::tool_envelope::failed(&denied) || denied["data"]["results"][0]["status"] == "error",
+            crate::tool_envelope::failed(&denied)
+                || denied["data"]["results"][0]["status"] == "error",
             "{denied}"
         );
         assert!(

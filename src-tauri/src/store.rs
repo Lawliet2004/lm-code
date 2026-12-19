@@ -1,8 +1,8 @@
-use serde_json::json;
 use crate::providers::{ModelSelection, ProviderConnection, RemoteModel};
 use crate::runtime_config::RuntimeConfig;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, String>;
@@ -172,8 +172,15 @@ impl ForkArtifacts<'_> {
         for matched in IDS.find_iter(text) {
             let old = matched.as_str();
             if !self.ids.contains_key(old) {
-                let record = self.store.artifact(old)?.filter(|record| record.conversation_id == self.source);
-                let id = if record.is_some() { format!("art_{}", uuid::Uuid::new_v4().simple()) } else { old.to_string() };
+                let record = self
+                    .store
+                    .artifact(old)?
+                    .filter(|record| record.conversation_id == self.source);
+                let id = if record.is_some() {
+                    format!("art_{}", uuid::Uuid::new_v4().simple())
+                } else {
+                    old.to_string()
+                };
                 self.ids.insert(old.to_string(), id.clone());
                 if let Some(mut record) = record {
                     record.id = id;
@@ -199,10 +206,14 @@ impl ForkArtifacts<'_> {
         match value {
             serde_json::Value::String(text) => *text = self.rewrite(text)?,
             serde_json::Value::Array(items) => {
-                for item in items { self.rewrite_value(item)?; }
+                for item in items {
+                    self.rewrite_value(item)?;
+                }
             }
             serde_json::Value::Object(fields) => {
-                for item in fields.values_mut() { self.rewrite_value(item)?; }
+                for item in fields.values_mut() {
+                    self.rewrite_value(item)?;
+                }
             }
             _ => (),
         }
@@ -289,6 +300,11 @@ impl RememberedTools {
 }
 const REMEMBERED_TOOLS_KEY: &str = "remembered_tools";
 const PREFERRED_MODEL_KEY: &str = "preferred_model";
+
+fn manual_title_key(conversation_id: &str) -> String {
+    format!("manual_conversation_title:{conversation_id}")
+}
+
 impl Store {
     /// Open the live database.
     ///
@@ -407,7 +423,11 @@ impl Store {
             )
             .map_err(db_error)?;
         if version == Self::SCHEMA_VERSION {
-            let store = Self { connection, data_dir, scratch };
+            let store = Self {
+                connection,
+                data_dir,
+                scratch,
+            };
             store.seed_remembered_tools()?;
             store.migrate_default_full_access()?;
             return Ok(store);
@@ -623,12 +643,16 @@ impl Store {
             CREATE INDEX IF NOT EXISTS session_events_run ON session_events(run_id);
             CREATE INDEX IF NOT EXISTS session_events_type ON session_events(event_type);").map_err(db_error)?;
         if version < 2 {
-            connection.execute_batch("CREATE TABLE IF NOT EXISTS pending_turns (
+            connection
+                .execute_batch(
+                    "CREATE TABLE IF NOT EXISTS pending_turns (
                 conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
                 id TEXT NOT NULL UNIQUE,
                 content TEXT NOT NULL,
                 created_at INTEGER NOT NULL
-            );").map_err(db_error)?;
+            );",
+                )
+                .map_err(db_error)?;
         }
         for (table, column, definition) in [
             ("snapshots", "workspace_json", "TEXT"),
@@ -638,14 +662,25 @@ impl Store {
             ("messages", "error", "TEXT"),
             ("conversations", "provider_id", "TEXT"),
             ("conversations", "model_id", "TEXT"),
-            ("conversations", "provider_selection_required", "INTEGER NOT NULL DEFAULT 0"),
+            (
+                "conversations",
+                "provider_selection_required",
+                "INTEGER NOT NULL DEFAULT 0",
+            ),
         ] {
-            let exists: bool = connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
-                params![table, column], |row| row.get(0),
-            ).map_err(db_error)?;
+            let exists: bool = connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+                    params![table, column],
+                    |row| row.get(0),
+                )
+                .map_err(db_error)?;
             if !exists {
-                connection.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"), [])
+                connection
+                    .execute(
+                        &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
+                        [],
+                    )
                     .map_err(db_error)?;
             }
         }
@@ -657,7 +692,11 @@ impl Store {
         }
         crate::presentation::initialize(&connection)?;
         crate::knowledge::initialize(&connection)?;
-        let store = Self { connection, data_dir, scratch };
+        let store = Self {
+            connection,
+            data_dir,
+            scratch,
+        };
         store.seed_remembered_tools()?;
         store.migrate_default_full_access()?;
         store.prune_unverified_subscription_providers()?;
@@ -702,7 +741,9 @@ impl Store {
              UNION ALL SELECT 1 FROM messages WHERE conversation_id=?1 AND role='assistant' AND status='streaming')",
             params![conversation_id], |row| row.get(0),
         ).map_err(db_error)?;
-        if !needs_recovery { return Ok(()); }
+        if !needs_recovery {
+            return Ok(());
+        }
         let tx = self.connection.unchecked_transaction().map_err(db_error)?;
         tx.execute(
             "UPDATE runs SET status=CASE WHEN status='executing_tools' OR EXISTS (
@@ -977,13 +1018,19 @@ impl Store {
     }
     pub fn save_artifact(&self, artifact: &crate::artifacts::ArtifactRecord) -> Result<()> {
         if artifact.tool_name == "compact_conversation" {
-            let archived: i64 = self.connection.query_row(
-                "SELECT COALESCE(SUM(size_bytes),0) FROM artifacts
+            let archived: i64 = self
+                .connection
+                .query_row(
+                    "SELECT COALESCE(SUM(size_bytes),0) FROM artifacts
                  WHERE conversation_id=?1 AND tool_name='compact_conversation' AND id<>?2",
-                params![artifact.conversation_id, artifact.id], |row| row.get(0),
-            ).map_err(db_error)?;
+                    params![artifact.conversation_id, artifact.id],
+                    |row| row.get(0),
+                )
+                .map_err(db_error)?;
             if archived.saturating_add(artifact.size_bytes as i64) > Self::ARTIFACT_BUDGET_BYTES {
-                return Err("This conversation reached its durable compaction archive limit.".into());
+                return Err(
+                    "This conversation reached its durable compaction archive limit.".into(),
+                );
             }
         }
         self.connection
@@ -1192,12 +1239,25 @@ impl Store {
     ) -> Result<()> {
         // Reserve the writer before reading unmatched calls. A deferred WAL
         // read transaction cannot upgrade after another child has committed.
-        let tx = rusqlite::Transaction::new_unchecked(&self.connection, rusqlite::TransactionBehavior::Immediate)
-            .map_err(db_error)?;
-        if matches!(run_status, crate::agent_run::RunState::OutcomeUnknown | crate::agent_run::RunState::Cancelled) {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(db_error)?;
+        if matches!(
+            run_status,
+            crate::agent_run::RunState::OutcomeUnknown | crate::agent_run::RunState::Cancelled
+        ) {
             let events = self.run_events(child)?;
-            for call in events.iter().filter(|event| event.event_type == "tool_call" && event.tool_call_id.is_some()) {
-                if events.iter().any(|event| event.event_type == "tool_result" && event.tool_call_id == call.tool_call_id) { continue; }
+            for call in events
+                .iter()
+                .filter(|event| event.event_type == "tool_call" && event.tool_call_id.is_some())
+            {
+                if events.iter().any(|event| {
+                    event.event_type == "tool_result" && event.tool_call_id == call.tool_call_id
+                }) {
+                    continue;
+                }
                 self.append_run_event(&crate::agent_run::RunEvent {
                     run_id: child.into(), seq: 0, step_id: call.step_id.clone(), tool_call_id: call.tool_call_id.clone(),
                     event_type: "tool_result".into(),
@@ -1375,16 +1435,28 @@ impl Store {
 
     pub fn clear_goal(&self, conversation_id: &str) -> Result<()> {
         let tx = self.connection.unchecked_transaction().map_err(db_error)?;
-        self.connection.execute("DELETE FROM goals WHERE conversation_id=?1", [conversation_id]).map_err(db_error)?;
+        self.connection
+            .execute(
+                "DELETE FROM goals WHERE conversation_id=?1",
+                [conversation_id],
+            )
+            .map_err(db_error)?;
         self.record_plan_state(conversation_id, json!({"goal":null}))?;
         tx.commit().map_err(db_error)
     }
 
     fn record_plan_state(&self, conversation_id: &str, payload: serde_json::Value) -> Result<()> {
         let event = crate::sessions::SessionEvent {
-            id: uuid::Uuid::new_v4().to_string(), conversation_id: conversation_id.into(),
-            run_id: None, seq: self.next_session_event_seq(conversation_id)?, step_id: None,
-            tool_call_id: None, event_type: "plan_state".into(), payload, ignorable: true, created_at: now(),
+            id: uuid::Uuid::new_v4().to_string(),
+            conversation_id: conversation_id.into(),
+            run_id: None,
+            seq: self.next_session_event_seq(conversation_id)?,
+            step_id: None,
+            tool_call_id: None,
+            event_type: "plan_state".into(),
+            payload,
+            ignorable: true,
+            created_at: now(),
         };
         let payload_str = serde_json::to_string(&event.payload).map_err(|e| e.to_string())?;
         self.insert_session_event(&event, event.seq, &payload_str)?;
@@ -1616,7 +1688,9 @@ impl Store {
     pub fn task_dependencies(&self, task_id: &str) -> Result<Vec<String>> {
         let mut statement = self
             .connection
-            .prepare("SELECT depends_on FROM task_dependencies WHERE task_id=?1 ORDER BY depends_on")
+            .prepare(
+                "SELECT depends_on FROM task_dependencies WHERE task_id=?1 ORDER BY depends_on",
+            )
             .map_err(db_error)?;
         let rows = statement
             .query_map([task_id], |row| row.get::<_, String>(0))
@@ -1650,10 +1724,7 @@ impl Store {
             None
         };
         self.connection
-            .execute(
-                "DELETE FROM task_dependencies WHERE task_id=?1",
-                [task_id],
-            )
+            .execute("DELETE FROM task_dependencies WHERE task_id=?1", [task_id])
             .map_err(db_error)?;
         if !depends_on.is_empty() {
             let mut insert = self
@@ -1887,10 +1958,20 @@ impl Store {
                 ..freeze
             });
         }
-        let mut artifacts = ForkArtifacts { store: self, source: source_id, target: &forked.id, ids: Default::default() };
+        let mut artifacts = ForkArtifacts {
+            store: self,
+            source: source_id,
+            target: &forked.id,
+            ids: Default::default(),
+        };
         let model_contents = self.model_contents(source_id)?;
         for message in prefix {
-            let id = self.copy_fork_message(&message, &forked.id, &mut artifacts, model_contents.get(&message.id))?;
+            let id = self.copy_fork_message(
+                &message,
+                &forked.id,
+                &mut artifacts,
+                model_contents.get(&message.id),
+            )?;
             if message.id == through_message_id {
                 if let Some(mut snapshot) = snapshot {
                     for content in &mut snapshot {
@@ -2009,8 +2090,8 @@ impl Store {
                         seq += 1;
                     }
                     let ev_id = uuid::Uuid::new_v4().to_string();
-                    let payload =
-                        json!({"role": "assistant", "content": content, "messageId":id}).to_string();
+                    let payload = json!({"role": "assistant", "content": content, "messageId":id})
+                        .to_string();
                     let _ = connection.execute(
                         "INSERT INTO session_events (id, conversation_id, run_id, seq, step_id, tool_call_id, event_type, payload, ignorable, created_at)
                          VALUES (?1, ?2, NULL, ?3, 'step_end', NULL, 'step_end', ?4, 0, ?5)",
@@ -2109,26 +2190,43 @@ impl Store {
         self.session_event_page(conversation_id, from_seq.unwrap_or(0), limit, false)
     }
 
-    pub(crate) fn run_session_event_payload(&self, run_id: &str, event_type: &str) -> Result<Option<serde_json::Value>> {
+    pub(crate) fn run_session_event_payload(
+        &self,
+        run_id: &str,
+        event_type: &str,
+    ) -> Result<Option<serde_json::Value>> {
         let payload: Option<String> = self.connection.query_row(
             "SELECT payload FROM session_events WHERE run_id=?1 AND event_type=?2 ORDER BY seq DESC LIMIT 1",
             params![run_id, event_type], |row| row.get(0),
         ).optional().map_err(db_error)?;
-        payload.map(|text| serde_json::from_str(&text).map_err(|error| error.to_string())).transpose()
+        payload
+            .map(|text| serde_json::from_str(&text).map_err(|error| error.to_string()))
+            .transpose()
     }
 
     pub(crate) fn session_events_before(
-        &self, conversation_id: &str, before_seq: u64, limit: Option<u32>,
+        &self,
+        conversation_id: &str,
+        before_seq: u64,
+        limit: Option<u32>,
     ) -> Result<Vec<crate::sessions::SessionEvent>> {
         self.session_event_page(conversation_id, before_seq, limit, true)
     }
 
     fn session_event_page(
-        &self, conversation_id: &str, seq: u64, limit: Option<u32>, backward: bool,
+        &self,
+        conversation_id: &str,
+        seq: u64,
+        limit: Option<u32>,
+        backward: bool,
     ) -> Result<Vec<crate::sessions::SessionEvent>> {
         let seq = i64::try_from(seq).unwrap_or(i64::MAX);
         let limit = limit.unwrap_or(1000).min(5000) as i64;
-        let range = if backward { "seq < ?2 ORDER BY seq DESC" } else { "seq >= ?2 ORDER BY seq ASC" };
+        let range = if backward {
+            "seq < ?2 ORDER BY seq DESC"
+        } else {
+            "seq >= ?2 ORDER BY seq ASC"
+        };
         let mut statement = self
             .connection
             .prepare(&format!(
@@ -2159,8 +2257,12 @@ impl Store {
                 })
             })
             .map_err(db_error)?;
-        let mut events = rows.collect::<std::result::Result<Vec<_>, _>>().map_err(db_error)?;
-        if backward { events.reverse(); }
+        let mut events = rows
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(db_error)?;
+        if backward {
+            events.reverse();
+        }
         Ok(events)
     }
 
@@ -2352,11 +2454,72 @@ impl Store {
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(db_error)
     }
+    /// Return the first prompt only while its original, automatically derived
+    /// title is still in place. A manual rename makes the conversation
+    /// ineligible for generated naming, even if the user chooses the same text.
+    pub fn title_generation_prompt(
+        &self,
+        conversation_id: &str,
+        expected_title: &str,
+    ) -> Result<Option<String>> {
+        let prompt = self
+            .connection
+            .query_row(
+                "SELECT message.content FROM conversations conversation
+             JOIN messages message ON message.conversation_id=conversation.id
+             WHERE conversation.id=?1 AND conversation.title=?2 AND message.role='user'
+               AND NOT EXISTS(SELECT 1 FROM settings WHERE key=?3)
+             ORDER BY message.rowid ASC LIMIT 1",
+                params![conversation_id, expected_title, manual_title_key(conversation_id)],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(db_error)?;
+        Ok(prompt.filter(|prompt| {
+            expected_title == "New conversation"
+                || prompt.trim().chars().take(64).collect::<String>() == expected_title
+        }))
+    }
+
+    /// Commit an AI title without changing the conversation's activity time.
+    /// The title and manual-name predicates make this atomic with a user rename.
+    pub fn rename_conversation_if_title(
+        &self,
+        conversation_id: &str,
+        expected_title: &str,
+        title: &str,
+    ) -> Result<bool> {
+        let title = title.trim();
+        if title.is_empty() || title.chars().count() > 160 || title == expected_title {
+            return Ok(false);
+        }
+        let changed = self
+            .connection
+            .execute(
+                "UPDATE conversations SET title=?1 WHERE id=?2 AND title=?3
+                 AND NOT EXISTS(SELECT 1 FROM settings WHERE key=?4)",
+                params![title, conversation_id, expected_title, manual_title_key(conversation_id)],
+            )
+            .map_err(db_error)?;
+        Ok(changed == 1)
+    }
+
+    /// Record a name explicitly chosen through the UI or session tools.
+    pub fn rename_conversation_manually(&self, id: &str, title: &str) -> Result<()> {
+        self.rename_conversation_inner(id, title, true)
+    }
+
+    /// Set a system-authored title without marking it as a user's manual name.
     pub fn rename_conversation(&self, id: &str, title: &str) -> Result<()> {
+        self.rename_conversation_inner(id, title, false)
+    }
+
+    fn rename_conversation_inner(&self, id: &str, title: &str, manual: bool) -> Result<()> {
         let title = title.trim();
         if title.is_empty() || title.chars().count() > 160 {
             return Err("Title must contain 1–160 characters.".into());
         }
+        let transaction = self.connection.unchecked_transaction().map_err(db_error)?;
         let changed = self
             .connection
             .execute(
@@ -2367,12 +2530,28 @@ impl Store {
         if changed == 0 {
             return Err("Conversation no longer exists.".into());
         }
-        Ok(())
+        if manual {
+            self.connection
+                .execute(
+                    "INSERT INTO settings(key,value) VALUES(?1,'true')
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    [manual_title_key(id)],
+                )
+                .map_err(db_error)?;
+        }
+        transaction.commit().map_err(db_error)
     }
     pub fn delete_conversation(&self, id: &str) -> Result<()> {
         let tx = self.connection.unchecked_transaction().map_err(db_error)?;
-        self.connection.execute("DELETE FROM conversations WHERE id=?1", [id]).map_err(db_error)?;
-        self.connection.execute("DELETE FROM settings WHERE key=?1", [format!("failed_model_round:{id}")]).map_err(db_error)?;
+        self.connection
+            .execute("DELETE FROM conversations WHERE id=?1", [id])
+            .map_err(db_error)?;
+        self.connection
+            .execute(
+                "DELETE FROM settings WHERE key=?1 OR key=?2",
+                params![format!("failed_model_round:{id}"), manual_title_key(id)],
+            )
+            .map_err(db_error)?;
         tx.commit().map_err(db_error)
     }
     pub fn conversation_model(&self, id: &str) -> Result<(ModelSelection, bool)> {
@@ -2650,32 +2829,69 @@ impl Store {
     // do not issue another request. The conversation's model can change later.
     pub fn usage_history(&self, since: i64) -> Result<Vec<serde_json::Value>> {
         let mut stmt = self.connection.prepare(
-            "SELECT e.created_at, json_extract(e.payload,'$.modelProvider'), i.metrics_json
+            "SELECT e.created_at,
+                    COALESCE(e.payload->>'modelProvider', e.payload->>'externalHarness', r.model_provider),
+                    COALESCE(e.payload->>'modelId', r.model_id),
+                    COALESCE(e.payload->>'providerDriver', e.payload->>'externalHarness'),
+                    e.payload->>'usagePricing', i.metrics_json, m.status='complete',
+                    m.status IN ('interrupted','error') AND (m.content<>'' OR m.reasoning<>'')
              FROM session_events e
-             JOIN message_inference i ON i.message_id=json_extract(e.payload,'$.messageId')
-             WHERE e.event_type='turn_start' AND e.created_at>=?1
-             ORDER BY e.created_at"
+             JOIN messages m ON m.id=e.payload->>'messageId' AND m.conversation_id=e.conversation_id
+             LEFT JOIN runs r ON r.id=e.run_id
+             LEFT JOIN message_inference i ON i.message_id=m.id
+             WHERE e.event_type='turn_start' AND e.created_at>=?1 AND m.role='assistant'
+             ORDER BY e.created_at, e.seq"
         ).map_err(db_error)?;
-        let rows = stmt.query_map([since], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, String>(2)?))
-        }).map_err(db_error)?;
+        let rows = stmt
+            .query_map([since], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, bool>(6)?,
+                    row.get::<_, bool>(7)?,
+                ))
+            })
+            .map_err(db_error)?;
         let mut history = Vec::new();
         for row in rows {
-            let (time, provider, data) = row.map_err(db_error)?;
-            let metrics: crate::inference::ResponseMetrics =
-                serde_json::from_str(&data).map_err(|e| e.to_string())?;
-            // Delegates inherit the parent's backend. Their measurements are
-            // already included here, so never also count inference_usage events.
-            for round in metrics.rounds.into_iter()
-                .chain(metrics.children.into_iter().flat_map(|child| child.rounds))
-            {
-                let usage = round.usage;
-                history.push(serde_json::json!({
-                    "time": time, "provider": provider, "model": metrics.model,
+            let (time, provider, model, driver, pricing, data, complete, partial) =
+                row.map_err(db_error)?;
+            let metrics: crate::inference::ResponseMetrics = data
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(|e| e.to_string())?
+                .unwrap_or_default();
+            let model = model.filter(|id| !id.is_empty()).unwrap_or(metrics.model);
+            let mut first = true;
+            let mut record = |usage: crate::inference::InferenceUsage, complete: bool| {
+                history.push(json!({
+                    "time": time, "provider": provider, "driver": driver, "model": model, "pricing": pricing,
                     "input": usage.input_tokens, "output": usage.output_tokens,
                     "cached": usage.cached_tokens, "writes": usage.cache_write_tokens,
-                    "complete": round.complete,
+                    "complete": complete, "firstInTurn": first,
                 }));
+                first = false;
+            };
+            // Delegates inherit the parent's backend. Their measurements are
+            // already included here, so never also count inference_usage events.
+            let mut rounds = metrics
+                .rounds
+                .into_iter()
+                .chain(metrics.children.into_iter().flat_map(|child| child.rounds))
+                .filter(|round| round.usage.reported() || round.usage.cache_write_tokens.is_some())
+                .peekable();
+            // A saved reply is evidence of activity, never of a token count.
+            // Skip empty failed attempts and never substitute preflight estimates.
+            if rounds.peek().is_none() && (complete || partial) {
+                record(Default::default(), complete);
+            }
+            for round in rounds {
+                record(round.usage, round.complete);
             }
         }
         Ok(history)
@@ -2693,18 +2909,27 @@ impl Store {
     pub(crate) fn refresh_delegated_metrics(&self, owner: &str, parent: &str) -> Result<()> {
         // Snapshot the entire child tree and publish it under one writer
         // reservation; a slower sibling must not overwrite newer counters.
-        let tx = rusqlite::Transaction::new_unchecked(&self.connection, rusqlite::TransactionBehavior::Immediate)
-            .map_err(db_error)?;
-        let saved: Option<(String, String)> = self.connection.query_row(
-            "SELECT m.id,i.metrics_json FROM session_events e
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(db_error)?;
+        let saved: Option<(String, String)> = self
+            .connection
+            .query_row(
+                "SELECT m.id,i.metrics_json FROM session_events e
              JOIN messages m ON m.id=json_extract(e.payload,'$.messageId')
              JOIN message_inference i ON i.message_id=m.id
              WHERE e.conversation_id=?1 AND e.run_id=?2 AND e.event_type='turn_end'
              ORDER BY e.seq DESC LIMIT 1",
-            params![owner,parent], |row| Ok((row.get(0)?,row.get(1)?)),
-        ).optional().map_err(db_error)?;
+                params![owner, parent],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(db_error)?;
         if let Some((id, text)) = saved {
-            let mut metrics: crate::inference::ResponseMetrics = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            let mut metrics: crate::inference::ResponseMetrics =
+                serde_json::from_str(&text).map_err(|e| e.to_string())?;
             metrics.children = crate::subagents::usage_for_parent(self, owner, parent)?;
             self.save_message_metrics(&id, &metrics)?;
         }
@@ -2716,15 +2941,22 @@ impl Store {
              AND rowid > (SELECT COALESCE(MAX(rowid),0) FROM messages WHERE conversation_id=?1 AND role='user')
              ORDER BY rowid",
         ).map_err(db_error)?;
-        let rows = statement.query_map([conversation_id], |row| row.get(0)).map_err(db_error)?;
-        rows.collect::<std::result::Result<_, _>>().map_err(db_error)
+        let rows = statement
+            .query_map([conversation_id], |row| row.get(0))
+            .map_err(db_error)?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(db_error)
     }
 
     pub(crate) fn next_message_time(&self, conversation_id: &str) -> Result<i64> {
-        let last = self.connection.query_row(
-            "SELECT MAX(created_at) FROM messages WHERE conversation_id=?1",
-            [conversation_id], |row| row.get::<_, Option<i64>>(0),
-        ).map_err(db_error)?;
+        let last = self
+            .connection
+            .query_row(
+                "SELECT MAX(created_at) FROM messages WHERE conversation_id=?1",
+                [conversation_id],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .map_err(db_error)?;
         Ok(last.map_or_else(now, |last| now().max(last.saturating_add(1))))
     }
 
@@ -2737,9 +2969,18 @@ impl Store {
     ) -> Result<Message> {
         // Background completions share this conversation with the parent.
         // Reserve the writer before reading its last message timestamp.
-        let tx = rusqlite::Transaction::new_unchecked(&self.connection, rusqlite::TransactionBehavior::Immediate)
-            .map_err(db_error)?;
-        let message = self.insert_message_row(conversation_id, role, content, status, self.next_message_time(conversation_id)?)?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(db_error)?;
+        let message = self.insert_message_row(
+            conversation_id,
+            role,
+            content,
+            status,
+            self.next_message_time(conversation_id)?,
+        )?;
         tx.commit().map_err(db_error)?;
         Ok(message)
     }
@@ -2752,7 +2993,11 @@ impl Store {
         status: &str,
         created_at: i64,
     ) -> Result<Message> {
-        let limit = if role == "tool" { crate::tool_spec::MAX_ROUND_ARGUMENT_BYTES } else { 1_048_576 };
+        let limit = if role == "tool" {
+            crate::tool_spec::MAX_ROUND_ARGUMENT_BYTES
+        } else {
+            1_048_576
+        };
         let too_large = if role == "user" {
             crate::attachments::exceeds_message_limit(content)
         } else {
@@ -2794,34 +3039,73 @@ impl Store {
     }
 
     pub fn pending_turn_conversations(&self) -> Result<Vec<String>> {
-        let mut stmt = self.connection.prepare("SELECT conversation_id FROM pending_turns ORDER BY created_at").map_err(db_error)?;
+        let mut stmt = self
+            .connection
+            .prepare("SELECT conversation_id FROM pending_turns ORDER BY created_at")
+            .map_err(db_error)?;
         let rows = stmt.query_map([], |row| row.get(0)).map_err(db_error)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(db_error)
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(db_error)
     }
 
     /// Save a request before it can wait for an execution slot. A recovered
     /// request must name the exact saved record and use its original content.
-    pub fn stage_pending_turn(&self, conversation_id: &str, content: &str, recovery_id: Option<&str>) -> Result<PendingTurn> {
+    pub fn stage_pending_turn(
+        &self,
+        conversation_id: &str,
+        content: &str,
+        recovery_id: Option<&str>,
+    ) -> Result<PendingTurn> {
         self.stage_pending_turn_with_resume(conversation_id, content, recovery_id, None)
     }
 
-    pub fn stage_pending_turn_with_resume(&self, conversation_id: &str, content: &str, recovery_id: Option<&str>, resume_task_id: Option<&str>) -> Result<PendingTurn> {
+    pub fn stage_pending_turn_with_resume(
+        &self,
+        conversation_id: &str,
+        content: &str,
+        recovery_id: Option<&str>,
+        resume_task_id: Option<&str>,
+    ) -> Result<PendingTurn> {
         let content = content.trim();
-        if content.is_empty() || crate::attachments::exceeds_message_limit(content) { return Err("Enter a message within 1 MiB of text or 16 MiB with encoded attachments.".into()); }
+        if content.is_empty() || crate::attachments::exceeds_message_limit(content) {
+            return Err(
+                "Enter a message within 1 MiB of text or 16 MiB with encoded attachments.".into(),
+            );
+        }
         if let Some(saved) = self.pending_turn(conversation_id)? {
-            if recovery_id == Some(saved.id.as_str()) && saved.content == content
-                && resume_task_id.is_none_or(|id| saved.resume_task_id.as_deref() == Some(id)) { return Ok(saved); }
+            if recovery_id == Some(saved.id.as_str())
+                && saved.content == content
+                && resume_task_id.is_none_or(|id| saved.resume_task_id.as_deref() == Some(id))
+            {
+                return Ok(saved);
+            }
             return Err("This conversation has a saved unsent request. Send it or discard its recovery copy first.".into());
         }
-        if recovery_id.is_some() { return Err("The saved request no longer exists; it was not sent.".into()); }
-        let pending = PendingTurn { id: uuid::Uuid::new_v4().to_string(), conversation_id: conversation_id.into(), content: content.into(), created_at: now(), resume_task_id: resume_task_id.map(str::to_owned) };
+        if recovery_id.is_some() {
+            return Err("The saved request no longer exists; it was not sent.".into());
+        }
+        let pending = PendingTurn {
+            id: uuid::Uuid::new_v4().to_string(),
+            conversation_id: conversation_id.into(),
+            content: content.into(),
+            created_at: now(),
+            resume_task_id: resume_task_id.map(str::to_owned),
+        };
         self.connection.execute("INSERT INTO pending_turns(conversation_id,id,content,created_at,resume_task_id) VALUES(?1,?2,?3,?4,?5)", params![conversation_id, pending.id, pending.content, pending.created_at, pending.resume_task_id]).map_err(db_error)?;
         Ok(pending)
     }
 
     pub fn discard_pending_turn(&self, conversation_id: &str, id: &str) -> Result<()> {
-        let removed = self.connection.execute("DELETE FROM pending_turns WHERE conversation_id=?1 AND id=?2", params![conversation_id, id]).map_err(db_error)?;
-        if removed != 1 { return Err("The saved request no longer exists or changed.".into()); }
+        let removed = self
+            .connection
+            .execute(
+                "DELETE FROM pending_turns WHERE conversation_id=?1 AND id=?2",
+                params![conversation_id, id],
+            )
+            .map_err(db_error)?;
+        if removed != 1 {
+            return Err("The saved request no longer exists or changed.".into());
+        }
         Ok(())
     }
 
@@ -2837,8 +3121,19 @@ impl Store {
         self.begin_turn_inner(conversation_id, content, Some(model_content), None)
     }
 
-    pub fn begin_pending_turn(&self, conversation_id: &str, content: &str, model_content: &serde_json::Value, pending_id: &str) -> Result<Message> {
-        self.begin_turn_inner(conversation_id, content, Some(model_content), Some(pending_id))
+    pub fn begin_pending_turn(
+        &self,
+        conversation_id: &str,
+        content: &str,
+        model_content: &serde_json::Value,
+        pending_id: &str,
+    ) -> Result<Message> {
+        self.begin_turn_inner(
+            conversation_id,
+            content,
+            Some(model_content),
+            Some(pending_id),
+        )
     }
 
     fn begin_turn_inner(
@@ -2850,10 +3145,16 @@ impl Store {
     ) -> Result<Message> {
         let content = content.trim();
         if content.is_empty() || crate::attachments::exceeds_message_limit(content) {
-            return Err("Enter a message within 1 MiB of text or 16 MiB with encoded attachments.".into());
+            return Err(
+                "Enter a message within 1 MiB of text or 16 MiB with encoded attachments.".into(),
+            );
         }
-        let transaction = self.connection.is_autocommit()
-            .then(|| self.connection.unchecked_transaction()).transpose().map_err(db_error)?;
+        let transaction = self
+            .connection
+            .is_autocommit()
+            .then(|| self.connection.unchecked_transaction())
+            .transpose()
+            .map_err(db_error)?;
         let connection = &self.connection;
         let assistant = Message {
             metrics: None,
@@ -2867,17 +3168,22 @@ impl Store {
             error: None,
         };
         if let Some(id) = pending_id {
-            let removed = connection.execute("DELETE FROM pending_turns WHERE conversation_id=?1 AND id=?2 AND content=?3", params![conversation_id, id, content]).map_err(db_error)?;
-            if removed != 1 { return Err("The saved request changed or was discarded; it was not sent.".into()); }
+            let removed = connection
+                .execute(
+                    "DELETE FROM pending_turns WHERE conversation_id=?1 AND id=?2 AND content=?3",
+                    params![conversation_id, id, content],
+                )
+                .map_err(db_error)?;
+            if removed != 1 {
+                return Err("The saved request changed or was discarded; it was not sent.".into());
+            }
         }
-        let existing: bool = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM messages WHERE conversation_id=?1)",
-                [conversation_id],
-                |row| row.get(0),
+        connection
+            .execute(
+                "DELETE FROM settings WHERE key=?1",
+                [format!("failed_model_round:{conversation_id}")],
             )
             .map_err(db_error)?;
-        connection.execute("DELETE FROM settings WHERE key=?1", [format!("failed_model_round:{conversation_id}")]).map_err(db_error)?;
         let user_id = uuid::Uuid::new_v4().to_string();
         connection.execute("INSERT INTO messages(id,conversation_id,role,content,status,created_at) VALUES(?1,?2,'user',?3,'complete',?4)", params![user_id, conversation_id, content, assistant.created_at]).map_err(db_error)?;
         if let Some(model_content) = model_content {
@@ -2889,36 +3195,30 @@ impl Store {
                 .map_err(db_error)?;
         }
         connection.execute("INSERT INTO messages(id,conversation_id,role,content,status,created_at) VALUES(?1,?2,'assistant','','streaming',?3)", params![assistant.id, conversation_id, assistant.created_at]).map_err(db_error)?;
-        if existing {
-            connection
-                .execute(
-                    "UPDATE conversations SET updated_at=?1 WHERE id=?2",
-                    params![assistant.created_at, conversation_id],
-                )
-                .map_err(db_error)?;
-        } else {
-            connection
-                .execute(
-                    "UPDATE conversations SET title=?1,updated_at=?2 WHERE id=?3",
-                    params![
-                        content.chars().take(64).collect::<String>(),
-                        assistant.created_at,
-                        conversation_id
-                    ],
-                )
-                .map_err(db_error)?;
+        // Keep the placeholder until the separate AI naming request finishes.
+        // In particular, never replace a title the user has already chosen.
+        connection
+            .execute(
+                "UPDATE conversations SET updated_at=?1 WHERE id=?2",
+                params![assistant.created_at, conversation_id],
+            )
+            .map_err(db_error)?;
+        if let Some(transaction) = transaction {
+            transaction.commit().map_err(db_error)?;
         }
-        if let Some(transaction) = transaction { transaction.commit().map_err(db_error)?; }
         Ok(assistant)
     }
 
     pub(crate) fn turn_user_message_id(&self, assistant_id: &str) -> Result<String> {
-        self.connection.query_row(
-            "SELECT user.id FROM messages assistant JOIN messages user
+        self.connection
+            .query_row(
+                "SELECT user.id FROM messages assistant JOIN messages user
              ON user.rowid=assistant.rowid-1 AND user.conversation_id=assistant.conversation_id
              WHERE assistant.id=?1 AND assistant.role='assistant' AND user.role='user'",
-            [assistant_id], |row| row.get(0),
-        ).map_err(db_error)
+                [assistant_id],
+                |row| row.get(0),
+            )
+            .map_err(db_error)
     }
 
     pub fn save_model_content(&self, message_id: &str, content: &serde_json::Value) -> Result<()> {
@@ -3232,20 +3532,44 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn start_research_task(&self, task: &crate::research_tasks::ResearchTask, run_id: &str) -> Result<()> {
-        let transaction = self.connection.is_autocommit()
-            .then(|| self.connection.unchecked_transaction()).transpose().map_err(db_error)?;
+    pub(crate) fn start_research_task(
+        &self,
+        task: &crate::research_tasks::ResearchTask,
+        run_id: &str,
+    ) -> Result<()> {
+        let transaction = self
+            .connection
+            .is_autocommit()
+            .then(|| self.connection.unchecked_transaction())
+            .transpose()
+            .map_err(db_error)?;
         let connection = &self.connection;
         self.save_research_task(task)?;
         // The old binding is the only segment older databases recorded.
         // Retain it before moving the current binding to the new run.
-        connection.execute("INSERT OR IGNORE INTO research_task_segments(task_id,run_id)
-                    SELECT task_id,run_id FROM research_task_runs WHERE task_id=?1", [&task.id]).map_err(db_error)?;
-        connection.execute("INSERT OR IGNORE INTO research_task_segments(task_id,run_id) VALUES (?1,?2)",
-            params![task.id, run_id]).map_err(db_error)?;
-        connection.execute("INSERT INTO research_task_runs(task_id,run_id) VALUES (?1,?2)
-                    ON CONFLICT(task_id) DO UPDATE SET run_id=excluded.run_id", params![task.id, run_id]).map_err(db_error)?;
-        if let Some(transaction) = transaction { transaction.commit().map_err(db_error)?; }
+        connection
+            .execute(
+                "INSERT OR IGNORE INTO research_task_segments(task_id,run_id)
+                    SELECT task_id,run_id FROM research_task_runs WHERE task_id=?1",
+                [&task.id],
+            )
+            .map_err(db_error)?;
+        connection
+            .execute(
+                "INSERT OR IGNORE INTO research_task_segments(task_id,run_id) VALUES (?1,?2)",
+                params![task.id, run_id],
+            )
+            .map_err(db_error)?;
+        connection
+            .execute(
+                "INSERT INTO research_task_runs(task_id,run_id) VALUES (?1,?2)
+                    ON CONFLICT(task_id) DO UPDATE SET run_id=excluded.run_id",
+                params![task.id, run_id],
+            )
+            .map_err(db_error)?;
+        if let Some(transaction) = transaction {
+            transaction.commit().map_err(db_error)?;
+        }
         Ok(())
     }
 
@@ -3255,16 +3579,21 @@ impl Store {
         task_id: &str,
         mut visit: impl FnMut(&str, &str) -> Result<()>,
     ) -> Result<()> {
-        let mut statement = self.connection.prepare(
-            "SELECT id, content FROM messages WHERE conversation_id=?1 AND role='tool'
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT id, content FROM messages WHERE conversation_id=?1 AND role='tool'
              AND CASE WHEN json_valid(content) THEN
                  coalesce(json_extract(content,'$.request.runId'),json_extract(content,'$.runId'))
              END IN (
                  SELECT run_id FROM research_task_segments WHERE task_id=?2
                  UNION SELECT run_id FROM research_task_runs WHERE task_id=?2
-             ) ORDER BY created_at, rowid"
-        ).map_err(db_error)?;
-        let mut rows = statement.query(params![conversation, task_id]).map_err(db_error)?;
+             ) ORDER BY created_at, rowid",
+            )
+            .map_err(db_error)?;
+        let mut rows = statement
+            .query(params![conversation, task_id])
+            .map_err(db_error)?;
         while let Some(row) = rows.next().map_err(db_error)? {
             let id: String = row.get(0).map_err(db_error)?;
             let content: String = row.get(1).map_err(db_error)?;
@@ -3273,10 +3602,19 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn research_task_run(&self, task: &crate::research_tasks::ResearchTask) -> Result<Option<crate::agent_run::RunRecord>> {
-        let id: Option<String> = self.connection.query_row(
-            "SELECT run_id FROM research_task_runs WHERE task_id=?1", [&task.id], |row| row.get(0)
-        ).optional().map_err(db_error)?;
+    pub(crate) fn research_task_run(
+        &self,
+        task: &crate::research_tasks::ResearchTask,
+    ) -> Result<Option<crate::agent_run::RunRecord>> {
+        let id: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT run_id FROM research_task_runs WHERE task_id=?1",
+                [&task.id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_error)?;
         let id = match id {
             Some(id) => Some(id),
             None => self.connection.query_row(
@@ -3285,7 +3623,10 @@ impl Store {
                 params![task.conversation_id,task.created_at], |row| row.get(0),
             ).optional().map_err(db_error)?,
         };
-        match id { Some(id) => self.run(&id), None => Ok(None) }
+        match id {
+            Some(id) => self.run(&id),
+            None => Ok(None),
+        }
     }
 
     pub fn research_task(&self, id: &str) -> Result<Option<crate::research_tasks::ResearchTask>> {
@@ -3421,10 +3762,7 @@ mod tests {
         // dispatch, language servers and subagents.
         let second = super::Store::open(&path).unwrap();
         assert_eq!(
-            second
-                .message_status(&audit.id)
-                .unwrap()
-                .as_deref(),
+            second.message_status(&audit.id).unwrap().as_deref(),
             Some("streaming"),
             "a second connection must not mark a running tool's audit as interrupted"
         );
@@ -3466,20 +3804,48 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let store = super::Store::open(&temp.path().join("orphan.sqlite")).unwrap();
         let chat = store.create_conversation().unwrap().id;
-        let assistant = store.append_message(&chat, "assistant", "partial", "streaming").unwrap();
-        store.append_message(&chat, "tool", "{}", "streaming").unwrap();
-        store.save_run(&crate::agent_run::RunRecord {
-            id: "orphan".into(), conversation_id: chat.clone(), status: crate::agent_run::RunState::Generating,
-            model_provider: None, model_id: None, checkpoint: None, error: None, created_at: 1, updated_at: 1,
-        }).unwrap();
+        let assistant = store
+            .append_message(&chat, "assistant", "partial", "streaming")
+            .unwrap();
+        store
+            .append_message(&chat, "tool", "{}", "streaming")
+            .unwrap();
+        store
+            .save_run(&crate::agent_run::RunRecord {
+                id: "orphan".into(),
+                conversation_id: chat.clone(),
+                status: crate::agent_run::RunState::Generating,
+                model_provider: None,
+                model_id: None,
+                checkpoint: None,
+                error: None,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
         store.connection.execute_batch("CREATE TRIGGER fail_orphan_update BEFORE UPDATE ON messages BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;").unwrap();
         assert!(store.recover_orphaned_turn(&chat).is_err());
-        assert_eq!(store.run("orphan").unwrap().unwrap().status, crate::agent_run::RunState::Generating);
-        assert_eq!(store.message_status(&assistant.id).unwrap().as_deref(), Some("streaming"));
-        store.connection.execute_batch("DROP TRIGGER fail_orphan_update;").unwrap();
+        assert_eq!(
+            store.run("orphan").unwrap().unwrap().status,
+            crate::agent_run::RunState::Generating
+        );
+        assert_eq!(
+            store.message_status(&assistant.id).unwrap().as_deref(),
+            Some("streaming")
+        );
+        store
+            .connection
+            .execute_batch("DROP TRIGGER fail_orphan_update;")
+            .unwrap();
         store.recover_orphaned_turn(&chat).unwrap();
-        assert_eq!(store.run("orphan").unwrap().unwrap().status, crate::agent_run::RunState::OutcomeUnknown);
-        assert_eq!(store.message_status(&assistant.id).unwrap().as_deref(), Some("interrupted"));
+        assert_eq!(
+            store.run("orphan").unwrap().unwrap().status,
+            crate::agent_run::RunState::OutcomeUnknown
+        );
+        assert_eq!(
+            store.message_status(&assistant.id).unwrap().as_deref(),
+            Some("interrupted")
+        );
     }
     #[test]
     fn pending_turn_survives_reopen_and_is_consumed_atomically_with_messages() {
@@ -3487,24 +3853,61 @@ mod tests {
         let path = temp.path().join("pending.sqlite");
         let store = super::Store::open(&path).unwrap();
         let chat = store.create_conversation().unwrap().id;
-        let pending = store.stage_pending_turn(&chat, "queued request", None).unwrap();
-        assert!(store.stage_pending_turn(&chat, "another request", None).is_err());
-        assert!(store.stage_pending_turn(&chat, "changed content", Some(&pending.id)).is_err());
+        let pending = store
+            .stage_pending_turn(&chat, "queued request", None)
+            .unwrap();
+        assert!(store
+            .stage_pending_turn(&chat, "another request", None)
+            .is_err());
+        assert!(store
+            .stage_pending_turn(&chat, "changed content", Some(&pending.id))
+            .is_err());
         let reopened = super::Store::open(&path).unwrap();
         reopened.recover_interrupted().unwrap();
         assert_eq!(reopened.pending_turn(&chat).unwrap(), Some(pending.clone()));
         assert!(reopened.discard_pending_turn(&chat, "wrong-id").is_err());
-        assert!(reopened.begin_pending_turn(&chat, "queued request", &serde_json::json!("rendered"), "wrong-id").is_err());
+        assert!(reopened
+            .begin_pending_turn(
+                &chat,
+                "queued request",
+                &serde_json::json!("rendered"),
+                "wrong-id"
+            )
+            .is_err());
         assert!(reopened.messages(&chat).unwrap().is_empty());
         reopened.connection.execute_batch("CREATE TRIGGER fail_pending_assistant BEFORE INSERT ON messages WHEN NEW.role='assistant' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;").unwrap();
-        assert!(reopened.begin_pending_turn(&chat, "queued request", &serde_json::json!("rendered"), &pending.id).is_err());
+        assert!(reopened
+            .begin_pending_turn(
+                &chat,
+                "queued request",
+                &serde_json::json!("rendered"),
+                &pending.id
+            )
+            .is_err());
         assert_eq!(reopened.pending_turn(&chat).unwrap(), Some(pending.clone()));
         assert!(reopened.messages(&chat).unwrap().is_empty());
-        reopened.connection.execute_batch("DROP TRIGGER fail_pending_assistant;").unwrap();
-        reopened.begin_pending_turn(&chat, "queued request", &serde_json::json!("rendered"), &pending.id).unwrap();
+        reopened
+            .connection
+            .execute_batch("DROP TRIGGER fail_pending_assistant;")
+            .unwrap();
+        reopened
+            .begin_pending_turn(
+                &chat,
+                "queued request",
+                &serde_json::json!("rendered"),
+                &pending.id,
+            )
+            .unwrap();
         assert!(reopened.pending_turn(&chat).unwrap().is_none());
         assert_eq!(reopened.messages(&chat).unwrap().len(), 2);
-        assert!(reopened.begin_pending_turn(&chat, "queued request", &serde_json::json!("rendered"), &pending.id).is_err());
+        assert!(reopened
+            .begin_pending_turn(
+                &chat,
+                "queued request",
+                &serde_json::json!("rendered"),
+                &pending.id
+            )
+            .is_err());
         assert_eq!(reopened.messages(&chat).unwrap().len(), 2);
     }
     #[test]
@@ -3513,14 +3916,23 @@ mod tests {
         let path = temp.path().join("old.sqlite");
         let store = super::Store::open(&path).unwrap();
         let chat = store.create_conversation().unwrap().id;
-        store.connection.execute_batch("DROP TABLE pending_turns; PRAGMA user_version=1;").unwrap();
+        store
+            .connection
+            .execute_batch("DROP TABLE pending_turns; PRAGMA user_version=1;")
+            .unwrap();
         drop(store);
         let reopened = super::Store::open(&path).unwrap();
         assert!(reopened.conversation_exists(&chat).unwrap());
         let saved = reopened.stage_pending_turn(&chat, "queued", None).unwrap();
-        assert_eq!(reopened.pending_turn_conversations().unwrap(), vec![chat.clone()]);
+        assert_eq!(
+            reopened.pending_turn_conversations().unwrap(),
+            vec![chat.clone()]
+        );
         reopened.delete_conversation(&chat).unwrap();
-        assert!(reopened.pending_turn(&saved.conversation_id).unwrap().is_none());
+        assert!(reopened
+            .pending_turn(&saved.conversation_id)
+            .unwrap()
+            .is_none());
     }
     #[test]
     fn latest_run_recovers_legacy_pause_and_does_not_leak_it_into_new_turns() {
@@ -3660,10 +4072,108 @@ mod tests {
         assert_eq!(messages[0].content, "New prompt");
         assert_eq!(messages[1].id, assistant.id);
         assert_eq!(messages[1].status, "streaming");
-        assert_eq!(store.list_conversations().unwrap()[0].title, "New prompt");
+        assert_eq!(
+            store.list_conversations().unwrap()[0].title,
+            "Original title"
+        );
         assert!(store.begin_turn("missing", "No orphan records").is_err());
         assert_eq!(store.messages(&id).unwrap().len(), 2);
     }
+
+    #[test]
+    fn generated_title_only_replaces_the_first_turn_placeholder() {
+        let store = Store::open_memory().unwrap();
+        let id = store.create_conversation().unwrap().id;
+        store.begin_turn(&id, "Fix the sidebar title flow").unwrap();
+        assert_eq!(
+            store.list_conversations().unwrap().remove(0).title,
+            "New conversation"
+        );
+        assert_eq!(
+            store
+                .title_generation_prompt(&id, "New conversation")
+                .unwrap(),
+            Some("Fix the sidebar title flow".to_string())
+        );
+        assert!(!store
+            .rename_conversation_if_title(&id, "Another title", "Wrong")
+            .unwrap());
+        store
+            .rename_conversation_manually(&id, "My manual title")
+            .unwrap();
+        assert_eq!(
+            store
+                .title_generation_prompt(&id, "New conversation")
+                .unwrap(),
+            None
+        );
+        assert!(!store
+            .rename_conversation_if_title(&id, "New conversation", "AI title")
+            .unwrap());
+        assert_eq!(
+            store.list_conversations().unwrap().remove(0).title,
+            "My manual title"
+        );
+    }
+
+    #[test]
+    fn a_manual_title_matching_the_first_prompt_is_never_auto_named() {
+        let store = Store::open_memory().unwrap();
+        let id = store.create_conversation().unwrap().id;
+        store.begin_turn(&id, "Fix the sidebar title flow").unwrap();
+        store
+            .rename_conversation_manually(&id, "Fix the sidebar title flow")
+            .unwrap();
+        assert_eq!(
+            store
+                .title_generation_prompt(&id, "Fix the sidebar title flow")
+                .unwrap(),
+            None
+        );
+        assert!(!store
+            .rename_conversation_if_title(&id, "Fix the sidebar title flow", "AI title")
+            .unwrap());
+        assert_eq!(
+            store.list_conversations().unwrap().remove(0).title,
+            "Fix the sidebar title flow"
+        );
+    }
+
+    #[test]
+    fn legacy_prompt_derived_title_can_be_replaced_once() {
+        let store = Store::open_memory().unwrap();
+        let id = store.create_conversation().unwrap().id;
+        store
+            .begin_turn(&id, "A legacy prompt that became the title")
+            .unwrap();
+        store
+            .rename_conversation(&id, "A legacy prompt that became the title")
+            .unwrap();
+        assert_eq!(
+            store
+                .title_generation_prompt(&id, "A legacy prompt that became the title")
+                .unwrap(),
+            Some("A legacy prompt that became the title".to_string())
+        );
+        assert!(store
+            .rename_conversation_if_title(
+                &id,
+                "A legacy prompt that became the title",
+                "Repair legacy titles",
+            )
+            .unwrap());
+        assert_eq!(
+            store.list_conversations().unwrap().remove(0).title,
+            "Repair legacy titles"
+        );
+        assert_eq!(
+            store
+                .title_generation_prompt(&id, "New conversation")
+                .unwrap(),
+            None
+        );
+    }
+
     #[test]
     fn generation_errors_survive_reopening_with_partial_output() {
         let directory = tempfile::tempdir().unwrap();
@@ -3696,6 +4206,58 @@ mod tests {
         assert_eq!(messages[0].reasoning, "Partial reasoning");
     }
     #[test]
+    fn usage_history_keeps_unmetered_replies_and_ignores_empty_attempts() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("usage.sqlite")).unwrap();
+        let chat = store.create_conversation().unwrap();
+        let turn = |provider: &str, model: &str, status: &str, reply: &str| {
+            let message = store
+                .append_message(&chat.id, "assistant", reply, status)
+                .unwrap();
+            store.append_session_event(&crate::sessions::SessionEvent {
+                id: uuid::Uuid::new_v4().to_string(), conversation_id: chat.id.clone(),
+                run_id: None, seq: 0, step_id: None, tool_call_id: None,
+                event_type: "turn_start".into(), ignorable: false, created_at: 100,
+                payload: json!({
+                    "messageId":message.id, "modelProvider":provider, "modelId":model,
+                    "providerDriver":provider.starts_with("antigravity").then_some("antigravity"),
+                    "inputTokens":9999
+                }),
+            }).unwrap();
+            message.id
+        };
+        turn("antigravity-3", "gemini-helium", "complete", "Done");
+        turn("river-ai", "gemini-helium", "error", "");
+        turn("river-ai", "gemini-helium", "interrupted", "");
+        turn("river-ai", "gemini-helium", "streaming", "");
+        let id = turn("river-ai", "Kimi", "complete", "Reply");
+        let mut round = crate::inference::InferenceRound::default();
+        round.usage.input_tokens = Some(20);
+        round.complete = true;
+        store
+            .save_message_metrics(
+                &id,
+                &crate::inference::ResponseMetrics {
+                    model: "Kimi".into(),
+                    rounds: vec![Default::default(), round.clone(), round],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let rows = store.usage_history(100).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["provider"], "antigravity-3");
+        assert_eq!(rows[0]["driver"], "antigravity");
+        assert_eq!(rows[0]["model"], "gemini-helium");
+        assert!(rows[0]["input"].is_null() && rows[0]["output"].is_null());
+        assert_eq!(rows[0]["firstInTurn"], true);
+        assert_eq!(rows[1]["provider"], "river-ai");
+        assert_eq!(rows[1]["model"], "Kimi");
+        assert_eq!(rows[1]["firstInTurn"], true);
+        assert_eq!(rows[2]["firstInTurn"], false);
+        assert_eq!(rows[2]["input"], 20);
+    }
+    #[test]
     fn response_metrics_persist_and_follow_message_forks() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("metrics.sqlite");
@@ -3713,12 +4275,20 @@ mod tests {
             rounds: vec![crate::inference::InferenceRound { phase: None, complete: true, first_token_ms: Some(820.0), first_visible_answer_ms: Some(1200.0), reasoning_ms: Some(400.0), duration_ms: 5820.0,
                 usage: serde_json::from_value(serde_json::json!({"inputTokens":1085,"outputTokens":123,"promptMs":1000.0,"generationMs":5000.0,"processedPromptTokens":385})).unwrap() }] };
         store.save_message_metrics(&message.id, &metrics).unwrap();
-        store.append_session_event(&crate::sessions::SessionEvent {
-            id: "start".into(), conversation_id: conversation.id.clone(),
-            run_id: None, seq: 0, step_id: None, tool_call_id: None,
-            event_type: "turn_start".into(), ignorable: false, created_at: 100,
-            payload: serde_json::json!({"messageId":message.id,"modelProvider":"original"}),
-        }).unwrap();
+        store
+            .append_session_event(&crate::sessions::SessionEvent {
+                id: "start".into(),
+                conversation_id: conversation.id.clone(),
+                run_id: None,
+                seq: 0,
+                step_id: None,
+                tool_call_id: None,
+                event_type: "turn_start".into(),
+                ignorable: false,
+                created_at: 100,
+                payload: serde_json::json!({"messageId":message.id,"modelProvider":"original"}),
+            })
+            .unwrap();
         let fork = store
             .fork_conversation(&conversation.id, &message.id)
             .unwrap();
@@ -4352,30 +4922,53 @@ mod tests {
         let second = store.create_conversation().unwrap();
         let fresh = store.create_conversation().unwrap();
         let mut transcripts = Vec::new();
-        for (chat, secret) in [(&first, "first private context"), (&second, "second private context")] {
+        for (chat, secret) in [
+            (&first, "first private context"),
+            (&second, "second private context"),
+        ] {
             let reply = store.begin_turn(&chat.id, secret).unwrap();
-            store.finish_message(&reply.id, "Done", "", "complete", None).unwrap();
+            store
+                .finish_message(&reply.id, "Done", "", "complete", None)
+                .unwrap();
             let transcript = vec![
                 serde_json::json!({"role":"user","content":secret}),
                 serde_json::json!({"role":"assistant","content":"Done"}),
             ];
-            store.save_model_history(&chat.id, &reply.id, &transcript).unwrap();
+            store
+                .save_model_history(&chat.id, &reply.id, &transcript)
+                .unwrap();
             transcripts.push(transcript);
         }
-        assert_eq!(store.cached_model_history(&first.id).unwrap().unwrap(), transcripts[0]);
-        assert_eq!(store.cached_model_history(&second.id).unwrap().unwrap(), transcripts[1]);
+        assert_eq!(
+            store.cached_model_history(&first.id).unwrap().unwrap(),
+            transcripts[0]
+        );
+        assert_eq!(
+            store.cached_model_history(&second.id).unwrap().unwrap(),
+            transcripts[1]
+        );
         assert!(store.messages(&fresh.id).unwrap().is_empty());
         assert!(store.cached_model_history(&fresh.id).unwrap().is_none());
         assert!(store.model_contents(&fresh.id).unwrap().is_empty());
-        store.save_compaction(&crate::compaction::Checkpoint {
-            conversation_id: first.id.clone(), cutoff: 0,
-            artifact_id: "first-only-checkpoint".into(), created_at: now(),
-        }).unwrap();
+        store
+            .save_compaction(&crate::compaction::Checkpoint {
+                conversation_id: first.id.clone(),
+                cutoff: 0,
+                artifact_id: "first-only-checkpoint".into(),
+                created_at: now(),
+            })
+            .unwrap();
         assert!(store.cached_model_history(&first.id).unwrap().is_none());
         assert!(store.compaction(&second.id).unwrap().is_none());
-        assert_eq!(store.cached_model_history(&second.id).unwrap().unwrap(), transcripts[1]);
+        assert_eq!(
+            store.cached_model_history(&second.id).unwrap().unwrap(),
+            transcripts[1]
+        );
         store.delete_conversation(&first.id).unwrap();
-        assert_eq!(store.cached_model_history(&second.id).unwrap().unwrap(), transcripts[1]);
+        assert_eq!(
+            store.cached_model_history(&second.id).unwrap().unwrap(),
+            transcripts[1]
+        );
         let rows = store.messages(&second.id).unwrap();
         assert!(rows.iter().all(|row| row.conversation_id == second.id));
         assert_eq!(rows[0].content, "second private context");
@@ -4569,5 +5162,4 @@ mod tests {
         let no_hits = store.search_sessions("nonexistent_needle_xyz", 10).unwrap();
         assert!(no_hits.is_empty());
     }
-
 }

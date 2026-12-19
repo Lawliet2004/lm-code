@@ -4,7 +4,7 @@ import { ThinkingIndicator } from './ActivityIndicator';
 import { TraceIcon } from './TraceIcon';
 import { MarkdownView } from './MarkdownView';
 
-export function ReasoningDisclosure({ text, active, durationMs }: { text: string; active: boolean; durationMs?: number }) {
+export function ReasoningDisclosure({ text, active, durationMs, onInspect }: { onInspect?: () => void; text: string; active: boolean; durationMs?: number }) {
   const [open, setOpen] = useState(false);
   const [inspected, setInspected] = useState(false);
   const inspectedText = useRef(text);
@@ -29,7 +29,7 @@ export function ReasoningDisclosure({ text, active, durationMs }: { text: string
   return <div className="reasoning-activity" data-active={active}>
     <details className="trace-thought-details" data-testid="turn-reasoning" open={open}
       onToggle={event => { setOpen(event.currentTarget.open); if (event.currentTarget.open) setInspected(true); }}>
-      <summary onClick={event => { event.preventDefault(); setOpen(value => !value); setInspected(true); }} className="card-header trace-thought-pill" aria-label={active ? 'Reasoning in progress' : heading ? `${heading} · ${label}` : label}>
+      <summary onClick={event => { event.preventDefault(); onInspect?.(); setOpen(value => !value); setInspected(true); }} className="card-header trace-thought-pill" aria-label={active ? 'Reasoning in progress' : heading ? `${heading} · ${label}` : label}>
         {active ? <ThinkingIndicator /> : <TraceIcon kind="thought" size={15} />}
         <span className={inlinePreview ? 'sr-only' : 'trace-thought-label'}>{heading || label}</span>
         {inlinePreview && <span className="trace-thought-label reasoning-excerpt" title={label}>{preview}</span>}

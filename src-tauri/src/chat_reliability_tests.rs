@@ -48,23 +48,54 @@ async fn resume_is_bound_to_the_saved_request_and_intake_rolls_back_as_one_unit(
     crate::test_support::select_fixture_model(&state, root.path());
     let owner = state.database().unwrap().create_conversation().unwrap().id;
     let store = state.database().unwrap();
-    let mut task = ResearchTask::new(&owner, "Previous release", TaskBudgets::for_parent()).unwrap();
+    let mut task =
+        ResearchTask::new(&owner, "Previous release", TaskBudgets::for_parent()).unwrap();
     task.status = TaskStatus::Paused;
-    store.save_run(&crate::agent_run::RunRecord { id:"prior-run".into(), conversation_id:owner.clone(),
-        status:crate::agent_run::RunState::Paused, model_provider:None, model_id:None,
-        checkpoint:None, error:None, created_at:1, updated_at:1 }).unwrap();
+    store
+        .save_run(&crate::agent_run::RunRecord {
+            id: "prior-run".into(),
+            conversation_id: owner.clone(),
+            status: crate::agent_run::RunState::Paused,
+            model_provider: None,
+            model_id: None,
+            checkpoint: None,
+            error: None,
+            created_at: 1,
+            updated_at: 1,
+        })
+        .unwrap();
     store.start_research_task(&task, "prior-run").unwrap();
     let resume = prepare_task_resume(&store, &owner, Some(&task.id)).unwrap();
     assert!(store.pending_turn(&owner).unwrap().is_none());
-    let pending = store.stage_pending_turn_with_resume(&owner, "Continue", None, Some(&resume.task_id)).unwrap();
-    let recovered = store.stage_pending_turn(&owner, "Continue", Some(&pending.id)).unwrap();
+    let pending = store
+        .stage_pending_turn_with_resume(&owner, "Continue", None, Some(&resume.task_id))
+        .unwrap();
+    let recovered = store
+        .stage_pending_turn(&owner, "Continue", Some(&pending.id))
+        .unwrap();
     assert_eq!(recovered.resume_task_id.as_deref(), Some(task.id.as_str()));
     store.discard_pending_turn(&owner, &pending.id).unwrap();
-    store.connection.execute_batch("CREATE TRIGGER fail_intake BEFORE INSERT ON session_events
-        WHEN NEW.event_type='turn_start' BEGIN SELECT RAISE(ABORT, 'fixture intake failure'); END;").unwrap();
+    store
+        .connection
+        .execute_batch(
+            "CREATE TRIGGER fail_intake BEFORE INSERT ON session_events
+        WHEN NEW.event_type='turn_start' BEGIN SELECT RAISE(ABORT, 'fixture intake failure'); END;",
+        )
+        .unwrap();
     drop(store);
-    let error = send_registered_message(&state, owner.clone(), "Unrelated question".into(), Some(vec![]), Some(vec![]),
-        None, None, Channel::new(|_| Ok(())), None).await.unwrap_err();
+    let error = send_registered_message(
+        &state,
+        owner.clone(),
+        "Unrelated question".into(),
+        Some(vec![]),
+        Some(vec![]),
+        None,
+        None,
+        Channel::new(|_| Ok(())),
+        None,
+    )
+    .await
+    .unwrap_err();
     assert!(error.contains("fixture intake failure"), "{error}");
     let store = state.database().unwrap();
     let next = store.pending_turn(&owner).unwrap().unwrap();
@@ -73,13 +104,16 @@ async fn resume_is_bound_to_the_saved_request_and_intake_rolls_back_as_one_unit(
     assert!(store.messages(&owner).unwrap().is_empty());
     assert_eq!(store.latest_run(&owner).unwrap().unwrap().id, "prior-run");
     assert!(store.session_events(&owner, None, None).unwrap().is_empty());
-    assert_eq!(store.research_task(&task.id).unwrap().unwrap().status, TaskStatus::Paused);
+    assert_eq!(
+        store.research_task(&task.id).unwrap().unwrap().status,
+        TaskStatus::Paused
+    );
 }
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn goal_tool_flow_keeps_independent_release_evidence_and_rechecks_after_external_changes() {
-    use crate::research_tasks::{TaskStatus, settle_turn};
+    use crate::research_tasks::{settle_turn, TaskStatus};
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("workspace");
     std::fs::create_dir(&root).unwrap();
@@ -89,61 +123,162 @@ async fn goal_tool_flow_keeps_independent_release_evidence_and_rechecks_after_ex
     let owner = conversation(&state, "http://127.0.0.1:1919/v1".into());
     let goal_file = "## 1. Create the release source\n## Verification commands\n```sh\ntest -f app.rs\ngrep -q release app.rs\n```\n";
     std::fs::write(root.join("GOAL.md"), goal_file).unwrap();
-    let plan = assemble_turn(&state, &owner, "/goal GOAL.md", vec!["__workspace".into(), "__execution".into()], None, None, None).await.unwrap();
-    let wire = request_payload(&build_turn_messages(&plan), &plan.tool_definitions, &plan.preferences, false, false);
+    let plan = assemble_turn(
+        &state,
+        &owner,
+        "/goal GOAL.md",
+        vec!["__workspace".into(), "__execution".into()],
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let wire = request_payload(
+        &build_turn_messages(&plan),
+        &plan.tool_definitions,
+        &plan.preferences,
+        false,
+        false,
+    );
     assert_eq!(wire["messages"][0]["role"], "system");
-    assert_eq!(wire["messages"].to_string().matches("Create the release source").count(), 1);
-    assert!(plan.tool_definitions.len() <= 38, "got {} tools", plan.tool_definitions.len());
+    assert_eq!(
+        wire["messages"]
+            .to_string()
+            .matches("Create the release source")
+            .count(),
+        1
+    );
+    assert!(
+        plan.tool_definitions.len() <= 38,
+        "got {} tools",
+        plan.tool_definitions.len()
+    );
     assert!(plan.tool_definitions.len() < plan.tools.len());
-    let run = crate::agent_run::RunRecord { id:"goal-fixture".into(), conversation_id:owner.clone(),
-        status:crate::agent_run::RunState::ExecutingTools, model_provider:None, model_id:None,
-        checkpoint:None, error:None, created_at:1, updated_at:1 };
+    let run = crate::agent_run::RunRecord {
+        id: "goal-fixture".into(),
+        conversation_id: owner.clone(),
+        status: crate::agent_run::RunState::ExecutingTools,
+        model_provider: None,
+        model_id: None,
+        checkpoint: None,
+        error: None,
+        created_at: 1,
+        updated_at: 1,
+    };
     let mut task = {
         let store = state.database().unwrap();
         store.save_run(&run).unwrap();
-        start_turn_ledger(&store, &owner, "/goal GOAL.md", &run.id, &plan, None).unwrap().0
+        start_turn_ledger(&store, &owner, "/goal GOAL.md", &run.id, &plan, None)
+            .unwrap()
+            .0
     };
     let mut ctx = crate::development_tools::tests::context(&state, &root, &owner, &plan.tools);
     ctx.run_id = run.id.clone();
-    let edit = plan.tools.iter().find(|tool| tool.alias == "workspace_create_file").unwrap();
+    let edit = plan
+        .tools
+        .iter()
+        .find(|tool| tool.alias == "workspace_create_file")
+        .unwrap();
     let args = json!({"path":"app.rs","content":"// release\n"});
     let result = edit.call(args.clone()).await.unwrap();
     let result = crate::tool_envelope::normalize(result, edit.envelope_family());
     assert!(!crate::tool_envelope::failed(&result), "{result}");
-    task.context.verification.observe(&edit.alias, &args, &result, true);
+    task.context
+        .verification
+        .observe(&edit.alias, &args, &result, true);
     let audit_id = {
         let store = state.database().unwrap();
         store.save_research_task(&task).unwrap();
         store.insert_message_row(&owner, "tool", &json!({"request":{"runId":run.id,"name":edit.tool.name,"decision":"allowed"},"result":result}).to_string(), "complete", crate::store::now()).unwrap().id
     };
-    let marked = crate::harness::execute(&ctx, "goal_update", json!({"id":"G1","state":"passed","note":"Created app.rs","audit_id":audit_id})).await.unwrap();
+    let marked = crate::harness::execute(
+        &ctx,
+        "goal_update",
+        json!({"id":"G1","state":"passed","note":"Created app.rs","audit_id":audit_id}),
+    )
+    .await
+    .unwrap();
     assert_eq!(marked.value["requirements"][0]["state"], "passed");
-    task = state.database().unwrap().research_task(&task.id).unwrap().unwrap();
+    task = state
+        .database()
+        .unwrap()
+        .research_task(&task.id)
+        .unwrap()
+        .unwrap();
     let args = json!({"command":"test -f app.rs","mode":"workspace","yield_ms":0});
-    let launch = crate::harness::execute(&ctx, "verification_run", args.clone()).await.unwrap().value;
-    task.context.verification.observe("verification_run", &args, &launch, true);
+    let launch = crate::harness::execute(&ctx, "verification_run", args.clone())
+        .await
+        .unwrap()
+        .value;
+    task.context
+        .verification
+        .observe("verification_run", &args, &launch, true);
     let report_args = json!({"evidence_id":launch["evidenceId"],"wait_ms":1000});
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
-        let report = crate::harness::execute(&ctx, "verification_report", report_args.clone()).await.unwrap().value;
-        task.context.verification.observe("verification_report", &report_args, &report, true);
-        if task.context.verification.evidence_for("test -f app.rs").is_some() { break; }
+        let report = crate::harness::execute(&ctx, "verification_report", report_args.clone())
+            .await
+            .unwrap()
+            .value;
+        task.context
+            .verification
+            .observe("verification_report", &report_args, &report, true);
+        if task
+            .context
+            .verification
+            .evidence_for("test -f app.rs")
+            .is_some()
+        {
+            break;
+        }
         assert!(tokio::time::Instant::now() < deadline, "{report}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let store = state.database().unwrap();
     store.save_research_task(&task).unwrap();
-    let pending = task.context.goal.as_ref().unwrap().pending(&task.context.verification);
+    let pending = task
+        .context
+        .goal
+        .as_ref()
+        .unwrap()
+        .pending(&task.context.verification);
     assert_eq!(pending.len(), 1);
     assert!(pending[0].contains("grep -q release app.rs"));
-    settle_turn(&store, &task.id, crate::agent_run::RunState::Paused, true, pending).unwrap();
+    settle_turn(
+        &store,
+        &task.id,
+        crate::agent_run::RunState::Paused,
+        true,
+        pending,
+    )
+    .unwrap();
     let mut saved = store.research_task(&task.id).unwrap().unwrap();
     assert_eq!(saved.status, TaskStatus::BudgetExhausted);
-    saved.context.verification.refresh_goal_evidence(&store, &owner, workspace);
-    assert!(saved.context.verification.evidence_for("test -f app.rs").is_some());
+    saved
+        .context
+        .verification
+        .refresh_goal_evidence(&store, &owner, workspace);
+    assert!(saved
+        .context
+        .verification
+        .evidence_for("test -f app.rs")
+        .is_some());
     std::fs::write(root.join("app.rs"), "// external edit\n").unwrap();
-    saved.context.verification.refresh_goal_evidence(&store, &owner, workspace);
-    assert_eq!(saved.context.goal.as_ref().unwrap().pending(&saved.context.verification).len(), 2);
+    saved
+        .context
+        .verification
+        .refresh_goal_evidence(&store, &owner, workspace);
+    assert_eq!(
+        saved
+            .context
+            .goal
+            .as_ref()
+            .unwrap()
+            .pending(&saved.context.verification)
+            .len(),
+        2
+    );
 }
 
 async fn assert_rejects_write_round(format: &str, wire: String, expected_error: &str) {
@@ -158,15 +293,28 @@ async fn assert_rejects_write_round(format: &str, wire: String, expected_error: 
         provider.api_format = format.into();
         if format == crate::providers::CLAUDE_MESSAGES {
             provider.has_api_key = true;
-            state.vault.save(&crate::providers::credential_id(&provider.id), b"fixture-only").unwrap();
+            state
+                .vault
+                .save(
+                    &crate::providers::credential_id(&provider.id),
+                    b"fixture-only",
+                )
+                .unwrap();
         }
         store.save_provider(&provider).unwrap();
     }
     let outcome = send_registered_message(
-        &state, owner.clone(), "Create unexpected.txt.".into(),
-        Some(vec!["__workspace".into()]), Some(vec![]), None, None,
-        Channel::new(|_| Ok(())), None,
-    ).await;
+        &state,
+        owner.clone(),
+        "Create unexpected.txt.".into(),
+        Some(vec!["__workspace".into()]),
+        Some(vec![]),
+        None,
+        None,
+        Channel::new(|_| Ok(())),
+        None,
+    )
+    .await;
     server.await.unwrap();
     assert!(!root.path().join("unexpected.txt").exists(), "{outcome:?}");
     let error = outcome.unwrap_err();
@@ -181,11 +329,16 @@ async fn assert_rejects_write_round(format: &str, wire: String, expected_error: 
     assert!(requests[0].headers.starts_with(route));
     let messages = state.database().unwrap().messages(&owner).unwrap();
     assert!(messages.iter().all(|message| message.role != "tool"));
-    assert!(messages.iter().any(|message| message.role == "assistant" && message.status == "error"));
+    assert!(messages
+        .iter()
+        .any(|message| message.role == "assistant" && message.status == "error"));
 }
 
 fn sse_frames(events: impl IntoIterator<Item = Value>) -> String {
-    events.into_iter().map(|event| format!("data: {event}\r\n\r\n")).collect()
+    events
+        .into_iter()
+        .map(|event| format!("data: {event}\r\n\r\n"))
+        .collect()
 }
 
 #[tokio::test]
@@ -200,7 +353,12 @@ async fn registered_turn_rejects_native_claude_write_without_a_closed_tool_block
         json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
         json!({"type":"message_stop"}),
     ]);
-    assert_rejects_write_round(crate::providers::CLAUDE_MESSAGES, wire, "before closing a tool block").await;
+    assert_rejects_write_round(
+        crate::providers::CLAUDE_MESSAGES,
+        wire,
+        "before closing a tool block",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -212,7 +370,12 @@ async fn registered_turn_rejects_fragments_from_a_second_compatible_choice() {
             "function":{"arguments":r#""content":"combined"}"#}}]},"finish_reason":"tool_calls"}]}),
     ]);
     wire.push_str("data: [DONE]\r\n\r\n");
-    assert_rejects_write_round(crate::providers::OPENAI_CHAT_COMPLETIONS, wire, "single model choice").await;
+    assert_rejects_write_round(
+        crate::providers::OPENAI_CHAT_COMPLETIONS,
+        wire,
+        "single model choice",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -230,7 +393,12 @@ async fn registered_turn_rejects_native_claude_write_with_unclosed_thinking() {
         json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
         json!({"type":"message_stop"}),
     ]);
-    assert_rejects_write_round(crate::providers::CLAUDE_MESSAGES, wire, "before closing a content block").await;
+    assert_rejects_write_round(
+        crate::providers::CLAUDE_MESSAGES,
+        wire,
+        "before closing a content block",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -247,7 +415,12 @@ async fn registered_turn_rejects_responses_refusal_relabelled_as_output_text() {
             "delta":"I cannot make that change."}),
         json!({"type":"response.completed","response":{"status":"completed","output":[message,write]}}),
     ]);
-    assert_rejects_write_round(crate::providers::OPENAI_RESPONSES, wire, "text part changed kind").await;
+    assert_rejects_write_round(
+        crate::providers::OPENAI_RESPONSES,
+        wire,
+        "text part changed kind",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -267,7 +440,12 @@ async fn registered_turn_rejects_responses_arguments_extended_after_done() {
             "delta":suffix}),
         json!({"type":"response.completed","response":{"status":"completed","output":[write]}}),
     ]);
-    assert_rejects_write_round(crate::providers::OPENAI_RESPONSES, wire, "arguments changed after completion").await;
+    assert_rejects_write_round(
+        crate::providers::OPENAI_RESPONSES,
+        wire,
+        "arguments changed after completion",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -284,14 +462,26 @@ async fn registered_chat_completions_turn_displays_and_saves_a_refusal() {
     let (base, requests, server) = crate::test_support::scripted_sse(vec![wire.into()]).await;
     let owner = conversation(&state, base);
     send_registered_message(
-        &state, owner.clone(), "Make a decision.".into(), Some(vec![]), Some(vec![]),
-        None, None, Channel::new(|_| Ok(())), None,
-    ).await.unwrap();
+        &state,
+        owner.clone(),
+        "Make a decision.".into(),
+        Some(vec![]),
+        Some(vec![]),
+        None,
+        None,
+        Channel::new(|_| Ok(())),
+        None,
+    )
+    .await
+    .unwrap();
     server.await.unwrap();
     assert_eq!(requests.lock().unwrap().len(), 1);
     let store = state.database().unwrap();
     let messages = store.messages(&owner).unwrap();
-    let reply = messages.iter().find(|message| message.role == "assistant").unwrap();
+    let reply = messages
+        .iter()
+        .find(|message| message.role == "assistant")
+        .unwrap();
     assert_eq!(reply.status, "complete");
     assert_eq!(reply.content, "I cannot fulfil that request.");
 }
@@ -332,8 +522,14 @@ async fn productive_turn_crosses_the_round_budget_and_finishes_in_the_same_task(
     assert_eq!(requests.len(), 66);
     assert_ne!(requests[64].body["tool_choice"], "none");
     assert_eq!(requests[0].body["tools"], requests[64].body["tools"]);
-    assert_eq!(requests[0].body["messages"][0], requests[64].body["messages"][0]);
-    assert!(requests[64].body["messages"].as_array().unwrap().iter()
+    assert_eq!(
+        requests[0].body["messages"][0],
+        requests[64].body["messages"][0]
+    );
+    assert!(requests[64].body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
         .any(|message| message["tool_call_id"] == "read-63"));
     let store = state.database().unwrap();
     let events = store.session_events(&owner, None, Some(5000)).unwrap();
@@ -342,13 +538,25 @@ async fn productive_turn_crosses_the_round_budget_and_finishes_in_the_same_task(
         .rev()
         .find(|e| e.event_type == "turn_end")
         .unwrap();
-    let continued = events.iter().find(|event| event.event_type == "work_segment_continued").unwrap();
-    assert_eq!(continued.payload, json!({"segment":2,"reason":"model_rounds"}));
+    let continued = events
+        .iter()
+        .find(|event| event.event_type == "work_segment_continued")
+        .unwrap();
+    assert_eq!(
+        continued.payload,
+        json!({"segment":2,"reason":"model_rounds"})
+    );
     assert_eq!(continued.run_id, end.run_id);
     assert_eq!(end.payload["partial"], false);
     assert_eq!(end.payload["taskStatus"], "completed");
     assert!(end.payload["resumeTaskId"].is_null());
-    assert_eq!(events.iter().filter(|event| event.event_type == "turn_start").count(), 1);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.event_type == "turn_start")
+            .count(),
+        1
+    );
     assert_eq!(
         store
             .messages(&owner)
@@ -371,18 +579,46 @@ async fn a_segment_without_progress_preserves_the_task_for_resume() {
     let state = crate::test_support::app_state(root.path());
     crate::test_support::select_fixture_model(&state, root.path());
     let (base, requests, server) = crate::test_support::scripted_sse(vec![
-        call("missing-1", "workspace_read_file", json!({"path":"missing-first.txt"})),
-        call("missing-2", "workspace_read_file", json!({"path":"missing-second.txt"})),
+        call(
+            "missing-1",
+            "workspace_read_file",
+            json!({"path":"missing-first.txt"}),
+        ),
+        call(
+            "missing-2",
+            "workspace_read_file",
+            json!({"path":"missing-second.txt"}),
+        ),
         text("Both files are missing. Their contents are still needed."),
-    ]).await;
+    ])
+    .await;
     let owner = conversation(&state, base);
-    let mut task = ResearchTask::new(&owner, "Read both files.",
-        TaskBudgets { max_rounds: 2, ..TaskBudgets::for_parent() }).unwrap();
+    let mut task = ResearchTask::new(
+        &owner,
+        "Read both files.",
+        TaskBudgets {
+            max_rounds: 2,
+            ..TaskBudgets::for_parent()
+        },
+    )
+    .unwrap();
     task.status = TaskStatus::Paused;
     state.database().unwrap().save_research_task(&task).unwrap();
-    send_registered_turn(&state, owner.clone(), "Continue from the saved checkpoint.".into(),
-        Some(vec!["__workspace".into()]), Some(vec![]), None, None, Channel::new(|_| Ok(())),
-        None, None, Some(task.id.clone())).await.unwrap();
+    send_registered_turn(
+        &state,
+        owner.clone(),
+        "Continue from the saved checkpoint.".into(),
+        Some(vec!["__workspace".into()]),
+        Some(vec![]),
+        None,
+        None,
+        Channel::new(|_| Ok(())),
+        None,
+        None,
+        Some(task.id.clone()),
+    )
+    .await
+    .unwrap();
     server.await.unwrap();
 
     let requests = requests.lock().unwrap();
@@ -390,7 +626,9 @@ async fn a_segment_without_progress_preserves_the_task_for_resume() {
     assert_eq!(requests[2].body["tool_choice"], "none");
     let store = state.database().unwrap();
     let events = store.session_events(&owner, None, None).unwrap();
-    assert!(!events.iter().any(|event| event.event_type == "work_segment_continued"));
+    assert!(!events
+        .iter()
+        .any(|event| event.event_type == "work_segment_continued"));
     let end = events.last().unwrap();
     assert_eq!(end.payload["stopReason"], "budget_exhausted");
     assert_eq!(end.payload["resumeTaskId"], task.id);
@@ -408,21 +646,40 @@ async fn interrupted_stream_retries_only_the_model_round() {
             "name":"workspace_create_file","arguments":r#"{"path":"unexpected.txt","content":"partial"}"#
         }}]},"finish_reason":"tool_calls"}]});
     let (base, requests, server) = crate::test_support::scripted_sse(vec![
-        call("read", "workspace_read_file", json!({"path":"recorded.txt"})),
+        call(
+            "read",
+            "workspace_read_file",
+            json!({"path":"recorded.txt"}),
+        ),
         format!("data: {draft}\r\n\r\n"),
         text("Finished using the recorded result."),
-    ]).await;
+    ])
+    .await;
     let owner = conversation(&state, base);
     let outgoing = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
     let channel_events = outgoing.clone();
     let channel = Channel::new(move |body| {
         if let tauri::ipc::InvokeResponseBody::Json(body) = body {
-            channel_events.lock().unwrap().push(serde_json::from_str(&body).unwrap());
+            channel_events
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str(&body).unwrap());
         }
         Ok(())
     });
-    send_registered_message(&state, owner.clone(), "Read recorded.txt.".into(),
-        Some(vec!["__workspace".into()]), Some(vec![]), None, None, channel, None).await.unwrap();
+    send_registered_message(
+        &state,
+        owner.clone(),
+        "Read recorded.txt.".into(),
+        Some(vec!["__workspace".into()]),
+        Some(vec![]),
+        None,
+        None,
+        channel,
+        None,
+    )
+    .await
+    .unwrap();
     server.await.unwrap();
     let requests = requests.lock().unwrap();
     assert_eq!(requests[1].body, requests[2].body);
@@ -434,9 +691,15 @@ async fn interrupted_stream_retries_only_the_model_round() {
     let reply = rows.iter().find(|row| row.role == "assistant").unwrap();
     assert_eq!(reply.content, "Finished using the recorded result.");
     let events = store.session_events(&owner, None, None).unwrap();
-    assert!(events.iter().any(|event| event.event_type == "model_round_retry"
-        && event.payload["reason"] == "stream_interrupted"));
-    assert!(outgoing.lock().unwrap().iter().any(|event| event["replaceDraft"] == true && event["content"] == ""));
+    assert!(events
+        .iter()
+        .any(|event| event.event_type == "model_round_retry"
+            && event.payload["reason"] == "stream_interrupted"));
+    assert!(outgoing
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| event["replaceDraft"] == true && event["content"] == ""));
 }
 
 #[cfg(unix)]
@@ -456,15 +719,27 @@ async fn a_finishing_model_waits_for_its_running_check() {
     let channel = Channel::new(move |body| {
         if let tauri::ipc::InvokeResponseBody::Json(body) = body {
             let event: Value = serde_json::from_str(&body).unwrap();
-            if event["activity"] == "Waiting for checks to finish…" { notify.notify_one(); }
+            if event["activity"] == "Waiting for checks to finish…" {
+                notify.notify_one();
+            }
         }
         Ok(())
     });
-    let request = send_registered_message(&state, owner.clone(), "Run the build check.".into(),
-        Some(vec!["__workspace".into(), "__execution".into()]), Some(vec![]),
-        None, None, channel, None);
+    let request = send_registered_message(
+        &state,
+        owner.clone(),
+        "Run the build check.".into(),
+        Some(vec!["__workspace".into(), "__execution".into()]),
+        Some(vec![]),
+        None,
+        None,
+        channel,
+        None,
+    );
     let drive_check = async {
-        tokio::time::timeout(Duration::from_secs(5), waiting.notified()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), waiting.notified())
+            .await
+            .unwrap();
         assert_eq!(requests.lock().unwrap().len(), 2);
         std::fs::write(root.path().join("release"), "").unwrap();
     };
@@ -472,7 +747,10 @@ async fn a_finishing_model_waits_for_its_running_check() {
     result.unwrap();
     server.await.unwrap();
     let requests = requests.lock().unwrap();
-    assert!(requests[2].body.to_string().contains("Collect the terminal check_report"));
+    assert!(requests[2]
+        .body
+        .to_string()
+        .contains("Collect the terminal check_report"));
     let store = state.database().unwrap();
     let run = store.latest_run(&owner).unwrap().unwrap();
     let events = store.session_events(&owner, None, None).unwrap();
@@ -514,7 +792,10 @@ async fn pending_task_graph_work_is_included_in_partial_outcome() {
     server.await.unwrap();
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 3);
-    assert!(requests[2].body.to_string().contains("active checklist has unfinished work"));
+    assert!(requests[2]
+        .body
+        .to_string()
+        .contains("active checklist has unfinished work"));
     let store = state.database().unwrap();
     let pending: i64 = store
         .connection
@@ -673,38 +954,86 @@ async fn three_day_old_checkpoint_preserves_completed_write_and_unknown_outcome(
     let output = root.path().join("completed.txt");
     let completed = json!({"path":"completed.txt","content":"COMPLETE_ONCE_SENTINEL"});
     let uncertain = json!({"path":"unacknowledged.txt","content":"do not create on resume"});
-    let raw = crate::workspace::Workspace::open(root.path().to_str().unwrap()).unwrap()
-        .call("create_file", completed.clone()).unwrap();
-    let completed_result = crate::tool_envelope::normalize(raw, crate::tool_envelope::Family::Workspace);
+    let raw = crate::workspace::Workspace::open(root.path().to_str().unwrap())
+        .unwrap()
+        .call("create_file", completed.clone())
+        .unwrap();
+    let completed_result =
+        crate::tool_envelope::normalize(raw, crate::tool_envelope::Family::Workspace);
     let modified = std::fs::metadata(&output).unwrap().modified().unwrap();
     let aged = crate::store::now() - 3 * 24 * 60 * 60 * 1000;
     let id = {
         let store = state.database().unwrap();
-        store.save_run(&crate::agent_run::RunRecord {
-            id: "aged-paused-run".into(), conversation_id: owner.clone(), status: crate::agent_run::RunState::ExecutingTools,
-            model_provider: None, model_id: None, checkpoint: None, error: None, created_at: aged, updated_at: aged,
-        }).unwrap();
-        let mut task = ResearchTask::new(&owner, "Preserve completed.txt; review the uncertain external action without repeating it.", TaskBudgets::default()).unwrap();
-        task.checkpoint_operation("file_write", OperationStatus::Completed, Some("Created completed.txt with COMPLETE_ONCE_SENTINEL".into()));
+        store
+            .save_run(&crate::agent_run::RunRecord {
+                id: "aged-paused-run".into(),
+                conversation_id: owner.clone(),
+                status: crate::agent_run::RunState::ExecutingTools,
+                model_provider: None,
+                model_id: None,
+                checkpoint: None,
+                error: None,
+                created_at: aged,
+                updated_at: aged,
+            })
+            .unwrap();
+        let mut task = ResearchTask::new(
+            &owner,
+            "Preserve completed.txt; review the uncertain external action without repeating it.",
+            TaskBudgets::default(),
+        )
+        .unwrap();
+        task.checkpoint_operation(
+            "file_write",
+            OperationStatus::Completed,
+            Some("Created completed.txt with COMPLETE_ONCE_SENTINEL".into()),
+        );
         task.checkpoint_operation("external_action", OperationStatus::Unknown, None);
         task.status = TaskStatus::Paused;
-        task.pending_work = vec!["Review the external action; do not repeat it automatically".into()];
+        task.pending_work =
+            vec!["Review the external action; do not repeat it automatically".into()];
         task.created_at = aged;
         task.updated_at = aged;
-        for op in &mut task.operations { op.updated_at = aged; }
+        for op in &mut task.operations {
+            op.updated_at = aged;
+        }
         store.start_research_task(&task, "aged-paused-run").unwrap();
-        let prior_request = store.append_message(&owner, "user", &task.question, "complete").unwrap();
-        store.update_message_created_at(&prior_request.id, aged).unwrap();
-        let request = |id: &str, args: &Value| json!({"connector":"Workspace","name":"create_file",
-            "arguments":args,"decision":"allowed","runId":"aged-paused-run","stepId":"step-0","callId":id
-        });
-        let settled = store.append_message(&owner, "tool", &json!({
-            "request":request("completed-write", &completed),"result":completed_result
-        }).to_string(), "complete").unwrap();
-        store.update_message_created_at(&settled.id, aged + 1).unwrap();
-        let unacknowledged = store.append_message(&owner, "tool",
-            &request("uncertain-write", &uncertain).to_string(), "streaming").unwrap();
-        store.update_message_created_at(&unacknowledged.id, aged + 2).unwrap();
+        let prior_request = store
+            .append_message(&owner, "user", &task.question, "complete")
+            .unwrap();
+        store
+            .update_message_created_at(&prior_request.id, aged)
+            .unwrap();
+        let request = |id: &str, args: &Value| {
+            json!({"connector":"Workspace","name":"create_file",
+                "arguments":args,"decision":"allowed","runId":"aged-paused-run","stepId":"step-0","callId":id
+            })
+        };
+        let settled = store
+            .append_message(
+                &owner,
+                "tool",
+                &json!({
+                    "request":request("completed-write", &completed),"result":completed_result
+                })
+                .to_string(),
+                "complete",
+            )
+            .unwrap();
+        store
+            .update_message_created_at(&settled.id, aged + 1)
+            .unwrap();
+        let unacknowledged = store
+            .append_message(
+                &owner,
+                "tool",
+                &request("uncertain-write", &uncertain).to_string(),
+                "streaming",
+            )
+            .unwrap();
+        store
+            .update_message_created_at(&unacknowledged.id, aged + 2)
+            .unwrap();
         task.id
     };
     drop(state);
@@ -713,7 +1042,10 @@ async fn three_day_old_checkpoint_preserves_completed_write_and_unknown_outcome(
         let store = state.database().unwrap();
         store.recover_interrupted().unwrap();
         crate::research_tasks::recover_interrupted(&store).unwrap();
-        assert_eq!(store.run("aged-paused-run").unwrap().unwrap().status, crate::agent_run::RunState::OutcomeUnknown);
+        assert_eq!(
+            store.run("aged-paused-run").unwrap().unwrap().status,
+            crate::agent_run::RunState::OutcomeUnknown
+        );
     }
     for segment in 0..2 {
         let (base, requests, server) = crate::test_support::scripted_sse(vec![
@@ -730,31 +1062,88 @@ async fn three_day_old_checkpoint_preserves_completed_write_and_unknown_outcome(
             provider.base_url = base;
             store.save_provider(&provider).unwrap();
         }
-        send_registered_turn(&state, owner.clone(), "Continue from the saved checkpoint.".into(), Some(vec!["__workspace".into()]), Some(vec![]), None, None, Channel::new(|_| Ok(())), None, None, Some(id.clone())).await.unwrap();
+        send_registered_turn(
+            &state,
+            owner.clone(),
+            "Continue from the saved checkpoint.".into(),
+            Some(vec!["__workspace".into()]),
+            Some(vec![]),
+            None,
+            None,
+            Channel::new(|_| Ok(())),
+            None,
+            None,
+            Some(id.clone()),
+        )
+        .await
+        .unwrap();
         server.await.unwrap();
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 4);
-        assert!(requests[0].body["messages"].to_string().contains("Paused checkpoint."));
+        assert!(requests[0].body["messages"]
+            .to_string()
+            .contains("Paused checkpoint."));
         for reply in &requests[1..=2] {
-            assert!(reply.body["messages"].as_array().unwrap().last().unwrap()["content"]
-                .as_str().unwrap().contains("uncertain-outcome-not-repeated"));
+            assert!(
+                reply.body["messages"].as_array().unwrap().last().unwrap()["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("uncertain-outcome-not-repeated")
+            );
         }
     }
     let store = state.database().unwrap();
     let task = store.research_task(&id).unwrap().unwrap();
     assert_eq!(task.status, TaskStatus::Paused);
-    assert_eq!(task.operations.iter().filter(|op| op.kind == "file_write").count(), 1);
-    assert!(task.operations.iter().any(|op| op.status == OperationStatus::Unknown));
-    assert!(task.pending_work.iter().any(|work| work.contains("outcome may be unknown")));
-    assert_eq!(std::fs::read_to_string(&output).unwrap(), "COMPLETE_ONCE_SENTINEL");
-    assert_eq!(std::fs::metadata(&output).unwrap().modified().unwrap(), modified);
+    assert_eq!(
+        task.operations
+            .iter()
+            .filter(|op| op.kind == "file_write")
+            .count(),
+        1
+    );
+    assert!(task
+        .operations
+        .iter()
+        .any(|op| op.status == OperationStatus::Unknown));
+    assert!(task
+        .pending_work
+        .iter()
+        .any(|work| work.contains("outcome may be unknown")));
+    assert_eq!(
+        std::fs::read_to_string(&output).unwrap(),
+        "COMPLETE_ONCE_SENTINEL"
+    );
+    assert_eq!(
+        std::fs::metadata(&output).unwrap().modified().unwrap(),
+        modified
+    );
     assert!(!root.path().join("unacknowledged.txt").exists());
-    assert!(store.setting::<String>(&format!("pending_resume:{owner}")).unwrap().is_empty());
-    assert_eq!(task.operations.iter().filter(|op| op.id.starts_with("resume-audit-")).count(), 1);
+    assert!(store
+        .setting::<String>(&format!("pending_resume:{owner}"))
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        task.operations
+            .iter()
+            .filter(|op| op.id.starts_with("resume-audit-"))
+            .count(),
+        1
+    );
     let events = store.session_events(&owner, None, None).unwrap();
-    let end = events.iter().rev().find(|event| event.event_type == "turn_end").unwrap();
-    assert_eq!(end.payload["partial"], true, "unknown operations must remain visible in the turn outcome");
-    note("aged_checkpoint_resume", json!({"checkpointAgeDays":3,"realElapsedDays":0,"completedWritePreserved":true,"unknownOutcomeRetained":true,"resumedSegments":2,"blockedExactWriteAttempts":4,"partial":end.payload["partial"]}));
+    let end = events
+        .iter()
+        .rev()
+        .find(|event| event.event_type == "turn_end")
+        .unwrap();
+    assert_eq!(
+        end.payload["partial"], true,
+        "unknown operations must remain visible in the turn outcome"
+    );
+    note(
+        "aged_checkpoint_resume",
+        json!({"checkpointAgeDays":3,"realElapsedDays":0,"completedWritePreserved":true,"unknownOutcomeRetained":true,"resumedSegments":2,"blockedExactWriteAttempts":4,"partial":end.payload["partial"]}),
+    );
 }
 
 #[tokio::test]
@@ -911,8 +1300,9 @@ async fn provider_context_overflow_auto_compacts_and_retries_cleanly() {
         "Recovered cleanly after automatic emergency compaction."
     );
     let events = store.session_events(&owner, None, None).unwrap();
-    assert!(events.iter().any(|e| e.event_type == "compaction"
-        && e.payload["reason"] == "provider_context_overflow"));
+    assert!(events.iter().any(
+        |e| e.event_type == "compaction" && e.payload["reason"] == "provider_context_overflow"
+    ));
 }
 
 #[tokio::test]
@@ -924,7 +1314,11 @@ async fn transient_stream_retry_does_not_burn_segment_round_budget() {
     let draft = json!({"choices":[{"delta":{"content":"partial"}, "finish_reason":"tool_calls"}]});
     let (base, requests, server) = crate::test_support::scripted_sse(vec![
         format!("data: {draft}\r\n\r\n"),
-        call("read-1", "workspace_read_file", json!({"path":"missing-file.txt"})),
+        call(
+            "read-1",
+            "workspace_read_file",
+            json!({"path":"missing-file.txt"}),
+        ),
         text("Done without renewing segment."),
     ])
     .await;
@@ -974,10 +1368,8 @@ async fn proactive_preflight_compacts_before_aborting_a_long_round() {
     let root = tempfile::tempdir().unwrap();
     let state = crate::test_support::app_state(root.path());
     crate::test_support::select_fixture_model(&state, root.path());
-    let (base, requests, server) = crate::test_support::scripted_sse(vec![
-        text("Compacted proactively and finished."),
-    ])
-    .await;
+    let (base, requests, server) =
+        crate::test_support::scripted_sse(vec![text("Compacted proactively and finished.")]).await;
     let owner = conversation(&state, base);
     {
         let store = state.database().unwrap();
@@ -987,8 +1379,12 @@ async fn proactive_preflight_compacts_before_aborting_a_long_round() {
         store.save_provider(&provider).unwrap();
         let filler = "earlier context ".repeat(2000);
         for _ in 0..2 {
-            let u = store.append_message(&owner, "user", "Earlier request.", "complete").unwrap();
-            let a = store.append_message(&owner, "assistant", &filler, "complete").unwrap();
+            let u = store
+                .append_message(&owner, "user", "Earlier request.", "complete")
+                .unwrap();
+            let a = store
+                .append_message(&owner, "assistant", &filler, "complete")
+                .unwrap();
             let _ = (u, a);
         }
     }
@@ -1016,14 +1412,27 @@ async fn proactive_preflight_compacts_before_aborting_a_long_round() {
 
 #[test]
 fn transient_and_overflow_error_classifiers_distinguish_permanent_failures() {
-    assert!(is_context_overflow_error("context_length_exceeded: too many tokens"));
-    assert!(is_context_overflow_error("Prompt is too long for this model."));
+    assert!(is_context_overflow_error(
+        "context_length_exceeded: too many tokens"
+    ));
+    assert!(is_context_overflow_error(
+        "Prompt is too long for this model."
+    ));
     assert!(!is_context_overflow_error("HTTP 401 unauthorized"));
 
-    assert!(is_transient_stream_error("Provider returned HTTP 429 rate limit exceeded"));
-    assert!(is_transient_stream_error("Provider returned HTTP 529 overloaded"));
-    assert!(is_transient_stream_error("error sending request: connection reset by peer"));
-    assert!(!is_transient_stream_error("HTTP 401 unauthorized: invalid_api_key"));
+    assert!(is_transient_stream_error(
+        "Provider returned HTTP 429 rate limit exceeded"
+    ));
+    assert!(is_transient_stream_error(
+        "Provider returned HTTP 529 overloaded"
+    ));
+    assert!(is_transient_stream_error(
+        "error sending request: connection reset by peer"
+    ));
+    assert!(!is_transient_stream_error(
+        "HTTP 401 unauthorized: invalid_api_key"
+    ));
+    assert!(is_transient_stream_error("Could not reach provider. Check the HTTPS base URL and network connection."));
     assert!(!is_transient_stream_error("HTTP 429: insufficient_quota"));
     assert!(!is_transient_stream_error("HTTP 400 invalid_request_error"));
 }

@@ -195,7 +195,8 @@ pub fn request(internal: &Value, model: &str) -> Result<Value, String> {
         }
         out["reasoning"] = reasoning.clone();
     }
-    if out.get("reasoning").is_some() || crate::inference::openai_reasoning_effort_supported(model) {
+    if out.get("reasoning").is_some() || crate::inference::openai_reasoning_effort_supported(model)
+    {
         // Responses requests run statelessly (`store: false`), so reasoning
         // models must request encrypted reasoning context to preserve thinking
         // across multi-step tool rounds.
@@ -418,11 +419,15 @@ impl Stream {
         } else {
             text
         };
-        crate::tool_spec::check_argument_bytes(&state.name, state.arguments.len().saturating_add(fragment.len()))?;
+        crate::tool_spec::check_argument_bytes(
+            &state.name,
+            state.arguments.len().saturating_add(fragment.len()),
+        )?;
         state.arguments_finalized = final_value;
         if !fragment.is_empty() {
             state.arguments.push_str(fragment);
-            delta.get_mut("tool_calls")
+            delta
+                .get_mut("tool_calls")
                 .and_then(Value::as_array_mut)
                 .ok_or("Invalid normalized Responses tool delta.")?
                 .push(json!({"index":state.slot,"function":{"arguments":fragment}}));
@@ -496,7 +501,10 @@ impl Stream {
         if !self.items.contains_key(&index) {
             self.start(index, item, delta)?;
         }
-        let state = self.items.get(&index).ok_or("Responses output item was not initialized.")?;
+        let state = self
+            .items
+            .get(&index)
+            .ok_or("Responses output item was not initialized.")?;
         if state.id != string(item, "id")? || state.kind != string(item, "type")? {
             return Err("Conflicting final Responses output identity.".into());
         }
@@ -552,7 +560,8 @@ impl Stream {
             }
             _ => return Err("Unsupported Responses output item.".into()),
         };
-        let state = self.items
+        let state = self
+            .items
             .get_mut(&index)
             .ok_or("Responses output item was not initialized.")?;
         if state.parts.len() != part_count {
@@ -674,9 +683,11 @@ impl Stream {
                 }
                 finish = Some(if incomplete {
                     "length"
-                } else if output.iter().any(|item| item["content"].as_array()
-                    .is_some_and(|parts| parts.iter().any(|part| part["type"] == "refusal")))
-                {
+                } else if output.iter().any(|item| {
+                    item["content"]
+                        .as_array()
+                        .is_some_and(|parts| parts.iter().any(|part| part["type"] == "refusal"))
+                }) {
                     "refusal"
                 } else if self.calls > 0 {
                     "tool_calls"
@@ -698,10 +709,24 @@ impl Stream {
             | "response.output_text.annotation.added" => {}
             _ => return Err(format!("Unsupported Responses stream event '{kind}'.")),
         }
-        if delta.get("tool_calls").and_then(Value::as_array).ok_or("Invalid normalized Responses tool delta.")?.is_empty() {
-            delta.as_object_mut().ok_or("Invalid normalized Responses delta.")?.remove("tool_calls");
+        if delta
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .ok_or("Invalid normalized Responses tool delta.")?
+            .is_empty()
+        {
+            delta
+                .as_object_mut()
+                .ok_or("Invalid normalized Responses delta.")?
+                .remove("tool_calls");
         }
-        if delta.as_object().ok_or("Invalid normalized Responses delta.")?.is_empty() && finish.is_none() && usage.is_null() {
+        if delta
+            .as_object()
+            .ok_or("Invalid normalized Responses delta.")?
+            .is_empty()
+            && finish.is_none()
+            && usage.is_null()
+        {
             return Ok(None);
         }
         let mut out = json!({"choices":[{"delta":delta}]});
@@ -730,7 +755,9 @@ mod tests {
     fn malformed_response_items_and_internal_delta_shapes_fail_closed() {
         let mut stream = Stream::default();
         let function = json!({"type":"function_call","id":"item","call_id":"call","name":"read","arguments":"{}"});
-        assert!(stream.start(0, &function, &mut json!({"tool_calls":{}})).is_err());
+        assert!(stream
+            .start(0, &function, &mut json!({"tool_calls":{}}))
+            .is_err());
         assert!(Stream::default().push(&json!({"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"m","role":"assistant","content":{}}})).is_err());
         assert!(Stream::default().push(&json!({"type":"response.function_call_arguments.delta","output_index":0,"item_id":"missing","delta":"{"})).is_err());
     }

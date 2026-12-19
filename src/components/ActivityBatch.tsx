@@ -54,7 +54,8 @@ function describe(kind: Action, count: number, tools: Message[]) {
 
 /** Keep the same children mounted from execution through inspection. A user
  * examining a live log keeps their place when the answer arrives. */
-export function ActivityBatch({ tools, kind, settled, renderTool }: {
+export function ActivityBatch({ tools, kind, settled, renderTool, onInspect }: {
+  onInspect?: () => void;
   tools: Message[]; kind?: Action; settled: boolean; renderTool: (message: Message) => ReactNode;
 }) {
   const id = useId();
@@ -72,16 +73,16 @@ export function ActivityBatch({ tools, kind, settled, renderTool }: {
   return <div className="activity-batch" data-grouped={canFold} data-settled={settled} data-started-live={startedLive}>
     <div className="activity-fold activity-heading" data-open={canFold}>
       <div>{canFold && <button type="button" className="activity-batch-toggle"
-        aria-controls={id} aria-expanded={open} onClick={() => { setInspected(true); setPinned(!open); }}>
+        aria-controls={id} aria-expanded={open} onClick={() => { onInspect?.(); setInspected(true); setPinned(!open); }}>
         <TraceIcon kind={kind} size={16} />
         <span>{describe(kind, gallery ? images.length : tools.length, tools)}</span>
         <ChevronRight size={14} aria-hidden="true" />
       </button>}</div>
     </div>
     <div className="activity-fold" data-open={open} inert={!open} id={id}
-      onFocusCapture={() => setPinned(true)}
+      onFocusCapture={() => { onInspect?.(); setPinned(true); }}
       onClickCapture={event => {
-        if ((event.target as Element).closest('summary')) setPinned(true);
+        if ((event.target as Element).closest('summary')) { onInspect?.(); setPinned(true); }
       }}>
       <div className="activity-steps">
         {canFold && gallery ? <>

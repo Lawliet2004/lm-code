@@ -64,7 +64,10 @@ impl Drop for PendingChoice<'_> {
 
 impl ChoiceApprovals {
     pub(crate) fn guard<'a>(&'a self, id: &'a str) -> PendingChoice<'a> {
-        PendingChoice { approvals: self, id }
+        PendingChoice {
+            approvals: self,
+            id,
+        }
     }
 
     pub fn request_choice(&self) -> Result<(String, oneshot::Receiver<Option<String>>), String> {

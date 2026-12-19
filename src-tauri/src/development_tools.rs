@@ -83,8 +83,7 @@ pub fn freshness(root: &str, snapshot: &Value) -> Value {
                         if t.as_ref()
                             .map(|s| json!(hash(s.as_bytes())))
                             .unwrap_or(Value::Null)
-                            == *sha =>
-                    {}
+                            == *sha => {}
                     Ok(_) => changed.push(p.clone()),
                     Err(_) => unavailable.push(p.clone()),
                 }
@@ -101,11 +100,13 @@ pub fn registry() -> Vec<crate::tool_spec::ToolSpec> {
 }
 pub fn owns(alias: &str) -> bool {
     crate::authoring::owns(alias)
-        || matches!(alias, "verification_run" | "verification_report" | "verification_compare")
+        || matches!(
+            alias,
+            "verification_run" | "verification_report" | "verification_compare"
+        )
 }
 pub fn read_only(alias: &str) -> bool {
-    crate::authoring::owns(alias)
-        || matches!(alias, "verification_report" | "verification_compare")
+    crate::authoring::owns(alias) || matches!(alias, "verification_report" | "verification_compare")
 }
 pub fn execution_tool(alias: &str) -> bool {
     alias == "verification_run"
@@ -142,7 +143,8 @@ pub async fn execute(
             let root = ctx.snapshot.workspace_path.clone();
             let name = name.to_string();
             tokio::task::spawn_blocking(move || crate::authoring::execute(&root, &name, args))
-                .await.map_err(|_| "Authoring reader failed.".to_string())?
+                .await
+                .map_err(|_| "Authoring reader failed.".to_string())?
         }
         "verification_run" | "verification_report" | "verification_compare" => {
             crate::verification_tools::execute(ctx, alias, args).await
@@ -333,12 +335,23 @@ pub(crate) mod tests {
             // observation record. Wait on process state without report polling.
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 loop {
-                    let page = state.processes.poll(&owner, t.path().to_str().unwrap(),
-                        json!({"id":launched["processId"],"wait_ms":0})).await.unwrap();
-                    if page["state"] != "running" { break; }
+                    let page = state
+                        .processes
+                        .poll(
+                            &owner,
+                            t.path().to_str().unwrap(),
+                            json!({"id":launched["processId"],"wait_ms":0}),
+                        )
+                        .await
+                        .unwrap();
+                    if page["state"] != "running" {
+                        break;
+                    }
                     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                 }
-            }).await.unwrap();
+            })
+            .await
+            .unwrap();
             std::fs::write(t.path().join("main.rs"), "after completion").unwrap();
             let args = json!({"evidence_id":launched["evidenceId"]});
             let report = crate::harness::execute(&ctx, "verification_report", args.clone())

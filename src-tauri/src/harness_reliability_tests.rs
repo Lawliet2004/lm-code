@@ -156,14 +156,23 @@ async fn managed_process_preserves_explicit_lifetime_bound() {
         )
         .await
         .unwrap();
-    let lifetime = crate::execution::ExecutionConfig::default().bash.timeout_seconds;
+    let lifetime = crate::execution::ExecutionConfig::default()
+        .bash
+        .timeout_seconds;
     assert_eq!(started["appliedTimeoutSeconds"], lifetime);
     assert_eq!(started["timeoutClamped"], true);
     let mut config = crate::execution::ExecutionConfig::default();
     config.bash.timeout_seconds = 900;
     config.validate().unwrap();
-    let process = processes.start("owner", dir.path().to_str().unwrap(), config,
-        json!({"command":"exit 0","timeout_seconds":900,"yield_ms":0})).await.unwrap();
+    let process = processes
+        .start(
+            "owner",
+            dir.path().to_str().unwrap(),
+            config,
+            json!({"command":"exit 0","timeout_seconds":900,"yield_ms":0}),
+        )
+        .await
+        .unwrap();
     assert!(process["id"].is_string());
     note(
         "managed_process_lifetime",

@@ -1,3 +1,4 @@
+import { useDraftHistory } from '../hooks/useDraftHistory';
 import { ChatMark } from './ChatMark';
 import {
   COMPACT_EFFORT_LABELS,
@@ -12,7 +13,7 @@ import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { useOwnedProcess } from '../lib/ownedProcess';
 import { useToolOutput } from '../lib/toolOutput';
 import { changedFiles, imageArtifactIds, toolKindOf, toolRecord } from '../lib/toolActivity';
-import { reduceTurnItems } from '../lib/turnItems';
+import { reduceTurnItems, type TurnItem } from '../lib/turnItems';
 import { FileResult } from './FileResult';
 import { partitionActivity } from '../lib/activity';
 import { WorkSummary } from './WorkSummary';
@@ -22,7 +23,7 @@ import { TraceIcon } from './TraceIcon';
 import { ScreenshotPreview } from './ScreenshotPreview';
 import { ImageLightbox, ImageLightboxAttachContext, ImagePreviewDialog, type EditedImageAttachInput } from './ImageLightbox';
 import { applyImageEditSave, restoreImageEditVersion } from '../lib/imageEditor';
-import { Suspense, lazy, type Dispatch, type SetStateAction, type ReactNode, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, type Dispatch, type SetStateAction, type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ChevronRight, Clock, FileText, GitBranch, GitFork, Mic, Play, Square, Upload, X } from 'lucide-react';
 import { formatClockTime, formatTurnTimestamp, normalizeEpochMs, shouldShowTurnTimestamp } from '../lib/messageTime';
 import { collectKnownFiles, sameFileMap } from '../lib/fileLinks';
@@ -593,7 +594,8 @@ const MessageBody = memo(function MessageBody({ message, suppressReasoning = fal
   );
 });
 
-const ConversationTurn = memo(function ConversationTurn({ messages, events, run, latest, generating, waiting, canAct, canFork, forkBusy, workspacePath, knownFiles, previousUserCreatedAt, onSendPrompt, onOpenCanvas, onOpenFile, onOpenReview, onForkMessage, onResume }: {
+const ConversationTurn = memo(function ConversationTurn({ messages, events, liveItems, liveTools, run, latest, generating, waiting, canAct, canFork, forkBusy, workspacePath, knownFiles, previousUserCreatedAt, onSendPrompt, onOpenCanvas, onOpenFile, onOpenReview, onForkMessage, onResume }: {
+  liveItems?: TurnItem[]; liveTools?: Message[];
   messages: Message[]; events: SessionEvent[]; run?: RunRecord | null; latest: boolean; generating: boolean; waiting: boolean; canAct: boolean; canFork: boolean; forkBusy: boolean;
   workspacePath?: string; knownFiles?: ReadonlyMap<string, string>; previousUserCreatedAt?: number;
   onSendPrompt: (text: string) => void; onOpenCanvas: (code: string, language: string) => void;
@@ -615,7 +617,8 @@ const ConversationTurn = memo(function ConversationTurn({ messages, events, run,
     return { sources: evidence.sources, claims };
   }, [events, evidence.sources]);
   const user = messages.find(message => message.role === 'user');
-  const turnTools = useMemo(() => activityTools(events, messages, undefined, generating), [events, messages, generating]);
+  const turnItems = useMemo(() => liveItems ?? reduceTurnItems(events), [liveItems, events]);
+  const turnTools = useMemo(() => liveTools ?? activityTools(events, messages, turnItems, generating), [liveTools, events, messages, turnItems, generating]);
   const workMeta = useMemo(() => computeWorkMeta(turnTools.length, events, run), [turnTools.length, events, run]);
   const renderMessage = useCallback((message: Message, variant?: 'commentary') => (
     <MessageBody
@@ -637,7 +640,7 @@ const ConversationTurn = memo(function ConversationTurn({ messages, events, run,
   const renderTool = useCallback((message: Message) => <ToolMessage message={message} />, []);
   const userEpochMs = user ? normalizeEpochMs(user.createdAt) : null;
   const showTurnTimestamp = user ? shouldShowTurnTimestamp(user.createdAt, previousUserCreatedAt) : false;
-  return <div className="conversation-turn">
+  return <div className="conversation-turn" data-latest={latest}>
     {showTurnTimestamp && user && userEpochMs !== null && (
       <div className="turn-timestamp">
         <time dateTime={new Date(userEpochMs).toISOString()}>{formatTurnTimestamp(userEpochMs)}</time>
@@ -646,6 +649,7 @@ const ConversationTurn = memo(function ConversationTurn({ messages, events, run,
     {user && <MessageBody message={user} onSendPrompt={onSendPrompt} onOpenFile={onOpenFile} workspacePath={workspacePath} knownFiles={knownFiles} canAct={canAct} />}
     <ResearchContext.Provider value={research}>
       <WorkSummary
+        turnTools={turnTools}
         messages={messages}
         events={events}
         run={run}
@@ -656,7 +660,11 @@ const ConversationTurn = memo(function ConversationTurn({ messages, events, run,
         showActivity={!generating}
         hideWorkLine
       >
-        <ActivityTimeline
+        {fileDetails => <ActivityTimeline
+          turnItems={turnItems}
+          turnTools={turnTools}
+          fileDetails={fileDetails}
+          completed={run?.status === 'completed' || workMeta.outcome?.status === 'complete'}
           events={events}
           messages={messages}
           generating={generating}
@@ -665,7 +673,7 @@ const ConversationTurn = memo(function ConversationTurn({ messages, events, run,
           renderTool={renderTool}
           workLabel={workMeta.toggleLabel}
           collapseWork
-        />
+        />}
       </WorkSummary>
     </ResearchContext.Provider>
     <AnswerSources messages={messages} events={events} evidence={evidence} />
@@ -912,7 +920,7 @@ export function Chat({
       window.clearTimeout(pasteFallbackTimer.current);
       pasteFallbackTimer.current = null;
     }
-  }, []);
+  }, [draftOwner]);
 
   async function attach(files: File[]) {
     if (reading.current || generating || loading || disabled || submitting.current.has(draftOwner)) return;
@@ -941,7 +949,7 @@ export function Chat({
     if (!nativeAvailable || reading.current || generating || loading || disabled || submitting.current.has(draftOwner)) return;
     try {
       const image = await api.readClipboardImage();
-      if (!image) return;
+      if (!image || latestDraftOwner.current !== draftOwner) return;
       await attach([clipboardImageToFile(image)]);
     } catch (error) {
       if (latestDraftOwner.current === draftOwner) {
@@ -998,6 +1006,7 @@ export function Chat({
   const [localDraft, setLocalDraft] = useState('');
   const draft = controlledDraft ?? localDraft;
   const setDraft = onDraftChange ?? setLocalDraft;
+  const history = useDraftHistory(draftOwner, draft, setDraft);
   const [queuedDrafts, setQueuedDrafts] = useState<string[]>([]);
   const prevGenerating = useRef(generating);
   useEffect(() => {
@@ -1411,27 +1420,30 @@ export function Chat({
     setShowJumpToLatest(prev => (prev === !isNearBottom ? prev : !isNearBottom));
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     follow.current = true;
     browsingTurns.current = false;
     setShowJumpToLatest(false);
   }, [conversationKey]);
 
-  useEffect(() => {
-    if (follow.current && scroll.current) {
-      scroll.current.scrollTop = scroll.current.scrollHeight;
-    }
-  }, [conversationKey, messages, generating, liveActivity?.activity]);
-
-  useEffect(() => {
-    const content = scroll.current?.querySelector('.messages');
-    if (!content || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => {
-      if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
-    });
+  // One writer, before paint. Token changes that don't resize the transcript
+  // should never force a synchronous layout or interrupt a user's scroll.
+  useLayoutEffect(() => {
+    const viewport = scroll.current;
+    const content = messagesRef.current;
+    if (!viewport || !content) return;
+    const align = () => {
+      if (!follow.current || browsingTurns.current) return;
+      const bottom = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+      if (Math.abs(viewport.scrollTop - bottom) > 1) viewport.scrollTop = bottom;
+    };
+    align();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(align);
     observer.observe(content);
+    observer.observe(viewport);
     return () => observer.disconnect();
-  }, [conversationKey, loading, messages.length > 0]);
+  }, [conversationKey, loading, Boolean(messages.length || generating || pendingTurn)]);
 
   useEffect(() => {
     const el = input.current;
@@ -1451,9 +1463,9 @@ export function Chat({
     if (activeHarness !== 'lmcode') return;
     const draftWithQuotes = prependQuotesToDraft(draft, quotes);
     if ((!draftWithQuotes.trim() && !attachments.length) || !ready || loading || generating) return;
-    let payload: string;
-    try { payload = composeMessage(draftWithQuotes, attachments); } catch { return; }
     const timer = setTimeout(() => {
+      let payload: string;
+      try { payload = composeMessage(draftWithQuotes, attachments); } catch { return; }
       void api.contextPreflight(conversationKey === 'new' ? null : conversationKey, payload, preset, connectorIds, connectorTools, planMode, reasoningMode, presentation.effectiveMode, draftProjectId).then(result => {
         if (disposed) return;
         if (result.available && result.breakdown) setContextPreview({ owner: draftOwner, breakdown: result.breakdown });
@@ -1710,6 +1722,13 @@ export function Chat({
             setShowJumpToLatest(true);
           }
         }}
+        onWheel={event => {
+          if (event.deltaY < 0 && event.currentTarget.scrollTop > 0 &&
+              !(event.target as Element).closest('.activity-history-list, .terminal-viewport, .code-block-pre')) {
+            browsingTurns.current = true;
+            follow.current = false;
+          }
+        }}
         onScroll={handleTranscriptScroll}
       >
         {loading ? (
@@ -1725,7 +1744,7 @@ export function Chat({
               const events = turnActivity[turnIndex];
               const previousUserCreatedAt = turnIndex > 0 ? turns[turnIndex - 1].find(message => message.role === 'user')?.createdAt : undefined;
               const canResume = !generating && !pendingTurn && (latest || events.some(event => event.eventType === 'turn_end' && resumableRuns.has(event.runId)));
-              return <ConversationTurn key={turn[0].id} messages={turn} events={events} run={latest ? latestRun : undefined} latest={latest} generating={generating && latest} waiting={latest && (waiting || awaitingApproval)} canAct={ready && !generating && !loading && !disabled} canFork={!generating && !loading && !disabled} forkBusy={forkBusy} workspacePath={projectPath} knownFiles={knownFiles} previousUserCreatedAt={previousUserCreatedAt} onSendPrompt={sendTranscriptPrompt} onOpenCanvas={openCanvas} onOpenFile={onOpenFile} onOpenReview={onOpenReview} onForkMessage={onForkMessage} onResume={canResume ? onResume : undefined} />;
+              return <ConversationTurn key={turn[0].id} liveItems={latest ? currentItems : undefined} liveTools={latest ? currentTools : undefined} messages={turn} events={events} run={latest ? latestRun : undefined} latest={latest} generating={generating && latest} waiting={latest && (waiting || awaitingApproval)} canAct={ready && !generating && !loading && !disabled} canFork={!generating && !loading && !disabled} forkBusy={forkBusy} workspacePath={projectPath} knownFiles={knownFiles} previousUserCreatedAt={previousUserCreatedAt} onSendPrompt={sendTranscriptPrompt} onOpenCanvas={openCanvas} onOpenFile={onOpenFile} onOpenReview={onOpenReview} onForkMessage={onForkMessage} onResume={canResume ? onResume : undefined} />;
             })}
             {pendingTurn && !generating && <section className="saved-request" aria-label="Saved unsent request">
               <h2>Unsent request saved</h2>
@@ -2098,14 +2117,18 @@ export function Chat({
             value={draft}
             rows={1}
             maxLength={100000}
+            onBeforeInput={e => history.remember(e.currentTarget)}
+            onPaste={e => history.remember(e.currentTarget)}
+            onCut={e => history.remember(e.currentTarget)}
             onChange={e => {
-              setDraft(e.target.value);
+              history.record(e.currentTarget, (e.nativeEvent as InputEvent).inputType);
               setCaret(e.target.selectionStart ?? e.target.value.length);
             }}
             onClick={e => setCaret(e.currentTarget.selectionStart ?? draft.length)}
             onKeyUp={e => setCaret(e.currentTarget.selectionStart ?? draft.length)}
             onSelect={e => setCaret(e.currentTarget.selectionStart ?? draft.length)}
             onKeyDown={e => {
+              if (history.keyDown(e)) return;
               if (showMentionPopover && !e.nativeEvent.isComposing) {
                 if (e.key === 'ArrowDown') {
                   e.preventDefault();

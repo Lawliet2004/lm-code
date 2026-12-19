@@ -667,10 +667,7 @@ mod tests {
         reply.claimed = Some(10000);
         let fixture = server(vec![reply]).await;
         let model = backend("openai", &fixture.url);
-        let response = model
-            .stream(&json!({"stream":true}))
-            .await
-            .unwrap();
+        let response = model.stream(&json!({"stream":true})).await.unwrap();
         assert_eq!(
             response.extensions().get::<RetryTrace>().unwrap().attempts,
             1
@@ -715,14 +712,20 @@ mod tests {
         let fixture = server(vec![reply]).await;
         let mut model = backend("openai", &fixture.url);
         if let Backend::OpenAi { client, .. } = &mut model {
-            *client = reqwest::Client::builder().no_proxy()
-                .timeout(Duration::from_secs(1)).build().unwrap();
+            *client = reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(1))
+                .build()
+                .unwrap();
         }
         let response = model.stream(&json!({"stream":true})).await.unwrap();
         let error = response.text().await.unwrap_err();
         assert!(error.is_timeout());
         let diagnostic = model.stream_read_error(error);
-        assert!(diagnostic.contains("timed out while reading the stream"), "{diagnostic}");
+        assert!(
+            diagnostic.contains("timed out while reading the stream"),
+            "{diagnostic}"
+        );
         assert!(diagnostic.contains("unfinished tool calls were not executed"));
         assert_eq!(fixture.count(), 1);
     }

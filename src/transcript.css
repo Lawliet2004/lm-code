@@ -28,7 +28,12 @@
 .workspace-conversation:has(> .workspace-panel-container > .panel-toggles:not([hidden])) .chat-transcript .messages {
   padding-inline-end: max(44px, var(--transcript-padding));
 }
-.chat-transcript .conversation-turn:last-child { margin-bottom: 12px; }
+/* All turns retain their measured height. Skipping offscreen layout makes
+   WebKit substitute estimates while scrolling through long transcripts. */
+.chat-transcript .conversation-turn[data-latest=true] { margin-bottom: 12px; }
+.desktop-app .chat-transcript .activity-feed > *,
+.desktop-app .chat-transcript .activity-feed .message-assistant,
+.desktop-app .chat-transcript .activity-live { animation: none; }
 /* A live tool status is the next step of this turn, not a new turn. */
 .desktop-app .chat-transcript .conversation-turn:has(+ .activity-live .live-tool-details) {
   margin-block-end: 0;
@@ -174,7 +179,7 @@
   width: min(86%, 66ch);
 }
 .chat-transcript .conversation-turn + .conversation-turn {
-  padding-block-start: 24px;
+  padding-block-start: 18px;
 }
 .desktop-app .chat-transcript .message-user-images {
   display: flex;
@@ -551,7 +556,6 @@
 /* The tool list and its summary share a baseline. Keep the detail elements
    mounted while folding so expanded tabs, focus and scroll positions survive. */
 .assistant-work {
-  --fold-time: calc(340ms * var(--motion-scale));
   --fold-ease: cubic-bezier(.32, .1, .21, 1);
   min-width: 0;
 }
@@ -681,25 +685,8 @@
   :root:not([data-motion=reduced]) .terminal-cursor {
     animation: terminal-blink calc(1.15s * var(--motion-scale)) steps(1, end) infinite;
   }
-  .activity-fold {
-    transition: grid-template-rows var(--fold-time) var(--fold-ease), opacity var(--dur) ease, visibility var(--fold-time);
-  }
-  /* Fade the new heading in at full size. */
-  .activity-heading[data-open=true] {
-    transition-delay: 0s, calc(90ms * var(--motion-scale)), 0s;
-  }
-  /* Use the space released by the tool list instead of momentarily stacking
-     the full file review and outgoing log in a narrow transcript. */
-  .activity-feed:has(.activity-batch[data-started-live=true]) ~ .file-change-stage {
-    display: grid;
-    grid-template-rows: 1fr;
-    animation: file-review-in var(--fold-time) var(--fold-ease) backwards;
-  }
-  .file-change-stage > .file-change-list { min-height: 0; }
-  .chat-transcript .activity-live[data-between-tools=true] {
-    animation: activity-wait var(--dur) ease 500ms backwards;
-  }
-  .activity-fold[data-open=false] { transition-duration: var(--fold-time), calc(125ms * var(--motion-scale)), var(--fold-time); }
+  /* Automatic folding must settle in one layout pass during streaming. */
+  .activity-fold { transition: none; }
   .activity-batch[data-started-live=true] .activity-check path {
     animation: activity-check-in calc(260ms * var(--motion-scale)) var(--fold-ease) backwards;
   }
@@ -709,11 +696,6 @@
   .command-run-card.running .terminal-line:nth-last-child(-n+3) {
     animation: log-arrival var(--dur) var(--ease) backwards;
   }
-}
-@keyframes activity-wait { from { opacity: 0; visibility: hidden; } to { opacity: 1; visibility: visible; } }
-@keyframes file-review-in {
-  from { grid-template-rows: 0fr; opacity: 0; }
-  to { grid-template-rows: 1fr; opacity: 1; }
 }
 @keyframes activity-glaze { from { mask-position: 100% 0; } 85%, to { mask-position: 0 0; } }
 @keyframes activity-pulse { 50% { opacity: .42; } }
@@ -727,13 +709,13 @@
 /* Quiet activity timeline. Steps read as one calm column of small, muted rows;
    only the step the user opens, or the one running, earns emphasis. */
 .chat-transcript :is(.activity-feed, .activity-live:has(.live-tool-details)) {
-  --activity-icon-size: 19px;
-  --step-size: clamp(13px, calc(var(--chat-font-size, 16px) * .94), 18px);
+  --activity-icon-size: 17px;
+  --step-size: clamp(13px, calc(var(--chat-font-size, 16px) * .9), 18px);
   --activity-row-min: 24px;
   --activity-row-leading: 1.3;
   gap: 0;
 }
-.chat-transcript .activity-feed .message-commentary { padding-block: 10px; }
+.chat-transcript .activity-feed .message-commentary { padding-block: 6px; }
 .desktop-app .chat-transcript .activity-feed .message-tool { padding: 0; margin: 0; }
 .chat-transcript .activity-feed .trace-icon {
   width: var(--activity-icon-size);
@@ -1075,3 +1057,25 @@
   .chat-transcript .file-undo, .desktop-app .chat-transcript .file-changes-view { padding-inline: 6px; }
   .chat-transcript .file-changes-summary-btn { gap: 3px; }
 }
+
+/* A bounded activity log keeps the surrounding reply in view. */
+.activity-history { min-width: 0; }
+.activity-history > .activity-batch-toggle {
+  width: fit-content;
+  min-height: 28px;
+  padding-inline: 6px;
+  gap: 9px;
+  font-variant-numeric: tabular-nums;
+}
+.activity-history .activity-history-count { flex: none; color: var(--secondary); font-weight: 500; }
+.activity-history-list:not([hidden]) {
+  max-height: min(42vh, 380px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  margin: 4px 0 6px 14px;
+  padding-inline: 12px 4px;
+  border-inline-start: 1px solid var(--border);
+}
+.activity-history-more { color: var(--secondary); font-size: var(--step-size); padding: 6px 8px; }
+.activity-history-more:hover { background: var(--hover); }

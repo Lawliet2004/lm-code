@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   saveRememberedTools: vi.fn(), saveConversationTools: vi.fn(), conversationTools: vi.fn(),
   setWorkspace: vi.fn(), workspaceIndex: vi.fn(), removeProject: vi.fn(), confirm: vi.fn(),
   saveTaskMeta: vi.fn(), deleteConversation: vi.fn(), createConversation: vi.fn(), forkConversation: vi.fn(),
+  renameConversation: vi.fn(), generateConversationTitle: vi.fn(),
   editorRead: vi.fn(), workspaceSearch: vi.fn(),
   getPreset: vi.fn(), setPreset: vi.fn(),
   cancelGeneration: vi.fn(), resolveToolApproval: vi.fn(),
@@ -39,6 +40,7 @@ vi.mock('./lib/api', () => ({ nativeAvailable: true, errorMessage: (e: unknown) 
   saveRememberedTools: mocks.saveRememberedTools, saveConversationTools: mocks.saveConversationTools, conversationTools: mocks.conversationTools,
   setWorkspace: mocks.setWorkspace, workspaceIndex: mocks.workspaceIndex, removeProject: mocks.removeProject,
   saveTaskMeta: mocks.saveTaskMeta, deleteConversation: mocks.deleteConversation, createConversation: mocks.createConversation, forkConversation: mocks.forkConversation,
+  renameConversation: mocks.renameConversation, generateConversationTitle: mocks.generateConversationTitle,
   editorRead: mocks.editorRead, workspaceSearch: mocks.workspaceSearch,
   getPreset: mocks.getPreset, setPreset: mocks.setPreset,
   cancelGeneration: mocks.cancelGeneration, resolveToolApproval: mocks.resolveToolApproval,
@@ -86,6 +88,8 @@ beforeEach(() => {
   mocks.contextPreflight.mockResolvedValue({ available: false });
   mocks.discardPendingTurn.mockResolvedValue(undefined);
   mocks.confirm.mockResolvedValue(true);
+  mocks.renameConversation.mockResolvedValue(undefined);
+  mocks.generateConversationTitle.mockResolvedValue(null);
   mocks.workspaceIndex.mockResolvedValue({ projects: [], tasks: {} });
   mocks.getWorkspace.mockResolvedValue({ path: 'C:/workspace' });
   mocks.setWorkspace.mockResolvedValue(undefined);
@@ -590,6 +594,100 @@ describe('remembered tool selection', () => {
 });
 
 describe('tools navigation', () => {
+  function readyToSend() {
+    mocks.bootstrap.mockResolvedValue({
+      ...baseBootstrap,
+      runtime: { phase: 'ready', message: '', modelPath: 'fixture.gguf' },
+      rememberedTools: { sources: [], tools: [] },
+    });
+    mocks.sendMessage.mockResolvedValue(undefined);
+  }
+
+  async function sendMessage(text: string) {
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: text } });
+    await userEvent.click(screen.getByRole('button', { name: 'Send message' }));
+  }
+
+  it('replaces the new-conversation placeholder with an AI-generated title', async () => {
+    readyToSend();
+    const created = { id: 'generated-title-chat', title: 'New conversation', updatedAt: 0 };
+    mocks.createConversation.mockResolvedValue(created);
+    mocks.bootstrap.mockImplementation(async () => ({
+      ...baseBootstrap,
+      runtime: { phase: 'ready', message: '', modelPath: 'fixture.gguf' },
+      rememberedTools: { sources: [], tools: [] },
+      conversations: [created, ...baseBootstrap.conversations],
+    }));
+    mocks.generateConversationTitle.mockImplementation(async () => {
+      created.title = 'Fix sidebar title generation';
+      return created.title;
+    });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: 'New conversation' }));
+    await sendMessage('Repair the sidebar so AI writes concise conversation titles');
+    await waitFor(() => expect(mocks.generateConversationTitle).toHaveBeenCalledWith(
+      'generated-title-chat',
+      'New conversation',
+    ));
+    expect(await screen.findByRole('button', { name: 'Fix sidebar title generation' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Repair the sidebar so AI writes concise conversation titles' })).not.toBeInTheDocument();
+  });
+
+  it('keeps a manual rename when the AI title arrives afterwards', async () => {
+    readyToSend();
+    const created = { id: 'manual-title-chat', title: 'New conversation', updatedAt: 0 };
+    mocks.createConversation.mockResolvedValue(created);
+    mocks.bootstrap.mockImplementation(async () => ({
+      ...baseBootstrap,
+      runtime: { phase: 'ready', message: '', modelPath: 'fixture.gguf' },
+      rememberedTools: { sources: [], tools: [] },
+      conversations: [created, ...baseBootstrap.conversations],
+    }));
+    let finishTitle!: (title: string | null) => void;
+    mocks.generateConversationTitle.mockReturnValue(new Promise<string | null>(resolve => { finishTitle = resolve; }));
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: 'New conversation' }));
+    await sendMessage('Investigate a race between generated and manual titles');
+    await waitFor(() => expect(mocks.generateConversationTitle).toHaveBeenCalled());
+    await userEvent.click(screen.getByRole('button', { name: 'Options for New conversation' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Rename New conversation' }));
+    const editor = await screen.findByLabelText('Rename New conversation');
+    await userEvent.clear(editor);
+    await userEvent.type(editor, 'My chosen title');
+    await userEvent.click(screen.getByRole('button', { name: 'Save title' }));
+    expect(await screen.findByRole('button', { name: 'My chosen title' })).toBeInTheDocument();
+    await act(async () => { finishTitle('AI title that must not win'); });
+    expect(screen.getByRole('button', { name: 'My chosen title' })).toBeInTheDocument();
+    expect(mocks.renameConversation).toHaveBeenCalledTimes(1);
+    expect(mocks.renameConversation).toHaveBeenCalledWith('manual-title-chat', 'My chosen title');
+  });
+
+  it('replaces a legacy prompt-prefix title with an AI-generated title when selecting a previous conversation', async () => {
+    const prompt = 'Explain how the left sidebar folder reveal and hover card work in detail';
+    const legacyTitle = prompt.slice(0, 64);
+    const legacyChat = { id: 'legacy-chat', title: legacyTitle, updatedAt: 100 };
+    mocks.bootstrap.mockResolvedValue({
+      ...baseBootstrap,
+      conversations: [legacyChat, ...baseBootstrap.conversations],
+    });
+    mocks.messages.mockImplementation(async (id: string) => id === 'legacy-chat'
+      ? [
+          { id: 'u1', conversationId: 'legacy-chat', role: 'user', content: prompt, reasoning: '', status: 'complete', createdAt: 1 },
+          { id: 'a1', conversationId: 'legacy-chat', role: 'assistant', content: 'Here is how it works.', reasoning: '', status: 'complete', createdAt: 2 },
+        ]
+      : []);
+    mocks.generateConversationTitle.mockResolvedValue('Sidebar folder and hover design');
+
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: legacyTitle }));
+
+    await waitFor(() => expect(mocks.generateConversationTitle).toHaveBeenCalledWith(
+      'legacy-chat',
+      legacyTitle,
+    ));
+    expect(await screen.findByRole('button', { name: 'Sidebar folder and hover design' })).toBeInTheDocument();
+  });
+
   it('keeps setup out of chat and preserves the draft when returning from Tools', async () => {
     render(<App />);
     await screen.findByRole('button', { name: 'Saved chat' });
@@ -1097,8 +1195,10 @@ describe('independent running conversations', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Research notes' }));
     await screen.findByRole('region', { name: 'Saved unsent request' });
     await userEvent.click(screen.getByText('Review request'));
-    await userEvent.click(screen.getByText('screen.png'));
-    expect(screen.getByRole('img', { name: 'screen.png' })).toBeVisible();
+    const preview = screen.getByRole('button', { name: 'Enlarge screen.png' });
+    expect(within(preview).getByRole('img', { name: 'screen.png' })).toHaveAttribute('src', 'data:image/png;base64,AA==');
+    await userEvent.click(preview);
+    await userEvent.click(await screen.findByRole('button', { name: 'Close preview' }));
     mocks.getPendingTurn.mockResolvedValue(null);
     await userEvent.click(screen.getByRole('button', { name: 'Send saved request' }));
     await waitFor(() => expect(f.channels.has('one')).toBe(true));

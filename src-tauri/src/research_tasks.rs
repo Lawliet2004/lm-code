@@ -11,7 +11,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskStatus {
@@ -301,7 +300,10 @@ impl ResearchTask {
     }
 
     pub fn resume(&mut self) -> Result<(), String> {
-        if !matches!(self.status, TaskStatus::Paused | TaskStatus::BudgetExhausted) {
+        if !matches!(
+            self.status,
+            TaskStatus::Paused | TaskStatus::BudgetExhausted
+        ) {
             return Err("Only a paused task can be resumed.".into());
         }
         self.status = TaskStatus::Running;
@@ -404,8 +406,12 @@ pub(crate) fn settle_turn(
     mut pending: Vec<String>,
 ) -> Result<(), String> {
     use crate::agent_run::RunState;
-    let Some(mut task) = store.research_task(id)? else { return Ok(()); };
-    if task.status == TaskStatus::Cancelled { return Ok(()); }
+    let Some(mut task) = store.research_task(id)? else {
+        return Ok(());
+    };
+    if task.status == TaskStatus::Cancelled {
+        return Ok(());
+    }
     if state == RunState::Paused && task.status == TaskStatus::Paused {
         for item in &task.pending_work {
             if !pending.contains(item) {
@@ -414,8 +420,14 @@ pub(crate) fn settle_turn(
         }
     }
     for operation in &task.operations {
-        if matches!(operation.status, OperationStatus::Running | OperationStatus::Unknown) {
-            pending.push(format!("Review operation {} ({}) before retrying; its outcome may be unknown.", operation.id, operation.kind));
+        if matches!(
+            operation.status,
+            OperationStatus::Running | OperationStatus::Unknown
+        ) {
+            pending.push(format!(
+                "Review operation {} ({}) before retrying; its outcome may be unknown.",
+                operation.id, operation.kind
+            ));
         }
     }
     task.status = match state {
@@ -423,7 +435,9 @@ pub(crate) fn settle_turn(
         RunState::Completed if pending.is_empty() => TaskStatus::Completed,
         RunState::Completed | RunState::Paused => TaskStatus::Paused,
         RunState::Cancelled => TaskStatus::Cancelled,
-        RunState::Failed | RunState::OutcomeUnknown if task.context.goal.is_some() => TaskStatus::Paused,
+        RunState::Failed | RunState::OutcomeUnknown if task.context.goal.is_some() => {
+            TaskStatus::Paused
+        }
         RunState::Failed | RunState::OutcomeUnknown => TaskStatus::Failed,
         _ => return Err("Cannot settle research from a live run.".into()),
     };
@@ -443,20 +457,54 @@ pub fn recover_interrupted(
             continue;
         };
         let run = store.research_task_run(&task)?;
-        let start = run.as_ref().map(|run| store.run_session_event_payload(&run.id, "turn_start")).transpose()?.flatten();
-        let end = run.as_ref().map(|run| store.run_session_event_payload(&run.id, "turn_end")).transpose()?.flatten();
+        let start = run
+            .as_ref()
+            .map(|run| store.run_session_event_payload(&run.id, "turn_start"))
+            .transpose()?
+            .flatten();
+        let end = run
+            .as_ref()
+            .map(|run| store.run_session_event_payload(&run.id, "turn_end"))
+            .transpose()?
+            .flatten();
         if let Some(run) = &run {
             use crate::agent_run::RunState;
-            if matches!(run.status, RunState::Completed | RunState::Failed) && (start.is_none() || end.is_some()) {
+            if matches!(run.status, RunState::Completed | RunState::Failed)
+                && (start.is_none() || end.is_some())
+            {
                 let mut pending = Vec::new();
                 if run.status == RunState::Completed {
-                    pending.extend(store.todos(&task.conversation_id)?.into_iter().filter(|todo| todo.status != crate::plans::COMPLETED).map(|todo| todo.text));
-                    pending.extend(store.tasks(&task.conversation_id)?.into_iter().filter(|task| !matches!(task.state.as_str(), crate::tasks::COMPLETED | crate::tasks::CANCELLED)).map(|task| task.title));
-                    if let Some(items) = end.as_ref().and_then(|event| event["pendingWork"].as_array()) {
+                    pending.extend(
+                        store
+                            .todos(&task.conversation_id)?
+                            .into_iter()
+                            .filter(|todo| todo.status != crate::plans::COMPLETED)
+                            .map(|todo| todo.text),
+                    );
+                    pending.extend(
+                        store
+                            .tasks(&task.conversation_id)?
+                            .into_iter()
+                            .filter(|task| {
+                                !matches!(
+                                    task.state.as_str(),
+                                    crate::tasks::COMPLETED | crate::tasks::CANCELLED
+                                )
+                            })
+                            .map(|task| task.title),
+                    );
+                    if let Some(items) = end
+                        .as_ref()
+                        .and_then(|event| event["pendingWork"].as_array())
+                    {
                         pending.extend(items.iter().filter_map(Value::as_str).map(str::to_owned));
                     }
-                    if end.as_ref().is_some_and(|event| event["partial"] == true) && pending.is_empty() {
-                        pending.push("Review the partial result and finish the remaining work.".into());
+                    if end.as_ref().is_some_and(|event| event["partial"] == true)
+                        && pending.is_empty()
+                    {
+                        pending.push(
+                            "Review the partial result and finish the remaining work.".into(),
+                        );
                     }
                 }
                 settle_turn(store, &id, run.status, false, pending)?;
@@ -465,14 +513,28 @@ pub fn recover_interrupted(
         }
         let report = task.restart_from_ledger();
         replayed.extend(report.replayed_write_ids);
-        let tx = store.connection.unchecked_transaction().map_err(|error| error.to_string())?;
+        let tx = store
+            .connection
+            .unchecked_transaction()
+            .map_err(|error| error.to_string())?;
         if let (Some(run), Some(start), None) = (run, start, end) {
             if task.pending_work.is_empty() {
-                task.pending_work.push("Review the recorded work and resume from the saved checkpoint.".into());
+                task.pending_work
+                    .push("Review the recorded work and resume from the saved checkpoint.".into());
             }
-            let unresolved: Vec<_> = task.operations.iter().filter(|op| op.status == OperationStatus::Unknown).collect();
-            let error = "The previous run was interrupted. Review recorded outcomes before continuing.";
-            store.update_run_status(&run.id, crate::agent_run::RunState::Paused, Some(error), None)?;
+            let unresolved: Vec<_> = task
+                .operations
+                .iter()
+                .filter(|op| op.status == OperationStatus::Unknown)
+                .collect();
+            let error =
+                "The previous run was interrupted. Review recorded outcomes before continuing.";
+            store.update_run_status(
+                &run.id,
+                crate::agent_run::RunState::Paused,
+                Some(error),
+                None,
+            )?;
             store.append_session_event(&crate::sessions::SessionEvent {
                 id: uuid::Uuid::new_v4().to_string(), conversation_id: task.conversation_id.clone(),
                 run_id: Some(run.id), seq: 0, step_id: None, tool_call_id: None,
@@ -503,22 +565,45 @@ mod tests {
         let store = crate::store::Store::open_memory().unwrap();
         let owner = store.create_conversation().unwrap().id;
         let assistant = store.begin_turn(&owner, "Ship the feature").unwrap();
-        let run = RunRecord { id:"legacy-early-finish".into(), conversation_id:owner.clone(),
-            status:RunState::Completed, model_provider:None, model_id:None, checkpoint:None,
-            error:None, created_at:1, updated_at:2 };
+        let run = RunRecord {
+            id: "legacy-early-finish".into(),
+            conversation_id: owner.clone(),
+            status: RunState::Completed,
+            model_provider: None,
+            model_id: None,
+            checkpoint: None,
+            error: None,
+            created_at: 1,
+            updated_at: 2,
+        };
         store.save_run(&run).unwrap();
         let task = ResearchTask::new(&owner, "Ship the feature", TaskBudgets::default()).unwrap();
         store.start_research_task(&task, &run.id).unwrap();
-        store.append_session_event(&crate::sessions::SessionEvent {
-            id:"start".into(), conversation_id:owner.clone(), run_id:Some(run.id.clone()), seq:0,
-            step_id:None, tool_call_id:None, event_type:"turn_start".into(),
-            payload:json!({"messageId":assistant.id}), ignorable:false, created_at:1,
-        }).unwrap();
+        store
+            .append_session_event(&crate::sessions::SessionEvent {
+                id: "start".into(),
+                conversation_id: owner.clone(),
+                run_id: Some(run.id.clone()),
+                seq: 0,
+                step_id: None,
+                tool_call_id: None,
+                event_type: "turn_start".into(),
+                payload: json!({"messageId":assistant.id}),
+                ignorable: false,
+                created_at: 1,
+            })
+            .unwrap();
         store.recover_interrupted().unwrap();
         recover_interrupted(&store).unwrap();
         recover_interrupted(&store).unwrap();
-        assert_eq!(store.latest_run(&owner).unwrap().unwrap().status, RunState::Paused);
-        assert_eq!(store.research_task(&task.id).unwrap().unwrap().status, TaskStatus::Paused);
+        assert_eq!(
+            store.latest_run(&owner).unwrap().unwrap().status,
+            RunState::Paused
+        );
+        assert_eq!(
+            store.research_task(&task.id).unwrap().unwrap().status,
+            TaskStatus::Paused
+        );
         let events = store.session_events(&owner, None, None).unwrap();
         assert_eq!(events.len(), 2);
         assert_eq!(events[1].payload["resumeTaskId"], task.id);
@@ -551,12 +636,24 @@ mod tests {
         let mut task = ResearchTask::new(&owner, "Save a file", TaskBudgets::default()).unwrap();
         task.pause_before_new_tool("workspace_create_file").unwrap();
         store.save_research_task(&task).unwrap();
-        settle_turn(&store, &task.id, crate::agent_run::RunState::Paused, false, vec![]).unwrap();
+        settle_turn(
+            &store,
+            &task.id,
+            crate::agent_run::RunState::Paused,
+            false,
+            vec![],
+        )
+        .unwrap();
         recover_interrupted(&store).unwrap();
         let task = store.research_task(&task.id).unwrap().unwrap();
         assert_eq!(task.status, TaskStatus::Paused);
         assert!(task.operations.is_empty());
-        assert!(task.pending_work.iter().any(|work| work.contains("workspace_create_file") && work.contains("before dispatch")));
+        assert!(
+            task.pending_work
+                .iter()
+                .any(|work| work.contains("workspace_create_file")
+                    && work.contains("before dispatch"))
+        );
     }
 
     #[test]
@@ -600,10 +697,25 @@ mod tests {
             Some("partial".into())
         ));
         assert!(task.budget_exhausted());
-        let mut reads = ResearchTask::new("conv", "Q", TaskBudgets { max_rounds: 2, ..TaskBudgets::default() }).unwrap();
-        assert!(reads.checkpoint_operation("workspace_read_file", OperationStatus::Completed, None));
+        let mut reads = ResearchTask::new(
+            "conv",
+            "Q",
+            TaskBudgets {
+                max_rounds: 2,
+                ..TaskBudgets::default()
+            },
+        )
+        .unwrap();
+        assert!(reads.checkpoint_operation(
+            "workspace_read_file",
+            OperationStatus::Completed,
+            None
+        ));
         assert!(reads.checkpoint_operation("shell_run", OperationStatus::Completed, None));
-        assert!(!reads.budget_exhausted(), "tool operations are not model rounds");
+        assert!(
+            !reads.budget_exhausted(),
+            "tool operations are not model rounds"
+        );
         assert_eq!(task.completed_results.len(), 1);
         let summary = task.progress_summary();
         assert_eq!(summary["partialResults"], 1);

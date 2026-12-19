@@ -60,7 +60,10 @@ impl Rpc {
         Ok(rpc)
     }
 
-    pub fn from_invocation(invocation: &crate::provider_hub::types::CliInvocation, label: &str) -> Result<Self, String> {
+    pub fn from_invocation(
+        invocation: &crate::provider_hub::types::CliInvocation,
+        label: &str,
+    ) -> Result<Self, String> {
         let mut cmd = Command::new(&invocation.executable);
         cmd.current_dir(&invocation.cwd).args(&invocation.args);
         for key in &invocation.env_removals {
@@ -97,7 +100,8 @@ impl Rpc {
                                     tail.clear();
                                     tail.extend_from_slice(&chunk[n - MAX_STDERR_TAIL_BYTES..n]);
                                 } else {
-                                    let overflow = (tail.len() + n).saturating_sub(MAX_STDERR_TAIL_BYTES);
+                                    let overflow =
+                                        (tail.len() + n).saturating_sub(MAX_STDERR_TAIL_BYTES);
                                     if overflow > 0 {
                                         tail.drain(..overflow);
                                     }
@@ -215,7 +219,11 @@ impl Rpc {
             return;
         }
         #[cfg(unix)]
-        if let Some(pid) = self.child.id().filter(|&id| id > 0 && id <= i32::MAX as u32) {
+        if let Some(pid) = self
+            .child
+            .id()
+            .filter(|&id| id > 0 && id <= i32::MAX as u32)
+        {
             if let Some(pgid) = rustix::process::Pid::from_raw(pid as i32) {
                 let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::TERM);
             }

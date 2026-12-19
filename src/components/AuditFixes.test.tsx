@@ -19,6 +19,8 @@ const apiMocks = vi.hoisted(() => ({
   removeLocalConnector: vi.fn(),
   listSkills: vi.fn(),
   installSkill: vi.fn(),
+  registerHtmlPreview: vi.fn(async () => ({ id: 'test', url: 'about:blank' })),
+  releaseHtmlPreview: vi.fn(async () => {}),
   skillUpdateStatus: vi.fn(),
   getOfflineMode: vi.fn(),
   getWorkspace: vi.fn(),

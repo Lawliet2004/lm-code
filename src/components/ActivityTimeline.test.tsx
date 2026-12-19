@@ -327,3 +327,53 @@ it('keeps the last successful steps in place while the next command is prepared'
   view.rerender(<ActivityTimeline {...props} messages={[]} events={[...calls, event(8, 'tool_result', { result: { exitCode: 0 } }, 'cmd')]} />);
   expect(screen.getByRole('button', { name: 'Read 2 files' })).toHaveAttribute('aria-expanded', 'false');
 });
+
+it('folds historical process starts and compactions under a completed timer', () => {
+  const events = [
+    event(1, 'tool_call', { name: 'shell_run' }, 'shell'),
+    event(2, 'tool_result', { result: { data: { processId: 'proc', processState: 'running' } } }, 'shell'),
+    event(3, 'compaction', { artifact: 'first' }),
+    event(4, 'compaction', { artifact: 'second' }),
+  ];
+  render(<ActivityTimeline {...props} completed collapseWork workLabel="Worked for 25m" messages={[assistant()]} events={events} />);
+  expect(screen.getByText('Answer first.')).toBeVisible();
+  expect(screen.queryByText(/Context compacted/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Worked for 25m' }));
+  expect(screen.getByText('Context compacted ×2')).toBeVisible();
+  expect(screen.getByText('shell_run')).toBeVisible();
+});
+
+it('bounds mixed live work, pages its history, and leaves the answer untouched', () => {
+  const tools: Message[] = Array.from({ length: 102 }, (_, index) => ({
+    ...assistant(), id: 'row-' + index, role: 'tool', reasoning: '',
+    content: JSON.stringify({ request: { name: ['read_file', 'edit_file', 'search_content', 'shell_run'][index % 4] }, result: {} }),
+  }));
+  const renderTool = (tool: Message) => <p data-tool={tool.id}>{tool.id}</p>;
+  const view = render(<ActivityTimeline {...props} renderTool={renderTool} messages={tools} events={[]} collapseWork generating />);
+  expect(view.container.querySelectorAll('[data-tool]')).toHaveLength(1);
+  expect(screen.getByText('row-101')).toBeVisible();
+  const history = screen.getByRole('button', { name: /101 steps/ });
+  expect(history).toHaveTextContent('26 reads · 25 edits · 25 searches · 25 commands');
+  fireEvent.click(history);
+  expect(view.container.querySelectorAll('[data-tool]')).toHaveLength(21);
+  fireEvent.click(screen.getByText('Show 20 more steps'));
+  expect(screen.getByText('row-39')).toBeVisible();
+  fireEvent.click(history);
+  view.rerender(<ActivityTimeline {...props} renderTool={renderTool} messages={[...tools, assistant()]} events={[]} collapseWork workLabel="Worked for 25m" />);
+  expect(screen.getByText('Answer first.')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Worked for 25m' })).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(screen.getByText('Worked for 25m'));
+  expect(screen.getByRole('button', { name: /102 steps/ })).toBeVisible();
+});
+
+it('keeps decisions, errors, and running calls separate from compact history', () => {
+  const rows: Message[] = Array.from({ length: 7 }, (_, index) => ({
+    ...assistant(), id: 'step-' + index, role: 'tool', reasoning: '',
+    status: index === 6 ? 'streaming' : 'complete',
+    content: JSON.stringify({ request: { name: 'shell_run', decision: index === 5 ? 'pending' : undefined },
+      result: index === 4 ? { isError: true } : {} }),
+  }));
+  render(<ActivityTimeline {...props} renderTool={tool => <p>{tool.id}</p>} messages={rows} events={[]} collapseWork generating />);
+  expect(screen.getByRole('button', { name: /4 steps/ })).toBeVisible();
+  for (const id of [4, 5, 6]) expect(screen.getByText('step-' + id)).toBeVisible();
+});

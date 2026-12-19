@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 /// Provider-reported counters for one generation. Stream usage snapshots are
 /// cumulative, so merge fields instead of summing events. Missing counters
 /// remain unknown; preflight estimates never become claimed cache hits.
-#[derive(Clone, Default, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InferenceUsage {
     pub input_tokens: Option<u64>,
@@ -21,6 +21,42 @@ pub struct InferenceUsage {
 }
 
 impl InferenceUsage {
+    /// Antigravity prompt results and OpenCode steps normally report cache
+    /// reads/writes separately. Some versions include them in input already.
+    /// Only add separate reasoning when the reported total confirms it.
+    pub(crate) fn from_token_parts(
+        input: Option<u64>,
+        output: Option<u64>,
+        cached: Option<u64>,
+        writes: Option<u64>,
+        reasoning: Option<u64>,
+        total: Option<u64>,
+    ) -> Option<Self> {
+        let cache = cached.unwrap_or(0).saturating_add(writes.unwrap_or(0));
+        let mut input_tokens = input.map(|n| n.saturating_add(cache));
+        let mut output_tokens = output;
+        if let (Some(i), Some(o), Some(t)) = (input, output, total) {
+            let base = i.saturating_add(o);
+            if t == base && i >= cache {
+                input_tokens = Some(i);
+            } else if t
+                == base
+                    .saturating_add(cache)
+                    .saturating_add(reasoning.unwrap_or(0))
+            {
+                output_tokens = Some(o.saturating_add(reasoning.unwrap_or(0)));
+            }
+        }
+        let usage = Self {
+            input_tokens,
+            output_tokens,
+            cached_tokens: cached,
+            cache_write_tokens: writes,
+            ..Default::default()
+        };
+        (usage.reported() || writes.is_some()).then_some(usage)
+    }
+
     pub fn observe(&mut self, event: &Value) {
         let usage = &event["usage"];
         for (field, incoming) in [
@@ -359,12 +395,27 @@ impl Backend {
             report["controlSource"] = json!("owned-runtime-protocol");
             report["structuredSchemaRequests"] = json!("supported-with-post-validation");
         }
-        if let Self::OpenAi { base_url, model_id, capabilities, .. } = self {
-            if let Some(auto) = crate::provider_capabilities::documented_river_reasoning(base_url, model_id, "auto").filter(|_| {
-                capabilities.controls.as_ref().is_none_or(|controls| controls.reasoning_effort == crate::providers::ToolSupport::Supported)
-            }) {
+        if let Self::OpenAi {
+            base_url,
+            model_id,
+            capabilities,
+            ..
+        } = self
+        {
+            if let Some(auto) =
+                crate::provider_capabilities::documented_river_reasoning(base_url, model_id, "auto")
+                    .filter(|_| {
+                        capabilities.controls.as_ref().is_none_or(|controls| {
+                            controls.reasoning_effort == crate::providers::ToolSupport::Supported
+                        })
+                    })
+            {
                 let required = auto != "none";
-                let efforts: &[&str] = if required { &["low", "high", "max"] } else { &["none", "low", "high", "max"] };
+                let efforts: &[&str] = if required {
+                    &["low", "high", "max"]
+                } else {
+                    &["none", "low", "high", "max"]
+                };
                 report["documentedReasoning"] = json!({"source":"documented", "sourceUrl":"https://docs.river.ai/guides/inference-controls/", "required":required, "efforts":efforts});
             }
         }
@@ -475,9 +526,17 @@ impl Backend {
 
     /// Resolve the saved session for every request so a long turn can rotate
     /// expiring credentials without rebuilding or replaying its tool history.
-    pub fn with_subscription_auth(mut self, vault: std::sync::Arc<crate::vault::Vault>, provider: &str) -> Self {
+    pub fn with_subscription_auth(
+        mut self,
+        vault: std::sync::Arc<crate::vault::Vault>,
+        provider: &str,
+    ) -> Self {
         if let Self::Subscription { auth, .. } = &mut self {
-            *auth = Some(SubscriptionAuth { vault, provider: provider.into(), current_token: std::sync::Mutex::new(String::new()) });
+            *auth = Some(SubscriptionAuth {
+                vault,
+                provider: provider.into(),
+                current_token: std::sync::Mutex::new(String::new()),
+            });
         }
         self
     }
@@ -487,6 +546,20 @@ impl Backend {
     /// from the API-only harness.
     pub fn is_api(&self) -> bool {
         matches!(self, Self::OpenAi { .. } | Self::Claude { .. })
+    }
+
+    /// Freeze rate eligibility, without putting an endpoint or credentials
+    /// into the event log. A connection can be edited after this request.
+    pub fn usage_pricing(&self) -> &'static str {
+        match self {
+            Self::OpenAi { base_url, .. } if is_openai_official_endpoint(base_url) => "openai",
+            Self::OpenAi { base_url, .. } | Self::Claude { base_url, .. }
+                if !crate::providers::is_loopback_base_url(base_url) =>
+            {
+                "custom"
+            }
+            _ => "none",
+        }
     }
 
     pub fn is_responses(&self) -> bool {
@@ -511,16 +584,23 @@ impl Backend {
     /// Resolve per-request budgets without changing saved local preferences.
     /// Zero is internal-only: an unknown remote limit uses the provider default
     /// and reserves no invented output capacity during estimated preflight.
-    pub fn prepare_preferences(&self, preferences: &mut crate::store::Preferences) -> Result<(), String> {
+    pub fn prepare_preferences(
+        &self,
+        preferences: &mut crate::store::Preferences,
+    ) -> Result<(), String> {
         preferences.validate_generation_controls()?;
         preferences.max_tokens = match self {
             Self::Local { context_length, .. } => {
-                let budget = crate::context::fit_response_budget(preferences.max_tokens, *context_length);
+                let budget =
+                    crate::context::fit_response_budget(preferences.max_tokens, *context_length);
                 preferences.max_tokens = budget;
                 preferences.validate()?;
                 budget
             }
-            Self::Claude { max_output_tokens: None, .. } => {
+            Self::Claude {
+                max_output_tokens: None,
+                ..
+            } => {
                 return Err("Set this API model's maximum output tokens in Providers. The Anthropic Messages protocol requires an explicit output limit.".into());
             }
             _ => self.response_limit().unwrap_or(0),
@@ -529,7 +609,10 @@ impl Backend {
     }
 
     pub fn stream_error(&self, value: &Value) -> String {
-        format!("Model error: {}", self.sanitize_error_detail(&value.to_string()))
+        format!(
+            "Model error: {}",
+            self.sanitize_error_detail(&value.to_string())
+        )
     }
 
     /// Body errors can be reported as "decode" even when an HTTP connection
@@ -546,7 +629,9 @@ impl Backend {
         let mut detail = error.to_string();
         let mut source = error.source();
         for _ in 0..8 {
-            let Some(cause) = source else { break; };
+            let Some(cause) = source else {
+                break;
+            };
             detail.push_str(": ");
             detail.push_str(&cause.to_string());
             source = cause.source();
@@ -561,7 +646,10 @@ impl Backend {
             Self::Subscription { access_token, .. } => access_token,
         };
         let mut safe = crate::providers::sanitize_text(detail, key);
-        if let Self::Subscription { auth: Some(auth), .. } = self {
+        if let Self::Subscription {
+            auth: Some(auth), ..
+        } = self
+        {
             match auth.current_token.lock() {
                 Ok(token) => safe = crate::providers::sanitize_text(&safe, &token),
                 Err(_) => return "Provider error details unavailable.".into(),
@@ -595,32 +683,75 @@ impl InferenceProvider for Backend {
         let cache_key = object
             .remove("lmcode_cache_key")
             .and_then(|value| value.as_str().map(str::to_string))
-            .filter(|key| !key.is_empty() && key.len() <= 128 && !key.chars().any(char::is_control));
-        let may_omit_tools = object.remove("lmcode_allow_omit_tools").is_some_and(|value| value == true);
-        if may_omit_tools && object.get("tool_choice").is_some_and(|choice| choice == "none")
-            && capabilities.controls.as_ref().is_some_and(|controls| controls.tool_choice == crate::providers::ToolSupport::Unsupported)
+            .filter(|key| {
+                !key.is_empty() && key.len() <= 128 && !key.chars().any(char::is_control)
+            });
+        let may_omit_tools = object
+            .remove("lmcode_allow_omit_tools")
+            .is_some_and(|value| value == true);
+        if may_omit_tools
+            && object
+                .get("tool_choice")
+                .is_some_and(|choice| choice == "none")
+            && capabilities.controls.as_ref().is_some_and(|controls| {
+                controls.tool_choice == crate::providers::ToolSupport::Unsupported
+            })
         {
             // This request explicitly prohibits calls. Omission enforces the
             // same policy on a provider that rejects the control field.
-            for key in ["tools", "tool_choice", "parallel_tool_calls"] { object.remove(key); }
+            for key in ["tools", "tool_choice", "parallel_tool_calls"] {
+                object.remove(key);
+            }
         }
-        if let Self::OpenAi { base_url, model_id, responses, .. } = self {
-            if let Some(auto) = crate::provider_capabilities::documented_river_reasoning(base_url, model_id, "auto") {
-                let requested = if *responses { payload.get("reasoning").and_then(|value| value.get("effort")) }
-                    else { payload.get("reasoning_effort") };
-                if requested.is_some_and(|value| !matches!(value.as_str(), Some("low" | "high" | "max")) && !(auto == "none" && value == "none")) {
-                    let allowed = if auto == "none" { "none, low, high, or max" } else { "low, high, or max" };
-                    return Err(format!("River {model_id} requires reasoning effort {allowed}."));
+        if let Self::OpenAi {
+            base_url,
+            model_id,
+            responses,
+            ..
+        } = self
+        {
+            if let Some(auto) =
+                crate::provider_capabilities::documented_river_reasoning(base_url, model_id, "auto")
+            {
+                let requested = if *responses {
+                    payload
+                        .get("reasoning")
+                        .and_then(|value| value.get("effort"))
+                } else {
+                    payload.get("reasoning_effort")
+                };
+                if requested.is_some_and(|value| {
+                    !matches!(value.as_str(), Some("low" | "high" | "max"))
+                        && !(auto == "none" && value == "none")
+                }) {
+                    let allowed = if auto == "none" {
+                        "none, low, high, or max"
+                    } else {
+                        "low, high, or max"
+                    };
+                    return Err(format!(
+                        "River {model_id} requires reasoning effort {allowed}."
+                    ));
                 }
             }
         }
         let documented_effort = match self {
-            Self::OpenAi { base_url, model_id, .. }
-                if capabilities.controls.as_ref().is_none_or(|controls|
-                    controls.reasoning_effort == crate::providers::ToolSupport::Supported)
-                    && payload.get("reasoning_effort").is_none() && payload.get("reasoning").is_none() =>
-                payload.get("lmcode_reasoning_mode").and_then(Value::as_str)
-                    .and_then(|mode| crate::provider_capabilities::documented_river_reasoning(base_url, model_id, mode)),
+            Self::OpenAi {
+                base_url, model_id, ..
+            } if capabilities.controls.as_ref().is_none_or(|controls| {
+                controls.reasoning_effort == crate::providers::ToolSupport::Supported
+            }) && payload.get("reasoning_effort").is_none()
+                && payload.get("reasoning").is_none() =>
+            {
+                payload
+                    .get("lmcode_reasoning_mode")
+                    .and_then(Value::as_str)
+                    .and_then(|mode| {
+                        crate::provider_capabilities::documented_river_reasoning(
+                            base_url, model_id, mode,
+                        )
+                    })
+            }
             _ => None,
         };
         if let Some(controls) = &capabilities.controls {
@@ -628,8 +759,11 @@ impl InferenceProvider for Backend {
         }
         if let Some(effort) = documented_effort {
             if let Some(object) = payload.as_object_mut() {
-                if self.is_responses() { object.insert("reasoning".into(), json!({"effort": effort})); }
-                else { object.insert("reasoning_effort".into(), json!(effort)); }
+                if self.is_responses() {
+                    object.insert("reasoning".into(), json!({"effort": effort}));
+                } else {
+                    object.insert("reasoning_effort".into(), json!(effort));
+                }
             }
         }
         if let Self::OpenAi {
@@ -713,9 +847,18 @@ impl InferenceProvider for Backend {
                 max_output_tokens,
                 ..
             } => {
-                if payload["messages"].as_array().into_iter().flatten().any(|message| {
-                    message["content"].as_array().into_iter().flatten().any(|part| part["type"] == "video_url")
-                }) {
+                if payload["messages"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|message| {
+                        message["content"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|part| part["type"] == "video_url")
+                    })
+                {
                     return Err("This Claude endpoint does not accept MP4 attachments. Choose a video-capable Chat Completions endpoint or attach screenshots from the video.".into());
                 }
                 if payload
@@ -742,8 +885,14 @@ impl InferenceProvider for Backend {
                 }
                 native
             }
-            Self::OpenAi { model_id, base_url, .. } | Self::Subscription { model_id, base_url, .. } => {
-                let official_openai = matches!(self, Self::OpenAi { .. }) && is_openai_official_endpoint(base_url);
+            Self::OpenAi {
+                model_id, base_url, ..
+            }
+            | Self::Subscription {
+                model_id, base_url, ..
+            } => {
+                let official_openai =
+                    matches!(self, Self::OpenAi { .. }) && is_openai_official_endpoint(base_url);
                 let official_gemini = matches!(self, Self::OpenAi { .. })
                     && is_gemini_openai_endpoint(base_url)
                     && is_gemini_model(model_id);
@@ -1002,14 +1151,23 @@ impl InferenceProvider for Backend {
                 ..
             } => {
                 let refreshed = if let Some(auth) = auth {
-                    let session = crate::subscription_auth::get_valid_session(&auth.vault, &auth.provider).await?;
+                    let session =
+                        crate::subscription_auth::get_valid_session(&auth.vault, &auth.provider)
+                            .await?;
                     if &session.account_id != account_id {
                         return Err("The subscription account changed during this task. Start a new turn to use the new account.".into());
                     }
-                    *auth.current_token.lock().map_err(|_| "Subscription credential state is unavailable.".to_string())? = session.access_token.clone();
+                    *auth.current_token.lock().map_err(|_| {
+                        "Subscription credential state is unavailable.".to_string()
+                    })? = session.access_token.clone();
                     Some(session)
-                } else { None };
-                let access_token = refreshed.as_ref().map(|session| session.access_token.as_str()).unwrap_or(access_token.as_str());
+                } else {
+                    None
+                };
+                let access_token = refreshed
+                    .as_ref()
+                    .map(|session| session.access_token.as_str())
+                    .unwrap_or(access_token.as_str());
                 let mut req = client
                     .post(crate::providers::endpoint(base_url, "chat/completions"))
                     .bearer_auth(access_token)
@@ -1407,6 +1565,10 @@ mod tests {
         assert!(claude.is_api());
         assert!(!local.is_api());
         assert!(!subscription.is_api());
+        assert_eq!(openai.usage_pricing(), "openai");
+        assert_eq!(claude.usage_pricing(), "custom");
+        assert_eq!(local.usage_pricing(), "none");
+        assert_eq!(subscription.usage_pricing(), "none");
     }
 
     #[test]
@@ -1525,14 +1687,19 @@ mod tests {
             for limit in [512, 131_072, 262_144, 393_216] {
                 let mut connection = provider();
                 connection.api_format = format.into();
-                let backend = Backend::openai(&connection, "secret".into(), &RemoteModel {
-                    controls: None,
-                    id: "api-model".into(),
-                    context_length: Some(1_048_576),
-                    max_output_tokens: Some(limit),
-                    supports_images: false,
-                    tool_support: ToolSupport::Supported,
-                }).unwrap();
+                let backend = Backend::openai(
+                    &connection,
+                    "secret".into(),
+                    &RemoteModel {
+                        controls: None,
+                        id: "api-model".into(),
+                        context_length: Some(1_048_576),
+                        max_output_tokens: Some(limit),
+                        supports_images: false,
+                        tool_support: ToolSupport::Supported,
+                    },
+                )
+                .unwrap();
                 let saved = crate::store::Preferences::default();
                 let mut effective = saved.clone();
                 backend.prepare_preferences(&mut effective).unwrap();
@@ -1540,14 +1707,28 @@ mod tests {
                 assert_eq!(effective.max_tokens, limit, "{format}");
                 // Child snapshots can inherit an already resolved API budget.
                 backend.prepare_preferences(&mut effective).unwrap();
-                let payload = backend.payload(&json!({
-                    "messages":[{"role":"user","content":"hello"}],
-                    "max_tokens":effective.max_tokens,
-                })).unwrap();
-                let field = if format == OPENAI_RESPONSES { "max_output_tokens" } else { "max_tokens" };
+                let payload = backend
+                    .payload(&json!({
+                        "messages":[{"role":"user","content":"hello"}],
+                        "max_tokens":effective.max_tokens,
+                    }))
+                    .unwrap();
+                let field = if format == OPENAI_RESPONSES {
+                    "max_output_tokens"
+                } else {
+                    "max_tokens"
+                };
                 assert_eq!(payload[field], limit, "{format}");
-                assert!(crate::context::validate_budget(4096, limit, backend.context_capacity()).is_ok());
-                assert!(crate::context::validate_budget(1_048_576, limit, backend.context_capacity()).is_err());
+                assert!(
+                    crate::context::validate_budget(4096, limit, backend.context_capacity())
+                        .is_ok()
+                );
+                assert!(crate::context::validate_budget(
+                    1_048_576,
+                    limit,
+                    backend.context_capacity()
+                )
+                .is_err());
             }
         }
     }
@@ -1558,26 +1739,35 @@ mod tests {
         for format in [OPENAI_CHAT_COMPLETIONS, OPENAI_RESPONSES, CLAUDE_MESSAGES] {
             let mut connection = provider();
             connection.api_format = format.into();
-            let backend = Backend::openai(&connection, "secret".into(), &RemoteModel {
-                controls: None,
-                id: "api-model".into(),
-                context_length: Some(1_048_576),
-                max_output_tokens: None,
-                supports_images: false,
-                tool_support: ToolSupport::Supported,
-            }).unwrap();
+            let backend = Backend::openai(
+                &connection,
+                "secret".into(),
+                &RemoteModel {
+                    controls: None,
+                    id: "api-model".into(),
+                    context_length: Some(1_048_576),
+                    max_output_tokens: None,
+                    supports_images: false,
+                    tool_support: ToolSupport::Supported,
+                },
+            )
+            .unwrap();
             let mut effective = crate::store::Preferences::default();
             let result = backend.prepare_preferences(&mut effective);
             if format == CLAUDE_MESSAGES {
-                assert!(result.unwrap_err().contains("requires an explicit output limit"));
+                assert!(result
+                    .unwrap_err()
+                    .contains("requires an explicit output limit"));
                 continue;
             }
             result.unwrap();
             assert_eq!(effective.max_tokens, 0);
-            let payload = backend.payload(&json!({
-                "messages":[{"role":"user","content":"hello"}],
-                "max_tokens":effective.max_tokens,
-            })).unwrap();
+            let payload = backend
+                .payload(&json!({
+                    "messages":[{"role":"user","content":"hello"}],
+                    "max_tokens":effective.max_tokens,
+                }))
+                .unwrap();
             for field in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
                 assert!(payload.get(field).is_none(), "{format}: {field}");
             }
@@ -1586,7 +1776,8 @@ mod tests {
 
     #[test]
     fn local_response_budget_stays_within_runtime_preferences_and_context() {
-        let backend = Backend::local("http://127.0.0.1:1234".into(), "secret".into(), 8192).unwrap();
+        let backend =
+            Backend::local("http://127.0.0.1:1234".into(), "secret".into(), 8192).unwrap();
         let mut preferences = crate::store::Preferences::default();
         backend.prepare_preferences(&mut preferences).unwrap();
         assert_eq!(preferences.max_tokens, 2048);
@@ -1927,15 +2118,25 @@ mod reasoning_payload_tests {
     #[test]
     fn river_deepseek_effort_and_final_tool_suppression_follow_the_selected_contract() {
         let mut backend = Backend::OpenAi {
-            responses: false, client: reqwest::Client::new(), base_url: "https://api.river.ai/v1".into(), key: String::new(),
-            model_id: "deepseek-ai/DeepSeek-V4.1-Flash-1017".into(), context_length: 131072,
-            max_output_tokens: Some(32768), capabilities: crate::provider_capabilities::ModelCapabilities::legacy(true),
+            responses: false,
+            client: reqwest::Client::new(),
+            base_url: "https://api.river.ai/v1".into(),
+            key: String::new(),
+            model_id: "deepseek-ai/DeepSeek-V4.1-Flash-1017".into(),
+            context_length: 131072,
+            max_output_tokens: Some(32768),
+            capabilities: crate::provider_capabilities::ModelCapabilities::legacy(true),
         };
         for (mode, effort) in [("quick", "low"), ("auto", "none"), ("think", "high")] {
-            let payload = backend.payload(&json!({"messages":[],"lmcode_reasoning_mode":mode})).unwrap();
+            let payload = backend
+                .payload(&json!({"messages":[],"lmcode_reasoning_mode":mode}))
+                .unwrap();
             assert_eq!(payload["reasoning_effort"], effort);
         }
-        assert_eq!(backend.capability_report()["documentedReasoning"]["required"], false);
+        assert_eq!(
+            backend.capability_report()["documentedReasoning"]["required"],
+            false
+        );
         let mut final_request = json!({"messages":[],"tools":[{"type":"function"}],"tool_choice":"none","lmcode_allow_omit_tools":true});
         let supported = backend.payload(&final_request).unwrap();
         assert_eq!(supported["tools"], final_request["tools"]);
@@ -1948,37 +2149,93 @@ mod reasoning_payload_tests {
             });
         }
         let unsupported = backend.payload(&final_request).unwrap();
-        for field in ["tools", "tool_choice", "lmcode_allow_omit_tools"] { assert!(unsupported.get(field).is_none()); }
-        final_request.as_object_mut().unwrap().remove("lmcode_allow_omit_tools");
+        for field in ["tools", "tool_choice", "lmcode_allow_omit_tools"] {
+            assert!(unsupported.get(field).is_none());
+        }
+        final_request
+            .as_object_mut()
+            .unwrap()
+            .remove("lmcode_allow_omit_tools");
         assert!(backend.payload(&final_request).is_err());
     }
 
     #[test]
     fn river_glm_effort_is_scoped_to_documented_endpoint_and_respects_overrides() {
         let backend = |base: &str, responses: bool| Backend::OpenAi {
-            responses, client: reqwest::Client::new(), base_url: base.into(), key: String::new(),
-            model_id: "zai-org/GLM-5.3-Flash".into(), context_length: 8192,
-            max_output_tokens: None, capabilities: crate::provider_capabilities::ModelCapabilities::legacy(true),
+            responses,
+            client: reqwest::Client::new(),
+            base_url: base.into(),
+            key: String::new(),
+            model_id: "zai-org/GLM-5.3-Flash".into(),
+            context_length: 8192,
+            max_output_tokens: None,
+            capabilities: crate::provider_capabilities::ModelCapabilities::legacy(true),
         };
         for (mode, effort) in [("quick", "low"), ("auto", "high"), ("think", "max")] {
             let input = json!({"messages":[], "lmcode_reasoning_mode":mode});
-            assert_eq!(backend("https://api.river.ai/v1", false).payload(&input).unwrap()["reasoning_effort"], effort);
-            assert_eq!(backend("https://api.river.ai/v1", true).payload(&input).unwrap()["reasoning"]["effort"], effort);
-            for base in ["https://api.river.ai.evil.test/v1", "https://api.river.ai/other", "http://api.river.ai/v1", "https://api.river.ai:444/v1"] {
-                assert!(backend(base, false).payload(&input).unwrap().get("reasoning_effort").is_none(), "{base}");
+            assert_eq!(
+                backend("https://api.river.ai/v1", false)
+                    .payload(&input)
+                    .unwrap()["reasoning_effort"],
+                effort
+            );
+            assert_eq!(
+                backend("https://api.river.ai/v1", true)
+                    .payload(&input)
+                    .unwrap()["reasoning"]["effort"],
+                effort
+            );
+            for base in [
+                "https://api.river.ai.evil.test/v1",
+                "https://api.river.ai/other",
+                "http://api.river.ai/v1",
+                "https://api.river.ai:444/v1",
+            ] {
+                assert!(
+                    backend(base, false)
+                        .payload(&input)
+                        .unwrap()
+                        .get("reasoning_effort")
+                        .is_none(),
+                    "{base}"
+                );
             }
         }
-        assert_eq!(backend("https://api.river.ai/v1", false).capability_report()["documentedReasoning"]["source"], "documented");
-        assert!(backend("https://api.river.ai.evil.test/v1", false).capability_report().get("documentedReasoning").is_none());
-        let explicit = json!({"messages":[], "lmcode_reasoning_mode":"quick", "reasoning_effort":"max"});
-        assert_eq!(backend("https://api.river.ai/v1", false).payload(&explicit).unwrap()["reasoning_effort"], "max");
-        assert!(backend("https://api.river.ai/v1", false).payload(&json!({"messages":[],"reasoning_effort":"none"})).is_err());
-        assert!(backend("https://api.river.ai/v1", true).payload(&json!({"messages":[],"reasoning":{"effort":"none"}})).is_err());
+        assert_eq!(
+            backend("https://api.river.ai/v1", false).capability_report()["documentedReasoning"]
+                ["source"],
+            "documented"
+        );
+        assert!(backend("https://api.river.ai.evil.test/v1", false)
+            .capability_report()
+            .get("documentedReasoning")
+            .is_none());
+        let explicit =
+            json!({"messages":[], "lmcode_reasoning_mode":"quick", "reasoning_effort":"max"});
+        assert_eq!(
+            backend("https://api.river.ai/v1", false)
+                .payload(&explicit)
+                .unwrap()["reasoning_effort"],
+            "max"
+        );
+        assert!(backend("https://api.river.ai/v1", false)
+            .payload(&json!({"messages":[],"reasoning_effort":"none"}))
+            .is_err());
+        assert!(backend("https://api.river.ai/v1", true)
+            .payload(&json!({"messages":[],"reasoning":{"effort":"none"}}))
+            .is_err());
         let mut disabled = backend("https://api.river.ai/v1", false);
         if let Backend::OpenAi { capabilities, .. } = &mut disabled {
-            capabilities.controls = Some(crate::provider_capabilities::Controls { reasoning_effort: crate::providers::ToolSupport::Unsupported, ..Default::default() });
+            capabilities.controls = Some(crate::provider_capabilities::Controls {
+                reasoning_effort: crate::providers::ToolSupport::Unsupported,
+                ..Default::default()
+            });
         }
-        assert!(disabled.payload(&json!({"messages":[],"lmcode_reasoning_mode":"quick"})).unwrap().get("reasoning_effort").is_none());
+        assert!(disabled
+            .payload(&json!({"messages":[],"lmcode_reasoning_mode":"quick"}))
+            .unwrap()
+            .get("reasoning_effort")
+            .is_none());
     }
     #[test]
     fn remote_mapping_does_not_leak_local_extensions_or_guess_unknown_families() {
@@ -2084,7 +2341,10 @@ mod reasoning_payload_tests {
             .payload(&json!({"messages":[{"role":"user","content":"hi"}],"lmcode_reasoning_mode":"think","lmcode_cache_key":key,"cache_prompt":true}))
             .unwrap();
         assert_eq!(responses_req["prompt_cache_key"], key);
-        assert_eq!(responses_req["include"], json!(["reasoning.encrypted_content"]));
+        assert_eq!(
+            responses_req["include"],
+            json!(["reasoning.encrypted_content"])
+        );
         assert!(responses_req.get("lmcode_cache_key").is_none());
 
         // Official OpenAI Chat Completions gets prompt_cache_key and strips foreign extra_content
@@ -2096,7 +2356,9 @@ mod reasoning_payload_tests {
             .unwrap();
         assert_eq!(chat_req["prompt_cache_key"], key);
         assert!(chat_req["messages"][0].get("extra_content").is_none());
-        assert!(chat_req["messages"][0]["tool_calls"][0].get("extra_content").is_none());
+        assert!(chat_req["messages"][0]["tool_calls"][0]
+            .get("extra_content")
+            .is_none());
 
         // DeepSeek / arbitrary endpoint does NOT receive prompt_cache_key
         let deepseek_req = make("https://api.deepseek.com/v1", false, "deepseek-reasoner")
@@ -2115,7 +2377,8 @@ mod reasoning_payload_tests {
         assert_eq!(gemini_req["reasoning_effort"], "high");
         assert!(gemini_req.get("prompt_cache_key").is_none());
         assert_eq!(
-            gemini_req["messages"][0]["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+            gemini_req["messages"][0]["tool_calls"][0]["extra_content"]["google"]
+                ["thought_signature"],
             "sig"
         );
     }

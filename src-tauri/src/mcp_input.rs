@@ -231,11 +231,18 @@ impl CallUi {
         registry: Arc<Registry>,
         emit: Arc<dyn Fn(String, Option<Value>) + Send + Sync>,
     ) -> Self {
-        Self { registry, emit, budget: None }
+        Self {
+            registry,
+            emit,
+            budget: None,
+        }
     }
 
     pub(crate) fn with_budget(mut self, execution: Duration) -> (Self, Arc<CallBudget>) {
-        let budget = self.budget.take().unwrap_or_else(|| Arc::new(CallBudget::new(execution)));
+        let budget = self
+            .budget
+            .take()
+            .unwrap_or_else(|| Arc::new(CallBudget::new(execution)));
         self.budget = Some(budget.clone());
         (self, budget)
     }
@@ -259,8 +266,10 @@ impl CallBudget {
     pub(crate) fn new(execution: Duration) -> Self {
         Self {
             clock: Mutex::new(BudgetClock {
-                execution_left: execution, human_left: FORM_WAIT,
-                since: tokio::time::Instant::now(), waiting: false,
+                execution_left: execution,
+                human_left: FORM_WAIT,
+                since: tokio::time::Instant::now(),
+                waiting: false,
             }),
             changed: tokio::sync::Notify::new(),
         }
@@ -1055,7 +1064,13 @@ mod tests {
 
     #[test]
     fn approval_payload_is_directly_usable_by_chat_and_close_is_id_scoped() {
-        let open = approval_event("request", "connector", None, "operation", Some(json!({"fields":[]})));
+        let open = approval_event(
+            "request",
+            "connector",
+            None,
+            "operation",
+            Some(json!({"fields":[]})),
+        );
         assert_eq!(open["id"], "request");
         assert_eq!(open["kind"], "mcp_input");
         assert_eq!(open["closed"], false);
@@ -1183,10 +1198,15 @@ mod tests {
         let (allowance, form) = budget.form().unwrap();
         assert_eq!(allowance, FORM_WAIT);
         assert!(budget.form().is_err());
-        assert!(tokio::time::timeout(Duration::from_millis(100), budget.execution_expired()).await.is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), budget.execution_expired())
+                .await
+                .is_err()
+        );
         drop(form);
         assert!(budget.form().unwrap().0 < FORM_WAIT);
-        tokio::time::timeout(Duration::from_secs(1), budget.execution_expired()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), budget.execution_expired())
+            .await
+            .unwrap();
     }
-
 }

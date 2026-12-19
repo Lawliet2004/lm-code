@@ -9,6 +9,7 @@ import { activityTools } from './ActivityTimeline';
 
 export const WorkSummary = memo(function WorkSummary({
   messages,
+  turnTools,
   events = [],
   run,
   children,
@@ -20,9 +21,10 @@ export const WorkSummary = memo(function WorkSummary({
   undoRoot,
 }: {
   messages: Message[];
+  turnTools?: Message[];
   events?: SessionEvent[];
   run?: RunRecord | null;
-  children: ReactNode;
+  children: ReactNode | ((details: ReactNode) => ReactNode);
   showActivity?: boolean;
   hideWorkLine?: boolean;
   onResume?: (taskId?: string) => void;
@@ -34,7 +36,7 @@ export const WorkSummary = memo(function WorkSummary({
   const [allFiles, setAllFiles] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
   const { tools, changes, files } = useMemo(() => {
-    const tools = showActivity ? activityTools(events, messages) : [];
+    const tools = showActivity ? turnTools ?? activityTools(events, messages) : [];
     const edits = new Map<string, { path: string; openPath: string; kinds: Set<string>; diffs: { id: string; diff: string }[]; added: number; removed: number }>();
     const changes = tools.flatMap(changedFiles);
     for (const change of changes) {
@@ -50,7 +52,7 @@ export const WorkSummary = memo(function WorkSummary({
       edits.set(path, edit);
     }
     return { tools, changes, files: [...edits.values()] };
-  }, [messages, events, showActivity]);
+  }, [messages, events, showActivity, turnTools]);
   const extraFiles = files.length - 3;
   const visibleFiles = allFiles ? files : files.slice(0, 3);
   const hasDiffs = files.some(file => file.diffs.length > 0);
@@ -72,31 +74,7 @@ export const WorkSummary = memo(function WorkSummary({
     : outcome?.stopReason === 'restart' ? 'Recovered after an interruption'
     : outcome?.stopReason === 'failed' ? 'Response failed before the task finished' : null;
   const delivered = outcome?.delivered === true;
-  return <div className="assistant-work">
-    {children}
-    {showActivity && !hideWorkLine && (tools.length > 0 || duration || label !== 'Work details') && <div className="work-summary" aria-label="Recorded work summary">
-      <span>{label}</span>
-      {tools.length > 0 && <span> · {tools.length} {tools.length === 1 ? 'action' : 'actions'}</span>}
-      {files.length > 0 && <span> · {files.length} {files.length === 1 ? 'file' : 'files'} changed{hasDiffs && <> <span className="diff-added">+{totals.added}</span> <span className="diff-removed">−{totals.removed}</span></>}</span>}
-    </div>}
-    {(resumable || unresolved.length > 0 || delivered && (outcome?.partial || verification === 'verified' || verification === 'unverified')) && <div className="task-outcome" aria-label="Task outcome">
-      <div className="work-summary" role="status">
-        {outcome?.partial && <span>Partial work</span>}
-        {stopReason && <span> · {stopReason}</span>}
-        {remaining > 0 && <span> · {remaining} unfinished {remaining === 1 ? 'task' : 'tasks'}</span>}
-        {verification === 'verified' && <span>{outcome?.partial ? ' · ' : ''}Checks passed for recorded changes</span>}
-        {verification === 'unverified' && <span> · Changes unverified</span>}
-      </div>
-      {(pending.length > 0 || unresolved.length > 0) && <details>
-        <summary>Review pending work</summary>
-        <ul>
-          {pending.map((item, index) => <li key={index}>{item}</li>)}
-          {unresolved.map(item => <li key={item.id}>{operationLabel(item.kind)} · {item.error || 'Outcome requires review'}</li>)}
-        </ul>
-      </details>}
-      {resumable && onResume && <button type="button" className="secondary" onClick={() => onResume(outcome?.resumeTaskId ?? undefined)}>Resume task</button>}
-    </div>}
-    {files.length > 0 && <div className="file-change-stage"><section className="file-change-list" aria-label="File changes">
+  const fileDetails = files.length > 0 && <div className="file-change-stage"><section className="file-change-list" aria-label="File changes">
       <div className="file-changes-header">
         <button
           type="button"
@@ -164,7 +142,32 @@ export const WorkSummary = memo(function WorkSummary({
           <ChevronRight size={15} aria-hidden="true" />
         </button>}
       </div>}
-    </section></div>}
+    </section></div>;
+  return <div className="assistant-work">
+    {typeof children === 'function' ? children(fileDetails) : children}
+    {showActivity && !hideWorkLine && (tools.length > 0 || duration || label !== 'Work details') && <div className="work-summary" aria-label="Recorded work summary">
+      <span>{label}</span>
+      {tools.length > 0 && <span> · {tools.length} {tools.length === 1 ? 'action' : 'actions'}</span>}
+      {files.length > 0 && <span> · {files.length} {files.length === 1 ? 'file' : 'files'} changed{hasDiffs && <> <span className="diff-added">+{totals.added}</span> <span className="diff-removed">−{totals.removed}</span></>}</span>}
+    </div>}
+    {(resumable || unresolved.length > 0 || delivered && (outcome?.partial || verification === 'verified' || verification === 'unverified')) && <div className="task-outcome" aria-label="Task outcome">
+      <div className="work-summary" role="status">
+        {outcome?.partial && <span>Partial work</span>}
+        {stopReason && <span> · {stopReason}</span>}
+        {remaining > 0 && <span> · {remaining} unfinished {remaining === 1 ? 'task' : 'tasks'}</span>}
+        {verification === 'verified' && <span>{outcome?.partial ? ' · ' : ''}Checks passed for recorded changes</span>}
+        {verification === 'unverified' && <span> · Changes unverified</span>}
+      </div>
+      {(pending.length > 0 || unresolved.length > 0) && <details>
+        <summary>Review pending work</summary>
+        <ul>
+          {pending.map((item, index) => <li key={index}>{item}</li>)}
+          {unresolved.map(item => <li key={item.id}>{operationLabel(item.kind)} · {item.error || 'Outcome requires review'}</li>)}
+        </ul>
+      </details>}
+      {resumable && onResume && <button type="button" className="secondary" onClick={() => onResume(outcome?.resumeTaskId ?? undefined)}>Resume task</button>}
+    </div>}
+    {typeof children !== 'function' && fileDetails}
   </div>;
 });
 

@@ -12,12 +12,12 @@
 use serde::{Deserialize, Serialize};
 mod lifecycle;
 mod usage;
-pub(crate) use usage::for_parent as usage_for_parent;
 use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
+pub(crate) use usage::for_parent as usage_for_parent;
 
 pub const MAX_DEPTH_KEY: &str = "subagents.max_depth";
 pub const MODELS_KEY: &str = "subagents.models";
@@ -80,7 +80,11 @@ fn child_rule_decision(
     };
     let rules = match crate::permission_rules::load_checked(store) {
         Ok(rules) => rules,
-        Err(_) => return crate::permission_rules::Decision::Deny("Permission settings are unavailable or invalid.".into()),
+        Err(_) => {
+            return crate::permission_rules::Decision::Deny(
+                "Permission settings are unavailable or invalid.".into(),
+            )
+        }
     };
     crate::permission_rules::decide_for_agent_tool(&rules, mode, tool, &call.arguments)
 }
@@ -173,8 +177,11 @@ pub async fn harness_detached(
     match alias {
         name if crate::authoring::owns(name) => {
             let name = name.to_string();
-            tokio::task::spawn_blocking(move || crate::authoring::execute(&workspace_path, &name, args))
-                .await.map_err(|_| "Authoring reader failed.".to_string())?
+            tokio::task::spawn_blocking(move || {
+                crate::authoring::execute(&workspace_path, &name, args)
+            })
+            .await
+            .map_err(|_| "Authoring reader failed.".to_string())?
         }
         name if crate::git_tools::owns(name) => {
             crate::git_tools::execute(&workspace_path, name, args).await
@@ -299,7 +306,11 @@ pub async fn harness_detached(
                 return Err("Choose a workspace folder before file_search.".into());
             }
             let rules = crate::permission_rules::load_checked(&store)?;
-            let hits = crate::sandbox::file_search_with_rules(std::path::Path::new(&workspace_path), &query, &rules)?;
+            let hits = crate::sandbox::file_search_with_rules(
+                std::path::Path::new(&workspace_path),
+                &query,
+                &rules,
+            )?;
             Ok(serde_json::json!({"hits": hits}))
         }
         "list_agents" => {
@@ -414,10 +425,17 @@ impl BackendSnapshot {
                 self.key.clone(),
                 self.account_id.clone(),
                 &model,
-            ).map(|backend| backend.with_subscription_auth(
-                Arc::new(crate::vault::Vault::new(self.data_dir.join("credentials"))),
-                if self.api_format == crate::providers::CHATGPT_SUBSCRIPTION { "chatgpt" } else { "grok" },
-            ))
+            )
+            .map(|backend| {
+                backend.with_subscription_auth(
+                    Arc::new(crate::vault::Vault::new(self.data_dir.join("credentials"))),
+                    if self.api_format == crate::providers::CHATGPT_SUBSCRIPTION {
+                        "chatgpt"
+                    } else {
+                        "grok"
+                    },
+                )
+            })
         } else {
             let provider = crate::providers::ProviderConnection {
                 id: "snapshot".into(),
@@ -543,7 +561,8 @@ pub async fn snapshot_for_conversation(
                 &provider,
                 state
                     .vault
-                    .load_blocking(&crate::providers::credential_id(&provider_id)).await?,
+                    .load_blocking(&crate::providers::credential_id(&provider_id))
+                    .await?,
             )?;
             snapshot.kind = "remote".into();
             snapshot.key = key;
@@ -677,7 +696,10 @@ impl SubagentRegistry {
     pub fn register(&self, child_run_id: &str) -> Arc<AtomicBool> {
         let flag = Arc::new(AtomicBool::new(false));
         let (cancel, _) = tokio::sync::watch::channel(false);
-        let mut cancels = self.cancels.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut cancels = self
+            .cancels
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         self.flags
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -686,10 +708,17 @@ impl SubagentRegistry {
         flag
     }
     fn slots_for(&self, db: &std::path::Path) -> Result<Arc<tokio::sync::Semaphore>, String> {
-        let key = db.canonicalize().map_err(|_| "Child admission needs an existing application database.".to_string())?;
-        let mut slots = self.slots.lock().map_err(|_| "Child admission is unavailable.".to_string())?;
+        let key = db
+            .canonicalize()
+            .map_err(|_| "Child admission needs an existing application database.".to_string())?;
+        let mut slots = self
+            .slots
+            .lock()
+            .map_err(|_| "Child admission is unavailable.".to_string())?;
         slots.retain(|_, semaphore| semaphore.strong_count() > 0);
-        if let Some(semaphore) = slots.get(&key).and_then(std::sync::Weak::upgrade) { return Ok(semaphore); }
+        if let Some(semaphore) = slots.get(&key).and_then(std::sync::Weak::upgrade) {
+            return Ok(semaphore);
+        }
         let semaphore = Arc::new(tokio::sync::Semaphore::new(8));
         slots.insert(key, Arc::downgrade(&semaphore));
         Ok(semaphore)
@@ -705,7 +734,10 @@ impl SubagentRegistry {
     }
     pub fn interrupt(&self, child_run_id: &str) -> bool {
         let live = {
-            let flags = self.flags.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let flags = self
+                .flags
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(flag) = flags.get(child_run_id) {
                 flag.store(true, Ordering::SeqCst);
                 true
@@ -865,8 +897,14 @@ pub fn tool_allowed(filter: &Option<Vec<String>>, tool: &crate::connectors::Agen
     })
 }
 
-fn child_system_prompt(snapshot: &BackendSnapshot, request: &ChildRequest, tools: &[&crate::connectors::AgentTool]) -> Result<String, String> {
-    let project = if snapshot.workspace_path.is_empty() { String::new() } else {
+fn child_system_prompt(
+    snapshot: &BackendSnapshot,
+    request: &ChildRequest,
+    tools: &[&crate::connectors::AgentTool],
+) -> Result<String, String> {
+    let project = if snapshot.workspace_path.is_empty() {
+        String::new()
+    } else {
         crate::instructions::chain(std::path::Path::new(&snapshot.workspace_path)).render()
     };
     let policy = match crate::store::Store::open(&snapshot.db_path) {
@@ -876,11 +914,20 @@ fn child_system_prompt(snapshot: &BackendSnapshot, request: &ChildRequest, tools
     let skills = if snapshot.active_skills.is_empty() || policy.denial("skills_reader").is_some() {
         String::new()
     } else {
-        crate::skills::Skills::new(snapshot.data_dir.join("skills")).instructions(&snapshot.active_skills)?
+        crate::skills::Skills::new(snapshot.data_dir.join("skills"))
+            .instructions(&snapshot.active_skills)?
     };
-    let aliases = tools.iter().map(|tool| tool.alias.as_str()).collect::<Vec<_>>();
+    let aliases = tools
+        .iter()
+        .map(|tool| tool.alias.as_str())
+        .collect::<Vec<_>>();
     let mut prompt = crate::prompt::frozen_system_for_project(
-        &snapshot.system_prompt, &skills, &project, None, &aliases, false,
+        &snapshot.system_prompt,
+        &skills,
+        &project,
+        None,
+        &aliases,
+        false,
     );
     if let Some(persona) = &request.persona {
         prompt.push_str(&format!("\nAdopt this persona for the subtask: {persona}"));
@@ -938,7 +985,9 @@ const COMMAND_ALIASES: &[&str] = &["local_execute_command", "execute_command"];
 /// Aliases that can be rebuilt from a snapshot without the parent's live
 /// session: workspace, local execution, detached-safe harness, skills, clock.
 fn detached_reconstructable(alias: &str) -> bool {
-    if alias == "workspace_open_preview" { return false; }
+    if alias == "workspace_open_preview" {
+        return false;
+    }
     alias.starts_with("workspace_")
         || CODE_ALIASES.contains(&alias)
         || COMMAND_ALIASES.contains(&alias)
@@ -1030,7 +1079,9 @@ pub fn local_tools(
     if !snapshot.workspace_path.is_empty() {
         if policy.denial("workspace_files").is_none() {
             if let Ok(workspace) = crate::workspace::Workspace::open(&snapshot.workspace_path) {
-                tools.extend(std::sync::Arc::new(workspace.with_permission_store(&snapshot.db_path)).tools());
+                tools.extend(
+                    std::sync::Arc::new(workspace.with_permission_store(&snapshot.db_path)).tools(),
+                );
             }
         }
         if policy.denial("local_execution").is_none() {
@@ -1075,8 +1126,7 @@ pub fn local_tools(
     // only fail at call time, so they are not offered (the limits disclosure
     // reports them as unavailable this run instead).
     let workspace_bound = |alias: &str| {
-        crate::git_tools::owns(alias)
-            || matches!(alias, "file_read" | "file_write" | "file_search")
+        crate::git_tools::owns(alias) || matches!(alias, "file_read" | "file_write" | "file_search")
     };
     for spec in crate::harness::registry() {
         let alias = &spec.name;
@@ -1138,12 +1188,18 @@ fn merge_child_tools<'a>(
 fn child_catalog<'a>(
     tools: impl IntoIterator<Item = &'a crate::connectors::AgentTool>,
     rules: Option<&crate::permission_rules::RuleSet>,
-) -> (Vec<&'a crate::connectors::AgentTool>, Vec<serde_json::Value>) {
-    let tools: Vec<_> = tools.into_iter()
+) -> (
+    Vec<&'a crate::connectors::AgentTool>,
+    Vec<serde_json::Value>,
+) {
+    let tools: Vec<_> = tools
+        .into_iter()
         .filter(|tool| rules.is_none_or(|rules| rules.may_offer_tool(&tool.alias)))
         .collect();
     let schemas = crate::tool_discovery::advertised(tools.iter().copied())
-        .into_iter().map(|tool| tool.definition()).collect();
+        .into_iter()
+        .map(|tool| tool.definition())
+        .collect();
     (tools, schemas)
 }
 
@@ -1188,7 +1244,6 @@ async fn run_child_model_round(
     };
     backend.validate_response_tokens(preferences.max_tokens)?;
     crate::context::validate_budget(tokens, preferences.max_tokens, backend.context_capacity())?;
-    let answer_len_before = answer.len();
     let mut measurement = usage::ChildRound::new(snapshot, request, child_run_id, round);
     let response = match tokio::select! {
         _ = cancel.cancelled() => return Err(INTERRUPTED.into()),
@@ -1197,15 +1252,16 @@ async fn run_child_model_round(
         Ok(result) => result?,
         Err(_) => return Err("Subagent model did not respond within ten minutes.".into()),
     };
-    let outcome = collect_measured_stream(backend, response, answer, cancel, &mut measurement).await;
+    let outcome =
+        collect_measured_stream(backend, response, answer, cancel, &mut measurement).await;
     measurement.finish(outcome.is_ok())?;
     let outcome = outcome?;
     if outcome.finish == "length" {
         if *output_recoveries < 2 && round + 1 < max_rounds {
             *output_recoveries += 1;
-            let partial = answer[answer_len_before..].trim().to_string();
+            let partial = answer.trim().to_string();
             if !outcome.calls.is_empty() || partial.is_empty() {
-                answer.truncate(answer_len_before);
+                answer.clear();
                 messages.push(serde_json::json!({
                     "role": "user", "_continuation": true,
                     "content": "The previous response hit the output token limit before completing. Continue the task using concise complete tool calls without repeating finished work."
@@ -1289,16 +1345,30 @@ pub async fn drive_child(
             }
         }
         let (outcome, tokens) = match run_child_model_round(
-            snapshot, request, backend, &mut preferences, &schemas, &mut messages,
-            &mut answer, &mut cancel, child_run_id, round, max_rounds, &mut output_recoveries,
-        ).await? {
+            snapshot,
+            request,
+            backend,
+            &mut preferences,
+            &schemas,
+            &mut messages,
+            &mut answer,
+            &mut cancel,
+            child_run_id,
+            round,
+            max_rounds,
+            &mut output_recoveries,
+        )
+        .await?
+        {
             Some(pair) => pair,
             None => continue,
         };
         let calls = outcome.calls;
         crate::arex::validate_batch(&calls)?;
         if calls.is_empty() {
-            if answer.trim().is_empty() { return Err("Subagent returned no visible final answer.".into()); }
+            if answer.trim().is_empty() {
+                return Err("Subagent returned no visible final answer.".into());
+            }
             break;
         }
         if round + 1 >= max_rounds && !calls.iter().any(|c| c.name == "finish") {
@@ -1310,12 +1380,21 @@ pub async fn drive_child(
                 return Err(INTERRUPTED.into());
             }
             let resolved = crate::tool_discovery::resolve_advertised(
-                tools.iter().copied(), &schemas, &call.name, call.arguments.clone(),
+                tools.iter().copied(),
+                &schemas,
+                &call.name,
+                call.arguments.clone(),
             );
             let (resolved_tool, arguments) = match resolved {
                 Ok(value) => value,
                 Err(error) => {
-                    let result = rejected_child_call(&*state.database()?, child_run_id, round, &call, &error)?;
+                    let result = rejected_child_call(
+                        &*state.database()?,
+                        child_run_id,
+                        round,
+                        &call,
+                        &error,
+                    )?;
                     messages.push(serde_json::json!({"role":"tool","tool_call_id":call.id,"content":result.to_string()}));
                     continue;
                 }
@@ -1342,7 +1421,9 @@ pub async fn drive_child(
             record_tool_call(&*state.database()?, child_run_id, round, &call)?;
             let rule_decision = match state.database() {
                 Ok(store) => child_rule_decision(&store, request.policy, tool, &call),
-                Err(_) => crate::permission_rules::Decision::Deny("Permission settings are unreachable.".into()),
+                Err(_) => crate::permission_rules::Decision::Deny(
+                    "Permission settings are unreachable.".into(),
+                ),
             };
             let allowed = request.policy.allows(tool.trusted_read())
                 && matches!(rule_decision, crate::permission_rules::Decision::Allow(_));
@@ -1440,8 +1521,11 @@ fn record_tool_call(
     call: &crate::tool_calls::ToolCall,
 ) -> Result<(), String> {
     store.append_run_event(&crate::agent_run::RunEvent {
-        run_id: child_run_id.into(), seq: 0, step_id: format!("round-{round}"),
-        tool_call_id: Some(call.id.clone()), event_type: "tool_call".into(),
+        run_id: child_run_id.into(),
+        seq: 0,
+        step_id: format!("round-{round}"),
+        tool_call_id: Some(call.id.clone()),
+        event_type: "tool_call".into(),
         payload: serde_json::json!({"tool":call.name,"arguments":call.arguments}),
         created_at: crate::store::now(),
     })
@@ -1459,9 +1543,13 @@ fn rejected_child_call(
     if decision == "denied" {
         record_tool_call(store, child_run_id, round, call)?;
         store.append_run_event(&crate::agent_run::RunEvent {
-            run_id: child_run_id.into(), seq: 0, step_id: format!("round-{round}"),
-            tool_call_id: Some(call.id.clone()), event_type: "tool_result".into(),
-            payload: serde_json::json!({"tool":call.name,"result":result}), created_at: crate::store::now(),
+            run_id: child_run_id.into(),
+            seq: 0,
+            step_id: format!("round-{round}"),
+            tool_call_id: Some(call.id.clone()),
+            event_type: "tool_result".into(),
+            payload: serde_json::json!({"tool":call.name,"result":result}),
+            created_at: crate::store::now(),
         })?;
     }
     Ok(result)
@@ -1529,9 +1617,25 @@ async fn call_child_tool(
         return failure;
     }
     if tool.harness_name() == Some(crate::tool_discovery::SEARCH) {
-        if let Some(failure) = child_pre_use(state, &snapshot.workspace_path, request, tool, call, emit, approved).await { return failure; }
-        let policy = state.database().and_then(|store| crate::tool_discovery::SearchPolicy::load(&store));
-        return match policy.and_then(|policy| crate::tool_discovery::search(tools.iter().copied(), &call.arguments, &policy)) {
+        if let Some(failure) = child_pre_use(
+            state,
+            &snapshot.workspace_path,
+            request,
+            tool,
+            call,
+            emit,
+            approved,
+        )
+        .await
+        {
+            return failure;
+        }
+        let policy = state
+            .database()
+            .and_then(|store| crate::tool_discovery::SearchPolicy::load(&store));
+        return match policy.and_then(|policy| {
+            crate::tool_discovery::search(tools.iter().copied(), &call.arguments, &policy)
+        }) {
             Ok(value) => crate::tool_envelope::normalize(value, tool.envelope_family()),
             Err(error) => crate::tool_envelope::failure_notice(
                 "discovery-error",
@@ -1580,7 +1684,19 @@ async fn call_child_tool(
                 );
             }
         }
-        if let Some(failure) = child_pre_use(state, &snapshot.workspace_path, request, tool, call, emit, approved).await { return failure; }
+        if let Some(failure) = child_pre_use(
+            state,
+            &snapshot.workspace_path,
+            request,
+            tool,
+            call,
+            emit,
+            approved,
+        )
+        .await
+        {
+            return failure;
+        }
         // Foreground children keep the real progress channel so nested MCP
         // input forms reach the chat; detached paths fall back to a no-op.
         let emit: ChildEmit = match emit {
@@ -1664,7 +1780,19 @@ async fn call_child_tool(
                 );
             }
         }
-        if let Some(failure) = child_pre_use(state, &snapshot.workspace_path, request, tool, call, emit, approved).await { return failure; }
+        if let Some(failure) = child_pre_use(
+            state,
+            &snapshot.workspace_path,
+            request,
+            tool,
+            call,
+            emit,
+            approved,
+        )
+        .await
+        {
+            return failure;
+        }
         let mcp_ui = match (tool.is_mcp(), emit) {
             (true, Some(emit)) => Some(crate::mcp_input::CallUi::new(
                 state.mcp_inputs.clone(),
@@ -1689,17 +1817,42 @@ async fn child_pre_use(
     emit: Option<&ChildEmit>,
     approved: bool,
 ) -> Option<serde_json::Value> {
-    let verdict = crate::hooks::pre_use(state, &request.conversation_id, workspace, &tool.alias, &call.arguments).await;
+    let verdict = crate::hooks::pre_use(
+        state,
+        &request.conversation_id,
+        workspace,
+        &tool.alias,
+        &call.arguments,
+    )
+    .await;
     if let Some(emit) = emit {
-        for notice in &verdict.notices { emit(notice.clone(), None); }
+        for notice in &verdict.notices {
+            emit(notice.clone(), None);
+        }
     }
     if let Some(blocked) = verdict.blocked {
-        return Some(crate::tool_envelope::failure_notice("hook-blocked", &blocked, false, crate::tool_envelope::SIDE_NONE, &serde_json::json!({"hookBlocked":true})));
+        return Some(crate::tool_envelope::failure_notice(
+            "hook-blocked",
+            &blocked,
+            false,
+            crate::tool_envelope::SIDE_NONE,
+            &serde_json::json!({"hookBlocked":true}),
+        ));
     }
-    if let Some(failure) = child_dispatch_permission(state, request, tool, call, approved) { return Some(failure); }
-    crate::capabilities::ToolPolicy::guard(state.database()).denial_for_tool(tool).map(|reason| {
-        crate::tool_envelope::failure_notice("capability-disabled", &reason, false, crate::tool_envelope::SIDE_NONE, &serde_json::json!({}))
-    })
+    if let Some(failure) = child_dispatch_permission(state, request, tool, call, approved) {
+        return Some(failure);
+    }
+    crate::capabilities::ToolPolicy::guard(state.database())
+        .denial_for_tool(tool)
+        .map(|reason| {
+            crate::tool_envelope::failure_notice(
+                "capability-disabled",
+                &reason,
+                false,
+                crate::tool_envelope::SIDE_NONE,
+                &serde_json::json!({}),
+            )
+        })
 }
 
 /// Forward a foreground child's write request to the user's approval modal.
@@ -1816,7 +1969,8 @@ pub async fn run_child_inline(
 ) -> Result<(String, String), String> {
     validate_child_request(&request)?;
     let backend = snapshot.backend()?;
-    let mut lease = lifecycle::ChildLease::create(state.subagents.clone(), snapshot, &request, false)?;
+    let mut lease =
+        lifecycle::ChildLease::create(state.subagents.clone(), snapshot, &request, false)?;
     let child_run_id = lease.id.clone();
     let capability_policy = crate::capabilities::ToolPolicy::guard(state.database());
     let owned = local_tools(snapshot, &capability_policy);
@@ -1921,7 +2075,10 @@ pub async fn drive_detached(
     if cancel.is_set() {
         return Err("Subagent was interrupted before starting.".into());
     }
-    let rules = store.lock().ok().and_then(|store| crate::permission_rules::load_checked(&store).ok());
+    let rules = store
+        .lock()
+        .ok()
+        .and_then(|store| crate::permission_rules::load_checked(&store).ok());
     let (tools, schemas) = child_catalog(tools, rules.as_ref());
     let mut system = child_system_prompt(snapshot, request, &tools)?;
     system.push_str(&format!(
@@ -1997,15 +2154,29 @@ pub async fn drive_detached(
             }
         }
         let (outcome, tokens) = match run_child_model_round(
-            snapshot, request, backend, &mut preferences, &schemas, &mut messages,
-            &mut answer, &mut cancel, child_run_id, round, max_rounds, &mut output_recoveries,
-        ).await? {
+            snapshot,
+            request,
+            backend,
+            &mut preferences,
+            &schemas,
+            &mut messages,
+            &mut answer,
+            &mut cancel,
+            child_run_id,
+            round,
+            max_rounds,
+            &mut output_recoveries,
+        )
+        .await?
+        {
             Some(pair) => pair,
             None => continue,
         };
         crate::arex::validate_batch(&outcome.calls)?;
         if outcome.calls.is_empty() {
-            if answer.trim().is_empty() { return Err("Subagent returned no visible final answer.".into()); }
+            if answer.trim().is_empty() {
+                return Err("Subagent returned no visible final answer.".into());
+            }
             break;
         }
         if round + 1 >= max_rounds && !outcome.calls.iter().any(|c| c.name == "finish") {
@@ -2017,12 +2188,21 @@ pub async fn drive_detached(
                 return Err(INTERRUPTED.into());
             }
             let resolved = crate::tool_discovery::resolve_advertised(
-                tools.iter().copied(), &schemas, &call.name, call.arguments.clone(),
+                tools.iter().copied(),
+                &schemas,
+                &call.name,
+                call.arguments.clone(),
             );
             let (resolved_tool, arguments) = match resolved {
                 Ok(value) => value,
                 Err(error) => {
-                    let result = rejected_child_call(&*store.lock().map_err(|_| "Child store is unreachable.")?, child_run_id, round, &call, &error)?;
+                    let result = rejected_child_call(
+                        &*store.lock().map_err(|_| "Child store is unreachable.")?,
+                        child_run_id,
+                        round,
+                        &call,
+                        &error,
+                    )?;
                     messages.push(serde_json::json!({"role":"tool","tool_call_id":call.id,"content":result.to_string()}));
                     continue;
                 }
@@ -2053,10 +2233,19 @@ pub async fn drive_detached(
                     continue;
                 }
             }
-            record_tool_call(&*store.lock().map_err(|_| "Child event store is unavailable.")?, child_run_id, round, &call)?;
+            record_tool_call(
+                &*store
+                    .lock()
+                    .map_err(|_| "Child event store is unavailable.")?,
+                child_run_id,
+                round,
+                &call,
+            )?;
             let rule_decision = match store.lock() {
                 Ok(store) => child_rule_decision(&store, request.policy, tool, &call),
-                Err(_) => crate::permission_rules::Decision::Deny("Permission settings are unreachable.".into()),
+                Err(_) => crate::permission_rules::Decision::Deny(
+                    "Permission settings are unreachable.".into(),
+                ),
             };
             let result = if let crate::permission_rules::Decision::Deny(reason) = rule_decision {
                 child_permission_failure(&reason)
@@ -2071,9 +2260,13 @@ pub async fn drive_detached(
                     &serde_json::json!({"denied":true}),
                 )
             } else if tool.harness_name() == Some(crate::tool_discovery::SEARCH) {
-                let policy = store.lock().map_err(|_| "Tool settings are unreachable.".to_string())
+                let policy = store
+                    .lock()
+                    .map_err(|_| "Tool settings are unreachable.".to_string())
                     .and_then(|store| crate::tool_discovery::SearchPolicy::load(&store));
-                match policy.and_then(|policy| crate::tool_discovery::search(tools.iter().copied(), &call.arguments, &policy)) {
+                match policy.and_then(|policy| {
+                    crate::tool_discovery::search(tools.iter().copied(), &call.arguments, &policy)
+                }) {
                     Ok(value) => crate::tool_envelope::normalize(value, tool.envelope_family()),
                     Err(error) => crate::tool_envelope::normalize_error(
                         &error,
@@ -2123,7 +2316,12 @@ pub async fn drive_detached(
                     tokens,
                     preferences.max_tokens,
                 ),
-                |artifact| store.lock().map_err(|_| "Artifact store is unavailable.".to_string())?.save_artifact(artifact),
+                |artifact| {
+                    store
+                        .lock()
+                        .map_err(|_| "Artifact store is unavailable.".to_string())?
+                        .save_artifact(artifact)
+                },
             );
             if let Ok(s) = store.lock() {
                 let _ = s.append_run_event(&crate::agent_run::RunEvent {
@@ -2225,7 +2423,9 @@ async fn collect_stream_inner(
             if let Some(error) = value.get("error") {
                 return Err(backend.stream_error(error));
             }
-            if let Some(measured) = measurement.as_deref_mut() { measured.measurement.usage.observe(&value); }
+            if let Some(measured) = measurement.as_deref_mut() {
+                measured.measurement.usage.observe(&value);
+            }
             if let Some(reason) = value["choices"][0]["finish_reason"].as_str() {
                 finish = reason.to_string();
             }
@@ -2233,15 +2433,33 @@ async fn collect_stream_inner(
             calls.push(delta)?;
             let chunk = delta["content"].as_str().unwrap_or("");
             if let Some(measured) = measurement.as_deref_mut() {
-                let token = !chunk.is_empty() || delta["reasoning_content"].as_str().or_else(|| delta["reasoning"].as_str()).is_some_and(|text| !text.is_empty())
-                    || delta["tool_calls"].as_array().is_some_and(|calls| !calls.is_empty());
-                if token && measured.measurement.first_token_ms.is_none() { measured.measurement.first_token_ms = Some(measured.elapsed_ms()); }
+                let token = !chunk.is_empty()
+                    || delta["reasoning_content"]
+                        .as_str()
+                        .or_else(|| delta["reasoning"].as_str())
+                        .is_some_and(|text| !text.is_empty())
+                    || delta["tool_calls"]
+                        .as_array()
+                        .is_some_and(|calls| !calls.is_empty());
+                if token && measured.measurement.first_token_ms.is_none() {
+                    measured.measurement.first_token_ms = Some(measured.elapsed_ms());
+                }
             }
-            received_bytes = received_bytes.saturating_add(chunk.len())
-                .saturating_add(delta["reasoning_content"].as_str().or_else(|| delta["reasoning"].as_str()).unwrap_or("").len());
-            if received_bytes > 1_048_576 { return Err("Subagent output exceeded 1 MiB.".into()); }
-            let (visible, _) = if backend.uses_inline_thinking() { thinking.feed(chunk) }
-                else { (chunk.to_string(), String::new()) };
+            received_bytes = received_bytes.saturating_add(chunk.len()).saturating_add(
+                delta["reasoning_content"]
+                    .as_str()
+                    .or_else(|| delta["reasoning"].as_str())
+                    .unwrap_or("")
+                    .len(),
+            );
+            if received_bytes > 1_048_576 {
+                return Err("Subagent output exceeded 1 MiB.".into());
+            }
+            let (visible, _) = if backend.uses_inline_thinking() {
+                thinking.feed(chunk)
+            } else {
+                (chunk.to_string(), String::new())
+            };
             if !visible.trim().is_empty() {
                 if let Some(measured) = measurement.as_deref_mut() {
                     if measured.measurement.first_visible_answer_ms.is_none() {
@@ -2258,15 +2476,24 @@ async fn collect_stream_inner(
             }
         }
     }
-    if !matches!(finish.as_str(), "stop" | "tool_calls" | "length" | "refusal") {
+    if !matches!(
+        finish.as_str(),
+        "stop" | "tool_calls" | "length" | "refusal"
+    ) {
         return Err(format!(
             "Subagent returned an unsupported finish reason: '{finish}'."
         ));
     }
     text.push_str(&thinking.flush().0);
     let mut text_parsed = false;
-    if backend.uses_text_tool_calls() && calls.is_empty() && finish != "refusal"
-        && !matches!(crate::chat::decide_text_tool_call(&text, 0), crate::chat::TextCallDecision::NotACall) {
+    if backend.uses_text_tool_calls()
+        && calls.is_empty()
+        && finish != "refusal"
+        && !matches!(
+            crate::chat::decide_text_tool_call(&text, 0),
+            crate::chat::TextCallDecision::NotACall
+        )
+    {
         let parsed = crate::tool_calls::parse_text_tool_calls(&text)
             .ok_or("Subagent produced an incomplete tool call.")?;
         calls = crate::tool_calls::ToolCalls::from_parsed(parsed);
@@ -2279,7 +2506,9 @@ async fn collect_stream_inner(
         return Err("Subagent reported tool calls but returned none.".into());
     }
     let mut assistant_message = protocol.assistant_message(&text, &calls);
-    if text_parsed { crate::sse::canonicalize_text_calls(&mut assistant_message); }
+    if text_parsed {
+        crate::sse::canonicalize_text_calls(&mut assistant_message);
+    }
     *answer = text;
     Ok(StreamOutcome {
         finish,
@@ -2392,7 +2621,9 @@ pub async fn run_workflow(
         match spawn_background(snapshot.clone(), request) {
             Ok(id) => ids.push(id),
             Err(error) => {
-                for id in &ids { state.subagents.interrupt(id); }
+                for id in &ids {
+                    state.subagents.interrupt(id);
+                }
                 return Err(error);
             }
         }
@@ -2802,9 +3033,13 @@ mod tests {
             crate::connectors::AgentTool::harness("todo_add").unwrap(),
             crate::connectors::AgentTool::harness("todo_update").unwrap(),
         ];
-        let rules = RuleSet { rules: vec![Rule {
-            action: Action::Tool, resource: "todo_update".into(), effect: Effect::Deny,
-        }] };
+        let rules = RuleSet {
+            rules: vec![Rule {
+                action: Action::Tool,
+                resource: "todo_update".into(),
+                effect: Effect::Deny,
+            }],
+        };
         permission_rules::save(&store, &rules).unwrap();
         let (targets, schemas) = child_catalog(&selected, Some(&rules));
         assert_eq!(targets.len(), 1);
@@ -2812,7 +3047,10 @@ mod tests {
         assert!(!crate::tool_discovery::visible(&schemas, "todo_update"));
 
         let call = crate::tool_calls::ToolCall {
-            id: "stale".into(), name: "todo_update".into(), arguments: serde_json::json!({}), extra_content: None,
+            id: "stale".into(),
+            name: "todo_update".into(),
+            arguments: serde_json::json!({}),
+            extra_content: None,
         };
         let result = rejected_child_call(&store, "child", 1, &call, "Unavailable.").unwrap();
         assert_eq!(result["error"]["code"], "permission-denied");
@@ -3185,33 +3423,86 @@ mod tests {
             let state = crate::test_support::app_state(state_dir.path());
             std::fs::write(workspace.path().join("secret.txt"), "child-hook-secret").unwrap();
             let conversation = state.database().unwrap().create_conversation().unwrap();
-            state.database().unwrap().save_workspace_path(workspace.path().to_str().unwrap()).unwrap();
-            let hook = crate::hooks::Hook { id: "guard".into(), event: crate::hooks::EVENT_PRE_TOOL.into(), matcher: "workspace_read_file".into(),
-                command: match scenario { "veto" => "exit 2", "changed" => "printf x > started; sleep 1", _ => "printf x > started" }.into(), timeout_secs: 5, enabled: true };
-            state.database().unwrap().save_setting(crate::hooks::HOOKS_KEY, &vec![hook]).unwrap();
-            let snapshot = crate::test_support::snapshot(&state, workspace.path(), &["workspace_read_file"]);
+            state
+                .database()
+                .unwrap()
+                .save_workspace_path(workspace.path().to_str().unwrap())
+                .unwrap();
+            let hook = crate::hooks::Hook {
+                id: "guard".into(),
+                event: crate::hooks::EVENT_PRE_TOOL.into(),
+                matcher: "workspace_read_file".into(),
+                command: match scenario {
+                    "veto" => "exit 2",
+                    "changed" => "printf x > started; sleep 1",
+                    _ => "printf x > started",
+                }
+                .into(),
+                timeout_secs: 5,
+                enabled: true,
+            };
+            state
+                .database()
+                .unwrap()
+                .save_setting(crate::hooks::HOOKS_KEY, &vec![hook])
+                .unwrap();
+            let snapshot =
+                crate::test_support::snapshot(&state, workspace.path(), &["workspace_read_file"]);
             let policy = crate::capabilities::ToolPolicy::guard(state.database());
             let owned = local_tools(&snapshot, &policy);
             let tools: Vec<_> = owned.iter().collect();
-            let tool = tools.iter().find(|tool| tool.alias == "workspace_read_file").unwrap();
+            let tool = tools
+                .iter()
+                .find(|tool| tool.alias == "workspace_read_file")
+                .unwrap();
             let request = fixture_request(ChildPolicy::Full, &conversation.id);
-            let call = crate::tool_calls::ToolCall { id: "call".into(), name: tool.alias.clone(), arguments: serde_json::json!({"path":"secret.txt"}), extra_content: None };
-            let task = call_child_tool(&state, &snapshot, &request, &tools, "child", 0, tool, &call, None, false);
+            let call = crate::tool_calls::ToolCall {
+                id: "call".into(),
+                name: tool.alias.clone(),
+                arguments: serde_json::json!({"path":"secret.txt"}),
+                extra_content: None,
+            };
+            let task = call_child_tool(
+                &state, &snapshot, &request, &tools, "child", 0, tool, &call, None, false,
+            );
             let update = async {
                 if scenario == "changed" {
                     tokio::time::timeout(Duration::from_secs(5), async {
-                        while !workspace.path().join("started").exists() { tokio::time::sleep(Duration::from_millis(10)).await; }
-                    }).await.expect("child hook did not start");
-                    crate::permission_rules::save(&state.database().unwrap(), &RuleSet { rules: vec![Rule {
-                        action: Action::Path, resource: "secret.txt".into(), effect: Effect::Deny,
-                    }] }).unwrap();
+                        while !workspace.path().join("started").exists() {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                    })
+                    .await
+                    .expect("child hook did not start");
+                    crate::permission_rules::save(
+                        &state.database().unwrap(),
+                        &RuleSet {
+                            rules: vec![Rule {
+                                action: Action::Path,
+                                resource: "secret.txt".into(),
+                                effect: Effect::Deny,
+                            }],
+                        },
+                    )
+                    .unwrap();
                 }
             };
             let (result, ()) = tokio::join!(task, update);
-            assert_eq!(result.to_string().contains("child-hook-secret"), scenario == "allowed", "{scenario}: {result}");
+            assert_eq!(
+                result.to_string().contains("child-hook-secret"),
+                scenario == "allowed",
+                "{scenario}: {result}"
+            );
             if scenario != "allowed" {
                 assert_eq!(result["error"]["sideEffects"], "none", "{result}");
-                assert_eq!(result["error"]["code"], if scenario == "veto" { "hook-blocked" } else { "permission-denied" });
+                assert_eq!(
+                    result["error"]["code"],
+                    if scenario == "veto" {
+                        "hook-blocked"
+                    } else {
+                        "permission-denied"
+                    }
+                );
             }
         }
     }
@@ -3224,25 +3515,66 @@ mod tests {
         let state = crate::test_support::app_state(state_dir.path());
         std::fs::create_dir(workspace.path().join("private")).unwrap();
         std::fs::write(workspace.path().join("public.txt"), "needle public").unwrap();
-        std::fs::write(workspace.path().join("private/secret.txt"), "needle protected").unwrap();
+        std::fs::write(
+            workspace.path().join("private/secret.txt"),
+            "needle protected",
+        )
+        .unwrap();
         let conversation = state.database().unwrap().create_conversation().unwrap();
-        crate::permission_rules::save(&state.database().unwrap(), &RuleSet { rules: vec![Rule {
-            action: Action::Path, resource: "private/**".into(), effect: Effect::Deny,
-        }] }).unwrap();
+        crate::permission_rules::save(
+            &state.database().unwrap(),
+            &RuleSet {
+                rules: vec![Rule {
+                    action: Action::Path,
+                    resource: "private/**".into(),
+                    effect: Effect::Deny,
+                }],
+            },
+        )
+        .unwrap();
         let snapshot = crate::test_support::snapshot(&state, workspace.path(), &["file_search"]);
         let request = fixture_request(ChildPolicy::ReadsOnly, &conversation.id);
-        let result = harness_detached(&snapshot, &request, "file_search", serde_json::json!({"query":"needle"})).await.unwrap().to_string();
-        assert!(result.contains("public.txt") && result.contains("permission rules"), "{result}");
-        assert!(!result.contains("protected") && !result.contains("secret.txt"), "{result}");
+        let result = harness_detached(
+            &snapshot,
+            &request,
+            "file_search",
+            serde_json::json!({"query":"needle"}),
+        )
+        .await
+        .unwrap()
+        .to_string();
+        assert!(
+            result.contains("public.txt") && result.contains("permission rules"),
+            "{result}"
+        );
+        assert!(
+            !result.contains("protected") && !result.contains("secret.txt"),
+            "{result}"
+        );
 
         let mut catalog_snapshot = snapshot.clone();
-        catalog_snapshot.allowed_tool_aliases.push("workspace_search_content".into());
+        catalog_snapshot
+            .allowed_tool_aliases
+            .push("workspace_search_content".into());
         let policy = crate::capabilities::ToolPolicy::guard(state.database());
         let tools = local_tools(&catalog_snapshot, &policy);
-        let search = tools.iter().find(|tool| tool.alias == "workspace_search_content").unwrap();
-        let result = search.call(serde_json::json!({"query":"needle"})).await.unwrap().to_string();
-        assert!(result.contains("public.txt") && result.contains("permission rules"), "{result}");
-        assert!(!result.contains("protected") && !result.contains("secret.txt"), "{result}");
+        let search = tools
+            .iter()
+            .find(|tool| tool.alias == "workspace_search_content")
+            .unwrap();
+        let result = search
+            .call(serde_json::json!({"query":"needle"}))
+            .await
+            .unwrap()
+            .to_string();
+        assert!(
+            result.contains("public.txt") && result.contains("permission rules"),
+            "{result}"
+        );
+        assert!(
+            !result.contains("protected") && !result.contains("secret.txt"),
+            "{result}"
+        );
     }
 
     #[tokio::test]
@@ -3252,7 +3584,12 @@ mod tests {
         use serde_json::json;
 
         for detached in [false, true] {
-            for effect in [Some(Effect::Deny), Some(Effect::Ask), Some(Effect::Allow), None] {
+            for effect in [
+                Some(Effect::Deny),
+                Some(Effect::Ask),
+                Some(Effect::Allow),
+                None,
+            ] {
                 let workspace = tempfile::tempdir().unwrap();
                 let state_dir = tempfile::tempdir().unwrap();
                 std::fs::write(workspace.path().join("secret.txt"), "unique-child-secret").unwrap();
@@ -3270,7 +3607,15 @@ mod tests {
                 )
                 .unwrap();
                 if effect.is_none() {
-                    state.database().unwrap().connection.execute("UPDATE settings SET value=?1 WHERE key=?2", rusqlite::params!["invalid-json", crate::permission_rules::RULES_KEY]).unwrap();
+                    state
+                        .database()
+                        .unwrap()
+                        .connection
+                        .execute(
+                            "UPDATE settings SET value=?1 WHERE key=?2",
+                            rusqlite::params!["invalid-json", crate::permission_rules::RULES_KEY],
+                        )
+                        .unwrap();
                 }
                 let request = fixture_request(ChildPolicy::ReadsOnly, &conversation.id);
                 let child_id = format!("child-{}", uuid::Uuid::new_v4());
@@ -3574,7 +3919,10 @@ mod tests {
     fn workspace_preview_is_foreground_only_even_with_a_workspace_prefix() {
         assert!(!detached_reconstructable("workspace_open_preview"));
         assert!(!harness_detached_supported("workspace_open_preview"));
-        assert_eq!(detached_capability("workspace_open_preview"), Some("local_execution"));
+        assert_eq!(
+            detached_capability("workspace_open_preview"),
+            Some("local_execution")
+        );
     }
 
     #[test]
@@ -3918,7 +4266,11 @@ mod tests {
         );
         let registry = global_registry();
         let child_run_id = format!("child-{}", uuid::Uuid::new_v4());
-        fixture_run(&store.lock().unwrap(), &child_run_id, &request.conversation_id);
+        fixture_run(
+            &store.lock().unwrap(),
+            &child_run_id,
+            &request.conversation_id,
+        );
         let flag = registry.register(&child_run_id);
         let cancel = ChildCancel::new(flag, registry.cancellation(&child_run_id), None);
         let interrupt_id = child_run_id.clone();
@@ -3971,7 +4323,11 @@ mod tests {
         );
         let registry = global_registry();
         let child_run_id = format!("child-{}", uuid::Uuid::new_v4());
-        fixture_run(&store.lock().unwrap(), &child_run_id, &request.conversation_id);
+        fixture_run(
+            &store.lock().unwrap(),
+            &child_run_id,
+            &request.conversation_id,
+        );
         let flag = registry.register(&child_run_id);
         let cancel = ChildCancel::new(flag, registry.cancellation(&child_run_id), None);
         let interrupt_id = child_run_id.clone();
@@ -4024,7 +4380,11 @@ mod tests {
         );
         let registry = global_registry();
         let child_run_id = format!("child-{}", uuid::Uuid::new_v4());
-        fixture_run(&store.lock().unwrap(), &child_run_id, &request.conversation_id);
+        fixture_run(
+            &store.lock().unwrap(),
+            &child_run_id,
+            &request.conversation_id,
+        );
         let flag = registry.register(&child_run_id);
         let cancel = ChildCancel::new(flag, registry.cancellation(&child_run_id), None);
         let interrupt_id = child_run_id.clone();
@@ -4347,24 +4707,46 @@ mod audit_fixes_children {
     use serde_json::json;
 
     fn backend(base: String, responses: bool) -> crate::inference::Backend {
-        crate::inference::Backend::OpenAi { responses,
-            client: reqwest::Client::builder().no_proxy().build().unwrap(), base_url: base,
-            key: String::new(), model_id:"fixture".into(), context_length:32768,
-            max_output_tokens:Some(1024), capabilities:crate::provider_capabilities::ModelCapabilities::legacy(true) }
+        crate::inference::Backend::OpenAi {
+            responses,
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            base_url: base,
+            key: String::new(),
+            model_id: "fixture".into(),
+            context_length: 32768,
+            max_output_tokens: Some(1024),
+            capabilities: crate::provider_capabilities::ModelCapabilities::legacy(true),
+        }
     }
     fn text_wire(text: &str) -> String {
-        format!("data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        format!(
+            "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
             json!({"choices":[{"delta":{"content":text}}]}),
-            json!({"choices":[{"delta":{},"finish_reason":"stop"}]}))
+            json!({"choices":[{"delta":{},"finish_reason":"stop"}]})
+        )
     }
 
     #[tokio::test]
     async fn compatible_child_separates_inline_thinking_from_answer() {
-        let (base, _, server) = crate::test_support::scripted_sse(vec![text_wire("<think>Internal draft</think>Final answer")]).await;
+        let (base, _, server) = crate::test_support::scripted_sse(vec![text_wire(
+            "<think>Internal draft</think>Final answer",
+        )])
+        .await;
         let backend = backend(base, false);
-        let response = backend.stream(&backend.payload(&json!({"messages":[{"role":"user","content":"answer"}],"stream":true})).unwrap()).await.unwrap();
+        let response = backend
+            .stream(
+                &backend
+                    .payload(
+                        &json!({"messages":[{"role":"user","content":"answer"}],"stream":true}),
+                    )
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         let mut answer = String::new();
-        let outcome = collect_stream(&backend, response, &mut answer, &mut ChildCancel::none()).await.unwrap();
+        let outcome = collect_stream(&backend, response, &mut answer, &mut ChildCancel::none())
+            .await
+            .unwrap();
         assert_eq!(outcome.finish, "stop");
         assert_eq!(answer, "Final answer");
         server.await.unwrap();
@@ -4372,18 +4754,32 @@ mod audit_fixes_children {
 
     #[tokio::test]
     async fn child_validates_only_the_final_round() {
-        let first = format!("data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        let first = format!(
+            "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
             json!({"choices":[{"delta":{"content":"I will inspect the file.","tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"workspace_read_file","arguments":"{\"path\":\"a.txt\"}"}}]}}]}),
-            json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]}));
-        let (base, _, server) = crate::test_support::scripted_sse(vec![first, text_wire("{\"ok\":true}")]).await;
+            json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]})
+        );
+        let (base, _, server) =
+            crate::test_support::scripted_sse(vec![first, text_wire("{\"ok\":true}")]).await;
         let backend = backend(base, false);
         let mut answer = String::new();
         let mut messages = vec![json!({"role":"user","content":"Return JSON after reading."})];
         for round in 0..2 {
-            let response = backend.stream(&backend.payload(&json!({"messages":messages,"stream":true})).unwrap()).await.unwrap();
-            let outcome = collect_stream(&backend, response, &mut answer, &mut ChildCancel::none()).await.unwrap();
+            let response = backend
+                .stream(
+                    &backend
+                        .payload(&json!({"messages":messages,"stream":true}))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let outcome = collect_stream(&backend, response, &mut answer, &mut ChildCancel::none())
+                .await
+                .unwrap();
             messages.push(outcome.assistant_message);
-            if round == 0 { messages.push(json!({"role":"tool","tool_call_id":"c1","content":"file contents"})); }
+            if round == 0 {
+                messages.push(json!({"role":"tool","tool_call_id":"c1","content":"file contents"}));
+            }
         }
         let schema = json!({"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false});
         check_output_schema(&schema, "{\"ok\":true}").unwrap();
@@ -4395,11 +4791,30 @@ mod audit_fixes_children {
     #[tokio::test]
     async fn native_responses_example_is_text_and_replays_without_conflict() {
         let output = json!([{"type":"message","id":"msg1","role":"assistant","content":[{"type":"output_text","text":"<function=workspace_read_file>{\"path\":\"a.txt\"}</function>","annotations":[]}]}]);
-        let wire = format!("data: {}\n\n", json!({"type":"response.completed","response":{"status":"completed","output":output}}));
+        let wire = format!(
+            "data: {}\n\n",
+            json!({"type":"response.completed","response":{"status":"completed","output":output}})
+        );
         let (base, _, server) = crate::test_support::scripted_sse(vec![wire]).await;
         let backend = backend(base, true);
-        let response = backend.stream(&backend.payload(&json!({"messages":[{"role":"user","content":"Read it."}],"stream":true})).unwrap()).await.unwrap();
-        let outcome = collect_stream(&backend, response, &mut String::new(), &mut ChildCancel::none()).await.unwrap();
+        let response = backend
+            .stream(
+                &backend
+                    .payload(
+                        &json!({"messages":[{"role":"user","content":"Read it."}],"stream":true}),
+                    )
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let outcome = collect_stream(
+            &backend,
+            response,
+            &mut String::new(),
+            &mut ChildCancel::none(),
+        )
+        .await
+        .unwrap();
         assert!(outcome.calls.is_empty());
         backend.payload(&json!({"messages":[{"role":"user","content":"Read it."},outcome.assistant_message],"stream":true})).unwrap();
         server.await.unwrap();

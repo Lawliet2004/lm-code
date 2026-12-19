@@ -922,6 +922,10 @@ pub enum ExternalEvent {
         error: Option<String>,
     },
     Usage(Value),
+    StepUsage {
+        id: Option<String>,
+        usage: crate::inference::InferenceUsage,
+    },
     Error(String),
     Done,
 }

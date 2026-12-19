@@ -1,3 +1,4 @@
+import { terminalInput } from '../lib/terminalInput';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
@@ -253,7 +254,7 @@ export function LiveVoice({
     }
   }
   function key(data: string) {
-    void invoke('terminal_input', { id: terminal, data }).catch(report);
+    void terminalInput(terminal, data).catch(report);
   }
   return (
     <section

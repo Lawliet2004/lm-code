@@ -298,15 +298,16 @@ pub(crate) fn sniff_media_mime(bytes: &[u8]) -> Option<&'static str> {
             return Some("image/heic");
         }
     }
-    if bytes.len() >= 4
-        && (bytes.starts_with(b"II*\x00") || bytes.starts_with(b"MM\x00*"))
-    {
+    if bytes.len() >= 4 && (bytes.starts_with(b"II*\x00") || bytes.starts_with(b"MM\x00*")) {
         return Some("image/tiff");
     }
     None
 }
 
-fn sniff_audio_or_video(bytes: &[u8], ext: &str) -> Option<(&'static str, &'static str, &'static str)> {
+fn sniff_audio_or_video(
+    bytes: &[u8],
+    ext: &str,
+) -> Option<(&'static str, &'static str, &'static str)> {
     if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE") {
         return Some(("audio", "audio/wav", "wav"));
     }
@@ -347,7 +348,10 @@ fn sniff_audio_or_video(bytes: &[u8], ext: &str) -> Option<(&'static str, &'stat
         if brand == b"qt  " || ext == "mov" {
             return Some(("video", "video/quicktime", "mov"));
         }
-        if matches!(brand, b"isom" | b"iso2" | b"mp41" | b"mp42" | b"avc1" | b"M4V " | b"dash") {
+        if matches!(
+            brand,
+            b"isom" | b"iso2" | b"mp41" | b"mp42" | b"avc1" | b"M4V " | b"dash"
+        ) {
             return Some(("video", "video/mp4", "mp4"));
         }
     }
@@ -370,7 +374,11 @@ fn is_zip_magic(bytes: &[u8]) -> bool {
 }
 
 fn is_rtf(bytes: &[u8]) -> bool {
-    let trimmed = bytes.iter().position(|b| !b.is_ascii_whitespace()).map(|i| &bytes[i..]).unwrap_or(bytes);
+    let trimmed = bytes
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .map(|i| &bytes[i..])
+        .unwrap_or(bytes);
     trimmed.starts_with(b"{\\rtf")
 }
 
@@ -503,7 +511,11 @@ fn decode_text(bytes: &[u8], full_file: bool) -> Option<(String, &'static str, b
     if !sample.is_empty() && ctrl * 20 > sample.len() {
         return None;
     }
-    Some((String::from_utf8_lossy(bytes).into_owned(), "Lossy UTF-8", false))
+    Some((
+        String::from_utf8_lossy(bytes).into_owned(),
+        "Lossy UTF-8",
+        false,
+    ))
 }
 
 fn binary_payload(
@@ -807,10 +819,7 @@ fn normalize_zip_rel(base_dir: &str, target: &str) -> String {
     if let Some(abs) = target.strip_prefix('/') {
         return abs.to_string();
     }
-    let mut parts: Vec<&str> = base_dir
-        .split('/')
-        .filter(|s| !s.is_empty())
-        .collect();
+    let mut parts: Vec<&str> = base_dir.split('/').filter(|s| !s.is_empty()).collect();
     for part in target.split('/') {
         match part {
             "" | "." => {}
@@ -828,7 +837,8 @@ fn parse_rels(xml: &str) -> HashMap<String, String> {
     for ev in parse_xml_events(xml) {
         if let XmlEvent::Start { name, attrs, .. } = ev {
             if name == "Relationship" {
-                if let (Some(id), Some(target)) = (attr_get(&attrs, "Id"), attr_get(&attrs, "Target"))
+                if let (Some(id), Some(target)) =
+                    (attr_get(&attrs, "Id"), attr_get(&attrs, "Target"))
                 {
                     map.insert(id.to_string(), target.to_string());
                 }
@@ -888,9 +898,9 @@ fn parse_core_metadata(xml: &str) -> (Option<String>, Option<String>, Option<Str
     let mut buf = String::new();
     for ev in parse_xml_events(xml) {
         match ev {
-            XmlEvent::Start { name, empty: false, .. }
-                if matches!(name.as_str(), "title" | "creator" | "modified") =>
-            {
+            XmlEvent::Start {
+                name, empty: false, ..
+            } if matches!(name.as_str(), "title" | "creator" | "modified") => {
                 current = Some(name);
                 buf.clear();
             }
@@ -1052,7 +1062,9 @@ fn parse_docx_bytes(
                     }
                 }
                 "ilvl" if in_p => {
-                    p_list_level = attr_get(&attrs, "val").and_then(|v| v.parse::<u8>().ok()).or(Some(0));
+                    p_list_level = attr_get(&attrs, "val")
+                        .and_then(|v| v.parse::<u8>().ok())
+                        .or(Some(0));
                 }
                 "numPr" if in_p && p_list_level.is_none() => {
                     p_list_level = Some(0);
@@ -1076,7 +1088,8 @@ fn parse_docx_bytes(
                     r_italic = !off;
                 }
                 "u" if in_rpr => {
-                    let off = attr_get(&attrs, "val").is_some_and(|v| v.eq_ignore_ascii_case("none"));
+                    let off =
+                        attr_get(&attrs, "val").is_some_and(|v| v.eq_ignore_ascii_case("none"));
                     r_underline = !off;
                 }
                 "strike" | "dstrike" if in_rpr => {
@@ -1085,7 +1098,8 @@ fn parse_docx_bytes(
                     r_strike = !off;
                 }
                 "rFonts" if in_rpr => {
-                    if let Some(font) = attr_get(&attrs, "ascii").or_else(|| attr_get(&attrs, "hAnsi"))
+                    if let Some(font) =
+                        attr_get(&attrs, "ascii").or_else(|| attr_get(&attrs, "hAnsi"))
                     {
                         let lf = font.to_ascii_lowercase();
                         r_code = lf.contains("mono")
@@ -1101,7 +1115,15 @@ fn parse_docx_bytes(
                         current_cell.push('\t');
                     } else if in_p {
                         p_text.push('\t');
-                        push_run(&mut p_runs, "\t", r_bold, r_italic, r_underline, r_strike, r_code);
+                        push_run(
+                            &mut p_runs,
+                            "\t",
+                            r_bold,
+                            r_italic,
+                            r_underline,
+                            r_strike,
+                            r_code,
+                        );
                     }
                 }
                 "br" | "cr" => {
@@ -1109,7 +1131,15 @@ fn parse_docx_bytes(
                         current_cell.push('\n');
                     } else if in_p {
                         p_text.push('\n');
-                        push_run(&mut p_runs, "\n", r_bold, r_italic, r_underline, r_strike, r_code);
+                        push_run(
+                            &mut p_runs,
+                            "\n",
+                            r_bold,
+                            r_italic,
+                            r_underline,
+                            r_strike,
+                            r_code,
+                        );
                     }
                 }
                 _ => {}
@@ -1119,7 +1149,15 @@ fn parse_docx_bytes(
                     current_cell.push_str(&text);
                 } else if in_p {
                     p_text.push_str(&text);
-                    push_run(&mut p_runs, &text, r_bold, r_italic, r_underline, r_strike, r_code);
+                    push_run(
+                        &mut p_runs,
+                        &text,
+                        r_bold,
+                        r_italic,
+                        r_underline,
+                        r_strike,
+                        r_code,
+                    );
                 }
             }
             XmlEvent::End { name } => match name.as_str() {
@@ -1237,7 +1275,9 @@ fn parse_shared_strings(xml: &str) -> Vec<String> {
     let mut buf = String::new();
     for ev in parse_xml_events(xml) {
         match ev {
-            XmlEvent::Start { name, empty: false, .. } => match name.as_str() {
+            XmlEvent::Start {
+                name, empty: false, ..
+            } => match name.as_str() {
                 "si" => {
                     in_si = true;
                     buf.clear();
@@ -1283,7 +1323,11 @@ fn parse_xlsx_sheet(xml: &str, shared: &[String], name: String) -> SpreadsheetSh
 
     for ev in parse_xml_events(xml) {
         match ev {
-            XmlEvent::Start { name: tag, attrs, empty } => match tag.as_str() {
+            XmlEvent::Start {
+                name: tag,
+                attrs,
+                empty,
+            } => match tag.as_str() {
                 "row" if !empty => {
                     in_row = true;
                     current_row.clear();
@@ -1437,10 +1481,10 @@ fn parse_xlsx_bytes(
             for ev in parse_xml_events(&xml) {
                 if let XmlEvent::Start { name, attrs, .. } = ev {
                     if name == "sheet" {
-                        let sheet_name = attr_get(&attrs, "name")
-                            .unwrap_or("Sheet")
-                            .to_string();
-                        if let Some(rid) = attr_get(&attrs, "r:id").or_else(|| attr_get(&attrs, "id")) {
+                        let sheet_name = attr_get(&attrs, "name").unwrap_or("Sheet").to_string();
+                        if let Some(rid) =
+                            attr_get(&attrs, "r:id").or_else(|| attr_get(&attrs, "id"))
+                        {
                             if let Some(target) = rels.get(rid) {
                                 let path = normalize_zip_rel("xl", target);
                                 ordered_sheets.push((sheet_name, path));
@@ -1514,11 +1558,15 @@ fn parse_pptx_notes(xml: &str) -> Option<String> {
     let mut buf = String::new();
     for ev in parse_xml_events(xml) {
         match ev {
-            XmlEvent::Start { name, empty: false, .. } if name == "p" => {
+            XmlEvent::Start {
+                name, empty: false, ..
+            } if name == "p" => {
                 in_p = true;
                 buf.clear();
             }
-            XmlEvent::Start { name, empty: false, .. } if name == "t" && in_p => in_t = true,
+            XmlEvent::Start {
+                name, empty: false, ..
+            } if name == "t" && in_p => in_t = true,
             XmlEvent::Start { name, .. } if name == "br" && in_p => buf.push('\n'),
             XmlEvent::Text(t) if in_t => buf.push_str(&t),
             XmlEvent::End { name } if name == "t" => in_t = false,
@@ -2202,11 +2250,7 @@ struct RtfState {
     uc: usize,
 }
 
-fn parse_rtf_bytes(
-    bytes: &[u8],
-    size_bytes: u64,
-    sha256: Option<String>,
-) -> FilePreviewPayload {
+fn parse_rtf_bytes(bytes: &[u8], size_bytes: u64, sha256: Option<String>) -> FilePreviewPayload {
     let mut stack: Vec<RtfState> = vec![RtfState {
         bold: false,
         italic: false,
@@ -2369,7 +2413,17 @@ fn parse_rtf_bytes(
                         }
                         if matches!(
                             word,
-                            "fonttbl" | "colortbl" | "stylesheet" | "info" | "pict" | "object" | "header" | "footer" | "xmlnstbl" | "datastore" | "themedata"
+                            "fonttbl"
+                                | "colortbl"
+                                | "stylesheet"
+                                | "info"
+                                | "pict"
+                                | "object"
+                                | "header"
+                                | "footer"
+                                | "xmlnstbl"
+                                | "datastore"
+                                | "themedata"
                         ) {
                             if let Some(top) = stack.last_mut() {
                                 top.skip = true;
@@ -2390,7 +2444,12 @@ fn parse_rtf_bytes(
                         } else if !st.skip {
                             match word {
                                 "par" | "sect" | "page" => {
-                                    flush_paragraph(&mut blocks, &mut plain, &mut runs, &mut p_text);
+                                    flush_paragraph(
+                                        &mut blocks,
+                                        &mut plain,
+                                        &mut runs,
+                                        &mut p_text,
+                                    );
                                 }
                                 "line" => push_char(&mut runs, &mut p_text, st, "\n"),
                                 "tab" => push_char(&mut runs, &mut p_text, st, "\t"),
@@ -2489,7 +2548,11 @@ fn find_libreoffice() -> Option<&'static str> {
     })
 }
 
-fn convert_legacy_office(bytes: &[u8], source_ext: &str, target_ext: &str) -> Result<Vec<u8>, String> {
+fn convert_legacy_office(
+    bytes: &[u8],
+    source_ext: &str,
+    target_ext: &str,
+) -> Result<Vec<u8>, String> {
     let bin = find_libreoffice().ok_or("LibreOffice is not installed on this system.")?;
     let temp = tempfile::tempdir().map_err(|e| format!("Cannot create temp folder: {e}"))?;
     let profile_dir = temp.path().join("profile");
@@ -2720,14 +2783,19 @@ pub(crate) fn build_preview(
         }
         match classify_zip(bytes) {
             ZipFormat::Docx => {
-                let mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+                let mime =
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
                 return parse_docx_bytes(bytes, size_bytes, sha256.clone(), "docx", mime, None)
-                    .unwrap_or_else(|err| binary_payload(bytes, size_bytes, sha256, "docx", mime, err));
+                    .unwrap_or_else(|err| {
+                        binary_payload(bytes, size_bytes, sha256, "docx", mime, err)
+                    });
             }
             ZipFormat::Xlsx => {
                 let mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
                 return parse_xlsx_bytes(bytes, size_bytes, sha256.clone(), "xlsx", mime, None)
-                    .unwrap_or_else(|err| binary_payload(bytes, size_bytes, sha256, "xlsx", mime, err));
+                    .unwrap_or_else(|err| {
+                        binary_payload(bytes, size_bytes, sha256, "xlsx", mime, err)
+                    });
             }
             ZipFormat::Xlsb => {
                 let mime = "application/vnd.ms-excel.sheet.binary.macroEnabled.12";
@@ -2755,24 +2823,30 @@ pub(crate) fn build_preview(
                 );
             }
             ZipFormat::Pptx => {
-                let mime = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+                let mime =
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation";
                 return parse_pptx_bytes(bytes, size_bytes, sha256.clone(), "pptx", mime, None)
-                    .unwrap_or_else(|err| binary_payload(bytes, size_bytes, sha256, "pptx", mime, err));
+                    .unwrap_or_else(|err| {
+                        binary_payload(bytes, size_bytes, sha256, "pptx", mime, err)
+                    });
             }
             ZipFormat::Odt => {
                 let mime = "application/vnd.oasis.opendocument.text";
-                return parse_odt_bytes(bytes, size_bytes, sha256.clone())
-                    .unwrap_or_else(|err| binary_payload(bytes, size_bytes, sha256, "odt", mime, err));
+                return parse_odt_bytes(bytes, size_bytes, sha256.clone()).unwrap_or_else(|err| {
+                    binary_payload(bytes, size_bytes, sha256, "odt", mime, err)
+                });
             }
             ZipFormat::Ods => {
                 let mime = "application/vnd.oasis.opendocument.spreadsheet";
-                return parse_ods_bytes(bytes, size_bytes, sha256.clone())
-                    .unwrap_or_else(|err| binary_payload(bytes, size_bytes, sha256, "ods", mime, err));
+                return parse_ods_bytes(bytes, size_bytes, sha256.clone()).unwrap_or_else(|err| {
+                    binary_payload(bytes, size_bytes, sha256, "ods", mime, err)
+                });
             }
             ZipFormat::Odp => {
                 let mime = "application/vnd.oasis.opendocument.presentation";
-                return parse_odp_bytes(bytes, size_bytes, sha256.clone())
-                    .unwrap_or_else(|err| binary_payload(bytes, size_bytes, sha256, "odp", mime, err));
+                return parse_odp_bytes(bytes, size_bytes, sha256.clone()).unwrap_or_else(|err| {
+                    binary_payload(bytes, size_bytes, sha256, "odp", mime, err)
+                });
             }
             ZipFormat::Archive => {
                 let (fmt, mime) = match ext.as_str() {
@@ -2783,7 +2857,9 @@ pub(crate) fn build_preview(
                     _ => ("zip", "application/zip"),
                 };
                 return parse_zip_archive_listing(bytes, size_bytes, sha256.clone(), fmt, mime)
-                    .unwrap_or_else(|err| binary_payload(bytes, size_bytes, sha256, fmt, mime, err));
+                    .unwrap_or_else(|err| {
+                        binary_payload(bytes, size_bytes, sha256, fmt, mime, err)
+                    });
             }
         }
     }
@@ -2871,7 +2947,11 @@ pub(crate) fn build_preview(
     }
 
     // 7. Universal binary fallback with bounded hex/ASCII dump.
-    let fmt = if ext.is_empty() { "binary" } else { ext.as_str() };
+    let fmt = if ext.is_empty() {
+        "binary"
+    } else {
+        ext.as_str()
+    };
     binary_payload(
         bytes,
         size_bytes,
@@ -2951,13 +3031,26 @@ mod tests {
         ]);
         let payload = build_preview(&docx, docx.len() as u64, false, None, "report.docx", false);
         match payload {
-            FilePreviewPayload::Word { title, author, blocks, .. } => {
+            FilePreviewPayload::Word {
+                title,
+                author,
+                blocks,
+                ..
+            } => {
                 assert_eq!(title.as_deref(), Some("Q4 Report"));
                 assert_eq!(author.as_deref(), Some("Ada"));
-                assert!(matches!(&blocks[0], DocBlock::Heading { level: 1, text, .. } if text == "Overview"));
-                assert!(matches!(&blocks[1], DocBlock::Paragraph { text, runs, .. } if text == "Bold & normal" && runs[0].bold));
-                assert!(matches!(&blocks[2], DocBlock::Paragraph { text, list_level: Some(1), .. } if text == "Bullet item"));
-                assert!(matches!(&blocks[3], DocBlock::Table { rows } if rows == &vec![vec!["Key".to_string(), "Val".to_string()]]));
+                assert!(
+                    matches!(&blocks[0], DocBlock::Heading { level: 1, text, .. } if text == "Overview")
+                );
+                assert!(
+                    matches!(&blocks[1], DocBlock::Paragraph { text, runs, .. } if text == "Bold & normal" && runs[0].bold)
+                );
+                assert!(
+                    matches!(&blocks[2], DocBlock::Paragraph { text, list_level: Some(1), .. } if text == "Bullet item")
+                );
+                assert!(
+                    matches!(&blocks[3], DocBlock::Table { rows } if rows == &vec![vec!["Key".to_string(), "Val".to_string()]])
+                );
             }
             other => panic!("Expected Word payload, got {other:?}"),
         }
@@ -3033,13 +3126,20 @@ mod tests {
         ]);
         let payload = build_preview(&pptx, pptx.len() as u64, false, None, "deck.pptx", false);
         match payload {
-            FilePreviewPayload::Presentation { width, height, slides, .. } => {
+            FilePreviewPayload::Presentation {
+                width,
+                height,
+                slides,
+                ..
+            } => {
                 assert_eq!(width, Some(12192000));
                 assert_eq!(height, Some(6858000));
                 assert_eq!(slides.len(), 2);
                 assert_eq!(slides[0].title, "First By Order");
                 assert_eq!(slides[0].notes.as_deref(), Some("Remember to pause here"));
-                assert!(matches!(&slides[0].blocks[0], SlideBlock::Paragraph { text, level: 1, bullet: true } if text == "Detail bullet"));
+                assert!(
+                    matches!(&slides[0].blocks[0], SlideBlock::Paragraph { text, level: 1, bullet: true } if text == "Detail bullet")
+                );
                 assert_eq!(slides[1].title, "Second By Order");
             }
             other => panic!("Expected Presentation payload, got {other:?}"),
@@ -3069,19 +3169,30 @@ mod tests {
             other => panic!("Expected ODS Spreadsheet, got {other:?}"),
         }
 
-        let rtf = br#"{\rtf1\ansi{\fonttbl{\f0 Arial;}}Hello {\b bold} world!\par Second \u233? line}"#;
+        let rtf =
+            br#"{\rtf1\ansi{\fonttbl{\f0 Arial;}}Hello {\b bold} world!\par Second \u233? line}"#;
         match build_preview(rtf, rtf.len() as u64, false, None, "note.rtf", false) {
-            FilePreviewPayload::Word { detected_format, blocks, .. } => {
+            FilePreviewPayload::Word {
+                detected_format,
+                blocks,
+                ..
+            } => {
                 assert_eq!(detected_format, "rtf");
                 assert_eq!(blocks.len(), 2);
-                assert!(matches!(&blocks[0], DocBlock::Paragraph { text, .. } if text == "Hello bold world!"));
+                assert!(
+                    matches!(&blocks[0], DocBlock::Paragraph { text, .. } if text == "Hello bold world!")
+                );
             }
             other => panic!("Expected RTF Word payload, got {other:?}"),
         }
 
         let zip = make_zip(&[("src/main.rs", b"fn main() {}")]);
         match build_preview(&zip, zip.len() as u64, false, None, "bundle.zip", false) {
-            FilePreviewPayload::Archive { entry_count, entries, .. } => {
+            FilePreviewPayload::Archive {
+                entry_count,
+                entries,
+                ..
+            } => {
                 assert_eq!(entry_count, 1);
                 assert_eq!(entries[0].name, "src/main.rs");
             }
@@ -3090,7 +3201,11 @@ mod tests {
 
         let bin = b"\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00hello";
         match build_preview(bin, bin.len() as u64, false, None, "prog.bin", false) {
-            FilePreviewPayload::Binary { hex_preview, preview_bytes, .. } => {
+            FilePreviewPayload::Binary {
+                hex_preview,
+                preview_bytes,
+                ..
+            } => {
                 assert_eq!(preview_bytes, bin.len());
                 assert!(hex_preview[0].hex.starts_with("7f 45 4c 46"));
                 assert!(hex_preview[0].ascii.contains("ELF"));
@@ -3107,7 +3222,12 @@ mod tests {
         bmp.extend_from_slice(&1i32.to_le_bytes());
         bmp.extend_from_slice(&[1, 0, 24, 0]);
         match build_preview(&bmp, bmp.len() as u64, false, None, "pic.bmp", false) {
-            FilePreviewPayload::Image { mime_type, width, height, .. } => {
+            FilePreviewPayload::Image {
+                mime_type,
+                width,
+                height,
+                ..
+            } => {
                 assert_eq!(mime_type, "image/bmp");
                 assert_eq!((width, height), (Some(2), Some(1)));
             }
@@ -3131,7 +3251,12 @@ mod tests {
             utf16.extend_from_slice(&ch.to_le_bytes());
         }
         match build_preview(&utf16, utf16.len() as u64, false, None, "notes.txt", false) {
-            FilePreviewPayload::Text { content, encoding, editable, .. } => {
+            FilePreviewPayload::Text {
+                content,
+                encoding,
+                editable,
+                ..
+            } => {
                 assert_eq!(content, "Hello");
                 assert_eq!(encoding, "UTF-16 LE");
                 assert!(!editable);
@@ -3141,7 +3266,11 @@ mod tests {
 
         let ole2 = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0];
         match build_preview(&ole2, ole2.len() as u64, false, None, "old.doc", false) {
-            FilePreviewPayload::Binary { detected_format, note, .. } => {
+            FilePreviewPayload::Binary {
+                detected_format,
+                note,
+                ..
+            } => {
                 assert_eq!(detected_format, "doc");
                 assert!(note.contains("LibreOffice"));
             }

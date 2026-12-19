@@ -282,9 +282,12 @@ fn walk(
             match directory.open_dir_nofollow(&name) {
                 Ok(child) => walk(&child, &path, depth + 1, args, filter, output, permissions),
                 Err(error) => {
-                    if permissions.is_some_and(|policy| !policy.allows(&path)) { output.restricted = true; }
-                    else { output.warning(format!("Could not open {path}: {error}")); }
-                },
+                    if permissions.is_some_and(|policy| !policy.allows(&path)) {
+                        output.restricted = true;
+                    } else {
+                        output.warning(format!("Could not open {path}: {error}"));
+                    }
+                }
             }
         } else if metadata.is_file() {
             if permissions.is_some_and(|policy| !policy.allows(&path)) {
@@ -335,13 +338,21 @@ fn excerpt(line: &str, column: usize, size: usize) -> (String, usize, bool) {
 }
 
 impl Workspace {
-    pub(super) fn search_content(&self, arguments: Value, permissions: Option<&crate::permission_rules::SearchPermissions>) -> Result<Value, String> {
+    pub(super) fn search_content(
+        &self,
+        arguments: Value,
+        permissions: Option<&crate::permission_rules::SearchPermissions>,
+    ) -> Result<Value, String> {
         let args: ContentArgs =
             serde_json::from_value(arguments).map_err(|error| error.to_string())?;
         self.search_page(args, false, permissions)
     }
 
-    pub(super) fn glob_files(&self, arguments: Value, permissions: Option<&crate::permission_rules::SearchPermissions>) -> Result<Value, String> {
+    pub(super) fn glob_files(
+        &self,
+        arguments: Value,
+        permissions: Option<&crate::permission_rules::SearchPermissions>,
+    ) -> Result<Value, String> {
         let args: GlobArgs =
             serde_json::from_value(arguments).map_err(|error| error.to_string())?;
         self.search_page(
@@ -362,7 +373,12 @@ impl Workspace {
         )
     }
 
-    fn search_page(&self, args: ContentArgs, files_only: bool, permissions: Option<&crate::permission_rules::SearchPermissions>) -> Result<Value, String> {
+    fn search_page(
+        &self,
+        args: ContentArgs,
+        files_only: bool,
+        permissions: Option<&crate::permission_rules::SearchPermissions>,
+    ) -> Result<Value, String> {
         if (!files_only && args.query.is_empty())
             || args.query.len() > 4096
             || !(1..=200).contains(&args.limit)
@@ -374,13 +390,22 @@ impl Workspace {
         }
         let path = args.path.as_deref().unwrap_or(".");
         valid_path(path, true)?;
+        // Keep explicit files on the same scoped read, cursor and permission
+        // path as directory matches. Never fall back to following a link.
         let directory = if path == "." {
-            self.directory.try_clone()
+            Some(self.directory.try_clone().map_err(|e| e.to_string())?)
         } else {
-            super::parent_no_links(&self.directory, path)
-                .and_then(|(parent, name)| parent.open_dir_nofollow(name))
-        }
-        .map_err(|error| error.to_string())?;
+            let (parent, name) = super::parent_no_links(&self.directory, path)
+                .map_err(|e| e.to_string())?;
+            let meta = parent.symlink_metadata(&name).map_err(|e| e.to_string())?;
+            if meta.is_file() && !files_only {
+                None
+            } else if meta.is_dir() {
+                Some(parent.open_dir_nofollow(name).map_err(|e| e.to_string())?)
+            } else {
+                return Err("Expected a workspace directory or a regular search file.".into());
+            }
+        };
         let mut signature = serde_json::to_value(&args).map_err(|error| error.to_string())?;
         signature.as_object_mut().unwrap().remove("cursor");
         signature.as_object_mut().unwrap().remove("limit");
@@ -412,15 +437,26 @@ impl Workspace {
             started: Some(Instant::now()),
             ..Default::default()
         };
-        walk(
-            &directory,
-            if path == "." { "" } else { path },
-            0,
-            &args,
-            pattern.as_ref(),
-            &mut walked,
-            permissions,
-        );
+        if let Some(directory) = directory {
+            walk(
+                &directory,
+                if path == "." { "" } else { path },
+                0,
+                &args,
+                pattern.as_ref(),
+                &mut walked,
+                permissions,
+            );
+        } else if permissions.is_some_and(|policy| !policy.allows(path)) {
+            walked.restricted = true;
+        } else if path.split('/').any(|name| {
+            (!args.include_hidden && name.starts_with('.'))
+                || (!args.include_generated && (super::is_generated_dir(name) || name == ".venv"))
+        }) {
+            walked.warning("Explicit file excluded by hidden or generated path filters.");
+        } else if pattern.as_ref().is_none_or(|glob| glob.is_match(path)) {
+            walked.files.push(path.to_owned());
+        }
         if walked.restricted {
             // Reserve a warning slot even when scan errors filled the cap.
             if walked.warnings.len() >= 16 {
@@ -619,6 +655,7 @@ pub(super) fn definitions() -> Vec<(&'static str, &'static str, Value, Vec<&'sta
         "limit":{"type":"integer","minimum":1,"maximum":200,"default":50},"cursor":{"type":"string","maxLength":8192,"description":"Opaque nextCursor from the same query/workspace; omit to restart."},
         "case_sensitive":{"type":"boolean","default":true},"include_hidden":{"type":"boolean","default":false},"include_generated":{"type":"boolean","default":false}});
     let mut content = shared.clone();
+    content["path"]["description"] = json!("Relative file or directory. Defaults to workspace root.");
     content["query"] = json!({"type":"string","minLength":1,"maxLength":1024,"description":"Literal text or Rust regex, matched per line."});
     content["regex"] = json!({"type":"boolean","default":false});
     content["glob"] = json!({"type":"string","maxLength":1024,"description":"Workspace-relative glob, e.g. src/**/*.rs; * and ? do not cross directories."});
@@ -705,6 +742,21 @@ mod tests {
         .unwrap();
         std::fs::write(directory.path().join("README.md"), "needle outside scope").unwrap();
         directory
+    }
+
+    #[test]
+    fn content_search_accepts_one_regular_file_and_rejects_links() {
+        let dir = fixture();
+        let workspace = Workspace::open(dir.path().to_str().unwrap()).unwrap();
+        let search = |path: &str| workspace.call("search_content", json!({"query":"needle","path":path}));
+        let result = search("src/a.rs").unwrap();
+        assert_eq!(result["matches"].as_array().unwrap().len(), 2);
+        assert_eq!(result["matches"][0]["path"], "src/a.rs");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("src/a.rs", dir.path().join("link")).unwrap();
+            assert!(search("link").is_err());
+        }
     }
 
     #[test]
@@ -919,42 +971,120 @@ mod tests {
         let state = crate::test_support::app_state(state_dir.path());
         std::fs::create_dir(directory.path().join("private")).unwrap();
         std::fs::create_dir(directory.path().join("review")).unwrap();
-        for (path, text) in [("public.txt", "needle PUBLIC"), ("private/secret.txt", "needle SECRET"),
-            ("private/allowed.txt", "needle ALLOWED"), ("review/ask.txt", "needle ASKED"),
-            ("absolute.txt", "needle ABSOLUTE")] {
+        for (path, text) in [
+            ("public.txt", "needle PUBLIC"),
+            ("private/secret.txt", "needle SECRET"),
+            ("private/allowed.txt", "needle ALLOWED"),
+            ("review/ask.txt", "needle ASKED"),
+            ("absolute.txt", "needle ABSOLUTE"),
+        ] {
             std::fs::write(directory.path().join(path), text).unwrap();
         }
-        let rules = RuleSet { rules: vec![
-            Rule { action: Action::Tool, resource: "workspace_search_content".into(), effect: Effect::Ask },
-            Rule { action: Action::Path, resource: "private".into(), effect: Effect::Deny },
-            Rule { action: Action::Path, resource: "private/allowed.txt".into(), effect: Effect::Allow },
-            Rule { action: Action::Path, resource: "review/**".into(), effect: Effect::Ask },
-            Rule { action: Action::Path, resource: directory.path().join("absolute.txt").to_string_lossy().into_owned(), effect: Effect::Deny },
-        ] };
+        let rules = RuleSet {
+            rules: vec![
+                Rule {
+                    action: Action::Tool,
+                    resource: "workspace_search_content".into(),
+                    effect: Effect::Ask,
+                },
+                Rule {
+                    action: Action::Path,
+                    resource: "private".into(),
+                    effect: Effect::Deny,
+                },
+                Rule {
+                    action: Action::Path,
+                    resource: "private/allowed.txt".into(),
+                    effect: Effect::Allow,
+                },
+                Rule {
+                    action: Action::Path,
+                    resource: "review/**".into(),
+                    effect: Effect::Ask,
+                },
+                Rule {
+                    action: Action::Path,
+                    resource: directory
+                        .path()
+                        .join("absolute.txt")
+                        .to_string_lossy()
+                        .into_owned(),
+                    effect: Effect::Deny,
+                },
+            ],
+        };
         crate::permission_rules::save(&state.database().unwrap(), &rules).unwrap();
         crate::test_support::select_fixture_model(&state, directory.path());
-        let plan = crate::chat::assemble_turn(&state, "", "Search source", vec!["__workspace".into()], Some(vec![]), Some(crate::presets::STANDARD), None).await.unwrap();
-        for (name, args) in [("workspace_search_content", json!({"query":"needle","limit":200})),
+        let plan = crate::chat::assemble_turn(
+            &state,
+            "",
+            "Search source",
+            vec!["__workspace".into()],
+            Some(vec![]),
+            Some(crate::presets::STANDARD),
+            None,
+        )
+        .await
+        .unwrap();
+        for (name, args) in [
+            (
+                "workspace_search_content",
+                json!({"query":"needle","limit":200}),
+            ),
             ("workspace_search_files", json!({"query":"txt"})),
-            ("workspace_glob_files", json!({"pattern":"**/*.txt","limit":200}))] {
+            (
+                "workspace_glob_files",
+                json!({"pattern":"**/*.txt","limit":200}),
+            ),
+        ] {
             let tool = plan.tools.iter().find(|tool| tool.alias == name).unwrap();
             let result = tool.call(args).await.unwrap();
             let text = result.to_string();
-            assert!(text.contains("public.txt") && text.contains("private/allowed.txt"), "{name}: {text}");
-            assert!(!text.contains("secret.txt") && !text.contains("ask.txt") && !text.contains("absolute.txt"), "{name}: {text}");
-            assert!(text.contains("permission rules") && result["incomplete"] == true, "{name}: {text}");
+            assert!(
+                text.contains("public.txt") && text.contains("private/allowed.txt"),
+                "{name}: {text}"
+            );
+            assert!(
+                !text.contains("secret.txt")
+                    && !text.contains("ask.txt")
+                    && !text.contains("absolute.txt"),
+                "{name}: {text}"
+            );
+            assert!(
+                text.contains("permission rules") && result["incomplete"] == true,
+                "{name}: {text}"
+            );
         }
         crate::permission_rules::save(&state.database().unwrap(), &RuleSet::default()).unwrap();
-        let tool = plan.tools.iter().find(|tool| tool.alias == "workspace_search_content").unwrap();
-        let fresh = tool.call(json!({"query":"needle","limit":200})).await.unwrap();
-        assert!(fresh.to_string().contains("SECRET"), "settings must be read on each search");
+        let tool = plan
+            .tools
+            .iter()
+            .find(|tool| tool.alias == "workspace_search_content")
+            .unwrap();
+        let fresh = tool
+            .call(json!({"query":"needle","limit":200}))
+            .await
+            .unwrap();
+        assert!(
+            fresh.to_string().contains("SECRET"),
+            "settings must be read on each search"
+        );
 
         // A bad saved rule set must not silently turn into an unrestricted search.
-        state.database().unwrap().connection.execute(
-            "UPDATE settings SET value=?1 WHERE key=?2",
-            rusqlite::params!["invalid json", crate::permission_rules::RULES_KEY],
-        ).unwrap();
-        assert!(tool.call(json!({"query":"needle"})).await.unwrap_err().contains("permission settings are invalid"));
+        state
+            .database()
+            .unwrap()
+            .connection
+            .execute(
+                "UPDATE settings SET value=?1 WHERE key=?2",
+                rusqlite::params!["invalid json", crate::permission_rules::RULES_KEY],
+            )
+            .unwrap();
+        assert!(tool
+            .call(json!({"query":"needle"}))
+            .await
+            .unwrap_err()
+            .contains("permission settings are invalid"));
     }
 
     #[cfg(unix)]
@@ -969,17 +1099,38 @@ mod tests {
         symlink(&actual, &selected).unwrap();
         std::fs::write(actual.join("secret.txt"), "needle secret").unwrap();
         let state = crate::test_support::app_state(temp.path());
-        let workspace = Workspace::open(selected.to_str().unwrap()).unwrap().with_permission_store(&state.db_path);
+        let workspace = Workspace::open(selected.to_str().unwrap())
+            .unwrap()
+            .with_permission_store(&state.db_path);
         for root in [&actual, &selected] {
-            crate::permission_rules::save(&state.database().unwrap(), &RuleSet { rules: vec![Rule {
-                action: Action::Path, resource: root.join("secret.txt").to_string_lossy().into_owned(), effect: Effect::Deny,
-            }] }).unwrap();
-            let result = workspace.call("search_content", json!({"query":"needle"})).unwrap().to_string();
-            assert!(!result.contains("secret.txt") && !result.contains("needle secret"), "{result}");
+            crate::permission_rules::save(
+                &state.database().unwrap(),
+                &RuleSet {
+                    rules: vec![Rule {
+                        action: Action::Path,
+                        resource: root.join("secret.txt").to_string_lossy().into_owned(),
+                        effect: Effect::Deny,
+                    }],
+                },
+            )
+            .unwrap();
+            let result = workspace
+                .call("search_content", json!({"query":"needle"}))
+                .unwrap()
+                .to_string();
+            assert!(
+                !result.contains("secret.txt") && !result.contains("needle secret"),
+                "{result}"
+            );
             assert!(result.contains("permission rules"), "{result}");
             let rules = crate::permission_rules::load_checked(&state.database().unwrap()).unwrap();
-            let result = crate::sandbox::file_search_with_rules(&selected, "needle", &rules).unwrap().join("\n");
-            assert!(!result.contains("secret.txt") && !result.contains("needle secret"), "{result}");
+            let result = crate::sandbox::file_search_with_rules(&selected, "needle", &rules)
+                .unwrap()
+                .join("\n");
+            assert!(
+                !result.contains("secret.txt") && !result.contains("needle secret"),
+                "{result}"
+            );
         }
     }
 

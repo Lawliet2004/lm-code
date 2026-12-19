@@ -1,3 +1,4 @@
+import { terminalInput } from './terminalInput';
 import { listen } from '@tauri-apps/api/event';
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import type {
@@ -166,7 +167,7 @@ export const api = {
     }>('terminal_attach', { id, channel });
   },
   terminalAck: (id: string, seq: number) => invoke<void>('terminal_ack', { id, seq }),
-  terminalInput: (id: string, data: string) => invoke<void>('terminal_input', { id, data }),
+  terminalInput,
   terminalResize: (id: string, cols: number, rows: number) => invoke<void>('terminal_resize', { id, cols, rows }),
   terminalClose: (id: string) => invoke<void>('terminal_close', { id }),
   browserShow: (label: string, x: number, y: number, width: number, height: number) => invoke<void>('browser_show', { label, x, y, width, height }),
@@ -230,6 +231,7 @@ export const api = {
   forkConversation: (conversationId: string, throughMessageId: string) =>
     invoke<{ conversation: Conversation; workspace: WorkspaceIndex }>('fork_conversation', { conversationId, throughMessageId }),
   renameConversation: (id: string, title: string) => invoke<void>('rename_conversation', { id, title }),
+  generateConversationTitle: (id: string, expectedTitle: string) => invoke<string | null>('generate_conversation_title', { id, expectedTitle }),
   deleteConversation: (id: string) => invoke<void>('delete_conversation', { id }),
   conversationTools: (id: string) => invoke<ConversationTools>('get_conversation_tools', { id }),
   saveConversationTools: (id: string, tools: ConversationTools) => invoke<void>('save_conversation_tools', { id, tools }),
@@ -240,6 +242,8 @@ export const api = {
   saveConversationModel: (id: string, selection: ModelSelection) => invoke<void>('save_conversation_model', { id, selection }),
   exportConversation: (id: string, path: string) => invoke<void>('export_conversation', { id, path }),
   usageHistory: (since: number) => invoke<import('./usage').UsageRow[]>('usage_history', { since }),
+  antigravityUsageLimits: (instanceId: string) =>
+    invoke<import('./usage').QuotaWindow[]>('antigravity_usage_limits', { instanceId }),
   messages: async (id: string) => {
     const [messages, presentations] = await Promise.all([
       invoke<Message[]>('get_messages', { id }),

@@ -95,6 +95,10 @@ function sourcesForNewConversation(sources: string[], hasWorkspace: boolean) {
 
 }
 
+function automaticPromptTitle(prompt: string): string {
+  return Array.from(prompt.trim()).slice(0, 64).join('');
+}
+
 
 
 export default function App() {
@@ -478,6 +482,23 @@ export default function App() {
   const zoomPercent = formatZoomPercent(viewZoom.zoom);
 
   const selection = useRef(0);
+  const attemptedTitleSelects = useRef(new Set<string>());
+  function requestGeneratedTitle(conversationId: string, expectedTitle: string) {
+    if (typeof api.generateConversationTitle !== 'function') return;
+    void api.generateConversationTitle(conversationId, expectedTitle).then(generatedTitle => {
+      if (!generatedTitle) return;
+      setData(current => ({
+        ...current,
+        conversations: current.conversations.map(conversation =>
+          conversation.id === conversationId && conversation.title === expectedTitle
+            ? { ...conversation, title: generatedTitle }
+            : conversation),
+      }));
+    }).catch(() => {
+      // Naming is best-effort. Keep the completed answer and current title;
+      // a later turn can retry while that title is still automatic.
+    });
+  }
   // Completion refreshes can overlap each other and conversation creation.
   // Only the latest still-current snapshot may replace navigation metadata.
   const completionRefresh = useRef(0);
@@ -1177,6 +1198,24 @@ export default function App() {
 
         if (conversationPreset?.id) setPreset(conversationPreset.id);
 
+        const selectedConversation = data.conversations.find(item => item.id === id);
+        const firstUserPrompt = next.find(message => message.role === 'user')?.content;
+        if (
+          selectedConversation &&
+          firstUserPrompt &&
+          !sessions.get(id).generating &&
+          (!usingExternalHarness || Boolean(modelSelection.providerId || selectedConversation.providerId))
+        ) {
+          const promptTitle = automaticPromptTitle(firstUserPrompt);
+          if (selectedConversation.title === 'New conversation' || selectedConversation.title === promptTitle) {
+            const attemptKey = `${id}\0${selectedConversation.title}`;
+            if (!attemptedTitleSelects.current.has(attemptKey)) {
+              attemptedTitleSelects.current.add(attemptKey);
+              requestGeneratedTitle(id, selectedConversation.title);
+            }
+          }
+        }
+
       }
 
     }
@@ -1238,6 +1277,13 @@ export default function App() {
     }
 
     const previousIds = new Set(messages.map(message => message.id));
+    const firstPrompt = messages.find(message => message.role === 'user')?.content ?? content.trim();
+    const promptTitle = automaticPromptTitle(firstPrompt);
+    const existingTitle = id ? data.conversations.find(conversation => conversation.id === id)?.title : null;
+    const expectedTitle = existingTitle && existingTitle !== 'New conversation' ? promptTitle : 'New conversation';
+    const canGenerateTitle = !usingExternalHarness || Boolean(modelSelection.providerId || active?.providerId);
+    const shouldGenerateTitle = !recoveryId && canGenerateTitle &&
+      (!existingTitle || existingTitle === 'New conversation' || existingTitle === promptTitle);
 
     try {
 
@@ -1540,6 +1586,9 @@ export default function App() {
       }, selectedConnectors, selectedTools, planModeOverride ?? planMode, undefined, recoveryId, resumeFailedMessageId, resumeTaskId);
       } finally {
         flushPendingDeltas();
+      }
+      if (shouldGenerateTitle && id) {
+        requestGeneratedTitle(id, expectedTitle);
       }
       setChatNotice('');
 

@@ -1,6 +1,14 @@
+import { formatDriverLabel, resolveApiProviderBrand } from './providerHub';
+import { isLoopbackBaseUrl, isSubscriptionFormat } from './providers';
+import type { ProviderConnection, ProviderHubSnapshot } from './types';
+
 export interface UsageRow {
   time: number;
   provider: string | null;
+  /** Account driver captured at turn start. Direct API calls have no driver. */
+  driver?: string | null;
+  pricing?: 'openai' | 'custom' | 'none' | null;
+  firstInTurn?: boolean;
   model: string;
   input: number | null;
   cached: number | null;
@@ -9,11 +17,72 @@ export interface UsageRow {
   complete: boolean;
 }
 
+export interface QuotaWindow {
+  group: string;
+  window: string;
+  remainingFraction: number;
+  resetTime: string | null;
+}
+
 export const categories = ['input', 'cached', 'output', 'writes'] as const;
 export type Category = (typeof categories)[number];
 export type Rates = Partial<Record<Category, number>>;
 export type Prices = Record<string, Rates>;
-export const modelKey = (row: UsageRow) => JSON.stringify([row.provider, row.model]);
+export const isApi = (row: UsageRow) => !!row.provider && !row.driver && row.pricing !== 'none';
+export const providerKey = (row: UsageRow) => JSON.stringify([row.driver ?? null, row.provider]);
+// Preserve existing direct API price overrides. A hub account and a direct
+// provider can have the same ID, and can both serve the same model.
+export const modelKey = (row: UsageRow) =>
+  JSON.stringify(row.driver ? [row.driver, row.provider, row.model] : [row.provider, row.model]);
+
+/** Only IDs on the original turn identify a provider. A model catalog
+ * describes availability and must never be used to assign history. */
+export function usageSources(
+  rows: UsageRow[],
+  providers: ProviderConnection[],
+  snapshot: ProviderHubSnapshot | null,
+) {
+  const connections = new Map(providers.map((p) => [p.id, p]));
+  const sources = new Map<string, { name: string; icon: string }>();
+  const history = rows.map((saved) => {
+    const id = saved.provider;
+    const connection = id ? connections.get(id) : undefined;
+    // Previous app versions returned just the instance ID.
+    const legacyDriver =
+      saved.driver === undefined && !connection
+        ? snapshot?.statuses.find((s) => s.instanceId === id)?.driver
+        : undefined;
+    const row = legacyDriver ? { ...saved, driver: legacyDriver } : saved;
+    const key = providerKey(row);
+    if (!sources.has(key)) {
+      if (row.driver) {
+        const instance = snapshot?.config?.instances.find((p) => p.id === id && p.driver === row.driver);
+        const status = snapshot?.statuses.find((s) => s.instanceId === id && s.driver === row.driver);
+        const fallback = id && id !== row.driver ? id : formatDriverLabel(row.driver);
+        sources.set(key, {
+          name: instance?.displayName || status?.displayName || fallback,
+          icon: row.driver,
+        });
+      } else if (id) {
+        sources.set(key, { name: connection?.name || id, icon: resolveApiProviderBrand(connection) });
+      } else {
+        sources.set(key, { name: 'Local', icon: 'lmcode' });
+      }
+    }
+    // Older turns predate the pricing field. Exclude known non-API connections.
+    if (
+      !row.driver &&
+      row.pricing == null &&
+      connection &&
+      (isSubscriptionFormat(connection.apiFormat) || isLoopbackBaseUrl(connection.baseUrl))
+    ) {
+      return { ...row, pricing: 'none' as const };
+    }
+    return row;
+  });
+  const defaults = (row: UsageRow) => defaultRates(row, connections.get(row.provider ?? '')?.baseUrl);
+  return { history, sources, defaults };
+}
 
 // Standard USD per million text tokens. https://developers.openai.com/api/docs/pricing
 const standard = new Map<string, [number, number, number]>([
@@ -31,10 +100,14 @@ const standard = new Map<string, [number, number, number]>([
   ['gpt-6-luna', [0.1, 0.01, 0.5]],
 ]);
 
-export function defaultRates(row: UsageRow, baseUrl?: string, codex = false): Rates {
-  if (row.provider === null) return { input: 0, cached: 0, output: 0, writes: 0 };
+export function defaultRates(row: UsageRow, baseUrl?: string): Rates {
+  if (!isApi(row)) return {};
   const rates = standard.get(row.model);
-  if (!rates || (!codex && (!baseUrl || !/^https:\/\/api\.openai\.com(?:\/|$)/i.test(baseUrl)))) return {};
+  const official =
+    row.pricing == null
+      ? !!baseUrl && /^https:\/\/api\.openai\.com(?:\/|$)/i.test(baseUrl)
+      : row.pricing === 'openai';
+  if (!rates || !official) return {};
   const [input, cached, output] = rates;
   const long = (row.model.startsWith('gpt-6') || row.model === 'gpt-5.4') && (row.input ?? 0) > 272000;
   return long ? { input: input * 2, cached: cached * 2, output: output * 1.5 } : { input, cached, output };
@@ -42,6 +115,10 @@ export function defaultRates(row: UsageRow, baseUrl?: string, codex = false): Ra
 
 export function emptyTotals() {
   return {
+    turns: 0,
+    unreported: 0,
+    apiTokens: 0,
+    apiUnreported: 0,
     tokens: 0,
     cost: 0,
     savings: 0,
@@ -49,6 +126,7 @@ export function emptyTotals() {
     incomplete: 0,
     unknownCache: 0,
     counts: { input: 0, cached: 0, output: 0, writes: 0 },
+    apiCounts: { input: 0, cached: 0, output: 0, writes: 0 },
     unpriced: { input: 0, cached: 0, output: 0, writes: 0 },
     costs: { input: 0, cached: 0, output: 0, writes: 0 },
   };
@@ -56,6 +134,13 @@ export function emptyTotals() {
 export type Totals = ReturnType<typeof emptyTotals>;
 
 export function addUsage(sum: Totals, row: UsageRow, rates: Rates) {
+  if (row.firstInTurn !== false) sum.turns++;
+  const api = isApi(row);
+  if (row.input == null && row.output == null && row.cached == null && row.writes == null) {
+    sum.unreported++;
+    if (api) sum.apiUnreported++;
+    return;
+  }
   const cached = row.cached ?? 0;
   const writes = row.writes ?? 0;
   const input = row.input ?? cached + writes;
@@ -68,9 +153,11 @@ export function addUsage(sum: Totals, row: UsageRow, rates: Rates) {
     ? { input, cached: 0, writes: 0, output }
     : { input: input - cached - writes, cached, writes, output };
   sum.tokens += input + output;
+  if (api) sum.apiTokens += input + output;
   for (const key of categories) {
     sum.counts[key] += counts[key];
-    if (!counts[key]) continue;
+    if (!api || !counts[key]) continue;
+    sum.apiCounts[key] += counts[key];
     const price = invalid && key === 'input' ? undefined : rates[key];
     if (price == null || price < 0 || !Number.isFinite(price)) {
       sum.missing += counts[key];
@@ -81,7 +168,7 @@ export function addUsage(sum: Totals, row: UsageRow, rates: Rates) {
     sum.costs[key] += cost;
     sum.cost += cost;
   }
-  if (!invalid && rates.input != null && rates.cached != null)
+  if (api && !invalid && rates.input != null && rates.cached != null)
     sum.savings += (cached * (rates.input - rates.cached)) / 1_000_000;
 }
 
@@ -101,4 +188,29 @@ export function summarize(
     groups.set(key, entry);
   }
   return { total, groups };
+}
+
+export const periods = ['Past 24h', '7 days', '30 days', '90 days'] as const;
+export type Period = (typeof periods)[number];
+
+export function periodStart(now: number, period: Period | 'Month') {
+  if (period === 'Past 24h') return now - 86_400_000;
+  const start = new Date(now);
+  start.setDate(period === 'Month' ? 1 : start.getDate() - parseInt(period) + 1);
+  return start.setHours(0, 0, 0, 0);
+}
+
+export function timeBuckets(start: number, now: number, hourly: boolean) {
+  const times: number[] = [];
+  const date = new Date(start);
+  while (+date < now || (!hourly && +date === now)) {
+    times.push(+date);
+    if (hourly) date.setTime(+date + 3_600_000);
+    else date.setDate(date.getDate() + 1);
+  }
+  const key = (row: UsageRow) =>
+    hourly
+      ? String(times[Math.min(23, Math.floor((row.time - start) / 3_600_000))])
+      : String(new Date(row.time).setHours(0, 0, 0, 0));
+  return { times, key };
 }

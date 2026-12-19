@@ -194,7 +194,9 @@ pub async fn find(view: &Webview, query: String, direction: String) -> Result<()
             match direction.as_str() {
                 "clear" => controller.search_finish(),
                 "prev" => {
-                    if !query.is_empty() && controller.search_text().as_deref() != Some(query.as_str()) {
+                    if !query.is_empty()
+                        && controller.search_text().as_deref() != Some(query.as_str())
+                    {
                         controller.search(
                             &query,
                             (FindOptions::CASE_INSENSITIVE | FindOptions::WRAP_AROUND).bits(),
@@ -330,8 +332,16 @@ fn encode_favicon_surface(surface: &cairo::Surface) -> Option<String> {
         (src_w, src_h)
     };
     let (dev_sx, dev_sy) = src.device_scale();
-    let eff_sx = if dev_sx.is_finite() && dev_sx > 0.0 { dev_sx } else { 1.0 };
-    let eff_sy = if dev_sy.is_finite() && dev_sy > 0.0 { dev_sy } else { 1.0 };
+    let eff_sx = if dev_sx.is_finite() && dev_sx > 0.0 {
+        dev_sx
+    } else {
+        1.0
+    };
+    let eff_sy = if dev_sy.is_finite() && dev_sy > 0.0 {
+        dev_sy
+    } else {
+        1.0
+    };
     let logical_w = src_w as f64 / eff_sx;
     let logical_h = src_h as f64 / eff_sy;
     let mut dst = cairo::ImageSurface::create(cairo::Format::ARgb32, out_w, out_h).ok()?;

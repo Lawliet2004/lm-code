@@ -181,8 +181,6 @@ pub fn frozen_system_for_tools(
     )
 }
 
-
-
 pub fn volatile_scratchpad(injections: &[(String, String)]) -> Option<String> {
     let blocks: Vec<String> = injections
         .iter()
@@ -588,7 +586,11 @@ mod tests {
             "base",
             "",
             None,
-            &["workspace_read_files", "workspace_outline", "workspace_edit_file"],
+            &[
+                "workspace_read_files",
+                "workspace_outline",
+                "workspace_edit_file",
+            ],
             false,
         );
         assert!(workspace.contains(ENGINEERING_GUIDANCE));

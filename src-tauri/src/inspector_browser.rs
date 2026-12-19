@@ -411,11 +411,7 @@ fn preview_window_title(target: &NavTarget) -> String {
     }
 }
 
-fn attach_navigation_guards<R: tauri::Runtime>(
-    app: &AppHandle<R>,
-    label: &str,
-    url: &Url,
-) -> bool {
+fn attach_navigation_guards<R: tauri::Runtime>(app: &AppHandle<R>, label: &str, url: &Url) -> bool {
     // Strictly enforce the navigation boundary here. Do NOT emit
     // `browser-navigated` from `on_navigation`: on WebKitGTK it fires for
     // subframes (e.g. embedded sign-in iframes), which would overwrite the
@@ -487,7 +483,9 @@ pub async fn browser_show(
         .on_page_load(move |_webview, payload| {
             if let Some(state) = load_app.try_state::<BrowserNavState>() {
                 let loading = matches!(payload.event(), tauri::webview::PageLoadEvent::Started);
-                if let Some(meta) = state.update_url(&load_label, payload.url().as_str(), Some(loading)) {
+                if let Some(meta) =
+                    state.update_url(&load_label, payload.url().as_str(), Some(loading))
+                {
                     emit_browser_meta(&load_app, &load_label, &meta);
                 }
             }
@@ -652,9 +650,14 @@ mod tests {
             NavTarget::LocalFile(local) => local,
             _ => panic!("expected local file target"),
         };
-        assert_eq!(preview_window_title(&NavTarget::LocalFile(local)), "snake game.html");
+        assert_eq!(
+            preview_window_title(&NavTarget::LocalFile(local)),
+            "snake game.html"
+        );
 
-        let localhost_url = html_url.as_str().replacen("file:///", "file://localhost/", 1);
+        let localhost_url = html_url
+            .as_str()
+            .replacen("file:///", "file://localhost/", 1);
         assert!(matches!(
             checked_browser_url(&localhost_url),
             Ok(NavTarget::LocalFile(_))
@@ -676,7 +679,10 @@ mod tests {
             remote_file,
             cred_file,
         ] {
-            assert!(checked_browser_url(bad).is_err(), "expected rejected: {bad}");
+            assert!(
+                checked_browser_url(bad).is_err(),
+                "expected rejected: {bad}"
+            );
         }
 
         // Symlinks targeting non-previewable files or outside allowed_dir are rejected.
@@ -729,7 +735,10 @@ mod tests {
         assert_eq!(sanitize_page_title("   "), None);
         assert_eq!(sanitize_page_title("about:blank"), None);
         assert_eq!(
-            sanitize_page_title(&"a".repeat(400)).unwrap().chars().count(),
+            sanitize_page_title(&"a".repeat(400))
+                .unwrap()
+                .chars()
+                .count(),
             MAX_TITLE_CHARS
         );
 
@@ -754,16 +763,24 @@ mod tests {
         let png = "data:image/png;base64,iVBORw0KGgo=";
         assert_eq!(safe_favicon_data_url(png).as_deref(), Some(png));
         assert_eq!(safe_favicon_data_url("data:image/svg+xml,<svg/>"), None);
-        assert_eq!(safe_favicon_data_url("https://example.com/favicon.ico"), None);
         assert_eq!(
-            safe_favicon_data_url(&format!("data:image/png;base64,{}", "A".repeat(MAX_FAVICON_DATA_URL_LEN))),
+            safe_favicon_data_url("https://example.com/favicon.ico"),
+            None
+        );
+        assert_eq!(
+            safe_favicon_data_url(&format!(
+                "data:image/png;base64,{}",
+                "A".repeat(MAX_FAVICON_DATA_URL_LEN)
+            )),
             None
         );
 
         let state = BrowserNavState::default();
         let label = "inspector-browser-b1";
 
-        let m = state.update_url(label, "https://chatgpt.com/", Some(true)).unwrap();
+        let m = state
+            .update_url(label, "https://chatgpt.com/", Some(true))
+            .unwrap();
         assert_eq!(m.url.as_deref(), Some("https://chatgpt.com/"));
         assert!(m.loading);
         assert_eq!(m.title, None);
@@ -785,13 +802,17 @@ mod tests {
         assert!(state.update_favicon(label, png).is_none());
 
         // Same-origin SPA navigation retains the site favicon.
-        let m = state.update_url(label, "https://chatgpt.com/c/abc", Some(false)).unwrap();
+        let m = state
+            .update_url(label, "https://chatgpt.com/c/abc", Some(false))
+            .unwrap();
         assert_eq!(m.favicon.as_deref(), Some(png));
         assert_eq!(m.title.as_deref(), Some("ChatGPT"));
         assert!(!m.loading);
 
         // Cross-origin navigation clears stale title and favicon immediately.
-        let m = state.update_url(label, "https://github.com/org/repo", Some(true)).unwrap();
+        let m = state
+            .update_url(label, "https://github.com/org/repo", Some(true))
+            .unwrap();
         assert_eq!(m.title, None);
         assert_eq!(m.favicon, None);
         assert!(m.loading);
@@ -1018,7 +1039,9 @@ pub async fn browser_open_window(
     let base_label = checked_label(&label)?;
     let target = checked_browser_url(&url)?;
     if matches!(target, NavTarget::Blank(_)) {
-        return Err("Open a website or local file first before popping out a preview window.".into());
+        return Err(
+            "Open a website or local file first before popping out a preview window.".into(),
+        );
     }
     let window_label = preview_window_label(&base_label);
     let title = preview_window_title(&target);

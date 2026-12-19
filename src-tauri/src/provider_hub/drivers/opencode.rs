@@ -164,15 +164,15 @@ pub fn parse_opencode_json_event(line: &str) -> Vec<ExternalEvent> {
     }
     match val.get("type").and_then(Value::as_str).unwrap_or("") {
         "text" => {
-            if let Some(text) = non_empty_str(val.pointer("/part/text"))
-                .or_else(|| non_empty_str(val.get("text")))
+            if let Some(text) =
+                non_empty_str(val.pointer("/part/text")).or_else(|| non_empty_str(val.get("text")))
             {
                 events.push(ExternalEvent::TextDelta(text));
             }
         }
         "reasoning" => {
-            if let Some(text) = non_empty_str(val.pointer("/part/text"))
-                .or_else(|| non_empty_str(val.get("text")))
+            if let Some(text) =
+                non_empty_str(val.pointer("/part/text")).or_else(|| non_empty_str(val.get("text")))
             {
                 events.push(ExternalEvent::ReasoningDelta(text));
             }
@@ -181,8 +181,7 @@ pub fn parse_opencode_json_event(line: &str) -> Vec<ExternalEvent> {
             let call_id = non_empty_str(val.pointer("/part/callID"))
                 .or_else(|| non_empty_str(val.pointer("/part/id")))
                 .unwrap_or_else(|| format!("opencode-tool-{}", uuid::Uuid::new_v4()));
-            let name = non_empty_str(val.pointer("/part/tool"))
-                .unwrap_or_else(|| "tool".into());
+            let name = non_empty_str(val.pointer("/part/tool")).unwrap_or_else(|| "tool".into());
             let state = val.pointer("/part/state").unwrap_or(&Value::Null);
             let input = state.get("input").cloned().unwrap_or_else(|| json!({}));
             events.push(ExternalEvent::ToolStarted {
@@ -201,6 +200,21 @@ pub fn parse_opencode_json_event(line: &str) -> Vec<ExternalEvent> {
             }
         }
         "step_finish" => {
+            let part = &val["part"];
+            let tokens = &part["tokens"];
+            if let Some(usage) = crate::inference::InferenceUsage::from_token_parts(
+                tokens["input"].as_u64(),
+                tokens["output"].as_u64(),
+                tokens["cache"]["read"].as_u64(),
+                tokens["cache"]["write"].as_u64(),
+                tokens["reasoning"].as_u64(),
+                tokens["total"].as_u64(),
+            ) {
+                events.push(ExternalEvent::StepUsage {
+                    id: non_empty_str(part.get("id")),
+                    usage,
+                });
+            }
             events.push(ExternalEvent::Done);
         }
         "error" => {
@@ -393,7 +407,12 @@ impl ProviderDriver for OpenCodeDriver {
         }
         if matches!(
             instance.approval_mode.as_str(),
-            "auto" | "auto-edit" | "accept-edits" | "acceptEdits" | "full-auto" | "bypassPermissions"
+            "auto"
+                | "auto-edit"
+                | "accept-edits"
+                | "acceptEdits"
+                | "full-auto"
+                | "bypassPermissions"
         ) {
             args.push("--auto".into());
         }
@@ -477,6 +496,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn opencode_step_usage_preserves_step_identity_and_cache() {
+        let events = parse_opencode_json_event(
+            r#"{"type":"step_finish","part":{"id":"step-1",
+            "tokens":{"input":50,"output":5,"reasoning":12,"total":147,"cache":{"read":70,"write":10}}}}"#,
+        );
+        let ExternalEvent::StepUsage { id, usage } = &events[0] else {
+            panic!("missing report")
+        };
+        assert_eq!(id.as_deref(), Some("step-1"));
+        assert_eq!(usage.input_tokens, Some(130));
+        assert_eq!(usage.output_tokens, Some(17));
+        assert_eq!(usage.cache_write_tokens, Some(10));
+        assert_eq!(
+            parse_opencode_json_event(r#"{"type":"step_finish"}"#),
+            vec![ExternalEvent::Done]
+        );
+    }
+
+    #[test]
     fn parses_opencode_models_list_dynamically() {
         let sample = "google/gemini-3.8-flash\nopencode/beam-free\nnot a model line\n";
         let models = parse_opencode_models_output(sample);
@@ -499,7 +537,10 @@ mod tests {
             env,
             vec![(
                 "XDG_DATA_HOME".to_string(),
-                tmp.path().join("opencode-desktop").to_string_lossy().into_owned(),
+                tmp.path()
+                    .join("opencode-desktop")
+                    .to_string_lossy()
+                    .into_owned(),
             )]
         );
     }

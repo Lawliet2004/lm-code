@@ -22,7 +22,9 @@ pub(crate) const MAX_INVOKE_ARGUMENT_BYTES: usize = MAX_ARGUMENT_BYTES + 4096;
 pub(crate) fn argument_budget(name: &str) -> usize {
     match name.strip_prefix("workspace_").unwrap_or(name) {
         "tool_invoke" => MAX_INVOKE_ARGUMENT_BYTES,
-        "write_file" | "create_file" | "append_file" | "edit_lines" | "edit_file" => 7 * 1024 * 1024,
+        "write_file" | "create_file" | "append_file" | "edit_lines" | "edit_file" => {
+            7 * 1024 * 1024
+        }
         "apply_patch" | "multi_edit" => MAX_ARGUMENT_BYTES,
         "write_file_base64" => 2 * 1024 * 1024,
         "process_start" | "process_write" | "format_paths" => 2 * 1024 * 1024,
@@ -31,7 +33,11 @@ pub(crate) fn argument_budget(name: &str) -> usize {
 }
 
 pub(crate) fn check_argument_bytes(name: &str, bytes: usize) -> Result<(), String> {
-    let limit = if name.is_empty() { MAX_INVOKE_ARGUMENT_BYTES } else { argument_budget(name) };
+    let limit = if name.is_empty() {
+        MAX_INVOKE_ARGUMENT_BYTES
+    } else {
+        argument_budget(name)
+    };
     if bytes > limit {
         return Err(format!("Tool arguments exceed the {limit}-byte JSON limit. Split large writes or edits into smaller calls."));
     }
@@ -52,11 +58,7 @@ pub struct ToolSpec {
 }
 
 impl ToolSpec {
-    pub fn new(
-        name: impl Into<String>,
-        description: impl Into<String>,
-        input: Value,
-    ) -> Self {
+    pub fn new(name: impl Into<String>, description: impl Into<String>, input: Value) -> Self {
         Self {
             name: name.into(),
             description: description.into(),
@@ -105,9 +107,7 @@ impl From<(String, String, Value)> for ToolSpec {
 ///
 /// Registries that have no structured result keep the compact tuple form;
 /// this keeps one conversion point instead of a per-entry rewrite.
-pub fn catalog(
-    entries: impl IntoIterator<Item = (String, String, Value)>,
-) -> Vec<ToolSpec> {
+pub fn catalog(entries: impl IntoIterator<Item = (String, String, Value)>) -> Vec<ToolSpec> {
     entries.into_iter().map(ToolSpec::from).collect()
 }
 
@@ -136,17 +136,13 @@ mod tests {
 
     #[test]
     fn a_declared_result_contract_is_enforced() {
-        let spec = ToolSpec::new(
-            "demo",
-            "A demo tool.",
-            json!({"type":"object"}),
-        )
-        .with_output(json!({
-            "type":"object",
-            "required":["ok"],
-            "properties":{"ok":{"type":"boolean"}},
-            "additionalProperties":false,
-        }));
+        let spec =
+            ToolSpec::new("demo", "A demo tool.", json!({"type":"object"})).with_output(json!({
+                "type":"object",
+                "required":["ok"],
+                "properties":{"ok":{"type":"boolean"}},
+                "additionalProperties":false,
+            }));
         assert!(spec.has_output_contract());
         assert!(spec.validate_output(&json!({"ok":true})).is_ok());
         let error = spec.validate_output(&json!({"ok":"yes"})).unwrap_err();

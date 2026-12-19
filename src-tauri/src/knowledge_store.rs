@@ -72,7 +72,9 @@ fn bounded_json(value: &Value, depth: usize, count: &mut usize) -> bool {
             !matches!(k.as_str(), "__proto__" | "constructor" | "prototype")
                 && bounded_json(v, depth + 1, count)
         }),
-        Value::Array(items) => items.len() <= 512 && items.iter().all(|v| bounded_json(v, depth + 1, count)),
+        Value::Array(items) => {
+            items.len() <= 512 && items.iter().all(|v| bounded_json(v, depth + 1, count))
+        }
         _ => true,
     }
 }
@@ -109,7 +111,8 @@ impl Store {
         let mut stmt = self.connection.prepare(sql).map_err(|e| e.to_string())?;
         let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<KnowledgeArtifact> {
             let metadata_raw: String = r.get(9)?;
-            let metadata: Value = serde_json::from_str(&metadata_raw).unwrap_or(Value::Object(Default::default()));
+            let metadata: Value =
+                serde_json::from_str(&metadata_raw).unwrap_or(Value::Object(Default::default()));
             Ok(KnowledgeArtifact {
                 id: r.get(0)?,
                 conversation_id: r.get(1)?,
@@ -150,11 +153,22 @@ impl Store {
         }
         if !matches!(
             input.kind.as_str(),
-            "mermaid" | "chart" | "flow" | "flashcards" | "quiz" | "template" | "simulation" | "sketch" | "visual" | "openui"
+            "mermaid"
+                | "chart"
+                | "flow"
+                | "flashcards"
+                | "quiz"
+                | "template"
+                | "simulation"
+                | "sketch"
+                | "visual"
+                | "openui"
         ) {
             return Err(format!("Unsupported artifact kind '{}'.", input.kind));
         }
-        if input.spec_json.len() > MAX_ARTIFACT_BYTES || input.source_text.len() > MAX_ARTIFACT_BYTES {
+        if input.spec_json.len() > MAX_ARTIFACT_BYTES
+            || input.source_text.len() > MAX_ARTIFACT_BYTES
+        {
             return Err("Artifact content exceeds the 512 KiB safety limit.".into());
         }
         let metadata = input.metadata.unwrap_or_else(|| serde_json::json!({}));
@@ -275,7 +289,8 @@ impl Store {
         let mut out = Vec::new();
         let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<LearningProgress> {
             let state_raw: String = r.get(6)?;
-            let state: Value = serde_json::from_str(&state_raw).unwrap_or_else(|_| serde_json::json!({}));
+            let state: Value =
+                serde_json::from_str(&state_raw).unwrap_or_else(|_| serde_json::json!({}));
             Ok(LearningProgress {
                 id: r.get(0)?,
                 conversation_id: r.get(1)?,
@@ -322,8 +337,14 @@ impl Store {
         &self,
         input: LearningProgressInput,
     ) -> Result<LearningProgress, String> {
-        if !matches!(input.kind.as_str(), "flashcards" | "quiz" | "checklist" | "roadmap") {
-            return Err(format!("Unsupported learning progress kind '{}'.", input.kind));
+        if !matches!(
+            input.kind.as_str(),
+            "flashcards" | "quiz" | "checklist" | "roadmap"
+        ) {
+            return Err(format!(
+                "Unsupported learning progress kind '{}'.",
+                input.kind
+            ));
         }
         if input.artifact_key.trim().is_empty() || input.artifact_key.len() > 240 {
             return Err("Learning artifact key must be 1–240 characters.".into());
@@ -397,7 +418,8 @@ impl Store {
         let rows = stmt
             .query_map([], |r| {
                 let raw: String = r.get(5)?;
-                let content: Value = serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}));
+                let content: Value =
+                    serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}));
                 Ok(CustomTemplate {
                     id: r.get(0)?,
                     category: r.get(1)?,
@@ -416,7 +438,10 @@ impl Store {
         Ok(out)
     }
 
-    pub fn save_custom_template(&self, input: CustomTemplateInput) -> Result<CustomTemplate, String> {
+    pub fn save_custom_template(
+        &self,
+        input: CustomTemplateInput,
+    ) -> Result<CustomTemplate, String> {
         let title = input.title.trim();
         if title.is_empty() || title.chars().count() > 200 {
             return Err("Template title must be 1–200 characters.".into());

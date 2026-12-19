@@ -35,7 +35,13 @@ pub enum ResolvedWorkspace {
 /// Normalize a name for fuzzy folder/project matching (e.g. `"lm-code"`, `"LM Code"`, `"lm_code"`).
 fn normalize_name(raw: &str) -> String {
     raw.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { ' ' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                ' '
+            }
+        })
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -169,10 +175,7 @@ pub fn resolve_workspace_for_prompt(
 
 /// Build a concise conversation title from the first ~56 characters of a voice prompt.
 pub fn derive_conversation_title(transcript: &str) -> String {
-    let single_line = transcript
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let single_line = transcript.split_whitespace().collect::<Vec<_>>().join(" ");
     if single_line.is_empty() {
         return "Voice task".into();
     }
@@ -301,7 +304,10 @@ pub fn dispatch_transcript(
     );
 
     // Check if the target conversation is currently executing another turn.
-    let is_busy = state.session_runs.is_active(&conversation_id).unwrap_or(false);
+    let is_busy = state
+        .session_runs
+        .is_active(&conversation_id)
+        .unwrap_or(false);
     if is_busy {
         if config.busy_followup_behavior == "interrupt" {
             if let Ok(Some(signals)) = state.session_runs.target(Some(&conversation_id)) {
@@ -455,7 +461,11 @@ fn spawn_queue_drainer(
             // Wait until no active run holds this conversation.
             let state = app.state::<AppState>();
             let wait_started = tokio::time::Instant::now();
-            while state.session_runs.is_active(&conversation_id).unwrap_or(false) {
+            while state
+                .session_runs
+                .is_active(&conversation_id)
+                .unwrap_or(false)
+            {
                 if wait_started.elapsed() > Duration::from_secs(1800) {
                     break;
                 }
@@ -552,9 +562,7 @@ async fn execute_headless_turn(
         .await;
 
         match result {
-            Err(ref msg)
-                if attempt < 6 && msg.contains("Another operation is in progress") =>
-            {
+            Err(ref msg) if attempt < 6 && msg.contains("Another operation is in progress") => {
                 attempt += 1;
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 continue;

@@ -133,12 +133,18 @@ async fn execute_cli_attempt(
         )
     })?;
 
-    if let Some(prompt_text) = &invocation.stdin_prompt {
-        if let Some(mut stdin) = child.stdin().take() {
-            let _ = stdin.write_all(prompt_text.as_bytes()).await;
-            let _ = stdin.shutdown().await;
+    // Drain both output pipes while the child consumes a potentially large prompt.
+    let input = child.stdin().take().zip(invocation.stdin_prompt.as_deref());
+    let mut input_pending = input.is_some();
+    let write_prompt = async move {
+        if let Some((mut stdin, prompt)) = input {
+            stdin.write_all(prompt.as_bytes()).await?;
+            stdin.shutdown().await?;
         }
-    }
+        Ok::<_, std::io::Error>(())
+    };
+    let write_prompt = tokio::time::timeout(Duration::from_secs(60), write_prompt);
+    tokio::pin!(write_prompt);
 
     let stdout = child
         .stdout()
@@ -149,6 +155,7 @@ async fn execute_cli_attempt(
             let mut buf = Vec::new();
             let mut limited = (&mut err_pipe).take(MAX_STDERR_BYTES as u64);
             let _ = limited.read_to_end(&mut buf).await;
+            let _ = tokio::io::copy(&mut err_pipe, &mut tokio::io::sink()).await;
             String::from_utf8_lossy(&buf).trim().to_string()
         })
     });
@@ -156,6 +163,7 @@ async fn execute_cli_attempt(
     let mut reader = BufReader::new(stdout);
     let mut line_buf = Vec::new();
     let mut usage = Vec::new();
+    let mut reported_steps = HashSet::new();
     let mut answer = String::new();
     let mut reasoning = String::new();
     let mut fallback_plain = String::new();
@@ -174,6 +182,7 @@ async fn execute_cli_attempt(
             break;
         }
         line_buf.clear();
+        let mut bounded = (&mut reader).take(MAX_LINE_BYTES as u64 + 1);
         let read_result = tokio::select! {
             biased;
             _ = cancellation.changed() => {
@@ -181,13 +190,27 @@ async fn execute_cli_attempt(
                 let _ = child.start_kill();
                 break;
             }
-            res = reader.read_until(b'\n', &mut line_buf) => res,
+            result = &mut write_prompt, if input_pending => {
+                input_pending = false;
+                match result {
+                    Ok(Ok(())) => continue,
+                    // Some CLIs close stdin early and still return a valid result.
+                    Ok(Err(error)) if error.kind() == std::io::ErrorKind::BrokenPipe => continue,
+                    Ok(Err(error)) => last_error = Some(format!("Failed writing {label} input: {error}")),
+                    Err(_) => last_error = Some(format!("{label} input timed out.")),
+                }
+                let _ = child.start_kill();
+                break;
+            }
+            res = bounded.read_until(b'\n', &mut line_buf) => res,
         };
         match read_result {
             Ok(0) => break,
             Ok(_) => {
                 if line_buf.len() > MAX_LINE_BYTES {
-                    line_buf.truncate(MAX_LINE_BYTES);
+                    last_error = Some(format!("{label} output line exceeded 4 MiB."));
+                    let _ = child.start_kill();
+                    break;
                 }
                 let line = String::from_utf8_lossy(&line_buf);
                 let parsed = driver.parse_stream_line(&line);
@@ -449,6 +472,14 @@ async fn execute_cli_attempt(
                             });
                             let _ = channel.send(fin_ev);
                         }
+                        ExternalEvent::StepUsage {
+                            id,
+                            usage: counters,
+                        } => {
+                            if id.is_none_or(|id| reported_steps.insert(id)) {
+                                usage.push(counters);
+                            }
+                        }
                         ExternalEvent::Usage(raw) => {
                             let mut counters = crate::inference::InferenceUsage::default();
                             counters.observe(&json!({"usage": raw}));
@@ -474,8 +505,18 @@ async fn execute_cli_attempt(
         .await
         .ok()
         .and_then(Result::ok);
+    if exit_status.is_none() {
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+    }
     let stderr_text = match stderr_handle {
-        Some(handle) => handle.await.unwrap_or_default(),
+        Some(mut handle) => match tokio::time::timeout(Duration::from_secs(2), &mut handle).await {
+            Ok(result) => result.unwrap_or_default(),
+            Err(_) => {
+                handle.abort();
+                String::new()
+            }
+        },
         None => String::new(),
     };
 
@@ -564,7 +605,8 @@ pub async fn run_provider_turn(
             hints.push(workflow);
         }
         if capability_policy.denial("workspace_files").is_none() {
-            if let Some(mentions) = crate::knowledge::mentioned_files_guidance(&store, &ws, content) {
+            if let Some(mentions) = crate::knowledge::mentioned_files_guidance(&store, &ws, content)
+            {
                 hints.push(mentions);
             }
         }
@@ -871,14 +913,21 @@ pub async fn run_provider_turn(
         let metrics = crate::inference::ResponseMetrics {
             model: model_label,
             total_ms: started.elapsed().as_secs_f64() * 1000.0,
-            rounds: attempt.usage.into_iter().map(|usage| crate::inference::InferenceRound {
-                usage,
-                complete: !attempt.cancelled && attempt.error.is_none(),
-                ..Default::default()
-            }).collect(),
+            rounds: attempt
+                .usage
+                .into_iter()
+                .map(|usage| crate::inference::InferenceRound {
+                    usage,
+                    complete: !attempt.cancelled && attempt.error.is_none(),
+                    ..Default::default()
+                })
+                .collect(),
             ..Default::default()
         };
-        if let Err(error) = state.database().and_then(|db| db.save_message_metrics(&assistant.id, &metrics)) {
+        if let Err(error) = state
+            .database()
+            .and_then(|db| db.save_message_metrics(&assistant.id, &metrics))
+        {
             eprintln!("Failed saving external usage: {error}");
         }
     }

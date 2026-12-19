@@ -124,9 +124,11 @@ impl RuleSet {
     /// Catalog filtering only. Dispatch still evaluates every actual resource
     /// against the live rules, including all paths in a multi-file operation.
     pub(crate) fn may_offer_tool(&self, alias: &str) -> bool {
-        let Some(last) = self.rules.iter().rposition(|rule|
-            rule.action == Action::Tool && tool_matches(&rule.resource, alias)
-        ) else {
+        let Some(last) = self
+            .rules
+            .iter()
+            .rposition(|rule| rule.action == Action::Tool && tool_matches(&rule.resource, alias))
+        else {
             return true;
         };
         if self.rules[last].effect != Effect::Deny {
@@ -135,9 +137,10 @@ impl RuleSet {
         // The alias determines the resource kind. Its value is unknown until
         // the call, so a later exception of that kind must keep it available.
         let (kind, _) = classify(alias, &Value::Null);
-        kind != Action::Tool && self.rules[last + 1..].iter().any(|rule|
-            rule.action == kind && rule.effect != Effect::Deny
-        )
+        kind != Action::Tool
+            && self.rules[last + 1..]
+                .iter()
+                .any(|rule| rule.action == kind && rule.effect != Effect::Deny)
     }
 }
 
@@ -207,8 +210,18 @@ pub struct SearchPermissions {
 }
 
 impl SearchPermissions {
-    pub fn with_canonical_root(rules: RuleSet, root: std::path::PathBuf, canonical_root: std::path::PathBuf, alias: &str) -> Self {
-        Self { rules, root, canonical_root, alias: alias.to_owned() }
+    pub fn with_canonical_root(
+        rules: RuleSet,
+        root: std::path::PathBuf,
+        canonical_root: std::path::PathBuf,
+        alias: &str,
+    ) -> Self {
+        Self {
+            rules,
+            root,
+            canonical_root,
+            alias: alias.to_owned(),
+        }
     }
 
     pub fn allows(&self, relative: &str) -> bool {
@@ -216,7 +229,9 @@ impl SearchPermissions {
         for rule in &self.rules.rules {
             // A tool-level Ask is handled by the dispatcher. It must neither
             // exclude every file after approval nor override a path exclusion.
-            if rule.action == Action::Tool && rule.effect == Effect::Ask { continue; }
+            if rule.action == Action::Tool && rule.effect == Effect::Ask {
+                continue;
+            }
             let matched = match rule.action {
                 Action::Tool => tool_matches(&rule.resource, &self.alias),
                 Action::Path => {
@@ -237,12 +252,15 @@ impl SearchPermissions {
                         }
                         part = part.parent().unwrap_or_else(|| std::path::Path::new(""));
                     }
-                    found || path_matches(&rule.resource, &self.root.to_string_lossy())
+                    found
+                        || path_matches(&rule.resource, &self.root.to_string_lossy())
                         || path_matches(&rule.resource, &self.canonical_root.to_string_lossy())
                 }
                 _ => false,
             };
-            if matched { decision = Some(rule.effect); }
+            if matched {
+                decision = Some(rule.effect);
+            }
         }
         !matches!(decision, Some(Effect::Ask | Effect::Deny))
     }
@@ -256,13 +274,29 @@ pub fn search_permissions_from_db(
     alias: &str,
 ) -> Result<SearchPermissions, String> {
     use rusqlite::OptionalExtension;
-    let connection = rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    let connection =
+        rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|_| "Search permission settings are unavailable.")?;
+    let value: Option<String> = connection
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            [RULES_KEY],
+            |row| row.get(0),
+        )
+        .optional()
         .map_err(|_| "Search permission settings are unavailable.")?;
-    let value: Option<String> = connection.query_row("SELECT value FROM settings WHERE key=?1", [RULES_KEY], |row| row.get(0))
-        .optional().map_err(|_| "Search permission settings are unavailable.")?;
-    let rules = value.map(|value| serde_json::from_str(&value).map_err(|_| "Search permission settings are invalid."))
-        .transpose()?.unwrap_or_default();
-    Ok(SearchPermissions::with_canonical_root(rules, root.to_path_buf(), canonical_root.to_path_buf(), alias))
+    let rules = value
+        .map(|value| {
+            serde_json::from_str(&value).map_err(|_| "Search permission settings are invalid.")
+        })
+        .transpose()?
+        .unwrap_or_default();
+    Ok(SearchPermissions::with_canonical_root(
+        rules,
+        root.to_path_buf(),
+        canonical_root.to_path_buf(),
+        alias,
+    ))
 }
 
 /// Persist the rule set.
@@ -364,7 +398,15 @@ pub fn decide_for_call(
     trusted_read: bool,
     tool_requires_approval: bool,
 ) -> Decision {
-    decide_for_call_with_roots(rules, mode, alias, args, trusted_read, tool_requires_approval, None)
+    decide_for_call_with_roots(
+        rules,
+        mode,
+        alias,
+        args,
+        trusted_read,
+        tool_requires_approval,
+        None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -384,17 +426,25 @@ fn decide_for_call_with_roots(
     for (action, resource) in &resources {
         let mut matched = None;
         for rule in &rules.rules {
-            if rule.action == Action::Tool && resource_matches(Action::Tool, &rule.resource, alias) {
+            if rule.action == Action::Tool && resource_matches(Action::Tool, &rule.resource, alias)
+            {
                 matched = Some((rule.effect, Action::Tool, alias));
-            } else if rule.action == *action && (resource_matches(*action, &rule.resource, resource)
-                || (*action == Action::Path && roots.is_some_and(|(selected, canonical)| {
-                    [selected, canonical].iter().any(|root| path_matches(&rule.resource, &root.join(resource).to_string_lossy()))
-                }))) {
+            } else if rule.action == *action
+                && (resource_matches(*action, &rule.resource, resource)
+                    || (*action == Action::Path
+                        && roots.is_some_and(|(selected, canonical)| {
+                            [selected, canonical].iter().any(|root| {
+                                path_matches(&rule.resource, &root.join(resource).to_string_lossy())
+                            })
+                        })))
+            {
                 matched = Some((rule.effect, *action, resource.as_str()));
             }
         }
         match matched {
-            Some((Effect::Deny, matched_action, matched_resource)) => return Decision::Deny(deny_reason(matched_action, matched_resource)),
+            Some((Effect::Deny, matched_action, matched_resource)) => {
+                return Decision::Deny(deny_reason(matched_action, matched_resource))
+            }
             Some((Effect::Ask, _, _)) => ask = true,
             Some((Effect::Allow, _, _)) => rule_allowed = true,
             None => match mode.automatic_reason(trusted_read) {
@@ -403,7 +453,15 @@ fn decide_for_call_with_roots(
             },
         }
     }
-    if ask { Decision::Ask } else { Decision::Allow(automatic_reason.unwrap_or(if rule_allowed { RULE_ALLOW_REASON } else { "allowed" })) }
+    if ask {
+        Decision::Ask
+    } else {
+        Decision::Allow(automatic_reason.unwrap_or(if rule_allowed {
+            RULE_ALLOW_REASON
+        } else {
+            "allowed"
+        }))
+    }
 }
 
 pub(crate) fn decide_for_agent_tool(
@@ -412,17 +470,35 @@ pub(crate) fn decide_for_agent_tool(
     tool: &crate::connectors::AgentTool,
     args: &Value,
 ) -> Decision {
-    decide_for_call_with_roots(rules, mode, &tool.alias, args, tool.trusted_read(),
-        tool.requires_approval(args), tool.workspace_permission_roots())
+    decide_for_call_with_roots(
+        rules,
+        mode,
+        &tool.alias,
+        args,
+        tool.trusted_read(),
+        tool.requires_approval(args),
+        tool.workspace_permission_roots(),
+    )
 }
 
 /// The user explicitly chose this file for the prompt. A saved path or tool
 /// denial still takes precedence over that request.
-pub(crate) fn check_selected_file_read(store: &crate::store::Store, root: &std::path::Path, path: &str) -> Result<(), String> {
+pub(crate) fn check_selected_file_read(
+    store: &crate::store::Store,
+    root: &std::path::Path,
+    path: &str,
+) -> Result<(), String> {
     let rules = load_checked(store)?;
     let canonical = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
-    match decide_for_call_with_roots(&rules, crate::permissions::AccessMode::FullAccess, "workspace_read_file",
-        &serde_json::json!({"path":path}), true, false, Some((root, &canonical))) {
+    match decide_for_call_with_roots(
+        &rules,
+        crate::permissions::AccessMode::FullAccess,
+        "workspace_read_file",
+        &serde_json::json!({"path":path}),
+        true,
+        false,
+        Some((root, &canonical)),
+    ) {
         Decision::Deny(reason) => Err(reason),
         _ => Ok(()),
     }
@@ -432,22 +508,49 @@ pub(crate) fn check_selected_file_read(store: &crate::store::Store, root: &std::
 /// target cannot erase a later Deny or Ask on another target.
 fn classify_resources(alias: &str, args: &Value) -> Vec<(Action, String)> {
     let paths: Vec<String> = match alias {
-        "workspace_apply_patch" => args.get("changes").and_then(Value::as_array)
-            .into_iter().flatten().filter_map(|change| change.get("path").and_then(Value::as_str))
-            .filter(|path| !path.is_empty()).map(str::to_string).collect(),
-        "workspace_read_files" => args.get("files").and_then(Value::as_array)
-            .into_iter().flatten().filter_map(|item| item.get("path").and_then(Value::as_str))
-            .filter(|path| !path.is_empty()).map(str::to_string).collect(),
-        "workspace_outline" => args.get("paths").and_then(Value::as_array)
-            .into_iter().flatten().filter_map(Value::as_str)
-            .filter(|path| !path.is_empty()).map(str::to_string).collect(),
-        "workspace_copy_file" | "workspace_move_file" | "workspace_copy_directory" | "workspace_move_directory" =>
-            ["path", "destination"].iter().filter_map(|key| args.get(*key).and_then(Value::as_str))
-                .filter(|path| !path.is_empty()).map(str::to_string).collect(),
+        "workspace_apply_patch" => args
+            .get("changes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|change| change.get("path").and_then(Value::as_str))
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .collect(),
+        "workspace_read_files" => args
+            .get("files")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.get("path").and_then(Value::as_str))
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .collect(),
+        "workspace_outline" => args
+            .get("paths")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .collect(),
+        "workspace_copy_file"
+        | "workspace_move_file"
+        | "workspace_copy_directory"
+        | "workspace_move_directory" => ["path", "destination"]
+            .iter()
+            .filter_map(|key| args.get(*key).and_then(Value::as_str))
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .collect(),
         _ => Vec::new(),
     };
-    if paths.is_empty() { vec![classify(alias, args)] }
-    else { paths.into_iter().map(|path| (Action::Path, path)).collect() }
+    if paths.is_empty() {
+        vec![classify(alias, args)]
+    } else {
+        paths.into_iter().map(|path| (Action::Path, path)).collect()
+    }
 }
 
 /// Evaluate a nested call against the current saved rules after resolving its
@@ -490,8 +593,12 @@ pub fn classify(alias: &str, args: &Value) -> (Action, String) {
         "shell_run" | "process_start" | "check_run" | "verification_run" => {
             (Action::Command, string_arg(args, &["command"]))
         }
-        "local_install_package" => (Action::Command, crate::package_install::Install::parse(args)
-            .map(|install| install.preview()).unwrap_or_default()),
+        "local_install_package" => (
+            Action::Command,
+            crate::package_install::Install::parse(args)
+                .map(|install| install.preview())
+                .unwrap_or_default(),
+        ),
         "run_code" => (Action::Command, string_arg(args, &["code"])),
         // A terminal receives the shell line it is asked to run.
         "terminal_send" => (Action::Command, string_arg(args, &["command", "input"])),
@@ -528,7 +635,11 @@ pub fn classify(alias: &str, args: &Value) -> (Action, String) {
             Action::Path,
             args.get("files")
                 .and_then(Value::as_array)
-                .and_then(|items| items.iter().find_map(|item| item.get("path").and_then(Value::as_str)))
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .find_map(|item| item.get("path").and_then(Value::as_str))
+                })
                 .unwrap_or_default()
                 .to_string(),
         ),
@@ -550,7 +661,11 @@ pub fn classify(alias: &str, args: &Value) -> (Action, String) {
 #[tauri::command]
 pub fn list_permission_rules(state: State<'_, crate::AppState>) -> Result<Vec<RuleView>, String> {
     let store = state.database()?;
-    Ok(load_checked(&store)?.rules.iter().map(RuleView::from_rule).collect())
+    Ok(load_checked(&store)?
+        .rules
+        .iter()
+        .map(RuleView::from_rule)
+        .collect())
 }
 
 /// Replace the persisted rules.
@@ -832,9 +947,7 @@ fn glob_matches(
                         value_index += 1;
                         continue;
                     }
-                    Token::Any
-                        if separator.is_none_or(|barrier| value[value_index] != barrier) =>
-                    {
+                    Token::Any if separator.is_none_or(|barrier| value[value_index] != barrier) => {
                         pattern_index += 1;
                         value_index += 1;
                         continue;
@@ -1042,7 +1155,10 @@ mod tests {
                 assert!(!rules(vec![scoped.clone(), deny.clone()]).may_offer_tool(alias));
                 assert!(!rules(vec![deny.clone(), scoped]).may_offer_tool("todo_add"));
             }
-            assert!(!rules(vec![deny.clone(), rule(action, pattern, Effect::Deny)]).may_offer_tool(alias));
+            assert!(
+                !rules(vec![deny.clone(), rule(action, pattern, Effect::Deny)])
+                    .may_offer_tool(alias)
+            );
         }
         let allow = rule(Action::Tool, "workspace_*", Effect::Allow);
         let block = rule(Action::Tool, "workspace_read_file", Effect::Deny);
@@ -1140,11 +1256,29 @@ mod tests {
             false,
         );
         assert_eq!(without_pin, Decision::Allow(RULE_ALLOW_REASON));
-        assert_eq!(decide_for_tool(&RuleSet::default(), crate::permissions::AccessMode::FullAccess,
-            Action::Tool, "git_commit", false, true), Decision::Ask);
+        assert_eq!(
+            decide_for_tool(
+                &RuleSet::default(),
+                crate::permissions::AccessMode::FullAccess,
+                Action::Tool,
+                "git_commit",
+                false,
+                true
+            ),
+            Decision::Ask
+        );
         let deny = rules(vec![rule(Action::Tool, "git_commit", Effect::Deny)]);
-        assert!(matches!(decide_for_tool(&deny, crate::permissions::AccessMode::FullAccess,
-            Action::Tool, "git_commit", false, true), Decision::Deny(_)));
+        assert!(matches!(
+            decide_for_tool(
+                &deny,
+                crate::permissions::AccessMode::FullAccess,
+                Action::Tool,
+                "git_commit",
+                false,
+                true
+            ),
+            Decision::Deny(_)
+        ));
     }
 
     #[test]
@@ -1154,11 +1288,37 @@ mod tests {
         let alias = "workspace_read_file";
         let path_deny = rule(Action::Path, "private/**", Effect::Deny);
         let tool_allow = rule(Action::Tool, alias, Effect::Allow);
-        assert!(matches!(decide_for_call(&rules(vec![tool_allow.clone(), path_deny.clone()]), mode, alias, &args, true, false), Decision::Deny(_)));
-        assert_eq!(decide_for_call(&rules(vec![path_deny, tool_allow]), mode, alias, &args, true, false), Decision::Allow(RULE_ALLOW_REASON));
-        assert_eq!(decide_for_call(&RuleSet::default(), mode, alias, &args, true, true), Decision::Ask);
+        assert!(matches!(
+            decide_for_call(
+                &rules(vec![tool_allow.clone(), path_deny.clone()]),
+                mode,
+                alias,
+                &args,
+                true,
+                false
+            ),
+            Decision::Deny(_)
+        ));
+        assert_eq!(
+            decide_for_call(
+                &rules(vec![path_deny, tool_allow]),
+                mode,
+                alias,
+                &args,
+                true,
+                false
+            ),
+            Decision::Allow(RULE_ALLOW_REASON)
+        );
+        assert_eq!(
+            decide_for_call(&RuleSet::default(), mode, alias, &args, true, true),
+            Decision::Ask
+        );
         let deny = rules(vec![rule(Action::Tool, alias, Effect::Deny)]);
-        assert!(matches!(decide_for_call(&deny, mode, alias, &args, true, true), Decision::Deny(_)));
+        assert!(matches!(
+            decide_for_call(&deny, mode, alias, &args, true, true),
+            Decision::Deny(_)
+        ));
     }
 
     #[test]
@@ -1305,24 +1465,84 @@ mod tests {
         let transfer = json!({"path":"public.txt","destination":"private.txt"});
         let batch_read = json!({"files":[{"path":"public.txt"},{"path":"private.txt"}]});
         let outline = json!({"paths":["public.txt","private.txt"]});
-        for (alias, args) in [("workspace_apply_patch", &patch), ("workspace_copy_file", &transfer),
-            ("workspace_move_file", &transfer), ("workspace_copy_directory", &transfer), ("workspace_move_directory", &transfer),
-            ("workspace_read_files", &batch_read), ("workspace_outline", &outline)] {
+        for (alias, args) in [
+            ("workspace_apply_patch", &patch),
+            ("workspace_copy_file", &transfer),
+            ("workspace_move_file", &transfer),
+            ("workspace_copy_directory", &transfer),
+            ("workspace_move_directory", &transfer),
+            ("workspace_read_files", &batch_read),
+            ("workspace_outline", &outline),
+        ] {
             for effect in [Effect::Deny, Effect::Ask] {
-                let rules = RuleSet { rules: vec![Rule { action: Action::Path, resource: "private.txt".into(), effect }] };
+                let rules = RuleSet {
+                    rules: vec![Rule {
+                        action: Action::Path,
+                        resource: "private.txt".into(),
+                        effect,
+                    }],
+                };
                 let result = decide_for_call(&rules, mode, alias, args, false, false);
-                assert_eq!(matches!(result, Decision::Deny(_)), effect == Effect::Deny, "{alias}: {result:?}");
-                assert_eq!(result == Decision::Ask, effect == Effect::Ask, "{alias}: {result:?}");
+                assert_eq!(
+                    matches!(result, Decision::Deny(_)),
+                    effect == Effect::Deny,
+                    "{alias}: {result:?}"
+                );
+                assert_eq!(
+                    result == Decision::Ask,
+                    effect == Effect::Ask,
+                    "{alias}: {result:?}"
+                );
             }
-            let allow_first = RuleSet { rules: vec![
-                Rule { action: Action::Tool, resource: alias.into(), effect: Effect::Allow },
-                Rule { action: Action::Path, resource: "private.txt".into(), effect: Effect::Deny },
-            ] };
-            assert!(matches!(decide_for_call(&allow_first, mode, alias, args, false, false), Decision::Deny(_)), "{alias}");
-            let mut deny_first = allow_first.clone(); deny_first.rules.reverse();
-            assert!(matches!(decide_for_call(&deny_first, mode, alias, args, false, false), Decision::Allow(_)), "{alias}");
-            let only_public = RuleSet { rules: vec![Rule { action: Action::Path, resource: "public.txt".into(), effect: Effect::Allow }] };
-            assert_eq!(decide_for_call(&only_public, crate::permissions::AccessMode::Ask, alias, args, false, false), Decision::Ask, "{alias}: an Allow for one path cannot grant the other");
+            let allow_first = RuleSet {
+                rules: vec![
+                    Rule {
+                        action: Action::Tool,
+                        resource: alias.into(),
+                        effect: Effect::Allow,
+                    },
+                    Rule {
+                        action: Action::Path,
+                        resource: "private.txt".into(),
+                        effect: Effect::Deny,
+                    },
+                ],
+            };
+            assert!(
+                matches!(
+                    decide_for_call(&allow_first, mode, alias, args, false, false),
+                    Decision::Deny(_)
+                ),
+                "{alias}"
+            );
+            let mut deny_first = allow_first.clone();
+            deny_first.rules.reverse();
+            assert!(
+                matches!(
+                    decide_for_call(&deny_first, mode, alias, args, false, false),
+                    Decision::Allow(_)
+                ),
+                "{alias}"
+            );
+            let only_public = RuleSet {
+                rules: vec![Rule {
+                    action: Action::Path,
+                    resource: "public.txt".into(),
+                    effect: Effect::Allow,
+                }],
+            };
+            assert_eq!(
+                decide_for_call(
+                    &only_public,
+                    crate::permissions::AccessMode::Ask,
+                    alias,
+                    args,
+                    false,
+                    false
+                ),
+                Decision::Ask,
+                "{alias}: an Allow for one path cannot grant the other"
+            );
         }
     }
 }

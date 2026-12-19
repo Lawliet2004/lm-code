@@ -38,7 +38,7 @@
 .message { padding: 10px 0 18px; }
 .message-user { margin: 8px 0 28px auto; padding: 12px 18px; border-radius: 18px 18px 6px 18px; width: fit-content; background: linear-gradient(155deg, var(--accent-soft), rgba(129, 140, 248, 0.09) 85%); border-color: var(--accent-soft); box-shadow: var(--shadow-sm); }
 .markdown { font-size: 15px; line-height: 1.75; }
-.conversation-turn { margin-bottom: 32px; content-visibility: auto; contain-intrinsic-size: auto 120px; }
+.conversation-turn { margin-bottom: 32px; }
 /* -------------------------------------------------------------
    Agent trace: reasoning steps, tool calls, web results
 ------------------------------------------------------------- */
@@ -1891,7 +1891,7 @@ details.trace-thought-details .trace-thought-content .markdown { font-size: 12.5
 .sidechat-empty p { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
 
 .sidechat-messages { display: flex; flex-direction: column; gap: 14px; padding: 4px 0 8px; }
-.sidechat-message { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: 13.5px; line-height: 1.55; color: var(--text); content-visibility: auto; contain-intrinsic-size: auto 96px; }
+.sidechat-message { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: 13.5px; line-height: 1.55; color: var(--text); }
 .sidechat-message-user { padding: 10px 13px; border-radius: 14px 14px 4px 14px; background: var(--hover); border: 0; align-self: flex-end; max-width: 90%; }
 .sidechat-message-assistant { padding: 2px 2px; }
 .sidechat-message-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

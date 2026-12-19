@@ -22,10 +22,7 @@ fn key(state: &AppState) -> Option<String> {
             {
                 continue;
             }
-            if let Ok(Some(bytes)) = state
-                .vault
-                .load(&crate::providers::credential_id(&p.id))
-            {
+            if let Ok(Some(bytes)) = state.vault.load(&crate::providers::credential_id(&p.id)) {
                 if let Ok(value) = String::from_utf8(bytes) {
                     if !value.trim().is_empty() {
                         return Some(value.trim().into());

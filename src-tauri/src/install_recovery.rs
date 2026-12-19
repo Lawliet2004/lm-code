@@ -120,8 +120,14 @@ mod tests {
         assert_eq!(clean(temp.path(), false).unwrap(), 2);
         assert!(!model_dir.join("model.gguf.part").exists());
         assert!(!temp.path().join("catalog-model.gguf.part").exists());
-        assert_eq!(std::fs::read(model_dir.join("model.gguf")).unwrap(), b"keep");
-        assert_eq!(std::fs::read(temp.path().join("notes.txt")).unwrap(), b"keep");
+        assert_eq!(
+            std::fs::read(model_dir.join("model.gguf")).unwrap(),
+            b"keep"
+        );
+        assert_eq!(
+            std::fs::read(temp.path().join("notes.txt")).unwrap(),
+            b"keep"
+        );
     }
     #[test]
     fn removes_only_recognized_partial_layouts() {

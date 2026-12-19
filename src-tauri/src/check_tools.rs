@@ -888,7 +888,14 @@ pub(crate) async fn execute_observed(
             let args: ReportArgs = serde_json::from_value(args).map_err(|e| e.to_string())?;
             let wait = args.wait_ms.unwrap_or(0).min(MAX_REPORT_WAIT_MS);
             if wait > 0 {
-                registry.wait_for_terminal(owner, workspace, &args.id, std::time::Duration::from_millis(wait)).await?;
+                registry
+                    .wait_for_terminal(
+                        owner,
+                        workspace,
+                        &args.id,
+                        std::time::Duration::from_millis(wait),
+                    )
+                    .await?;
             }
             let snapshot = registry.retained_output(owner, workspace, &args.id)?;
             // Parsing a large report is read-only CPU work. Offload it so

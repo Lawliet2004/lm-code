@@ -2,6 +2,7 @@ import { GIT_BRANCH_CHANGED_EVENT } from '../lib/gitEvents';
 import { ChatMark } from './ChatMark';
 import { ProjectViewMenu, useProjectView } from './ProjectViewMenu';
 import { useState, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { SessionRunIndicator } from './SessionRunIndicator';
 import './Sidebar.css';
 import {
@@ -88,6 +89,20 @@ function formatRelativeTime(timestamp: number, now: number): string {
   return `${months}mo`;
 }
 
+function formatPreviewTime(timestamp: number, now: number): string {
+  if (timestamp <= 0 || !Number.isFinite(new Date(timestamp).getTime())) return '';
+  const minutes = Math.floor(Math.max(0, now - timestamp) / 60000);
+  if (minutes < 1) return 'now';
+  const hours = Math.floor(minutes / 60);
+  const days = Math.floor(hours / 24);
+  const [value, unit]: [number, Intl.RelativeTimeFormatUnit] = minutes < 60
+    ? [minutes, 'minute']
+    : hours < 24 ? [hours, 'hour']
+    : days < 30 ? [days, 'day']
+    : [Math.floor(days / 30), 'month'];
+  return new Intl.RelativeTimeFormat(undefined, { numeric: 'always', style: 'long' }).format(-value, unit);
+}
+
 function readCollapsedFolders(): Record<string, boolean> {
   try {
     const raw = localStorage.getItem('lmcode-collapsed-folders');
@@ -155,6 +170,48 @@ export function historyTitle(title: string) {
   } catch {
     return 'Attached files';
   }
+}
+
+function FolderReveal({ expanded, children }: { expanded: boolean; children: ReactNode }) {
+  const [mounted, setMounted] = useState(expanded);
+  const [shown, setShown] = useState(expanded);
+
+  useEffect(() => {
+    let frame = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (expanded) {
+      setMounted(true);
+      // Mount at zero height, then reveal on the next frame so the grid track
+      // transitions instead of jumping straight to its final height.
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => setShown(true));
+      });
+    } else {
+      setShown(false);
+      // Fallback ensures unmount even when transitions are disabled (reduced motion / jsdom).
+      timer = setTimeout(() => setMounted(false), 450);
+    }
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      if (timer) clearTimeout(timer);
+    };
+  }, [expanded]);
+
+  if (!mounted) return null;
+  return (
+    <div
+      className={`codex-folder-reveal ${shown ? '' : 'is-collapsed'}`}
+      aria-hidden={!expanded}
+      inert={!expanded}
+      onTransitionEnd={event => {
+        if (!expanded && event.target === event.currentTarget && event.propertyName === 'grid-template-rows') {
+          setMounted(false);
+        }
+      }}
+    >
+      <div className="codex-folder-reveal-inner">{children}</div>
+    </div>
+  );
 }
 
 export function Sidebar(props: Props) {
@@ -227,10 +284,49 @@ export function Sidebar(props: Props) {
   const [archivedExpanded, setArchivedExpanded] = useState(false);
   const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
   const [now, setNow] = useState(Date.now);
+  const [hoverPreview, setHoverPreview] = useState<{ id: string; left: number; top: number; folder?: boolean } | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000);
     return () => window.clearInterval(timer);
   }, []);
+  useEffect(() => () => {
+    if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+  }, []);
+
+  function hideConversationPreview() {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoverPreview(null);
+  }
+
+  const lastListScroll = useRef(-Infinity);
+  function onListScroll() {
+    lastListScroll.current = performance.now();
+    hideConversationPreview();
+  }
+
+  function scheduleConversationPreview(id: string, row: HTMLButtonElement, folder = false) {
+    if (window.matchMedia?.('(hover: none)').matches) return;
+    // A stationary pointer crosses rows during wheel and touchpad scrolling.
+    if (performance.now() - lastListScroll.current < 160 && !row.matches(':focus-visible')) return;
+    if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+    setHoverPreview(null);
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      if (!row.isConnected) return;
+      const rect = (folder ? row.parentElement ?? row : row).getBoundingClientRect();
+      const width = Math.min(300, window.innerWidth - 24);
+      const right = rect.right + 12;
+      const left = right + width <= window.innerWidth - 12
+        ? right
+        : Math.max(12, rect.left - width - 12);
+      const top = Math.max(12, Math.min(rect.top, window.innerHeight - 112));
+      setHoverPreview({ id, left, top, folder });
+    }, 400);
+  }
   const [projectMru, setProjectMru] = useState<Record<string, number>>(readProjectMru);
   useEffect(() => {
     try {
@@ -287,6 +383,7 @@ export function Sidebar(props: Props) {
       if (e.key === 'Escape') {
         setMenuOpenId(null);
         setProjectMenuOpenId(null);
+        hideConversationPreview();
       }
     }
     window.addEventListener('mousedown', handlePointerDown);
@@ -431,6 +528,9 @@ export function Sidebar(props: Props) {
   }, [props.search, searchAttempt]);
 
   const [view, changeView] = useProjectView();
+  useEffect(() => {
+    if (view.archived) setArchivedExpanded(true);
+  }, [view.archived]);
   const projectSettings = useProjectSettings();
   const grouping = view['Group By'];
   const sort = view['Sort By'];
@@ -752,9 +852,8 @@ export function Sidebar(props: Props) {
       : isRunning && view['Running Indicator'] !== 'Off' ? <SessionRunIndicator style={view['Running Indicator']} />
       : state === 'New response' ? <span className="chat-unread" />
       : showPins && meta.pinned ? <Pin size={13} className="chat-pin-icon" /> : null;
-    const rowTitle = [c.title, !isDetailed && grouping !== 'Project' ? projectName : '', state === 'Idle' ? '' : state]
-      .filter(Boolean)
-      .join(' · ');
+    const previewTime = formatRelativeTime(c.updatedAt, now);
+    const previewId = `conversation-hover-preview-${c.id}`;
 
     if (renamingRow === rowKey) {
       return (
@@ -798,14 +897,19 @@ export function Sidebar(props: Props) {
           className="codex-chat-btn"
           aria-label={c.title}
           aria-current={active ? 'page' : undefined}
-          aria-description={[projectName, branch, time, state === 'Idle' ? '' : state].filter(Boolean).join(', ') || undefined}
+          aria-describedby={hoverPreview?.id === c.id ? previewId : undefined}
+          aria-description={[projectName, previewTime, state === 'Idle' ? '' : state].filter(Boolean).join(', ') || undefined}
           disabled={navBusy}
+          onMouseEnter={e => scheduleConversationPreview(c.id, e.currentTarget)}
+          onMouseLeave={hideConversationPreview}
+          onFocus={e => scheduleConversationPreview(c.id, e.currentTarget)}
+          onBlur={hideConversationPreview}
           onClick={() => {
+            hideConversationPreview();
             const pid = conversationProjectId(workspace, c.id);
             if (pid) touchProjectMru(pid);
             props.onSelect(c.id);
           }}
-          title={rowTitle}
         >
           {indicator && <span className="chat-marker" aria-hidden="true">{indicator}</span>}
           <span className="codex-chat-copy">
@@ -1103,7 +1207,7 @@ export function Sidebar(props: Props) {
             <ChevronDown size={13} className={`codex-folder-chevron ${pinnedCollapsed ? 'collapsed' : ''}`} aria-hidden="true" />
           </button>
           {!pinnedCollapsed && (
-            <div className="sidebar-scroll sidebar-pinned-list">
+            <div className="sidebar-scroll sidebar-pinned-list" onScroll={onListScroll}>
               {pinnedConversations.map(c => renderChatItem(c, { inPinned: true, detailed: flatRowLayout }))}
             </div>
           )}
@@ -1124,7 +1228,7 @@ export function Sidebar(props: Props) {
       {error && <p role="alert" className="sidebar-error">{error}</p>}
 
       {/* Project list & nested chats */}
-      <div className="conversation-list sidebar-scroll codex-project-list">
+      <div className="conversation-list sidebar-scroll codex-project-list" onScroll={onListScroll}>
         {!props.search.trim() && !filtering && !effectiveProjects.length && !activeConversations.length && <p className="sidebar-project-empty">Add a folder to start a project.</p>}
         {props.search.trim() ? (
           <>
@@ -1186,7 +1290,11 @@ export function Sidebar(props: Props) {
                       type="button"
                       className="codex-folder-label"
                       aria-expanded={!isCollapsed}
-                      title={project.path ? `${project.name} (${project.path})` : project.name}
+                      aria-describedby={hoverPreview?.folder && hoverPreview.id === project.id ? 'folder-preview' : undefined}
+                      onMouseEnter={e => grouping === 'Project' && scheduleConversationPreview(project.id, e.currentTarget, true)}
+                      onMouseLeave={hideConversationPreview}
+                      onBlur={hideConversationPreview}
+                      onMouseDown={hideConversationPreview}
                       onClick={() => toggleFolder(project.id, running, isCollapsed)}
                     >
                       <ChevronDown
@@ -1286,7 +1394,7 @@ export function Sidebar(props: Props) {
                     </div>}
                   </div>
 
-                  {!isCollapsed && (
+                  <FolderReveal expanded={!isCollapsed}>
                     <div className="codex-nested-tasks">
                       {totalCount === 0 && (
                         <p className="codex-folder-empty">No chats yet</p>
@@ -1305,7 +1413,7 @@ export function Sidebar(props: Props) {
                         </button>
                       )}
                     </div>
-                  )}
+                  </FolderReveal>
                 </div>
               );
             })}
@@ -1344,11 +1452,11 @@ export function Sidebar(props: Props) {
                   </button>
                   <span className="codex-folder-count" aria-hidden="true">{archivedConversations.length}</span>
                 </div>
-                {archivedExpanded && (
+                <FolderReveal expanded={archivedExpanded}>
                   <div className={`codex-nested-tasks ${flatRowLayout ? 'is-detailed' : ''}`}>
                     {archivedConversations.map(c => renderChatItem(c, { detailed: flatRowLayout }))}
                   </div>
-                )}
+                </FolderReveal>
               </div>
             )}
 
@@ -1365,6 +1473,42 @@ export function Sidebar(props: Props) {
           </>
         )}
       </div>
+      {hoverPreview && (() => {
+        if (hoverPreview.folder) {
+          const project = projects.get(hoverPreview.id);
+          if (!project) return null;
+          const count = conversationsByProject.get(project.id)?.length ?? 0;
+          return createPortal(
+            <div id="folder-preview" role="tooltip" className="conversation-hover-preview"
+              style={{ left: hoverPreview.left, top: hoverPreview.top }}>
+              <div className="conversation-hover-title">{project.name}</div>
+              <div className="conversation-hover-meta">{count} {count === 1 ? 'chat' : 'chats'}</div>
+              {project.path && <div className="conversation-hover-project">{project.path}</div>}
+            </div>, document.body,
+          );
+        }
+        const conversation = props.conversations.find(item => item.id === hoverPreview.id);
+        if (!conversation) return null;
+        const projectId = conversationProjectId(workspace, conversation.id);
+        const projectName = projects.get(projectId ?? '')?.name ?? 'No project';
+        return createPortal(
+          <div
+            id={`conversation-hover-preview-${conversation.id}`}
+            className="conversation-hover-preview"
+            role="tooltip"
+            style={{ left: hoverPreview.left, top: hoverPreview.top }}
+          >
+            <div className="conversation-hover-title">{historyTitle(conversation.title)}</div>
+            <div className="conversation-hover-meta">
+              <time dateTime={new Date(conversation.updatedAt).toISOString()}>
+                {formatPreviewTime(conversation.updatedAt, now)}
+              </time>
+              <span className="conversation-hover-project">{projectName}</span>
+            </div>
+          </div>,
+          document.body,
+        );
+      })()}
       {props.footer}
     </aside>
   );

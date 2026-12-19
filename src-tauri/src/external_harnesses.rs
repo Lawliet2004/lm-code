@@ -601,7 +601,7 @@ if [ "$1" = app-server ]; then
 elif [ "$1" = acp ]; then
     echo '{"id":1,"result":{"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}'
     recv
-    echo '{"id":2,"result":{"sessionId":"session-2","modes":{"currentModeId":"default"}}}'
+    echo '{"id":2,"result":{"sessionId":"session-2","modes":{"currentModeId":"default"},"configOptions":[{"id":"model","currentValue":"gemini-helium","options":[{"value":"gemini-helium","name":"Gemini Helium"}]}]}}'
     recv
     echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","kind":"execute","toolCallId":"cmd","title":"Run ls","rawInput":{"CommandLine":"ls"}}}}'
     echo '{"id":3,"method":"session/request_permission","params":{"toolCall":{"title":"Run ls","toolCallId":"cmd"},"options":[{"kind":"allow_always","optionId":"forever"},{"kind":"allow_once","optionId":"once"}]}}'
@@ -610,7 +610,7 @@ elif [ "$1" = acp ]; then
     echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"cmd","content":[{"type":"content","content":{"type":"text","text":"out"}}]}}}'
     echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"cmd","status":"completed","rawOutput":{"stdout":"out","exitCode":0}}}}'
     echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"Ready."}}}}'
-    echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+    echo '{"id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":140,"cachedReadTokens":60,"outputTokens":20,"totalTokens":220}}}'
 else
     exit 5
 fi
@@ -624,6 +624,10 @@ fi
             let mut hub = ProviderHubConfig::default();
             for driver in [ProviderDriverKind::Codex, ProviderDriverKind::Antigravity] {
                 let mut inst = ProviderInstanceConfig::default_for(driver, true);
+                inst.approval_mode = "request-review".into();
+                if driver == ProviderDriverKind::Antigravity {
+                    inst.model = "gemini-helium".into();
+                }
                 inst.binary_path = script.to_string_lossy().into_owned();
                 inst.home_path = dir.path().join(driver.id()).to_string_lossy().into_owned();
                 hub.instances.push(inst);
@@ -696,6 +700,15 @@ fi
             .lines()
             .any(|line| line.contains("session/resume") && line.contains("session-2")));
         let store = state.database().unwrap();
+        let usage = store.usage_history(0).unwrap();
+        assert_eq!(usage.len(), 4);
+        for turn in [&usage[1], &usage[3]] {
+            assert_eq!(turn["provider"], "antigravity");
+            assert_eq!(turn["model"], "gemini-helium");
+            assert_eq!(turn["input"], 200);
+            assert_eq!(turn["cached"], 60);
+            assert_eq!(turn["output"], 20);
+        }
         let events = store.session_events(&chat, None, None).unwrap();
         let results: Vec<_> = events
             .iter()

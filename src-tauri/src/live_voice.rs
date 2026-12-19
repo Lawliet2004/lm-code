@@ -51,10 +51,7 @@ impl Calls {
         self.remove(None);
     }
     pub fn is_active(&self) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some()
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
     fn send(&self, id: &str, input: Input) -> Result<(), String> {
         let slot = self.0.lock().unwrap_or_else(|e| e.into_inner());

@@ -183,19 +183,21 @@ impl Vault {
         validate_id(id)?;
         let vault = self.clone();
         tokio::task::spawn_blocking(move || {
-            let _guard = vault.lock.lock().map_err(|_| "Credential vault lock unavailable.")?;
+            let _guard = vault
+                .lock
+                .lock()
+                .map_err(|_| "Credential vault lock unavailable.")?;
             if vault.load_locked(id)?.as_deref() != Some(expected.as_slice()) {
                 return Err("The saved login changed during credential refresh.".into());
             }
             vault.save_locked(id, &secret)
-        }).await.map_err(|error| error.to_string())?
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 
     /// Remove a credential without blocking the async worker.
-    pub async fn clear_blocking(
-        self: &std::sync::Arc<Self>,
-        id: &str,
-    ) -> Result<(), String> {
+    pub async fn clear_blocking(self: &std::sync::Arc<Self>, id: &str) -> Result<(), String> {
         let vault = std::sync::Arc::clone(self);
         let id = id.to_string();
         tokio::task::spawn_blocking(move || vault.clear(&id))

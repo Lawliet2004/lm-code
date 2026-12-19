@@ -14,8 +14,7 @@
 use crate::provider_hub::{
     process::{
         expand_tilde, extract_content_text, non_empty_str, probe_cli_version, read_json_line,
-        resolve_binary, strip_ansi, wrap_stdio_command, write_json_line,
-        DEFAULT_PROBE_TIMEOUT,
+        resolve_binary, strip_ansi, wrap_stdio_command, write_json_line, DEFAULT_PROBE_TIMEOUT,
     },
     registry::{BoxFuture, DriverAuthCommand, DriverProbeOutput, ProviderDriver},
     types::{
@@ -80,7 +79,11 @@ fn build_claude_env(
             .rev()
             .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
             .map(|(_, v)| expand_tilde(v))
-            .or_else(|| std::env::var("CLAUDE_CONFIG_DIR").ok().map(|v| expand_tilde(&v)))
+            .or_else(|| {
+                std::env::var("CLAUDE_CONFIG_DIR")
+                    .ok()
+                    .map(|v| expand_tilde(&v))
+            })
     };
 
     (env, config_dir)
@@ -106,7 +109,9 @@ fn format_subscription_label(raw: &str) -> String {
 }
 
 /// Parse Claude CLI control-protocol `initialize` response into live account & models.
-pub fn parse_claude_control_initialize(response: &Value) -> (ProviderAuthStatus, Vec<ProviderModelInfo>) {
+pub fn parse_claude_control_initialize(
+    response: &Value,
+) -> (ProviderAuthStatus, Vec<ProviderModelInfo>) {
     let payload = response
         .pointer("/response/response")
         .or_else(|| response.get("response"))
@@ -206,8 +211,11 @@ pub fn parse_claude_control_initialize(response: &Value) -> (ProviderAuthStatus,
             } else {
                 Vec::new()
             };
-            let default_effort = non_empty_str(item.get("defaultEffort"))
-                .or_else(|| supported_efforts.contains(&"high".to_string()).then(|| "high".into()));
+            let default_effort = non_empty_str(item.get("defaultEffort")).or_else(|| {
+                supported_efforts
+                    .contains(&"high".to_string())
+                    .then(|| "high".into())
+            });
             models.push(ProviderModelInfo {
                 id: slug,
                 name,
@@ -419,17 +427,16 @@ pub fn parse_claude_stream_event(line: &str) -> Vec<ExternalEvent> {
                         "thinking" => {
                             if let Some(thinking) = block.get("thinking").and_then(Value::as_str) {
                                 if !thinking.is_empty() {
-                                    events.push(ExternalEvent::ReasoningDelta(
-                                        thinking.to_string(),
-                                    ));
+                                    events
+                                        .push(ExternalEvent::ReasoningDelta(thinking.to_string()));
                                 }
                             }
                         }
                         "tool_use" => {
                             let call_id = non_empty_str(block.get("id"))
                                 .unwrap_or_else(|| format!("tool-{}", uuid::Uuid::new_v4()));
-                            let name = non_empty_str(block.get("name"))
-                                .unwrap_or_else(|| "tool".into());
+                            let name =
+                                non_empty_str(block.get("name")).unwrap_or_else(|| "tool".into());
                             let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
                             let command = non_empty_str(input.get("command"));
                             events.push(ExternalEvent::ToolStarted {
@@ -611,7 +618,8 @@ impl ProviderDriver for ClaudeDriver {
             let Some(bin) = resolved else {
                 out.auth = ProviderAuthStatus {
                     status: "not_installed".into(),
-                    hint: "Install Claude Code (`claude`) or set Binary path, then authorize.".into(),
+                    hint: "Install Claude Code (`claude`) or set Binary path, then authorize."
+                        .into(),
                     ..Default::default()
                 };
                 return out;
@@ -631,7 +639,9 @@ impl ProviderDriver for ClaudeDriver {
                     }
                 }
                 Err(error) => {
-                    out.auth = probe_claude_auth_status(&bin, &env, &removals, config_dir.as_deref()).await;
+                    out.auth =
+                        probe_claude_auth_status(&bin, &env, &removals, config_dir.as_deref())
+                            .await;
                     if out.auth.status == "error" {
                         out.error = Some(out.auth.hint.clone());
                     } else if out.auth.is_authenticated() {
@@ -861,7 +871,8 @@ mod tests {
         std::fs::write(dir.path().join(".credentials.json"), "{}").unwrap();
         // `false` exits non-zero without JSON, so the official status probe fails.
         let env = vec![("ANTHROPIC_API_KEY".to_string(), "sk-ant-test".to_string())];
-        let auth = probe_claude_auth_status(Path::new("/bin/false"), &env, &[], Some(dir.path())).await;
+        let auth =
+            probe_claude_auth_status(Path::new("/bin/false"), &env, &[], Some(dir.path())).await;
         assert!(!auth.is_authenticated());
     }
 
@@ -890,7 +901,9 @@ mod tests {
                 .build_cli_invocation(&inst, &[], "hi", dir.path(), None)
                 .unwrap();
             assert!(
-                inv.args.windows(2).any(|w| w == ["--permission-mode", expected]),
+                inv.args
+                    .windows(2)
+                    .any(|w| w == ["--permission-mode", expected]),
                 "expected --permission-mode {expected} in {:?}",
                 inv.args
             );

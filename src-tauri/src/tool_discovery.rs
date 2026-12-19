@@ -57,15 +57,47 @@ const EVERYDAY: &[&str] = &[
 ];
 
 const CODING: &[&str] = &[
-    SEARCH, INVOKE, "artifact_read", "goal_status", "goal_update", "plan_submit", "ask_user",
-    "workspace_list_files", "workspace_read_file", "workspace_read_files", "workspace_outline",
-    "workspace_search_content", "workspace_glob_files", "workspace_apply_patch",
-    "workspace_edit_file", "workspace_multi_edit", "workspace_create_file", "workspace_write_file",
-    "workspace_copy_file", "workspace_open_preview", "workspace_view_image", "project_inspect", "development_guide",
-    "git_status", "git_diff", "shell_run", "process_start", "process_poll", "process_stop",
-    "verification_run", "verification_report", "check_run", "check_report",
-    "subagent", "todo_add", "todo_update", "compact_conversation", "web_search",
-    "ptc_run", "finish", "update_context",
+    SEARCH,
+    INVOKE,
+    "artifact_read",
+    "goal_status",
+    "goal_update",
+    "plan_submit",
+    "ask_user",
+    "workspace_list_files",
+    "workspace_read_file",
+    "workspace_read_files",
+    "workspace_outline",
+    "workspace_search_content",
+    "workspace_glob_files",
+    "workspace_apply_patch",
+    "workspace_edit_file",
+    "workspace_multi_edit",
+    "workspace_create_file",
+    "workspace_write_file",
+    "workspace_copy_file",
+    "workspace_open_preview",
+    "workspace_view_image",
+    "project_inspect",
+    "development_guide",
+    "git_status",
+    "git_diff",
+    "shell_run",
+    "process_start",
+    "process_poll",
+    "process_stop",
+    "verification_run",
+    "verification_report",
+    "check_run",
+    "check_report",
+    "subagent",
+    "todo_add",
+    "todo_update",
+    "compact_conversation",
+    "web_search",
+    "ptc_run",
+    "finish",
+    "update_context",
 ];
 
 pub fn registry() -> Vec<crate::tool_spec::ToolSpec> {
@@ -106,7 +138,9 @@ pub fn attach_for_turn(
                 .len(),
         );
         if bytes > MAX_CATALOG_BYTES {
-            return Err("Authorized tool schemas exceed 8 MiB; narrow the selected sources.".into());
+            return Err(
+                "Authorized tool schemas exceed 8 MiB; narrow the selected sources.".into(),
+            );
         }
     }
     if let Some(rules) = rules {
@@ -117,7 +151,11 @@ pub fn attach_for_turn(
         }
     }
     if tools.len() <= MAX_ADVERTISED
-        && (!coding || tools.iter().all(|tool| CODING.contains(&tool.alias.as_str()))) {
+        && (!coding
+            || tools
+                .iter()
+                .all(|tool| CODING.contains(&tool.alias.as_str())))
+    {
         return Ok(false);
     }
     attach_wrappers(tools)?;
@@ -129,7 +167,10 @@ pub(crate) fn wrappers_allowed(rules: Option<&crate::permission_rules::RuleSet>)
 }
 
 pub(crate) fn attach_wrappers(tools: &mut Vec<AgentTool>) -> Result<(), String> {
-    if tools.iter().any(|tool| matches!(tool.alias.as_str(), SEARCH | INVOKE)) {
+    if tools
+        .iter()
+        .any(|tool| matches!(tool.alias.as_str(), SEARCH | INVOKE))
+    {
         return Err("A selected tool conflicts with a reserved discovery alias.".into());
     }
     tools.extend([AgentTool::harness(SEARCH)?, AgentTool::harness(INVOKE)?]);
@@ -157,7 +198,10 @@ pub fn advertised<'a>(tools: impl IntoIterator<Item = &'a AgentTool>) -> Vec<&'a
     selected.sort_by(|a, b| a.alias.cmp(&b.alias));
     selected
 }
-pub fn advertised_for_turn<'a>(tools: impl IntoIterator<Item = &'a AgentTool>, coding: bool) -> Vec<&'a AgentTool> {
+pub fn advertised_for_turn<'a>(
+    tools: impl IntoIterator<Item = &'a AgentTool>,
+    coding: bool,
+) -> Vec<&'a AgentTool> {
     if !coding {
         return advertised(tools);
     }
@@ -206,15 +250,34 @@ pub(crate) fn rejected_call(
     call: &crate::tool_calls::ToolCall,
     error: &str,
 ) -> (&'static str, Value) {
-    let target = if call.name == INVOKE { call.arguments["name"].as_str() } else { None };
+    let target = if call.name == INVOKE {
+        call.arguments["name"].as_str()
+    } else {
+        None
+    };
     let denied = rules.and_then(|rules| {
-        std::iter::once(call.name.as_str()).chain(target).find(|alias| !rules.may_offer_tool(alias))
+        std::iter::once(call.name.as_str())
+            .chain(target)
+            .find(|alias| !rules.may_offer_tool(alias))
     });
     let (decision, code, reason) = match denied {
-        Some(alias) => ("denied", "permission-denied", format!("Denied by a permission rule for tool '{alias}'.")),
+        Some(alias) => (
+            "denied",
+            "permission-denied",
+            format!("Denied by a permission rule for tool '{alias}'."),
+        ),
         None => ("unavailable", "unavailable-tool", error.to_owned()),
     };
-    (decision, crate::tool_envelope::failure_notice(code, &reason, false, crate::tool_envelope::SIDE_NONE, &json!({})))
+    (
+        decision,
+        crate::tool_envelope::failure_notice(
+            code,
+            &reason,
+            false,
+            crate::tool_envelope::SIDE_NONE,
+            &json!({}),
+        ),
+    )
 }
 
 pub fn resolve<'a>(
@@ -550,10 +613,12 @@ mod catalog_tests {
     #[test]
     fn capability_kills_remove_discovery_and_target_contracts_stay_original() {
         let store = crate::store::Store::open_memory().unwrap();
-        let tools = [AgentTool::harness("git_commit").unwrap(),
+        let tools = [
+            AgentTool::harness("git_commit").unwrap(),
             AgentTool::harness("git_status").unwrap(),
             AgentTool::harness("todo_add").unwrap(),
-            AgentTool::harness(INVOKE).unwrap()];
+            AgentTool::harness(INVOKE).unwrap(),
+        ];
         let (commit,args)=resolve(tools.iter(),INVOKE,json!({"name":"git_commit","arguments":{"message":"change","expected_tree":"a".repeat(40)}})).unwrap();
         assert!(commit.requires_approval(&args));
         assert!(!commit.trusted_read());
@@ -575,31 +640,75 @@ mod catalog_tests {
     fn permission_denials_filter_deferred_targets_and_invalidate_search_pages() {
         use crate::permission_rules::{self, Action, Effect, Rule, RuleSet};
         let store = crate::store::Store::open_memory().unwrap();
-        let deny = |name: &str| Rule { action: Action::Tool, resource: name.into(), effect: Effect::Deny };
-        let mut rules = RuleSet { rules: vec![deny("selected_0099")] };
+        let deny = |name: &str| Rule {
+            action: Action::Tool,
+            resource: name.into(),
+            effect: Effect::Deny,
+        };
+        let mut rules = RuleSet {
+            rules: vec![deny("selected_0099")],
+        };
         permission_rules::save(&store, &rules).unwrap();
         let mut tools = synthetic(100);
         assert!(attach_for_turn(&mut tools, false, Some(&rules)).unwrap());
-        assert!(resolve(&tools, INVOKE, json!({"name":"selected_0099","arguments":{}})).is_err());
-        let page = search(&tools, &json!({"query":""}), &SearchPolicy::load(&store).unwrap()).unwrap();
+        assert!(resolve(
+            &tools,
+            INVOKE,
+            json!({"name":"selected_0099","arguments":{}})
+        )
+        .is_err());
+        let page = search(
+            &tools,
+            &json!({"query":""}),
+            &SearchPolicy::load(&store).unwrap(),
+        )
+        .unwrap();
         assert_eq!(page["total"], 99);
 
         rules.rules.push(deny("selected_0098"));
         permission_rules::save(&store, &rules).unwrap();
         let policy = SearchPolicy::load(&store).unwrap();
-        assert!(search(&tools, &json!({"query":"","expected_catalog_sha256":page["catalogSha256"]}), &policy).is_err());
-        assert_eq!(search(&tools, &json!({"query":"selected_0098"}), &policy).unwrap()["total"], 0);
+        assert!(search(
+            &tools,
+            &json!({"query":"","expected_catalog_sha256":page["catalogSha256"]}),
+            &policy
+        )
+        .is_err());
+        assert_eq!(
+            search(&tools, &json!({"query":"selected_0098"}), &policy).unwrap()["total"],
+            0
+        );
 
         for (name, args, expected) in [
             ("selected_0099", json!({}), "denied"),
-            (INVOKE, json!({"name":"selected_0099","arguments":{}}), "denied"),
+            (
+                INVOKE,
+                json!({"name":"selected_0099","arguments":{}}),
+                "denied",
+            ),
             ("missing", json!({}), "unavailable"),
-            (INVOKE, json!({"name":"missing","arguments":{}}), "unavailable"),
+            (
+                INVOKE,
+                json!({"name":"missing","arguments":{}}),
+                "unavailable",
+            ),
         ] {
-            let call = crate::tool_calls::ToolCall { id: "test".into(), name: name.into(), arguments: args, extra_content: None };
+            let call = crate::tool_calls::ToolCall {
+                id: "test".into(),
+                name: name.into(),
+                arguments: args,
+                extra_content: None,
+            };
             let (decision, result) = rejected_call(Some(&rules), &call, "Unavailable.");
             assert_eq!(decision, expected);
-            assert_eq!(result["error"]["code"], if expected == "denied" { "permission-denied" } else { "unavailable-tool" });
+            assert_eq!(
+                result["error"]["code"],
+                if expected == "denied" {
+                    "permission-denied"
+                } else {
+                    "unavailable-tool"
+                }
+            );
         }
     }
 
@@ -607,15 +716,26 @@ mod catalog_tests {
     fn disabling_either_discovery_wrapper_keeps_direct_schemas_bounded() {
         use crate::permission_rules::{Action, Effect, Rule, RuleSet};
         for wrapper in [SEARCH, INVOKE] {
-            let rules = RuleSet { rules: vec![Rule { action: Action::Tool, resource: wrapper.into(), effect: Effect::Deny }] };
+            let rules = RuleSet {
+                rules: vec![Rule {
+                    action: Action::Tool,
+                    resource: wrapper.into(),
+                    effect: Effect::Deny,
+                }],
+            };
             let mut tools = synthetic(80);
             let discovery = attach_for_turn(&mut tools, true, Some(&rules)).unwrap();
             assert!(!discovery);
-            let schemas: Vec<_> = advertised_for_turn(&tools, discovery).iter().map(|tool| tool.definition()).collect();
+            let schemas: Vec<_> = advertised_for_turn(&tools, discovery)
+                .iter()
+                .map(|tool| tool.definition())
+                .collect();
             assert_eq!(schemas.len(), MAX_ADVERTISED);
             assert!(visible(&schemas, "selected_0000"));
             assert!(!visible(&schemas, SEARCH) && !visible(&schemas, INVOKE));
-            let error = resolve_advertised(&tools, &schemas, "selected_0079", json!({})).err().unwrap();
+            let error = resolve_advertised(&tools, &schemas, "selected_0079", json!({}))
+                .err()
+                .unwrap();
             assert!(!error.contains(SEARCH) && !error.contains(INVOKE));
         }
     }

@@ -1,4 +1,5 @@
 import React from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import ReactDOM from "react-dom/client";
 import "./tokens.css";
 import App from "./App";
@@ -6,6 +7,9 @@ import { VoicePillWindow } from "./components/VoicePill";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { applyAppearance, loadAppearance } from "./lib/appearance";
 
+if (isTauri() && navigator.userAgent.includes("Linux")) {
+  document.documentElement.dataset.webkitGtk = "true";
+}
 applyAppearance(loadAppearance());
 
 window.addEventListener("unhandledrejection", (event) => {

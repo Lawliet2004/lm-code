@@ -9,7 +9,8 @@
 use crate::provider_hub::{
     drivers::claude::parse_claude_stream_event,
     process::{
-        expand_tilde, probe_cli_version, probe_models_command, resolve_binary, strip_ansi, user_home_dir,
+        expand_tilde, probe_cli_version, probe_models_command, resolve_binary, strip_ansi,
+        user_home_dir,
     },
     registry::{BoxFuture, DriverAuthCommand, DriverProbeOutput, ProviderDriver},
     types::{
@@ -83,7 +84,8 @@ pub fn parse_grok_models_output(raw: &str) -> (Option<ProviderAuthStatus>, Vec<P
                 email: None,
                 plan_label: None,
                 method: None,
-                hint: "Click Authorize or run `grok login` to sign in with your Grok account.".into(),
+                hint: "Click Authorize or run `grok login` to sign in with your Grok account."
+                    .into(),
             });
             continue;
         }
@@ -129,16 +131,11 @@ pub fn parse_grok_models_output(raw: &str) -> (Option<ProviderAuthStatus>, Vec<P
                 continue;
             }
             let is_marked_default = entry.ends_with("(default)");
-            let slug = entry
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .trim();
+            let slug = entry.split_whitespace().next().unwrap_or("").trim();
             if slug.is_empty() || !seen.insert(slug.to_string()) {
                 continue;
             }
-            let is_default =
-                is_marked_default || default_slug.as_deref() == Some(slug);
+            let is_default = is_marked_default || default_slug.as_deref() == Some(slug);
             models.push(ProviderModelInfo {
                 id: slug.to_string(),
                 name: format_grok_display_name(slug),
@@ -533,7 +530,9 @@ Available models:
                 .build_cli_invocation(&inst, &[], "hi", dir.path(), None)
                 .unwrap();
             assert!(
-                inv.args.windows(2).any(|w| w == ["--permission-mode", expected]),
+                inv.args
+                    .windows(2)
+                    .any(|w| w == ["--permission-mode", expected]),
                 "expected --permission-mode {expected} in {:?}",
                 inv.args
             );

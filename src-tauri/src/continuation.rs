@@ -101,6 +101,8 @@ pub struct LoopState {
     pub progress_epoch: u64,
     pub finish_nudged_epoch: Option<u64>,
     pub consecutive_compactions: u32,
+    finish_revision: Option<u64>,
+    finish_attempts: u8,
 }
 
 impl LoopState {
@@ -124,11 +126,22 @@ impl LoopState {
     }
 
     /// Whether a finish-verification nudge has not yet fired for the latest progress epoch.
-    pub fn can_nudge_finish(&self) -> bool {
+    pub fn can_nudge_finish(&self, revision: u64) -> bool {
+        // Reads and repeated reports advance progress but do not change the
+        // workspace. Allow one follow-up for a pending report, then deliver
+        // the response with the outstanding checks explicitly unverified.
+        if self.finish_revision == Some(revision) && self.finish_attempts >= 2 {
+            return false;
+        }
         self.finish_nudged_epoch != Some(self.progress_epoch)
     }
 
-    pub fn mark_finish_nudged(&mut self) {
+    pub fn mark_finish_nudged(&mut self, revision: u64) {
+        if self.finish_revision != Some(revision) {
+            self.finish_attempts = 0;
+            self.finish_revision = Some(revision);
+        }
+        self.finish_attempts = self.finish_attempts.saturating_add(1);
         self.finish_nudged_epoch = Some(self.progress_epoch);
     }
 
@@ -571,6 +584,18 @@ mod tests {
         }
     }
     #[test]
+    fn repeated_reports_cannot_keep_discarding_answers() {
+        let mut state = LoopState::default();
+        for _ in 0..2 {
+            assert!(state.can_nudge_finish(1));
+            state.mark_finish_nudged(1);
+            state.note_progress();
+        }
+        assert!(!state.can_nudge_finish(1));
+        assert!(state.can_nudge_finish(2));
+    }
+
+    #[test]
     fn loop_state_keeps_retries_free_and_tracks_monotonic_progress() {
         let mut loop_state = LoopState::default();
         assert!(loop_state.take_round_charge());
@@ -578,11 +603,11 @@ mod tests {
         assert!(!loop_state.take_round_charge());
         assert!(loop_state.take_round_charge());
 
-        assert!(loop_state.can_nudge_finish());
-        loop_state.mark_finish_nudged();
-        assert!(!loop_state.can_nudge_finish());
+        assert!(loop_state.can_nudge_finish(0));
+        loop_state.mark_finish_nudged(0);
+        assert!(!loop_state.can_nudge_finish(0));
         loop_state.note_progress();
-        assert!(loop_state.can_nudge_finish());
+        assert!(loop_state.can_nudge_finish(0));
 
         assert!(loop_state.note_compaction());
         assert!(loop_state.note_compaction());
@@ -600,12 +625,20 @@ mod tests {
         };
         assert!(budgets.try_note_tool("search"));
         assert!(budgets.try_note_tool("visit"));
-        for _ in 0..2 { budgets.note_round(); }
+        for _ in 0..2 {
+            budgets.note_round();
+        }
         assert!(!budgets.exhausted());
         budgets.note_round();
         assert_eq!(budgets.limit_reason(), Some("model_rounds"));
         budgets.reset_usage();
-        assert_eq!(budgets, Budgets { max_rounds: 3, ..Budgets::default() });
+        assert_eq!(
+            budgets,
+            Budgets {
+                max_rounds: 3,
+                ..Budgets::default()
+            }
+        );
     }
 
     fn ok_search() -> Value {
@@ -616,8 +649,7 @@ mod tests {
     fn search_success_keeps_tools_in_ordinary_chat_and_plan_mode() {
         for plan_mode in [false, true] {
             assert!(!search_disables_tools(true, plan_mode));
-            match continuation_after_tool(plan_mode, "web_search", &ok_search(), 0, false)
-            {
+            match continuation_after_tool(plan_mode, "web_search", &ok_search(), 0, false) {
                 Continuation::Proceed { evidence } => {
                     assert_eq!(evidence.as_deref(), Some("Partial hit."));
                 }

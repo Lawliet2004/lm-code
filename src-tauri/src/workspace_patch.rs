@@ -457,8 +457,8 @@ fn preflight(
                 _ => return Err(format!("Expected file '{}' is missing.", item.path)),
             }
             let permissions = if before.is_some() {
-                let file =
-                    open_file_no_links(&parent, &leaf, OpenOptions::new().read(true)).map_err(io)?;
+                let file = open_file_no_links(&parent, &leaf, OpenOptions::new().read(true))
+                    .map_err(io)?;
                 let meta = file.metadata().map_err(io)?;
                 if !identities.insert(file_identity::single_link_identity(&file)?) {
                     return Err("Two patch paths resolve to the same file.".into());
@@ -488,7 +488,8 @@ fn preflight(
             });
             let identity = if before.is_some() {
                 Some(file_identity::single_link_identity(
-                    &open_file_no_links(&parent, &leaf, OpenOptions::new().read(true)).map_err(io)?,
+                    &open_file_no_links(&parent, &leaf, OpenOptions::new().read(true))
+                        .map_err(io)?,
                 )?)
             } else {
                 None
@@ -727,9 +728,13 @@ struct TreePermissions<'a> {
 
 impl TreePermissions<'_> {
     fn allows(&self, path: &str) -> bool {
-        self.policy.allows(path) && self.destination.is_none_or(|destination| {
-            self.policy.allows(&format!("{destination}/{}", subtree_relative(path, self.source)))
-        })
+        self.policy.allows(path)
+            && self.destination.is_none_or(|destination| {
+                self.policy.allows(&format!(
+                    "{destination}/{}",
+                    subtree_relative(path, self.source)
+                ))
+            })
     }
 }
 
@@ -964,7 +969,7 @@ impl Workspace {
             ));
         }
         let mut ranges = Vec::new();
-        for replacement in replacements {
+        for (index, replacement) in replacements.into_iter().enumerate() {
             if replacement.old_text.is_empty()
                 || replacement.old_text == replacement.new_text
                 || replacement.old_text.len() > 65_536
@@ -978,8 +983,8 @@ impl Workspace {
                     let hint = crate::edit_match::nearest_line_hint(&text, &replacement.old_text)
                         .unwrap_or_default();
                     return Err(format!(
-                        "The text to replace was not found ({}).{hint} Read the current file and retry.",
-                        report.describe()
+                        "The text to replace was not found in {path} at replacement {}.{hint} No edits applied. Read the original lines and retry all replacements against the same snapshot.",
+                        index + 1
                     ));
                 }
                 return Err("Each old_text must occur exactly once in the original file.".into());
@@ -993,10 +998,18 @@ impl Workspace {
             if next < text.len() && text[next..].contains(&replacement.old_text) {
                 return Err("Each old_text must occur exactly once in the original file.".into());
             }
-            ranges.push((located, replacement.old_text, replacement.new_text, report.kind));
+            ranges.push((
+                located,
+                replacement.old_text,
+                replacement.new_text,
+                report.kind,
+            ));
         }
         ranges.sort_by_key(|range| range.0.start);
-        if ranges.windows(2).any(|pair| pair[0].0.end > pair[1].0.start) {
+        if ranges
+            .windows(2)
+            .any(|pair| pair[0].0.end > pair[1].0.start)
+        {
             return Err("Patch replacements overlap in the original file.".into());
         }
         // The regions are resolved against the original text, so they are
@@ -1034,7 +1047,10 @@ impl Workspace {
             return Err("Replacement text exceeds 1 MiB.".into());
         }
         let expected = request.expected_sha256.as_deref().ok_or_else(|| {
-            format!("Read '{}' first (or supply expected_sha256 from a fresh read) before editing.", request.path)
+            format!(
+                "Read '{}' first (or supply expected_sha256 from a fresh read) before editing.",
+                request.path
+            )
         })?;
         let data =
             bytes(&self.directory, &request.path, MAX_FILE)?.ok_or("Edit target is missing.")?;
@@ -1094,7 +1110,12 @@ impl Workspace {
     /// Scan a directory subtree until the expected hash from list_tree matches
     /// under either generated-directory policy, then refuse anything the
     /// journal cannot safely reproduce or restore.
-    fn pinned_tree(&self, path: &str, expected: &str, permissions: Option<&TreePermissions<'_>>) -> Result<Vec<TreeEntry>, String> {
+    fn pinned_tree(
+        &self,
+        path: &str,
+        expected: &str,
+        permissions: Option<&TreePermissions<'_>>,
+    ) -> Result<Vec<TreeEntry>, String> {
         parse_hash(expected)?;
         let bounds = ScanBounds {
             entries: TREE_MUTATE_ENTRIES,
@@ -1190,7 +1211,11 @@ impl Workspace {
         let mut hashed = 0usize;
         let mut entries = Vec::new();
         let policy = self.search_permissions("list_tree")?;
-        let permissions = policy.as_ref().map(|policy| TreePermissions { policy, source: &request.path, destination: None });
+        let permissions = policy.as_ref().map(|policy| TreePermissions {
+            policy,
+            source: &request.path,
+            destination: None,
+        });
         scan_tree(
             &dir,
             &prefix,
@@ -1244,7 +1269,11 @@ impl Workspace {
             .expected_tree_sha256
             .ok_or("Recursive delete requires expected_tree_sha256 from list_tree.")?;
         let policy = self.search_permissions("delete_directory")?;
-        let permissions = policy.as_ref().map(|policy| TreePermissions { policy, source: &request.path, destination: None });
+        let permissions = policy.as_ref().map(|policy| TreePermissions {
+            policy,
+            source: &request.path,
+            destination: None,
+        });
         let entries = self.pinned_tree(&request.path, &expected, permissions.as_ref())?;
         let desired: Vec<Desired> = entries
             .iter()
@@ -1302,8 +1331,16 @@ impl Workspace {
             _ => return Err("Destination already exists; it was preserved.".into()),
         }
         let policy = self.search_permissions(tool)?;
-        let permissions = policy.as_ref().map(|policy| TreePermissions { policy, source: &request.path, destination: Some(&request.destination) });
-        let entries = self.pinned_tree(&request.path, &request.expected_tree_sha256, permissions.as_ref())?;
+        let permissions = policy.as_ref().map(|policy| TreePermissions {
+            policy,
+            source: &request.path,
+            destination: Some(&request.destination),
+        });
+        let entries = self.pinned_tree(
+            &request.path,
+            &request.expected_tree_sha256,
+            permissions.as_ref(),
+        )?;
         // Directories are created first so journaled file creates land in a
         // finished tree; on any failure they are removed empty, bottom-up.
         let mut dir_paths: Vec<String> = entries
@@ -1701,12 +1738,7 @@ impl Workspace {
                     format!("Read '{}' first (or supply expected_sha256 from a fresh read) before editing.", request.path)
                 })?;
                 self.transact(
-                    vec![self.edit_desired(
-                        &request.path,
-                        expected,
-                        request.edits,
-                        32,
-                    )?],
+                    vec![self.edit_desired(&request.path, expected, request.edits, 32)?],
                     &[],
                 )
             }
@@ -1792,7 +1824,11 @@ impl Workspace {
         let permissions = self.search_permissions("recover_patch")?;
         for entry in &manifest.entries {
             if permissions.as_ref().is_some_and(|policy| {
-                !policy.allows(&entry.path) || entry.rename_to.as_deref().is_some_and(|path| !policy.allows(path))
+                !policy.allows(&entry.path)
+                    || entry
+                        .rename_to
+                        .as_deref()
+                        .is_some_and(|path| !policy.allows(path))
             }) {
                 return Err("Recovery includes paths restricted by permission rules; the transaction and backups were preserved.".into());
             }
@@ -1870,31 +1906,81 @@ mod tests {
         std::fs::write(root.path().join("source/private.txt"), "protected").unwrap();
         let raw = workspace(root.path());
         let pin = raw.call("list_tree", json!({"path":"source"})).unwrap()["treeSha256"].clone();
-        let model = Workspace::open(root.path().to_str().unwrap()).unwrap().with_permission_store(&state.db_path);
+        let model = Workspace::open(root.path().to_str().unwrap())
+            .unwrap()
+            .with_permission_store(&state.db_path);
         for effect in [Effect::Deny, Effect::Ask] {
-            let rules = RuleSet { rules: vec![Rule { action: Action::Path, resource: "source/private.txt".into(), effect }] };
+            let rules = RuleSet {
+                rules: vec![Rule {
+                    action: Action::Path,
+                    resource: "source/private.txt".into(),
+                    effect,
+                }],
+            };
             crate::permission_rules::save(&state.database().unwrap(), &rules).unwrap();
             let listing = model.call("list_files", json!({"path":"source"})).unwrap();
-            assert!(listing.to_string().contains("public.txt") && !listing.to_string().contains("private.txt"), "{listing}");
+            assert!(
+                listing.to_string().contains("public.txt")
+                    && !listing.to_string().contains("private.txt"),
+                "{listing}"
+            );
             assert_eq!(listing["incomplete"], true);
-            let err = model.call("list_tree", json!({"path":"source"})).unwrap_err();
+            let err = model
+                .call("list_tree", json!({"path":"source"}))
+                .unwrap_err();
             assert!(err.contains("restricted by permission rules"), "{err}");
-            let err = model.call("delete_directory", json!({"path":"source","recursive":true,"expected_tree_sha256":pin})).unwrap_err();
+            let err = model
+                .call(
+                    "delete_directory",
+                    json!({"path":"source","recursive":true,"expected_tree_sha256":pin}),
+                )
+                .unwrap_err();
             assert!(err.contains("restricted by permission rules"), "{err}");
-            assert_eq!(std::fs::read_to_string(root.path().join("source/private.txt")).unwrap(), "protected");
+            assert_eq!(
+                std::fs::read_to_string(root.path().join("source/private.txt")).unwrap(),
+                "protected"
+            );
         }
-        let rules = RuleSet { rules: vec![Rule { action: Action::Path, resource: "destination/private.txt".into(), effect: Effect::Deny }] };
+        let rules = RuleSet {
+            rules: vec![Rule {
+                action: Action::Path,
+                resource: "destination/private.txt".into(),
+                effect: Effect::Deny,
+            }],
+        };
         crate::permission_rules::save(&state.database().unwrap(), &rules).unwrap();
         for tool in ["copy_directory", "move_directory"] {
-            let err = model.call(tool, json!({"path":"source","destination":"destination","expected_tree_sha256":pin})).unwrap_err();
-            assert!(err.contains("restricted by permission rules"), "{tool}: {err}");
-            assert!(!root.path().join("destination").exists(), "{tool} created a partial destination");
-            assert_eq!(std::fs::read_to_string(root.path().join("source/private.txt")).unwrap(), "protected");
+            let err = model
+                .call(
+                    tool,
+                    json!({"path":"source","destination":"destination","expected_tree_sha256":pin}),
+                )
+                .unwrap_err();
+            assert!(
+                err.contains("restricted by permission rules"),
+                "{tool}: {err}"
+            );
+            assert!(
+                !root.path().join("destination").exists(),
+                "{tool} created a partial destination"
+            );
+            assert_eq!(
+                std::fs::read_to_string(root.path().join("source/private.txt")).unwrap(),
+                "protected"
+            );
         }
         crate::permission_rules::save(&state.database().unwrap(), &RuleSet::default()).unwrap();
-        let result = model.call("copy_directory", json!({"path":"source","destination":"destination","expected_tree_sha256":pin})).unwrap();
+        let result = model
+            .call(
+                "copy_directory",
+                json!({"path":"source","destination":"destination","expected_tree_sha256":pin}),
+            )
+            .unwrap();
         assert_eq!(result["status"], "committed", "{result}");
-        assert_eq!(std::fs::read_to_string(root.path().join("destination/private.txt")).unwrap(), "protected");
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("destination/private.txt")).unwrap(),
+            "protected"
+        );
     }
 
     #[test]
@@ -1904,19 +1990,52 @@ mod tests {
         let state_dir = tempfile::tempdir().unwrap();
         let state = crate::test_support::app_state(state_dir.path());
         let id = interrupted(root.path(), "prepared");
-        crate::permission_rules::save(&state.database().unwrap(), &RuleSet { rules: vec![Rule {
-            action: Action::Path, resource: "b.txt".into(), effect: Effect::Deny,
-        }] }).unwrap();
-        let model = Workspace::open(root.path().to_str().unwrap()).unwrap().with_permission_store(&state.db_path);
-        let error = model.call("recover_patch", json!({"transaction_id":id})).unwrap_err();
+        crate::permission_rules::save(
+            &state.database().unwrap(),
+            &RuleSet {
+                rules: vec![Rule {
+                    action: Action::Path,
+                    resource: "b.txt".into(),
+                    effect: Effect::Deny,
+                }],
+            },
+        )
+        .unwrap();
+        let model = Workspace::open(root.path().to_str().unwrap())
+            .unwrap()
+            .with_permission_store(&state.db_path);
+        let error = model
+            .call("recover_patch", json!({"transaction_id":id}))
+            .unwrap_err();
         assert!(error.contains("restricted by permission rules"), "{error}");
-        assert_eq!(std::fs::read_to_string(root.path().join("a.txt")).unwrap(), "after a");
-        assert_eq!(std::fs::read_to_string(root.path().join("b.txt")).unwrap(), "before b");
-        assert!(root.path().join(JOURNAL).join(format!("{id}.json")).exists());
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("a.txt")).unwrap(),
+            "after a"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("b.txt")).unwrap(),
+            "before b"
+        );
+        assert!(root
+            .path()
+            .join(JOURNAL)
+            .join(format!("{id}.json"))
+            .exists());
         crate::permission_rules::save(&state.database().unwrap(), &RuleSet::default()).unwrap();
-        assert_eq!(model.call("recover_patch", json!({"transaction_id":id})).unwrap()["status"], "rolled_back");
-        assert_eq!(std::fs::read_to_string(root.path().join("a.txt")).unwrap(), "before a");
-        assert_eq!(std::fs::read_to_string(root.path().join("b.txt")).unwrap(), "before b");
+        assert_eq!(
+            model
+                .call("recover_patch", json!({"transaction_id":id}))
+                .unwrap()["status"],
+            "rolled_back"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("a.txt")).unwrap(),
+            "before a"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("b.txt")).unwrap(),
+            "before b"
+        );
     }
 
     fn workspace(root: &Path) -> Workspace {

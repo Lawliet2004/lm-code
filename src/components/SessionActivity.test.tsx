@@ -74,3 +74,15 @@ it('loads recent activity first and fetches earlier pages independently of the l
   expect(view.result.current.hasEarlier).toBe(false);
   view.unmount();
 });
+
+it('batches token bursts and flushes them in order before completion', async () => {
+  const view = renderHook(() => useSessionActivity('one', true));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  act(() => {
+    for (let seq = 1; seq <= 100; seq++) publishTurnItem({ ...event, seq, eventType: 'item.delta' });
+  });
+  expect(view.result.current.events).toHaveLength(0);
+  act(() => publishTurnItem({ ...event, seq: 101, eventType: 'item.completed' }));
+  expect(view.result.current.events.map(item => item.seq)).toEqual(Array.from({ length: 101 }, (_, i) => i + 1));
+  view.unmount();
+});

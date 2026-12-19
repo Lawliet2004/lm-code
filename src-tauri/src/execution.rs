@@ -359,9 +359,13 @@ impl Drop for ExecutionChild {
 impl ExecutionChild {
     pub(crate) fn start_kill(&mut self) -> std::io::Result<()> {
         #[cfg(target_os = "linux")]
-        { self.guardian.kill() }
+        {
+            self.guardian.kill()
+        }
         #[cfg(not(target_os = "linux"))]
-        { self.inner.start_kill() }
+        {
+            self.inner.start_kill()
+        }
     }
 }
 pub(crate) fn managed_spawn(command: tokio::process::Command) -> std::io::Result<ExecutionChild> {
@@ -470,9 +474,7 @@ fn arm_parent_death_signal(mut command: tokio::process::Command) -> tokio::proce
     // fork and exec; it does not allocate or acquire locks.
     unsafe {
         command.pre_exec(move || {
-            rustix::process::set_parent_process_death_signal(Some(
-                rustix::process::Signal::KILL,
-            ))?;
+            rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
             // The parent might have exited before the signal was armed.
             if rustix::process::getppid() != Some(parent) {
                 return Err(std::io::ErrorKind::BrokenPipe.into());
@@ -847,8 +849,14 @@ impl LocalExecution {
         } else {
             format!("{wrapped_code}{}", request.code)
         };
-        let (exit_code, stdout, stderr, error, duration_ms) =
-            run_child_io(command, "Interpreter launch failed", payload.as_bytes(), timeout, on_chunk).await?;
+        let (exit_code, stdout, stderr, error, duration_ms) = run_child_io(
+            command,
+            "Interpreter launch failed",
+            payload.as_bytes(),
+            timeout,
+            on_chunk,
+        )
+        .await?;
         let stdout_text = String::from_utf8_lossy(&stdout).into_owned();
         let stderr_text = String::from_utf8_lossy(&stderr).into_owned();
         let structured = parse_structured_results(&stdout_text);
@@ -918,8 +926,14 @@ impl LocalExecution {
         configure_base_env(&mut cmd, &target_dir);
         cmd.envs(&self.config.bash.environment);
         memory_limit(&mut cmd, &self.config.bash);
-        let (exit_code, stdout, stderr, error, duration_ms) =
-            run_child_io(cmd, "Command launch failed", request.stdin.as_bytes(), timeout, on_chunk).await?;
+        let (exit_code, stdout, stderr, error, duration_ms) = run_child_io(
+            cmd,
+            "Command launch failed",
+            request.stdin.as_bytes(),
+            timeout,
+            on_chunk,
+        )
+        .await?;
         let (artifacts, artifact_errors) = self.collect_artifacts(&request.artifacts);
         Ok(json!({
             "provider": "local",
@@ -946,8 +960,19 @@ fn configure_base_env(cmd: &mut tokio::process::Command, dir: &Path) {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for name in [
-        "SystemRoot", "WINDIR", "TEMP", "TMP", "PATH", "PATHEXT", "COMSPEC",
-        "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "TERM", "COLORTERM",
+        "SystemRoot",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "PATH",
+        "PATHEXT",
+        "COMSPEC",
+        "USERPROFILE",
+        "HOME",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TERM",
+        "COLORTERM",
     ] {
         if let Some(value) = std::env::var_os(name) {
             cmd.env(name, value);
@@ -965,7 +990,10 @@ async fn run_child_io(
 ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>, Option<String>, u128), String> {
     let mut child = managed_spawn(cmd).map_err(|error| format!("{launch_label}: {error}"))?;
     let mut input = child.stdin().take().ok_or("Missing process input pipe.")?;
-    let output = child.stdout().take().ok_or("Missing process output pipe.")?;
+    let output = child
+        .stdout()
+        .take()
+        .ok_or("Missing process output pipe.")?;
     let errors = child.stderr().take().ok_or("Missing process error pipe.")?;
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
@@ -1004,7 +1032,13 @@ async fn run_child_io(
         }
     };
     drop(child);
-    Ok((exit_code, stdout, stderr, error, started.elapsed().as_millis()))
+    Ok((
+        exit_code,
+        stdout,
+        stderr,
+        error,
+        started.elapsed().as_millis(),
+    ))
 }
 
 async fn read_output(

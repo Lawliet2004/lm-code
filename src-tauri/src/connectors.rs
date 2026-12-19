@@ -197,10 +197,7 @@ pub async fn restore_connections(state: &crate::AppState) -> Result<(), String> 
 }
 
 /// Read a connector's stored API token from the vault.
-fn token_from(
-    vault: &crate::vault::Vault,
-    id: &str,
-) -> Result<Option<String>, String> {
+fn token_from(vault: &crate::vault::Vault, id: &str) -> Result<Option<String>, String> {
     vault
         .load(&format!("token-{id}"))?
         .map(|bytes| String::from_utf8(bytes).map_err(|_| "Invalid stored token encoding.".into()))
@@ -310,7 +307,9 @@ enum ToolBackend {
     Workspace(Arc<crate::workspace::Workspace>),
 }
 impl AgentTool {
-    pub(crate) fn workspace_permission_roots(&self) -> Option<(&std::path::Path, &std::path::Path)> {
+    pub(crate) fn workspace_permission_roots(
+        &self,
+    ) -> Option<(&std::path::Path, &std::path::Path)> {
         match &self.backend {
             ToolBackend::Workspace(workspace) => Some(workspace.permission_roots()),
             _ => None,
@@ -431,7 +430,9 @@ impl AgentTool {
                 description: spec.description.clone(),
                 input_schema: spec.input,
             },
-            backend: ToolBackend::Harness { name: spec.name.clone() },
+            backend: ToolBackend::Harness {
+                name: spec.name.clone(),
+            },
         }
     }
     /// Typed backend family for tool-envelope normalization — the dispatch
@@ -571,7 +572,8 @@ impl AgentTool {
         on_chunk: Option<crate::execution::ChunkCallback>,
         input: Option<crate::mcp_input::CallUi>,
     ) -> Result<Value, String> {
-        self.call_with_execution_budget(arguments, on_chunk, input, self.timeout()).await
+        self.call_with_execution_budget(arguments, on_chunk, input, self.timeout())
+            .await
     }
 
     pub(crate) async fn call_with_execution_budget(
@@ -688,16 +690,14 @@ fn align_workspace_arguments(name: &str, schema: &Value, arguments: &mut Value) 
         return;
     };
     let properties = schema.get("properties").and_then(Value::as_object);
-    let rename_if_declared = |map: &mut serde_json::Map<String, Value>,
-                              alias: &str,
-                              canonical: &str,
-                              declared: bool| {
-        if declared && !map.contains_key(canonical) {
-            if let Some(value) = map.remove(alias) {
-                map.insert(canonical.to_string(), value);
+    let rename_if_declared =
+        |map: &mut serde_json::Map<String, Value>, alias: &str, canonical: &str, declared: bool| {
+            if declared && !map.contains_key(canonical) {
+                if let Some(value) = map.remove(alias) {
+                    map.insert(canonical.to_string(), value);
+                }
             }
-        }
-    };
+        };
     let has_prop = |key: &str| properties.is_some_and(|props| props.contains_key(key));
     rename_if_declared(object, "file_path", "path", has_prop("path"));
     rename_if_declared(object, "filepath", "path", has_prop("path"));
@@ -1141,7 +1141,8 @@ impl McpHub {
             // be able to reach a loopback, private or cloud-metadata
             // address, and the socket must not re-resolve the name to a
             // different answer than the vetted one.
-            let url = reqwest::Url::parse(&item.url).map_err(|_| "Connector endpoint is invalid.")?;
+            let url =
+                reqwest::Url::parse(&item.url).map_err(|_| "Connector endpoint is invalid.")?;
             let vetted = crate::sandbox::vet_fetch_target(&url, false)
                 .await
                 .map_err(|error| format!("Connector endpoint rejected: {error}"))?;

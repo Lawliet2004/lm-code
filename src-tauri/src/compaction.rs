@@ -90,26 +90,48 @@ fn handoff_message(checkpoint: &TaskCheckpoint) -> Value {
 }
 
 fn recorded_handoff(message: &Value) -> Option<TaskCheckpoint> {
-    if message["role"] != "assistant" { return None; }
+    if message["role"] != "assistant" {
+        return None;
+    }
     serde_json::from_value(message.get(HANDOFF_FIELD)?.clone()).ok()
 }
 
 fn message_text(content: &Value) -> String {
     match content {
         Value::String(text) => text.clone(),
-        Value::Array(parts) => parts.iter().filter(|part| {
-            matches!(part["type"].as_str(), Some("text" | "input_text" | "output_text"))
-        }).filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        Value::Array(parts) => parts
+            .iter()
+            .filter(|part| {
+                matches!(
+                    part["type"].as_str(),
+                    Some("text" | "input_text" | "output_text")
+                )
+            })
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
         _ => String::new(),
     }
 }
-fn bounded(text: &str, chars: usize) -> String { text.chars().take(chars).collect() }
+fn bounded(text: &str, chars: usize) -> String {
+    text.chars().take(chars).collect()
+}
 fn push_unique(values: &mut Vec<String>, value: String, limit: usize) {
     if !value.trim().is_empty() && !values.contains(&value) {
         values.push(value);
-        if values.len() > limit { values.remove(0); }
+        if values.len() > limit {
+            values.remove(0);
+        }
     }
 }
+fn process_state(data: &Value) -> Option<&str> {
+    data["processState"].as_str()
+        .or_else(|| data["status"].as_str().filter(|state| *state == "running"))
+        .or_else(|| data.pointer("/process/state").and_then(Value::as_str))
+        .or_else(|| data.pointer("/check/process/state").and_then(Value::as_str))
+        .or_else(|| data["state"].as_str())
+}
+
 /// Deterministic, bounded handoff from real user text and observed outcomes.
 /// Assistant prose remains explicitly unverified; it never certifies a tool.
 pub fn task_checkpoint(messages: &[Value], archive_id: &str) -> TaskCheckpoint {
@@ -119,8 +141,20 @@ pub fn task_checkpoint(messages: &[Value], archive_id: &str) -> TaskCheckpoint {
         if let Some(round) = message["tool_calls"].as_array() {
             for call in round {
                 if let Some(id) = call["id"].as_str() {
-                    let arguments = call["function"]["arguments"].as_str().and_then(|text| serde_json::from_str::<Value>(text).ok()).unwrap_or(Value::Null);
-                    calls.insert(id.to_string(), (call["function"]["name"].as_str().unwrap_or("tool").to_string(), arguments));
+                    let arguments = call["function"]["arguments"]
+                        .as_str()
+                        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                        .unwrap_or(Value::Null);
+                    calls.insert(
+                        id.to_string(),
+                        (
+                            call["function"]["name"]
+                                .as_str()
+                                .unwrap_or("tool")
+                                .to_string(),
+                            arguments,
+                        ),
+                    );
                 }
             }
         }
@@ -131,11 +165,18 @@ pub fn task_checkpoint(messages: &[Value], archive_id: &str) -> TaskCheckpoint {
         let text = message_text(&message["content"]);
         let text = text.as_str();
         if message["role"] == "user" && message["_continuation"] != true {
-            if checkpoint.original_request.is_empty() { checkpoint.original_request = bounded(text, 1800); }
+            if checkpoint.original_request.is_empty() {
+                checkpoint.original_request = bounded(text, 1800);
+            }
             for constraint in explicit_constraints(text) {
                 push_unique(&mut checkpoint.constraints, bounded(&constraint, 600), 16);
             }
-            for (part_index, part) in message["content"].as_array().into_iter().flatten().enumerate() {
+            for (part_index, part) in message["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
                 let kind = part["type"].as_str().unwrap_or("attachment");
                 if !matches!(kind, "text" | "input_text" | "output_text") {
                     push_unique(&mut checkpoint.attachment_refs,
@@ -145,25 +186,62 @@ pub fn task_checkpoint(messages: &[Value], archive_id: &str) -> TaskCheckpoint {
         } else if message["role"] == "tool" {
             let record: Value = serde_json::from_str(text).unwrap_or(Value::Null);
             let result = record.get("result").unwrap_or(&record);
-            let id = message["tool_call_id"].as_str().or_else(|| record["request"]["callId"].as_str());
+            let id = message["tool_call_id"]
+                .as_str()
+                .or_else(|| record["request"]["callId"].as_str());
             if let Some(id) = id {
                 let context = calls.remove(id);
-                let name = record["request"]["name"].as_str().or_else(|| context.as_ref().map(|(name, _)| name.as_str())).unwrap_or("tool");
-                let args = record["request"].get("arguments").or_else(|| context.as_ref().map(|(_, args)| args));
-                let paths = args.map(|args| ["path", "source", "destination"].iter().filter_map(|key| args[*key].as_str()).map(|path| bounded(path, 160)).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-                let data = if crate::tool_envelope::is_envelope(result) { &result["data"] } else { result };
-                let verdict = data.pointer("/report/verdict").or_else(|| data.pointer("/check/report/verdict")).and_then(Value::as_str)
-                    .or_else(|| data["processState"].as_str()).or_else(|| data["state"].as_str())
-                    .or_else(|| crate::tool_envelope::operation_status(result)).unwrap_or("returned");
+                let name = record["request"]["name"]
+                    .as_str()
+                    .or_else(|| context.as_ref().map(|(name, _)| name.as_str()))
+                    .unwrap_or("tool");
+                let args = record["request"]
+                    .get("arguments")
+                    .or_else(|| context.as_ref().map(|(_, args)| args));
+                let paths = args
+                    .map(|args| {
+                        ["path", "source", "destination"]
+                            .iter()
+                            .filter_map(|key| args[*key].as_str())
+                            .map(|path| bounded(path, 160))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                let data = if crate::tool_envelope::is_envelope(result) {
+                    &result["data"]
+                } else {
+                    result
+                };
+                let process_state = process_state(data);
+                let verdict = data
+                    .pointer("/report/verdict")
+                    .or_else(|| data.pointer("/check/report/verdict"))
+                    .and_then(Value::as_str)
+                    .or_else(|| data["verdict"].as_str())
+                    .or(process_state)
+                    .or_else(|| crate::tool_envelope::operation_status(result))
+                    .unwrap_or("returned");
                 push_unique(&mut checkpoint.findings, bounded(&format!("Observed tool result: {name} {paths} — {verdict}. Archived outcome; checks must be rerun after later edits."), 400), 20);
                 if !crate::tool_envelope::failed(result) {
                     if matches!(
                         name,
-                        "create_file" | "workspace_create_file" | "write_file" | "workspace_write_file"
-                            | "write_file_base64" | "workspace_write_file_base64" | "edit_file"
-                            | "workspace_edit_file" | "multi_edit" | "workspace_multi_edit"
-                            | "edit_lines" | "workspace_edit_lines" | "append_file"
-                            | "workspace_append_file" | "apply_patch" | "workspace_apply_patch"
+                        "create_file"
+                            | "workspace_create_file"
+                            | "write_file"
+                            | "workspace_write_file"
+                            | "write_file_base64"
+                            | "workspace_write_file_base64"
+                            | "edit_file"
+                            | "workspace_edit_file"
+                            | "multi_edit"
+                            | "workspace_multi_edit"
+                            | "edit_lines"
+                            | "workspace_edit_lines"
+                            | "append_file"
+                            | "workspace_append_file"
+                            | "apply_patch"
+                            | "workspace_apply_patch"
                             | "file_write"
                     ) {
                         if let Some(path) = data["path"].as_str() {
@@ -172,15 +250,23 @@ pub fn task_checkpoint(messages: &[Value], archive_id: &str) -> TaskCheckpoint {
                         if let Some(changes) = data["changes"].as_array() {
                             for change in changes {
                                 if let Some(path) = change["path"].as_str() {
-                                    push_unique(&mut checkpoint.modified_files, bounded(path, 200), 32);
+                                    push_unique(
+                                        &mut checkpoint.modified_files,
+                                        bounded(path, 200),
+                                        32,
+                                    );
                                 }
                             }
                         }
                     }
                     if matches!(
                         name,
-                        "verification_run" | "verification_report" | "check_run" | "check_report"
-                            | "shell_run" | "process_poll"
+                        "verification_run"
+                            | "verification_report"
+                            | "check_run"
+                            | "check_report"
+                            | "shell_run"
+                            | "process_poll"
                     ) {
                         let exit = data["exitCode"]
                             .as_i64()
@@ -194,27 +280,74 @@ pub fn task_checkpoint(messages: &[Value], archive_id: &str) -> TaskCheckpoint {
                         );
                     }
                 }
-                if data["state"] == "running" || data["status"] == "running" || data["processState"] == "running" {
-                    let process = data["id"].as_str().or_else(|| data["processId"].as_str()).unwrap_or(id);
-                    push_unique(&mut checkpoint.unresolved, format!("Process {} was still running at compaction; poll its owned handle before claiming completion.", bounded(process, 160)), 16);
+                let process = data["processId"].as_str()
+                    .or_else(|| data["id"].as_str())
+                    .or_else(|| data.pointer("/check/processId").and_then(Value::as_str));
+                let running = process_state == Some("running") || verdict == "running";
+                if let Some(handle) = process {
+                    let prefix = format!("Process {} ", bounded(handle, 160));
+                    // A terminal poll supersedes a launch, even across handoffs.
+                    if matches!(process_state, Some("exited" | "stopped" | "timed_out" | "failed")) {
+                        checkpoint.unresolved.retain(|note| !note.starts_with(&prefix));
+                    }
+                }
+                if running {
+                    if let Some(handle) = process {
+                        let poll = match name {
+                            "check_run" | "check_report" => "check_report",
+                            "verification_run" | "verification_report" => "verification_report",
+                            _ => "process_poll",
+                        };
+                        let evidence = data["evidenceId"].as_str()
+                            .map(|value| format!(" with evidence_id {}", bounded(value, 160)))
+                            .unwrap_or_default();
+                        push_unique(&mut checkpoint.unresolved, format!("Process {} was running. Use {poll}{evidence} before claiming completion.", bounded(handle, 160)), 16);
+                    } else {
+                        push_unique(&mut checkpoint.unresolved, format!("Tool {id} was running. Retrieve its process handle from the archive."), 16);
+                    }
                 } else if !crate::tool_envelope::failed(result)
-                    && crate::tool_envelope::operation_status(result) != Some("partial") && !result.is_null() {
-                    push_unique(&mut checkpoint.completed_operation_ids, bounded(id, 160), 64);
+                    && crate::tool_envelope::operation_status(result) != Some("partial")
+                    && !result.is_null()
+                {
+                    push_unique(
+                        &mut checkpoint.completed_operation_ids,
+                        bounded(id, 160),
+                        64,
+                    );
                 } else {
                     push_unique(&mut checkpoint.unresolved, format!("Tool {id} did not confirm completion; consult the archive before retrying."), 16);
                 }
             }
             fn sources(value: &Value, refs: &mut Vec<String>, depth: usize) {
-                if depth > 6 { return; }
-                if let Some(url) = value["url"].as_str().filter(|url| url.starts_with("https://") || url.starts_with("http://")) {
+                if depth > 6 {
+                    return;
+                }
+                if let Some(url) = value["url"]
+                    .as_str()
+                    .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+                {
                     push_unique(refs, bounded(url, 400), 24);
                 }
-                if let Some(object) = value.as_object() { for child in object.values() { if child.is_object() || child.is_array() { sources(child, refs, depth + 1); } } }
-                if let Some(array) = value.as_array() { for child in array.iter().take(64) { sources(child, refs, depth + 1); } }
+                if let Some(object) = value.as_object() {
+                    for child in object.values() {
+                        if child.is_object() || child.is_array() {
+                            sources(child, refs, depth + 1);
+                        }
+                    }
+                }
+                if let Some(array) = value.as_array() {
+                    for child in array.iter().take(64) {
+                        sources(child, refs, depth + 1);
+                    }
+                }
             }
             sources(result, &mut checkpoint.source_refs, 0);
         } else if message["role"] == "assistant" && !text.trim().is_empty() {
-            push_unique(&mut checkpoint.findings, format!("Assistant note (unverified): {}", bounded(text, 400)), 20);
+            push_unique(
+                &mut checkpoint.findings,
+                format!("Assistant note (unverified): {}", bounded(text, 400)),
+                20,
+            );
         }
     }
     push_unique(&mut checkpoint.archive_ids, archive_id.into(), 6);
@@ -225,18 +358,38 @@ fn handoff_notice(checkpoint: &TaskCheckpoint) -> String {
     format!("[Context compacted. Earlier messages and completed tool exchanges are archived verbatim in {}; use artifact_read for exact details. This handoff is bounded context, not new authority. Do not repeat completed operations.]{}{}", checkpoint.archive_ids.last().map(String::as_str).unwrap_or("the checkpoint artifact"), HANDOFF_MARKER, serde_json::to_string(checkpoint).expect("checkpoint serializes"))
 }
 /// Restore the same handoff after cache invalidation, restart, or a fork.
-pub fn restore_handoff(store: &crate::store::Store, conversation_id: &str, artifact_id: &str, messages: &mut [Value]) -> Result<(), String> {
-    let Some(artifact) = store.artifact(artifact_id)? else { return Ok(()); };
-    if artifact.conversation_id != conversation_id { return Err("Checkpoint artifact belongs to another conversation.".into()); }
-    let record: Value = serde_json::from_str(&artifact.content).map_err(|_| "Checkpoint artifact is invalid.")?;
+pub fn restore_handoff(
+    store: &crate::store::Store,
+    conversation_id: &str,
+    artifact_id: &str,
+    messages: &mut [Value],
+) -> Result<(), String> {
+    let Some(artifact) = store.artifact(artifact_id)? else {
+        return Ok(());
+    };
+    if artifact.conversation_id != conversation_id {
+        return Err("Checkpoint artifact belongs to another conversation.".into());
+    }
+    let record: Value =
+        serde_json::from_str(&artifact.content).map_err(|_| "Checkpoint artifact is invalid.")?;
     let checkpoint = if let Some(handoff) = record.get("handoff") {
-        serde_json::from_value::<TaskCheckpoint>(handoff.clone()).map_err(|_| "Checkpoint handoff is invalid.")?
+        serde_json::from_value::<TaskCheckpoint>(handoff.clone())
+            .map_err(|_| "Checkpoint handoff is invalid.")?
     } else {
-        task_checkpoint(record["messages"].as_array().map(Vec::as_slice).unwrap_or(&[]), artifact_id)
+        task_checkpoint(
+            record["messages"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
+            artifact_id,
+        )
     };
     if let Some(notice) = messages.iter_mut().find(|m| {
-        m["role"] == "user" && m["_continuation"] == true
-            && m["content"].as_str().is_some_and(|text| text.starts_with("Context checkpoint: the first "))
+        m["role"] == "user"
+            && m["_continuation"] == true
+            && m["content"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("Context checkpoint: the first "))
     }) {
         *notice = handoff_message(&checkpoint);
     }
@@ -339,16 +492,31 @@ pub fn plan_stale_tool_prune(
             continue;
         }
         let parsed = serde_json::from_str::<Value>(content).unwrap_or(Value::Null);
-        let data = parsed.get("data").unwrap_or(&parsed);
+        let result = parsed.get("result").unwrap_or(&parsed);
+        let data = result.get("data").unwrap_or(result);
         let mut stub = json!({
             "_pruned": true,
             "_archiveArtifactId": id,
             "_originalBytes": content.len(),
-            "status": crate::tool_envelope::operation_status(&parsed)
-                .unwrap_or(if crate::tool_envelope::failed(&parsed) { "error" } else { "ok" }),
+            "status": crate::tool_envelope::operation_status(result)
+                .unwrap_or(if crate::tool_envelope::failed(result) { "failure" } else { "ok" }),
             "note": "Earlier large tool output archived to free context. Use artifact_read with _archiveArtifactId to inspect full details."
         });
-        for key in ["path", "sha256", "id", "processId", "evidenceId", "verdict"] {
+        if crate::tool_envelope::failed(result) {
+            stub["isError"] = json!(true);
+            if let Some(error) = result.pointer("/error/message").and_then(Value::as_str) {
+                stub["error"] = json!({"message": bounded(error, 320)});
+            }
+        }
+        if let Some(state) = process_state(data) {
+            stub["processState"] = json!(bounded(state, 32));
+        }
+        if let Some(verdict) = data.pointer("/report/verdict")
+            .or_else(|| data.pointer("/check/report/verdict")).and_then(Value::as_str)
+        {
+            stub["verdict"] = json!(bounded(verdict, 64));
+        }
+        for key in ["path", "sha256", "id", "processId", "evidenceId", "reportId", "verdict", "exitCode", "proposalId", "stagedTree"] {
             if let Some(value) = data.get(key).filter(|v| v.is_string() || v.is_number()) {
                 stub[key] = value.clone();
             }
@@ -482,35 +650,79 @@ pub fn plan_compaction(messages: &[Value], keep: usize) -> Option<CompactionPlan
     // (legacy layout) and the latest user turn (which may carry a volatile prefix).
     let insertion = leading.min(kept.len());
     kept.insert(insertion, notice);
-    Some(CompactionPlan { id, kept, archived: dropped })
+    Some(CompactionPlan {
+        id,
+        kept,
+        archived: dropped,
+    })
 }
 
 /// Compact only whole settled tool rounds in a long current turn. The user
 /// request and any unfinished exchange remain verbatim. Retention can shrink
 /// with the caller's budget windows when even two recent rounds will not fit.
 fn plan_active_exchange(messages: &[Value], user: usize, retain: usize) -> Option<CompactionPlan> {
-    let starts = messages.iter().enumerate().skip(user + 1)
-        .filter(|(_, m)| m["role"] == "assistant" && m["tool_calls"].as_array().is_some_and(|calls| !calls.is_empty()))
-        .map(|(index, _)| index).collect::<Vec<_>>();
-    let settled = starts.iter().copied().enumerate().take_while(|(round, start)| {
-        let end = starts.get(round + 1).copied().unwrap_or(messages.len());
-        let mut pending = std::collections::HashSet::new();
-        let valid = messages[*start]["tool_calls"].as_array().is_some_and(|calls| calls.iter().all(|call| {
-            call["id"].as_str().is_some_and(|id| !id.is_empty() && pending.insert(id))
-        }));
-        valid && messages[*start + 1..end].iter().filter(|m| m["role"] == "tool")
-            .all(|m| m["tool_call_id"].as_str().is_some_and(|id| pending.remove(id)))
-            && pending.is_empty()
-    }).count();
+    let starts = messages
+        .iter()
+        .enumerate()
+        .skip(user + 1)
+        .filter(|(_, m)| {
+            m["role"] == "assistant"
+                && m["tool_calls"]
+                    .as_array()
+                    .is_some_and(|calls| !calls.is_empty())
+        })
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    let settled = starts
+        .iter()
+        .copied()
+        .enumerate()
+        .take_while(|(round, start)| {
+            let end = starts.get(round + 1).copied().unwrap_or(messages.len());
+            let mut pending = std::collections::HashSet::new();
+            let valid = messages[*start]["tool_calls"]
+                .as_array()
+                .is_some_and(|calls| {
+                    calls.iter().all(|call| {
+                        call["id"]
+                            .as_str()
+                            .is_some_and(|id| !id.is_empty() && pending.insert(id))
+                    })
+                });
+            valid
+                && messages[*start + 1..end]
+                    .iter()
+                    .filter(|m| m["role"] == "tool")
+                    .all(|m| {
+                        m["tool_call_id"]
+                            .as_str()
+                            .is_some_and(|id| pending.remove(id))
+                    })
+                && pending.is_empty()
+        })
+        .count();
     let drop_rounds = settled.saturating_sub(retain);
-    if drop_rounds == 0 { return None; }
+    if drop_rounds == 0 {
+        return None;
+    }
     let cut = starts.get(drop_rounds).copied().unwrap_or(messages.len());
-    let research_checkpoint = messages.iter().rposition(|message| message["role"] == "assistant"
-        && message["content"].as_str().is_some_and(|text| text.starts_with(crate::arex::CONTEXT_MARKER)));
-    let mut archived = messages[user + 1..cut].iter().enumerate()
-        .filter(|(index, _)| Some(user + 1 + index) != research_checkpoint).map(|(_, message)| message.clone()).collect::<Vec<_>>();
+    let research_checkpoint = messages.iter().rposition(|message| {
+        message["role"] == "assistant"
+            && message["content"]
+                .as_str()
+                .is_some_and(|text| text.starts_with(crate::arex::CONTEXT_MARKER))
+    });
+    let mut archived = messages[user + 1..cut]
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| Some(user + 1 + index) != research_checkpoint)
+        .map(|(_, message)| message.clone())
+        .collect::<Vec<_>>();
     let id = format!("art_{}", uuid::Uuid::new_v4().simple());
-    if !archived.iter().any(|message| recorded_handoff(message).is_some()) {
+    if !archived
+        .iter()
+        .any(|message| recorded_handoff(message).is_some())
+    {
         // Include the request once so multipart references resolve in the
         // archive. Later handoffs already reference that first copy.
         archived.insert(0, messages[user].clone());
@@ -518,9 +730,13 @@ fn plan_active_exchange(messages: &[Value], user: usize, retain: usize) -> Optio
     let checkpoint = task_checkpoint(&archived, &id);
     let mut kept = messages[..user + 1].to_vec();
     kept.push(handoff_message(&checkpoint));
-    if let Some(index) = research_checkpoint.filter(|index| *index > user && *index < cut) { kept.push(messages[index].clone()); }
+    if let Some(index) = research_checkpoint.filter(|index| *index > user && *index < cut) {
+        kept.push(messages[index].clone());
+    }
     kept.extend_from_slice(&messages[cut..]);
-    if serde_json::to_vec(&kept).ok()?.len() >= serde_json::to_vec(messages).ok()?.len() { return None; }
+    if serde_json::to_vec(&kept).ok()?.len() >= serde_json::to_vec(messages).ok()?.len() {
+        return None;
+    }
     Some(CompactionPlan { id, kept, archived })
 }
 
@@ -534,11 +750,17 @@ pub fn commit_plan(
     draft_saved: bool,
 ) -> Result<String, String> {
     let CompactionPlan { id, kept, archived } = plan;
-    let transaction = store.connection.unchecked_transaction().map_err(|e| e.to_string())?;
-    let handoff = kept.iter().filter_map(recorded_handoff)
+    let transaction = store
+        .connection
+        .unchecked_transaction()
+        .map_err(|e| e.to_string())?;
+    let handoff = kept
+        .iter()
+        .filter_map(recorded_handoff)
         .find(|handoff| handoff.archive_ids.last() == Some(&id))
         .unwrap_or_else(|| task_checkpoint(&archived, &id));
-    let content = json!({"kind":"auto-compaction", "messages":archived, "handoff":handoff}).to_string();
+    let content =
+        json!({"kind":"auto-compaction", "messages":archived, "handoff":handoff}).to_string();
     use sha2::{Digest, Sha256};
     store.save_artifact(&crate::artifacts::ArtifactRecord {
         id: id.clone(),
@@ -644,7 +866,10 @@ pub fn compact_now(
     conversation_id: &str,
     keep: usize,
 ) -> Result<Checkpoint, String> {
-    let tx = store.connection.unchecked_transaction().map_err(|e| e.to_string())?;
+    let tx = store
+        .connection
+        .unchecked_transaction()
+        .map_err(|e| e.to_string())?;
     let keep = keep.clamp(1, 200);
     let messages = store.messages(conversation_id)?;
     let boundary = kept_boundary(&messages, keep).ok_or_else(|| {
@@ -804,6 +1029,22 @@ mod tests {
         assert!(crate::context::validate_budget(899, 100, 1000).is_ok());
         assert!(crate::context::validate_budget(900, 100, 1000).is_ok());
         assert!(crate::context::validate_budget(901, 100, 1000).is_err());
+    }
+
+    #[test]
+    fn pruned_checks_preserve_running_handles_and_retire_them_on_exit() {
+        let tool = |id: &str, data: Value| json!({"role":"tool","tool_call_id":id,"content":data.to_string()});
+        let launch = tool("call-a", json!({"processId":"proc-a","process":{"state":"running"},"log":"x".repeat(2000)}));
+        let failure = tool("call-b", json!({"isError":true,"error":{"message":"edit failed"},"log":"x".repeat(2000)}));
+        let pruned = plan_stale_tool_prune(&[launch, failure], 0, 1024).unwrap();
+        let first = task_checkpoint(&pruned.messages, "art_a");
+        assert!(first.unresolved.iter().any(|note| note.contains("proc-a")));
+        assert!(first.unresolved.iter().any(|note| note.contains("call-b")));
+        assert!(first.completed_operation_ids.is_empty());
+        let exit = tool("call-c", json!({"processId":"proc-a","process":{"state":"exited"}}));
+        let next = task_checkpoint(&[handoff_message(&first), exit], "art_b");
+        assert!(!next.unresolved.iter().any(|note| note.contains("proc-a")));
+        assert!(next.unresolved.iter().any(|note| note.contains("call-b")));
     }
 
     #[test]
@@ -1233,7 +1474,10 @@ mod tests {
         let plan = plan_compaction(&messages, 0).unwrap();
         let exact_payload = plan.kept.clone();
         let id = plan.id.clone();
-        assert_eq!(commit_plan(&store, &owner, &mut messages, plan, 0, false).unwrap(), id);
+        assert_eq!(
+            commit_plan(&store, &owner, &mut messages, plan, 0, false).unwrap(),
+            id
+        );
         assert_eq!(messages, exact_payload);
         store.begin_turn(&owner, "current request").unwrap();
         drop(store);
@@ -1243,10 +1487,13 @@ mod tests {
         let archived = store.artifact(&id).unwrap().unwrap();
         assert_eq!(archived.conversation_id, owner);
         assert!(archived.content.contains("unique tail"));
-        let replay = crate::history::model_history_with_cutoff(&store.messages(&owner).unwrap(), Some((checkpoint.cutoff, &id))).unwrap();
+        let replay = crate::history::model_history_with_cutoff(
+            &store.messages(&owner).unwrap(),
+            Some((checkpoint.cutoff, &id)),
+        )
+        .unwrap();
         assert!(replay.iter().any(|m| m["content"] == "current request"));
     }
-
 }
 
 #[cfg(test)]
@@ -1258,18 +1505,31 @@ mod handoff_regressions {
         let id = store.create_conversation().unwrap().id;
         let request = "Never change SENTINEL_API_CONTRACT. Keep the legacy endpoint.";
         let mut messages = vec![json!({"role":"system","content":"system"})];
-        for (role, text) in [("user",request),("assistant","Initial notes"),("user","Later work"),("assistant","Result")] {
+        for (role, text) in [
+            ("user", request),
+            ("assistant", "Initial notes"),
+            ("user", "Later work"),
+            ("assistant", "Result"),
+        ] {
             store.append_message(&id, role, text, "complete").unwrap();
             messages.push(json!({"role":role,"content":text}));
         }
         messages.push(json!({"role":"user","content":"Continue"}));
         let plan = plan_compaction(&messages, 1).unwrap();
-        assert!(serde_json::to_string(&plan.kept).unwrap().contains("SENTINEL_API_CONTRACT"));
+        assert!(serde_json::to_string(&plan.kept)
+            .unwrap()
+            .contains("SENTINEL_API_CONTRACT"));
         let archive = commit_plan(&store, &id, &mut messages, plan, 1, false).unwrap();
         let checkpoint = store.compaction(&id).unwrap().unwrap();
-        let mut replay = crate::history::model_history_with_cutoff(&store.messages(&id).unwrap(), Some((checkpoint.cutoff, &archive))).unwrap();
+        let mut replay = crate::history::model_history_with_cutoff(
+            &store.messages(&id).unwrap(),
+            Some((checkpoint.cutoff, &archive)),
+        )
+        .unwrap();
         restore_handoff(&store, &id, &archive, &mut replay).unwrap();
-        assert!(serde_json::to_string(&replay).unwrap().contains("SENTINEL_API_CONTRACT"));
+        assert!(serde_json::to_string(&replay)
+            .unwrap()
+            .contains("SENTINEL_API_CONTRACT"));
         let literal = json!({"role":"user","content":"Context checkpoint: the first line is an example. Never alter protected.txt."});
         replay.push(literal.clone());
         restore_handoff(&store, &id, &archive, &mut replay).unwrap();
@@ -1277,18 +1537,32 @@ mod handoff_regressions {
         let followup = plan_compaction(&replay, 0).unwrap();
         assert_eq!(followup.kept.last(), Some(&literal));
         let next = task_checkpoint(&messages, "next-archive");
-        assert!(next.constraints.iter().any(|rule| rule.contains("SENTINEL_API_CONTRACT")));
+        assert!(next
+            .constraints
+            .iter()
+            .any(|rule| rule.contains("SENTINEL_API_CONTRACT")));
     }
     #[test]
     fn long_active_exchange_keeps_recent_native_rounds_and_unfinished_calls() {
-        let mut messages = vec![json!({"role":"system","content":"system"}), json!({"role":"user","content":"Keep the API. Implement the feature."})];
+        let mut messages = vec![
+            json!({"role":"system","content":"system"}),
+            json!({"role":"user","content":"Keep the API. Implement the feature."}),
+        ];
         for n in 0..6 {
             messages.push(json!({"role":"assistant","content":"","lmcode_responses_output":[],"tool_calls":[{"id":format!("c{n}"),"type":"function","function":{"name":"read_file","arguments":"{}"}}]}));
-            if n < 5 { messages.push(json!({"role":"tool","tool_call_id":format!("c{n}"),"content":json!({"content":"x".repeat(2000)}).to_string()})); }
+            if n < 5 {
+                messages.push(json!({"role":"tool","tool_call_id":format!("c{n}"),"content":json!({"content":"x".repeat(2000)}).to_string()}));
+            }
         }
         let plan = plan_compaction(&messages, 10).unwrap();
-        assert!(plan.kept.iter().any(|message| message["tool_calls"][0]["id"] == "c5"));
-        assert!(!plan.kept.iter().any(|message| message["tool_calls"][0]["id"] == "c0"));
+        assert!(plan
+            .kept
+            .iter()
+            .any(|message| message["tool_calls"][0]["id"] == "c5"));
+        assert!(!plan
+            .kept
+            .iter()
+            .any(|message| message["tool_calls"][0]["id"] == "c0"));
         assert_eq!(plan.kept.last(), messages.last());
         let text = serde_json::to_string(&plan.kept).unwrap();
         assert!(text.contains("c0") && text.contains("completedOperationIds"));
@@ -1302,22 +1576,33 @@ mod handoff_regressions {
             {"type":"text","text":"Never modify protected.txt. Inspect the attachment."},
             {"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}
         ]});
-        let round = |ids: &[&str]| json!({"role":"assistant","content":"","tool_calls":
-            ids.iter().map(|id|json!({"id":id,"type":"function","function":{"name":"read_file","arguments":"{}"}})).collect::<Vec<_>>()
-        });
-        let result = |id: &str| json!({"role":"tool","tool_call_id":id,
-            "content":json!({"evidence":"data ".repeat(1000)}).to_string()
-        });
+        let round = |ids: &[&str]| {
+            json!({"role":"assistant","content":"","tool_calls":
+                ids.iter().map(|id|json!({"id":id,"type":"function","function":{"name":"read_file","arguments":"{}"}})).collect::<Vec<_>>()
+            })
+        };
+        let result = |id: &str| {
+            json!({"role":"tool","tool_call_id":id,
+                "content":json!({"evidence":"data ".repeat(1000)}).to_string()
+            })
+        };
         let mut messages = vec![user.clone(), round(&["first"]), result("first")];
         let first = plan_compaction(&messages, 0).unwrap();
         let first_id = commit_plan(&store, &owner, &mut messages, first, 0, true).unwrap();
         let first_artifact = store.artifact(&first_id).unwrap().unwrap();
         let first_archive: Value = serde_json::from_str(&first_artifact.content).unwrap();
-        assert_eq!(first_archive["messages"][0]["content"][1], user["content"][1]);
-        assert_eq!(first_archive["handoff"]["constraints"], json!(["Never modify protected.txt"]));
-        assert!(first_archive["handoff"]["attachmentRefs"][0].as_str().unwrap().contains(
-            &format!("{first_id}, message 0, content part 1")
-        ));
+        assert_eq!(
+            first_archive["messages"][0]["content"][1],
+            user["content"][1]
+        );
+        assert_eq!(
+            first_archive["handoff"]["constraints"],
+            json!(["Never modify protected.txt"])
+        );
+        assert!(first_archive["handoff"]["attachmentRefs"][0]
+            .as_str()
+            .unwrap()
+            .contains(&format!("{first_id}, message 0, content part 1")));
 
         let unfinished = [round(&["left", "right"]), result("left")];
         messages.extend([round(&["second"]), result("second")]);
@@ -1327,9 +1612,19 @@ mod handoff_regressions {
         let second_id = commit_plan(&store, &owner, &mut messages, second, 0, true).unwrap();
         let second_artifact = store.artifact(&second_id).unwrap().unwrap();
         let second_archive: Value = serde_json::from_str(&second_artifact.content).unwrap();
-        assert_eq!(second_archive["handoff"]["attachmentRefs"], first_archive["handoff"]["attachmentRefs"]);
-        assert_eq!(second_archive["handoff"]["completedOperationIds"], json!(["first", "second"]));
-        assert!(second_archive["messages"].as_array().unwrap().iter().all(|message| message != &user));
+        assert_eq!(
+            second_archive["handoff"]["attachmentRefs"],
+            first_archive["handoff"]["attachmentRefs"]
+        );
+        assert_eq!(
+            second_archive["handoff"]["completedOperationIds"],
+            json!(["first", "second"])
+        );
+        assert!(second_archive["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|message| message != &user));
         assert!(plan_compaction(&messages, 0).is_none());
     }
 
@@ -1348,7 +1643,9 @@ mod handoff_regressions {
                 "sha256": format!("{:064x}", i + 1),
                 "content": "line\n".repeat(800)
             }));
-            messages.push(json!({"role":"tool","tool_call_id":format!("t{i}"),"content":body.to_string()}));
+            messages.push(
+                json!({"role":"tool","tool_call_id":format!("t{i}"),"content":body.to_string()}),
+            );
         }
         let plan = plan_stale_tool_prune(&messages, 6, 2048).unwrap();
         assert_eq!(plan.pruned_count, 2);
@@ -1359,7 +1656,8 @@ mod handoff_regressions {
         // First 2 tool outputs are stubbed with handles; last 6 remain intact.
         let tool_msgs: Vec<&Value> = messages.iter().filter(|m| m["role"] == "tool").collect();
         for idx in 0..2 {
-            let parsed: Value = serde_json::from_str(tool_msgs[idx]["content"].as_str().unwrap()).unwrap();
+            let parsed: Value =
+                serde_json::from_str(tool_msgs[idx]["content"].as_str().unwrap()).unwrap();
             assert_eq!(parsed["_pruned"], true);
             assert_eq!(parsed["_archiveArtifactId"], art_id);
             assert_eq!(parsed["path"], format!("src/file_{idx}.rs"));
@@ -1382,7 +1680,10 @@ mod handoff_regressions {
         ];
         let cp = task_checkpoint(&messages, "art_test");
         assert_eq!(cp.modified_files, vec!["src/mesh.rs".to_string()]);
-        assert_eq!(cp.verification_summary, vec!["verification_run: passed exit=0".to_string()]);
+        assert_eq!(
+            cp.verification_summary,
+            vec!["verification_run: passed exit=0".to_string()]
+        );
         // Legacy checkpoint JSON without new fields still deserializes cleanly.
         let legacy = json!({
             "version": 1,

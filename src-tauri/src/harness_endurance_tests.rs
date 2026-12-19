@@ -206,12 +206,22 @@ async fn wall_clock_endurance() {
             crate::research_tasks::TaskStatus::Completed
         );
         let events = store.session_events(&owner, None, Some(5000)).unwrap();
-        let end = events.iter().rev().find(|e| e.event_type == "turn_end").unwrap();
+        let end = events
+            .iter()
+            .rev()
+            .find(|e| e.event_type == "turn_end")
+            .unwrap();
         assert_eq!(end.payload["partial"], false);
         assert_eq!(end.payload["status"], "complete");
         let run_id = end.run_id.as_ref().unwrap();
-        assert_eq!(store.run(run_id).unwrap().unwrap().status, crate::agent_run::RunState::Completed);
-        let compactions: Vec<_> = events.iter().filter(|event| event.event_type == "compaction").collect();
+        assert_eq!(
+            store.run(run_id).unwrap().unwrap().status,
+            crate::agent_run::RunState::Completed
+        );
+        let compactions: Vec<_> = events
+            .iter()
+            .filter(|event| event.event_type == "compaction")
+            .collect();
         {
             let requests = seen.lock().unwrap();
             println!(
@@ -221,9 +231,13 @@ async fn wall_clock_endurance() {
         }
         // Active-turn compaction has no user-boundary cutoff yet. Its durable
         // publication is the event/artifact plus the exact canonical buffer.
-        let archives: Vec<String> = compactions.iter()
-            .map(|event| event.payload["artifact"].as_str().unwrap().into()).collect();
-        let archive_id = archives.last().expect("large evidence should exercise automatic compaction");
+        let archives: Vec<String> = compactions
+            .iter()
+            .map(|event| event.payload["artifact"].as_str().unwrap().into())
+            .collect();
+        let archive_id = archives
+            .last()
+            .expect("large evidence should exercise automatic compaction");
         let archive = store.artifact(archive_id).unwrap().unwrap();
         assert!(archive.content.contains("SOAK_REQUEST_SENTINEL"));
         assert!(seen.lock().unwrap().last().unwrap()["messages"]
@@ -245,10 +259,20 @@ async fn wall_clock_endurance() {
         .unwrap()
         .iter()
         .any(|m| m.id == message_id && m.status == "complete"));
-    assert_eq!(store.run(&run_id).unwrap().unwrap().status, crate::agent_run::RunState::Completed);
-    assert!(archives.iter().all(|id| store.artifact(id).unwrap().is_some()));
-    let canonical = store.cached_model_history(&owner).unwrap().expect("canonical compacted history must survive reopen");
-    assert!(serde_json::to_string(&canonical).unwrap().contains(archives.last().unwrap()));
+    assert_eq!(
+        store.run(&run_id).unwrap().unwrap().status,
+        crate::agent_run::RunState::Completed
+    );
+    assert!(archives
+        .iter()
+        .all(|id| store.artifact(id).unwrap().is_some()));
+    let canonical = store
+        .cached_model_history(&owner)
+        .unwrap()
+        .expect("canonical compacted history must survive reopen");
+    assert!(serde_json::to_string(&canonical)
+        .unwrap()
+        .contains(archives.last().unwrap()));
     println!(
         "SOAK_RESULT {}",
         json!({"elapsedSeconds":start.elapsed().as_secs_f64(),"requests":reads+1,"realFileReads":reads,"compactions":archives.len(),"reopenPreservedCompletion":true,"runStatus":"completed","ledgerStatus":"completed","turnStatus":"complete","partial":false,"residentStartBytes":rss_start,"residentEndBytes":resident_bytes(),"scope":"One registered read-only turn with paced scripted inference."})

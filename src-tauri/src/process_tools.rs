@@ -15,6 +15,7 @@ use tokio::{
 
 const MIN_PAGE_BYTES: usize = 8192;
 const OUTPUT_BYTES: usize = 256 * 1024;
+pub(crate) const UNKNOWN_PROCESS: &str = "Process is unknown or its completed record expired.";
 const MAX_PROCESSES: usize = 64;
 const MAX_ACTIVE_PER_OWNER: usize = 8;
 const MAX_POLL_WAIT_MS: u64 = 30_000;
@@ -99,7 +100,9 @@ struct ShellRunArgs {
 /// Models mix the timeout and wait field names. Rewrite to the field the tool
 /// accepts, and reduce an over-limit wait to the ceiling, before schema checks.
 pub fn align_arguments(name: &str, args: &mut Value) {
-    let Some(obj) = args.as_object_mut() else { return };
+    let Some(obj) = args.as_object_mut() else {
+        return;
+    };
     match name {
         "process_start" | "check_run" | "verification_run" => {
             copy_field(obj, "timeout_seconds", "timeout_secs");
@@ -121,7 +124,9 @@ pub(crate) fn limit_wait(name: &str, args: &mut Value, tool_timeout: Duration) {
     let remaining = tool_timeout.saturating_sub(Duration::from_secs(1));
     match name {
         "shell_run" => {
-            let wait = args["timeout_secs"].as_u64().unwrap_or(DEFAULT_SHELL_WAIT_SECS);
+            let wait = args["timeout_secs"]
+                .as_u64()
+                .unwrap_or(DEFAULT_SHELL_WAIT_SECS);
             args["timeout_secs"] = json!(wait.min(remaining.as_secs().max(1)));
         }
         "process_poll" | "check_report" | "verification_report" => {
@@ -144,7 +149,9 @@ fn copy_field(obj: &mut serde_json::Map<String, Value>, canonical: &str, alias: 
 }
 
 fn clamp_int(obj: &mut serde_json::Map<String, Value>, key: &str, min: u64, max: u64) {
-    let Some(value) = obj.get(key).and_then(Value::as_u64) else { return };
+    let Some(value) = obj.get(key).and_then(Value::as_u64) else {
+        return;
+    };
     let clamped = value.clamp(min, max);
     if clamped != value {
         obj.insert(key.into(), json!(clamped));
@@ -329,23 +336,40 @@ impl ProcessRegistry {
     /// terminate the child and reap it.
     pub fn stop_all(&self) {
         if let Ok(mut processes) = self.processes.lock() {
-            for process in processes.values() { process.stop.send_replace(true); }
+            for process in processes.values() {
+                process.stop.send_replace(true);
+            }
             processes.clear();
         }
     }
     /// Await process-tree termination separately from output/verification sealing.
     pub async fn shutdown(&self) -> Result<(), String> {
-        let terminated = self.processes.lock().map_err(|_| "Process registry is unavailable.".to_string())?
-            .values().map(|process| process.terminated.clone()).collect::<Vec<_>>();
+        let terminated = self
+            .processes
+            .lock()
+            .map_err(|_| "Process registry is unavailable.".to_string())?
+            .values()
+            .map(|process| process.terminated.clone())
+            .collect::<Vec<_>>();
         self.stop_all();
-        tokio::time::timeout(Duration::from_secs(5), futures_util::future::try_join_all(
-            terminated.into_iter().map(|mut watch| async move {
-                while !*watch.borrow() {
-                    watch.changed().await.map_err(|_| "Process termination was not acknowledged.".to_string())?;
-                }
-                Ok::<_, String>(())
-            }),
-        )).await.map_err(|_| "Process shutdown exceeded five seconds; some outcomes are unknown.".to_string())??;
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            futures_util::future::try_join_all(terminated.into_iter().map(
+                |mut watch| async move {
+                    while !*watch.borrow() {
+                        watch
+                            .changed()
+                            .await
+                            .map_err(|_| "Process termination was not acknowledged.".to_string())?;
+                    }
+                    Ok::<_, String>(())
+                },
+            )),
+        )
+        .await
+        .map_err(|_| {
+            "Process shutdown exceeded five seconds; some outcomes are unknown.".to_string()
+        })??;
         Ok(())
     }
     /// Terminate every process owned by one conversation.
@@ -361,7 +385,9 @@ impl ProcessRegistry {
                 .map(|(id, _)| id.clone())
                 .collect();
             for id in owned {
-                if let Some(process) = processes.remove(&id) { process.stop.send_replace(true); }
+                if let Some(process) = processes.remove(&id) {
+                    process.stop.send_replace(true);
+                }
             }
         }
     }
@@ -369,23 +395,41 @@ impl ProcessRegistry {
     /// Settle waits abandoned by this run, without touching deliberately
     /// detached commands or another turn's process.
     pub(crate) async fn settle_cancelled_shells(&self, run_id: &str) -> Vec<Value> {
-        let waiting = self.processes.lock().map(|processes| {
-            processes.iter().filter(|(_, process)| {
-                process.waiting_run.lock().is_ok_and(|run| run.as_deref() == Some(run_id))
-            }).map(|(id, process)| (id.clone(), process.clone())).collect::<Vec<_>>()
-        }).unwrap_or_default();
+        let waiting = self
+            .processes
+            .lock()
+            .map(|processes| {
+                processes
+                    .iter()
+                    .filter(|(_, process)| {
+                        process
+                            .waiting_run
+                            .lock()
+                            .is_ok_and(|run| run.as_deref() == Some(run_id))
+                    })
+                    .map(|(id, process)| (id.clone(), process.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         futures_util::future::join_all(waiting.into_iter().map(|(id, process)| async move {
             process.stop.send_replace(true);
             let mut terminated = process.terminated.clone();
             let confirmed = tokio::time::timeout(Duration::from_secs(5), async {
                 while !*terminated.borrow() {
-                    if terminated.changed().await.is_err() { return false; }
+                    if terminated.changed().await.is_err() {
+                        return false;
+                    }
                 }
                 true
-            }).await.unwrap_or(false);
-            if let Ok(mut run) = process.waiting_run.lock() { *run = None; }
+            })
+            .await
+            .unwrap_or(false);
+            if let Ok(mut run) = process.waiting_run.lock() {
+                *run = None;
+            }
             json!({"processId":id,"processState":if confirmed { "stopped" } else { "unknown" }})
-        })).await
+        }))
+        .await
     }
     pub fn has_owned(&self, owner: &str, workspace: &str) -> Result<bool, String> {
         let processes = self
@@ -428,7 +472,7 @@ impl ProcessRegistry {
             .map_err(|_| "Process registry is unavailable.")?;
         let process = processes
             .get(id)
-            .ok_or("Process is unknown or its completed record expired.")?;
+            .ok_or(UNKNOWN_PROCESS)?;
         if process.owner != owner || process.workspace != workspace {
             return Err("Process does not belong to this conversation and workspace.".into());
         }
@@ -456,7 +500,11 @@ impl ProcessRegistry {
         align_arguments("process_start", &mut args);
         let args: StartArgs = serde_json::from_value(args).map_err(|error| error.to_string())?;
         let yield_ms = args.yield_ms.unwrap_or(100).min(1000);
-        let lifetime = config.bash.timeout_seconds.min(crate::execution::MAX_MANAGED_SHELL_SECONDS).max(1);
+        let lifetime = config
+            .bash
+            .timeout_seconds
+            .min(crate::execution::MAX_MANAGED_SHELL_SECONDS)
+            .max(1);
         let requested = args.timeout_seconds.unwrap_or(lifetime);
         let timeout = requested.clamp(1, lifetime);
         if owner.is_empty() || workspace.is_empty() {
@@ -568,8 +616,18 @@ impl ProcessRegistry {
                 ..Output::default()
             }));
             let changed = Arc::new(Notify::new());
-            let out_reader = tokio::spawn(read_output(stdout, "stdout", output.clone(), changed.clone()));
-            let err_reader = tokio::spawn(read_output(stderr, "stderr", output.clone(), changed.clone()));
+            let out_reader = tokio::spawn(read_output(
+                stdout,
+                "stdout",
+                output.clone(),
+                changed.clone(),
+            ));
+            let err_reader = tokio::spawn(read_output(
+                stderr,
+                "stderr",
+                output.clone(),
+                changed.clone(),
+            ));
             let (control, receiver) = mpsc::channel(8);
             let (stop, stop_requested) = tokio::sync::watch::channel(false);
             let (terminated, termination) = tokio::sync::watch::channel(false);
@@ -588,7 +646,17 @@ impl ProcessRegistry {
                 }),
             );
             tokio::spawn(supervise(
-                child, stdin, receiver, stop_requested, terminated, output, changed, out_reader, err_reader, timeout, completion,
+                child,
+                stdin,
+                receiver,
+                stop_requested,
+                terminated,
+                output,
+                changed,
+                out_reader,
+                err_reader,
+                timeout,
+                completion,
             ));
         }
         let mut pending = PendingStart {
@@ -653,7 +721,8 @@ impl ProcessRegistry {
                     if state.phase == "running" {
                         state.phase = "unknown";
                         state.error = Some(
-                            "Process control queue is unavailable; stop was not acknowledged.".into(),
+                            "Process control queue is unavailable; stop was not acknowledged."
+                                .into(),
                         );
                     }
                 }
@@ -671,7 +740,11 @@ impl ProcessRegistry {
     }
 
     pub(crate) async fn wait_for_terminal(
-        &self, owner: &str, workspace: &str, id: &str, wait: Duration,
+        &self,
+        owner: &str,
+        workspace: &str,
+        id: &str,
+        wait: Duration,
     ) -> Result<(), String> {
         let process = self.owned(owner, workspace, id)?;
         let deadline = tokio::time::Instant::now() + wait;
@@ -680,7 +753,10 @@ impl ProcessRegistry {
             tokio::pin!(notified);
             notified.as_mut().enable();
             if {
-                let output = process.output.lock().map_err(|_| "Process output is unavailable.")?;
+                let output = process
+                    .output
+                    .lock()
+                    .map_err(|_| "Process output is unavailable.")?;
                 output.phase != "running" && !output.observation_pending
             } {
                 return Ok(());
@@ -701,7 +777,8 @@ impl ProcessRegistry {
         let process = self.owned(owner, workspace, &args.id)?;
         #[cfg(test)]
         {
-            self.polls_started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.polls_started
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.poll_started.notify_one();
         }
         let cursor = args.cursor.unwrap_or(0);
@@ -712,10 +789,15 @@ impl ProcessRegistry {
             // Subscribe before inspecting output so a write or exit between the
             // snapshot and the await cannot be missed.
             notified.as_mut().enable();
-            let page = process.output.lock().map_err(|_| "Process output is unavailable.")?
+            let page = process
+                .output
+                .lock()
+                .map_err(|_| "Process output is unavailable.")?
                 .poll(&args.id, cursor, limit)?;
-            if page["state"] != "running" || page["nextCursor"].as_u64() != Some(cursor)
-                || page["truncated"] == true || tokio::time::Instant::now() >= deadline
+            if page["state"] != "running"
+                || page["nextCursor"].as_u64() != Some(cursor)
+                || page["truncated"] == true
+                || tokio::time::Instant::now() >= deadline
             {
                 return Ok(page);
             }
@@ -754,7 +836,8 @@ impl ProcessRegistry {
         config: crate::execution::ExecutionConfig,
         args: Value,
     ) -> Result<Value, String> {
-        self.shell_run_tracked(owner, workspace, config, args, None, |_| Ok(())).await
+        self.shell_run_tracked(owner, workspace, config, args, None, |_| Ok(()))
+            .await
     }
 
     pub(crate) async fn shell_run_tracked(
@@ -768,7 +851,11 @@ impl ProcessRegistry {
     ) -> Result<Value, String> {
         align_arguments("shell_run", &mut args);
         let args: ShellRunArgs = serde_json::from_value(args).map_err(|error| error.to_string())?;
-        let wait_secs = args.timeout_secs.or(args.timeout_seconds).unwrap_or(DEFAULT_SHELL_WAIT_SECS).clamp(1, 600);
+        let wait_secs = args
+            .timeout_secs
+            .or(args.timeout_seconds)
+            .unwrap_or(DEFAULT_SHELL_WAIT_SECS)
+            .clamp(1, 600);
         let mut start_args = json!({"command":args.command,"yield_ms":0,"timeout_seconds":config.bash.timeout_seconds,"close_stdin":true});
         if let Some(cwd) = args.cwd {
             start_args["cwd"] = json!(cwd);
@@ -780,8 +867,15 @@ impl ProcessRegistry {
             .ok_or("Process start did not return an id.")?
             .to_string();
         let process = self.owned(owner, workspace, &id)?;
-        let mut wait = ShellWait { process, returned: false };
-        *wait.process.waiting_run.lock().map_err(|_| "Process ownership is unavailable.")? = run_id.map(str::to_owned);
+        let mut wait = ShellWait {
+            process,
+            returned: false,
+        };
+        *wait
+            .process
+            .waiting_run
+            .lock()
+            .map_err(|_| "Process ownership is unavailable.")? = run_id.map(str::to_owned);
         on_launch(&id)?;
         let mut stdout = String::new();
         let mut stderr = String::new();
@@ -793,11 +887,13 @@ impl ProcessRegistry {
         let page = loop {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             let wait_ms = remaining.as_millis().min(1000) as u64;
-            let page = self.poll(
-                owner,
-                workspace,
-                json!({"id":id,"cursor":cursor,"max_bytes":65536,"wait_ms":wait_ms}),
-            ).await?;
+            let page = self
+                .poll(
+                    owner,
+                    workspace,
+                    json!({"id":id,"cursor":cursor,"max_bytes":65536,"wait_ms":wait_ms}),
+                )
+                .await?;
             truncated |= page["truncated"] == true;
             cursor = page["nextCursor"].as_u64().unwrap_or(cursor);
             if !capped {
@@ -837,7 +933,8 @@ impl ProcessRegistry {
             result["message"] = json!("Still running. Use process_poll with this processId and wait_ms=30000 to follow it, or process_stop to stop it.");
         } else {
             result["exitCode"] = page["exitCode"].clone();
-            result["isError"] = json!(page["isError"] == true || state != "exited" || page["exitCode"] != 0);
+            result["isError"] =
+                json!(page["isError"] == true || state != "exited" || page["exitCode"] != 0);
             result["error"] = page["message"].clone();
         }
         wait.returned = true;
@@ -857,13 +954,19 @@ impl ProcessRegistry {
             let (reply, received) = oneshot::channel();
             if process.control.try_send(Control::Stop { reply }).is_ok() {
                 let acknowledgement = tokio::time::timeout(Duration::from_secs(5), received).await;
-                if !matches!(acknowledgement, Ok(Ok(()))) && process.output.lock()
-                    .map_err(|_| "Process output is unavailable.")?.phase == "running"
+                if !matches!(acknowledgement, Ok(Ok(())))
+                    && process
+                        .output
+                        .lock()
+                        .map_err(|_| "Process output is unavailable.")?
+                        .phase
+                        == "running"
                 {
                     return Err(match acknowledgement {
                         Err(_) => "Process stop timed out; its outcome is unknown.",
                         _ => "Process supervisor stopped without a final acknowledgement.",
-                    }.into());
+                    }
+                    .into());
                 }
             } else if process
                 .output
@@ -1082,10 +1185,9 @@ mod tests {
         // as the process tree is terminated, not after that work.
         let watched = tempfile::tempdir().unwrap();
         let sealed = tempfile::tempdir().unwrap();
-        let pending = crate::verification_observer::Registry::begin(
-            watched.path().to_str().unwrap(),
-        )
-        .unwrap();
+        let pending =
+            crate::verification_observer::Registry::begin(watched.path().to_str().unwrap())
+                .unwrap();
         let completion = crate::verification_observer::Completion {
             pending,
             // The sealing root is not the watched directory, so the barrier
@@ -1117,7 +1219,9 @@ mod tests {
             .await
             .unwrap();
         let id = started["id"].as_str().unwrap().to_string();
-        let process = registry.owned("owner", directory.path().to_str().unwrap(), &id).unwrap();
+        let process = registry
+            .owned("owner", directory.path().to_str().unwrap(), &id)
+            .unwrap();
         let (reply, received) = oneshot::channel();
         process
             .control
@@ -1136,7 +1240,15 @@ mod tests {
             acknowledged.elapsed()
         );
         assert!(process.output.lock().unwrap().observation_pending);
-        registry.wait_for_terminal("owner", directory.path().to_str().unwrap(), &id, Duration::from_secs(5)).await.unwrap();
+        registry
+            .wait_for_terminal(
+                "owner",
+                directory.path().to_str().unwrap(),
+                &id,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
         assert!(!process.output.lock().unwrap().observation_pending);
     }
 
@@ -1204,10 +1316,7 @@ mod tests {
                 crate::presets::CREATOR,
             ] {
                 assert!(
-                    crate::presets::get(preset)
-                        .unwrap()
-                        .harness
-                        .contains(alias),
+                    crate::presets::get(preset).unwrap().harness.contains(alias),
                     "{preset}: {alias}"
                 );
             }
@@ -1294,9 +1403,13 @@ mod tests {
         let mut cursor = 0;
         let mut output = String::new();
         for _ in 0..100 {
-            result = harness_call(&ctx, "process_poll", json!({"id":id,"cursor":cursor,"wait_ms":20}))
-                .await
-                .unwrap();
+            result = harness_call(
+                &ctx,
+                "process_poll",
+                json!({"id":id,"cursor":cursor,"wait_ms":20}),
+            )
+            .await
+            .unwrap();
             for frame in result["output"].as_array().unwrap() {
                 output.push_str(frame["text"].as_str().unwrap());
             }
@@ -1565,7 +1678,16 @@ mod tests {
                 "{args}"
             );
         }
-        assert!(registry.execute("owner", root, config.clone(), "shell_run", json!({"command":"echo hi","unexpected":1})).await.is_err());
+        assert!(registry
+            .execute(
+                "owner",
+                root,
+                config.clone(),
+                "shell_run",
+                json!({"command":"echo hi","unexpected":1})
+            )
+            .await
+            .is_err());
         // Same approval family as process_start: never a trusted read.
         assert!(!crate::harness::is_trusted_read("shell_run"));
         assert_eq!(
@@ -1682,9 +1804,15 @@ mod tests {
             .start("owner", root, config.clone(), json!({"command":command,"yield_ms":1001,"timeout_seconds":config.bash.timeout_seconds + 1}))
             .await
             .unwrap();
-        assert_eq!(oversized["appliedTimeoutSeconds"], config.bash.timeout_seconds);
+        assert_eq!(
+            oversized["appliedTimeoutSeconds"],
+            config.bash.timeout_seconds
+        );
         assert_eq!(oversized["timeoutClamped"], true);
-        registry.stop("owner", root, json!({"id":oversized["id"]})).await.unwrap();
+        registry
+            .stop("owner", root, json!({"id":oversized["id"]}))
+            .await
+            .unwrap();
         for args in [
             json!({"command":""}),
             json!({"command":command,"cwd":"../"}),
@@ -1828,7 +1956,10 @@ mod tests {
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         let settled = registry.settle_cancelled_shells("run").await;
-        assert_eq!(settled, vec![json!({"processId":handle,"processState":"stopped"})]);
+        assert_eq!(
+            settled,
+            vec![json!({"processId":handle,"processState":"stopped"})]
+        );
         assert_terminated(pid).await;
         assert!(!directory.path().join("late.txt").exists());
     }
@@ -2003,8 +2134,11 @@ mod tests {
         let next = first["nextCursor"].as_u64().unwrap();
         assert!(next > 0);
         let second = output.poll("test", next, MIN_PAGE_BYTES).unwrap();
-        let actual = [&first, &second].into_iter().flat_map(|page| page["output"].as_array().unwrap())
-            .map(|frame| frame["text"].as_str().unwrap()).collect::<String>();
+        let actual = [&first, &second]
+            .into_iter()
+            .flat_map(|page| page["output"].as_array().unwrap())
+            .map(|frame| frame["text"].as_str().unwrap())
+            .collect::<String>();
         assert_eq!(actual, text);
         assert_eq!(second["hasMore"], false);
     }
@@ -2014,41 +2148,83 @@ mod tests {
     async fn shell_run_drains_final_pages_and_returns_without_mandatory_sleep() {
         let root = tempfile::tempdir().unwrap();
         let registry = ProcessRegistry::default();
-        let result = registry.shell_run("owner", root.path().to_str().unwrap(),
-            crate::execution::ExecutionConfig::default(),
-            json!({"command":r"head -c 150000 /dev/zero | tr '\000' x", "timeout_secs":10}),
-        ).await.unwrap();
+        let result = registry
+            .shell_run(
+                "owner",
+                root.path().to_str().unwrap(),
+                crate::execution::ExecutionConfig::default(),
+                json!({"command":r"head -c 150000 /dev/zero | tr '\000' x", "timeout_secs":10}),
+            )
+            .await
+            .unwrap();
         assert_eq!(result["stdout"].as_str().unwrap().len(), 150000);
         assert_eq!(result["hasMore"], false);
         assert_eq!(result["truncated"], false);
         let start = std::time::Instant::now();
-        let page = registry.poll("owner", root.path().to_str().unwrap(), json!({
-            "id":result["processId"], "wait_ms":1000, "cursor":result["nextCursor"],
-        })).await.unwrap();
+        let page = registry
+            .poll(
+                "owner",
+                root.path().to_str().unwrap(),
+                json!({
+                    "id":result["processId"], "wait_ms":1000, "cursor":result["nextCursor"],
+                }),
+            )
+            .await
+            .unwrap();
         assert_eq!(page["state"], "exited");
         assert!(start.elapsed() < Duration::from_millis(800));
     }
-
 }
 
 // Transcript controls operate only on a process already owned by this chat.
 // They neither launch commands nor widen execution permissions. Use the
 // registry's original workspace so a later project selection cannot strand it.
-fn ui_process_workspace(state: &crate::AppState, conversation_id: &str, id: &str) -> Result<String, String> {
-    let processes = state.processes.processes.lock().map_err(|_| "Process registry is unavailable.")?;
-    let process = processes.get(id).ok_or("This process is no longer available; its saved state is historical.")?;
-    if process.owner != conversation_id { return Err("Process belongs to another conversation.".into()); }
+fn ui_process_workspace(
+    state: &crate::AppState,
+    conversation_id: &str,
+    id: &str,
+) -> Result<String, String> {
+    let processes = state
+        .processes
+        .processes
+        .lock()
+        .map_err(|_| "Process registry is unavailable.")?;
+    let process = processes
+        .get(id)
+        .ok_or("This process is no longer available; its saved state is historical.")?;
+    if process.owner != conversation_id {
+        return Err("Process belongs to another conversation.".into());
+    }
     Ok(process.workspace.clone())
 }
 #[tauri::command]
-pub async fn get_owned_process(state: tauri::State<'_, crate::AppState>, conversation_id: String, id: String, cursor: u64) -> Result<Value, String> {
+pub async fn get_owned_process(
+    state: tauri::State<'_, crate::AppState>,
+    conversation_id: String,
+    id: String,
+    cursor: u64,
+) -> Result<Value, String> {
     let workspace = ui_process_workspace(&state, &conversation_id, &id)?;
-    state.processes.poll(&conversation_id, &workspace, json!({"id":id,"cursor":cursor,"max_bytes":65536,"wait_ms":0})).await
+    state
+        .processes
+        .poll(
+            &conversation_id,
+            &workspace,
+            json!({"id":id,"cursor":cursor,"max_bytes":65536,"wait_ms":0}),
+        )
+        .await
 }
 #[tauri::command]
-pub async fn stop_owned_process(state: tauri::State<'_, crate::AppState>, conversation_id: String, id: String) -> Result<Value, String> {
+pub async fn stop_owned_process(
+    state: tauri::State<'_, crate::AppState>,
+    conversation_id: String,
+    id: String,
+) -> Result<Value, String> {
     let workspace = ui_process_workspace(&state, &conversation_id, &id)?;
-    state.processes.stop(&conversation_id, &workspace, json!({"id":id})).await
+    state
+        .processes
+        .stop(&conversation_id, &workspace, json!({"id":id}))
+        .await
 }
 
 #[cfg(test)]
@@ -2060,12 +2236,32 @@ mod transcript_control_tests {
         let state = crate::test_support::app_state(root.path());
         let workspace = root.path().to_string_lossy().into_owned();
         let config = state.database().unwrap().execution_config().unwrap();
-        let command = if cfg!(windows) { "Start-Sleep -Seconds 30" } else { "sleep 30" };
-        let launch = state.processes.start("owner", &workspace, config, json!({"command":command,"yield_ms":0})).await.unwrap();
+        let command = if cfg!(windows) {
+            "Start-Sleep -Seconds 30"
+        } else {
+            "sleep 30"
+        };
+        let launch = state
+            .processes
+            .start(
+                "owner",
+                &workspace,
+                config,
+                json!({"command":command,"yield_ms":0}),
+            )
+            .await
+            .unwrap();
         let id = launch["id"].as_str().unwrap();
         assert!(ui_process_workspace(&state, "other", id).is_err());
-        assert_eq!(ui_process_workspace(&state, "owner", id).unwrap(), workspace);
-        let stopped = state.processes.stop("owner", &workspace, json!({"id":id})).await.unwrap();
+        assert_eq!(
+            ui_process_workspace(&state, "owner", id).unwrap(),
+            workspace
+        );
+        let stopped = state
+            .processes
+            .stop("owner", &workspace, json!({"id":id}))
+            .await
+            .unwrap();
         assert_eq!(stopped["state"], "stopped");
     }
 }

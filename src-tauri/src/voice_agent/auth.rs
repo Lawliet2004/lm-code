@@ -143,7 +143,11 @@ pub fn parse_jwt_metadata(token: &str) -> JwtMetadata {
     meta.email = claims
         .get("email")
         .and_then(Value::as_str)
-        .or_else(|| claims.pointer("/https:~1~1api.openai.com~1profile/email").and_then(Value::as_str))
+        .or_else(|| {
+            claims
+                .pointer("/https:~1~1api.openai.com~1profile/email")
+                .and_then(Value::as_str)
+        })
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
@@ -354,8 +358,9 @@ pub fn inspect_auth_status(
 /// its ChatGPT account session, then re-read `auth.json`.
 pub async fn silent_refresh_codex_auth(auth_path: &Path) -> Result<ResolvedCodexToken, String> {
     let _guard = refresh_gate().lock().await;
-    let bin = resolve_codex_binary()
-        .ok_or_else(|| "Codex CLI not found. Reconnect ChatGPT in Settings → Voice Agent.".to_string())?;
+    let bin = resolve_codex_binary().ok_or_else(|| {
+        "Codex CLI not found. Reconnect ChatGPT in Settings → Voice Agent.".to_string()
+    })?;
     let home = auth_path
         .parent()
         .ok_or_else(|| "Invalid Codex auth file path.".to_string())?;
@@ -394,7 +399,9 @@ pub async fn silent_refresh_codex_auth(auth_path: &Path) -> Result<ResolvedCodex
     rpc.stop().await;
 
     if let Err(_) = refresh_result {
-        return Err("Timed out refreshing ChatGPT sign-in. Reconnect in Settings → Voice Agent.".into());
+        return Err(
+            "Timed out refreshing ChatGPT sign-in. Reconnect in Settings → Voice Agent.".into(),
+        );
     }
     read_codex_auth_file(auth_path)
 }
@@ -410,7 +417,11 @@ pub async fn get_valid_dictation_token(
     let candidates = resolve_auth_candidates(state, auth_source, custom_auth_path);
     let found = candidates
         .into_iter()
-        .find_map(|(_, path)| path.is_file().then(|| read_codex_auth_file(&path).ok()).flatten())
+        .find_map(|(_, path)| {
+            path.is_file()
+                .then(|| read_codex_auth_file(&path).ok())
+                .flatten()
+        })
         .ok_or_else(|| {
             "Connect your ChatGPT sign-in in Settings → Voice Agent before using Voice Agent."
                 .to_string()
@@ -442,7 +453,8 @@ pub async fn start_codex_login(
     in_progress: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<String, String> {
     let bin = resolve_codex_binary().ok_or_else(|| {
-        "Install the official Codex CLI (`codex`) first, then click Sign in with ChatGPT.".to_string()
+        "Install the official Codex CLI (`codex`) first, then click Sign in with ChatGPT."
+            .to_string()
     })?;
 
     if in_progress.swap(true, std::sync::atomic::Ordering::SeqCst) {
@@ -533,7 +545,10 @@ pub async fn start_codex_login(
         let _ = app.emit("lmcode://voice-agent-auth", status);
     });
 
-    Ok("Browser opened for ChatGPT sign-in. LM Code will connect automatically once finished.".into())
+    Ok(
+        "Browser opened for ChatGPT sign-in. LM Code will connect automatically once finished."
+            .into(),
+    )
 }
 
 pub fn disconnect_voice_codex(data_dir: &Path) -> Result<(), String> {

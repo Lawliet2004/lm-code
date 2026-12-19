@@ -63,9 +63,7 @@ pub fn validate_image(image: &str) -> Result<(), String> {
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ':' | '@'))
     {
-        return Err(
-            "Container image may only contain letters, digits and . _ - / : @".into(),
-        );
+        return Err("Container image may only contain letters, digits and . _ - / : @".into());
     }
     Ok(())
 }
@@ -460,7 +458,9 @@ tokio::task_local! { pub(crate) static HTTP_TEST_ORIGIN: reqwest::Url; }
 #[cfg(test)]
 pub(crate) fn is_http_test_origin(url: &reqwest::Url) -> bool {
     url.host_str() == Some("127.0.0.1")
-        && HTTP_TEST_ORIGIN.try_with(|origin| origin.origin() == url.origin()).unwrap_or(false)
+        && HTTP_TEST_ORIGIN
+            .try_with(|origin| origin.origin() == url.origin())
+            .unwrap_or(false)
 }
 
 /// Resolve a URL's host once and refuse private, loopback, link-local and
@@ -782,7 +782,11 @@ pub fn file_search(root: &std::path::Path, needle: &str) -> Result<Vec<String>, 
     file_search_with_rules(root, needle, &crate::permission_rules::RuleSet::default())
 }
 
-pub fn file_search_with_rules(root: &std::path::Path, needle: &str, rules: &crate::permission_rules::RuleSet) -> Result<Vec<String>, String> {
+pub fn file_search_with_rules(
+    root: &std::path::Path,
+    needle: &str,
+    rules: &crate::permission_rules::RuleSet,
+) -> Result<Vec<String>, String> {
     use std::io::Read;
     if needle.is_empty() || needle.len() > 200 {
         return Err("Search text must be 1-200 characters.".into());
@@ -800,10 +804,16 @@ pub fn file_search_with_rules(root: &std::path::Path, needle: &str, rules: &crat
     const MAX_FILE_BYTES: u64 = 524_288;
     const MAX_DEPTH: usize = 32;
     const READ_BUDGET: usize = 8 * 1024 * 1024;
-    let canonical_root = std::fs::canonicalize(root).map_err(|_| "Could not identify search workspace.")?;
+    let canonical_root =
+        std::fs::canonicalize(root).map_err(|_| "Could not identify search workspace.")?;
     let root_dir = Dir::open_ambient_dir(&canonical_root, ambient_authority())
         .map_err(|error| format!("Could not search workspace: {error}"))?;
-    let permissions = crate::permission_rules::SearchPermissions::with_canonical_root(rules.clone(), root.to_path_buf(), canonical_root, "file_search");
+    let permissions = crate::permission_rules::SearchPermissions::with_canonical_root(
+        rules.clone(),
+        root.to_path_buf(),
+        canonical_root,
+        "file_search",
+    );
     let mut hits = Vec::new();
     let mut files_seen = 0usize;
     let mut entries_seen = 0usize;
@@ -930,7 +940,10 @@ pub fn file_search_with_rules(root: &std::path::Path, needle: &str, rules: &crat
         );
     }
     if restricted {
-        hits.push("… (some files were excluded by permission rules; search results are incomplete)".into());
+        hits.push(
+            "… (some files were excluded by permission rules; search results are incomplete)"
+                .into(),
+        );
     }
     Ok(hits)
 }
@@ -946,7 +959,10 @@ pub fn check_repetition(
 ) -> Option<String> {
     // Repeated polls are how a model follows a quiet long-running process.
     // The owned process lifetime, output and turn budgets remain bounded.
-    if matches!(alias, "process_poll" | "check_report" | "verification_report") {
+    if matches!(
+        alias,
+        "process_poll" | "check_report" | "verification_report"
+    ) {
         return None;
     }
     if history.len() >= 2

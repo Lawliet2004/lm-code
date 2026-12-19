@@ -775,7 +775,10 @@ async fn enrich_lm_studio_models(
             .get("max_context_length")
             .and_then(serde_json::Value::as_u64);
         if model.context_length.is_none() {
-            if let Some(ctx) = loaded_ctx.or(max_ctx).filter(|v| (128..=2_000_000).contains(v)) {
+            if let Some(ctx) = loaded_ctx
+                .or(max_ctx)
+                .filter(|v| (128..=2_000_000).contains(v))
+            {
                 model.context_length = Some(ctx as u32);
             }
         }

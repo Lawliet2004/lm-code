@@ -16,8 +16,9 @@ use crate::provider_hub::{
         ProviderDriver,
     },
     types::{
-        AccountVerification, CliInvocation, DriverDescriptor, DriverEnvFieldDescriptor, DriverFieldDescriptor,
-        ProviderAuthStatus, ProviderDriverKind, ProviderInstanceConfig, ProviderModelInfo,
+        AccountVerification, CliInvocation, DriverDescriptor, DriverEnvFieldDescriptor,
+        DriverFieldDescriptor, ProviderAuthStatus, ProviderDriverKind, ProviderInstanceConfig,
+        ProviderModelInfo,
     },
 };
 use serde_json::{json, Value};
@@ -167,7 +168,11 @@ impl InFlightProbeGuard {
     fn finish(mut self, output: DriverProbeOutput) {
         {
             let mut inner = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if inner.in_flight.as_ref().is_some_and(|(_, id, _, _)| *id == self.probe_id) {
+            if inner
+                .in_flight
+                .as_ref()
+                .is_some_and(|(_, id, _, _)| *id == self.probe_id)
+            {
                 inner.in_flight = None;
             }
         }
@@ -181,7 +186,11 @@ impl Drop for InFlightProbeGuard {
     fn drop(&mut self) {
         if self.tx.is_some() {
             let mut inner = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if inner.in_flight.as_ref().is_some_and(|(_, id, _, _)| *id == self.probe_id) {
+            if inner
+                .in_flight
+                .as_ref()
+                .is_some_and(|(_, id, _, _)| *id == self.probe_id)
+            {
                 inner.in_flight = None;
             }
         }
@@ -306,12 +315,102 @@ fn prepare_cli_home(profile: &Path) -> Result<(), String> {
     }
     let link = root.join("antigravity-cli");
     if let Err(error) = std::os::unix::fs::symlink(&target, &link) {
-        if error.kind() != std::io::ErrorKind::AlreadyExists || !link.is_symlink()
-            || !paths_match(&link, &target) {
-            return Err(format!("Cannot isolate the Antigravity CLI profile: {error}"));
+        if error.kind() != std::io::ErrorKind::AlreadyExists
+            || !link.is_symlink()
+            || !paths_match(&link, &target)
+        {
+            return Err(format!(
+                "Cannot isolate the Antigravity CLI profile: {error}"
+            ));
         }
     }
     Ok(())
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaWindow {
+    group: String,
+    window: String,
+    remaining_fraction: f64,
+    reset_time: Option<String>,
+}
+
+fn quota_windows(result: &Value) -> Vec<QuotaWindow> {
+    let mut windows = Vec::new();
+    if result["status"] != "SUCCESS" || result["command"]["name"] != "usage" {
+        return windows;
+    }
+    for group in result["command"]["data"]["groups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let Some(name) = non_empty_str(group.get("name")) else {
+            continue;
+        };
+        for bucket in group["buckets"].as_array().into_iter().flatten() {
+            let Some(window) = non_empty_str(bucket.get("window")) else {
+                continue;
+            };
+            let Some(remaining) = bucket["remaining_fraction"].as_f64() else {
+                continue;
+            };
+            if (0.0..=1.0).contains(&remaining) {
+                windows.push(QuotaWindow {
+                    group: name.clone(),
+                    window,
+                    remaining_fraction: remaining,
+                    reset_time: non_empty_str(bucket.get("reset_time")),
+                });
+            }
+        }
+    }
+    windows
+}
+
+// Run only while viewing limits. The usage subcommand has no --gemini-dir
+// flag, so it must use the same isolated CLI home as interactive sign-in.
+pub(crate) async fn account_quota(
+    instance: &ProviderInstanceConfig,
+    resolved_env: &[(String, String)],
+) -> Result<Vec<QuotaWindow>, String> {
+    AntigravityDriver.prepare_runtime(instance, resolved_env)?;
+    let executable =
+        resolve_binary(Some("agy"), &instance.binary_path).ok_or("Antigravity CLI not found.")?;
+    let (profile, env, _) = antigravity_profile_env(instance, resolved_env);
+    let state = profile_state(profile.as_deref());
+    let _guard = state
+        .request_lock
+        .try_lock()
+        .map_err(|_| "Account check in progress.")?;
+    if state
+        .inner
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .active_turns
+        > 0
+    {
+        return Err("Refresh after the current turn finishes.".into());
+    }
+    let mut cmd = Command::new(executable);
+    for key in AUTH_ENV {
+        cmd.env_remove(key);
+    }
+    cmd.args(["usage", "--json"])
+        .envs(env)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let unavailable = "Antigravity did not report a quota.";
+    let data = tokio::time::timeout(Duration::from_secs(10), cmd.output())
+        .await
+        .map_err(|_| "Quota check timed out.")?
+        .map_err(|_| unavailable)?;
+    if !data.status.success() {
+        return Err(unavailable.into());
+    }
+    let result = serde_json::from_slice(&data.stdout).map_err(|_| unavailable)?;
+    Ok(quota_windows(&result))
 }
 
 /// Parse ACP `session/new` response into live models (with thinking levels) and modes.
@@ -431,13 +530,20 @@ fn verification_challenge(log: &str) -> Option<AccountVerification> {
         return None;
     }
     let url = log.lines().find_map(|line| {
-        let value = line.trim().strip_prefix("\"validation_url\"")?
-            .trim_start().strip_prefix(':')?.trim().trim_end_matches(',');
+        let value = line
+            .trim()
+            .strip_prefix("\"validation_url\"")?
+            .trim_start()
+            .strip_prefix(':')?
+            .trim()
+            .trim_end_matches(',');
         let raw: String = serde_json::from_str(value).ok()?;
         let url = reqwest::Url::parse(&raw).ok()?;
         (url.origin().ascii_serialization() == "https://accounts.google.com"
-            && url.username().is_empty() && url.password().is_none()
-            && url.path() == "/v3/signin/continue").then(|| url.to_string())
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == "/v3/signin/continue")
+            .then(|| url.to_string())
     });
     Some(AccountVerification { url })
 }
@@ -447,10 +553,13 @@ fn read_probe_log(path: &Path) -> Option<String> {
     let mut file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     if len > MAX_PROBE_LOG_BYTES {
-        file.seek(SeekFrom::End(-(MAX_PROBE_LOG_BYTES as i64))).ok()?;
+        file.seek(SeekFrom::End(-(MAX_PROBE_LOG_BYTES as i64)))
+            .ok()?;
     }
     let mut bytes = Vec::new();
-    file.take(MAX_PROBE_LOG_BYTES).read_to_end(&mut bytes).ok()?;
+    file.take(MAX_PROBE_LOG_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -627,7 +736,9 @@ async fn account_request(
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
-    let log_dir = cwd.map(|_| tempfile::tempdir()).transpose()
+    let log_dir = cwd
+        .map(|_| tempfile::tempdir())
+        .transpose()
         .map_err(|_| "Could not create a private Antigravity check directory.".to_string())?;
     let log = log_dir.as_ref().map(|dir| dir.path().join("probe.log"));
     if let Some(path) = &log {
@@ -694,9 +805,25 @@ pub(crate) fn acp_mode(mode: &str) -> &str {
         "plan" | "read-only" => "plan",
         "auto-edit" | "accept-edits" | "acceptEdits" => "accept-edits",
         "default" | "request-review" | "ask" | "" => "default",
-        "auto" | "turbo" | "full-auto" | "bypassPermissions" | "bypass-permissions" | "dontAsk" => "auto",
+        "auto" | "turbo" | "full-auto" | "bypassPermissions" | "bypass-permissions" | "dontAsk" => {
+            "auto"
+        }
         other => other,
     }
+}
+
+// session/update.used is context occupancy. Only the prompt response
+// contains the counters for the whole turn, including its tool calls.
+fn prompt_usage(result: &Value) -> Option<crate::inference::InferenceUsage> {
+    let usage = result.get("usage")?;
+    crate::inference::InferenceUsage::from_token_parts(
+        usage["inputTokens"].as_u64(),
+        usage["outputTokens"].as_u64(),
+        usage["cachedReadTokens"].as_u64(),
+        usage["cachedWriteTokens"].as_u64(),
+        usage["thoughtTokens"].as_u64(),
+        usage["totalTokens"].as_u64(),
+    )
 }
 
 async fn run_antigravity_acp_turn(
@@ -814,6 +941,9 @@ async fn run_antigravity_acp_turn(
                 }
             };
             if msg.get("method").is_none() && msg["id"] == prompt_id {
+                if let Some(usage) = prompt_usage(&msg["result"]) {
+                    turn.result.usage.push(usage);
+                }
                 if msg.get("error").is_some() {
                     turn.result.error = Some(account_error(
                         non_empty_str(msg.pointer("/error/message"))
@@ -1057,11 +1187,7 @@ impl ProviderDriver for AntigravityDriver {
     ) -> BoxFuture<'a, DriverProbeOutput> {
         Box::pin(async move {
             let mut out = DriverProbeOutput {
-                supported_modes: vec![
-                    "default".into(),
-                    "auto".into(),
-                    "turbo".into(),
-                ],
+                supported_modes: vec!["default".into(), "auto".into(), "turbo".into()],
                 ..Default::default()
             };
             if !instance.enabled {
@@ -1339,11 +1465,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn prompt_usage_counts_cache_once_and_ignores_context_updates() {
+        assert!(prompt_usage(&json!({"sessionUpdate":"usage_update","used":512})).is_none());
+        assert!(prompt_usage(&json!({"stopReason":"end_turn"})).is_none());
+        let mut response = json!({"usage":{
+            "inputTokens":320,"cachedReadTokens":80,"cachedWriteTokens":10,
+            "outputTokens":40,"thoughtTokens":15,"totalTokens":450
+        }});
+        let usage = prompt_usage(&response).unwrap();
+        assert_eq!(usage.input_tokens, Some(410));
+        assert_eq!(usage.cached_tokens, Some(80));
+        assert_eq!(usage.cache_write_tokens, Some(10));
+        assert_eq!(usage.output_tokens, Some(40));
+        response["usage"]["inputTokens"] = json!(410);
+        assert_eq!(prompt_usage(&response).unwrap(), usage);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn account_quota_uses_the_selected_profile_and_only_valid_limits() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let bin = temp.path().join("agy");
+        std::fs::write(&bin, r#"#!/bin/sh
+[ "$*" = "usage --json" ] && [ "$HOME" = "$EXPECTED/cli-home" ] && [ "$DBUS_SESSION_BUS_ADDRESS" = "disabled:" ] || exit 1
+echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.78,"reset_time":"2026-12-22T00:00:00Z"},{"window":"5h","remaining_fraction":0},{"window":"other","remaining_fraction":1.1},{"window":"unknown"}]}]}}}'
+"#).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut inst = ProviderInstanceConfig::default_for(ProviderDriverKind::Antigravity, true);
+        inst.id = "antigravity-3".into();
+        inst.home_path = temp.path().join("account").to_string_lossy().into_owned();
+        inst.binary_path = bin.to_string_lossy().into_owned();
+        let result = account_quota(&inst, &[("EXPECTED".into(), inst.home_path.clone())])
+            .await
+            .unwrap();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0].group, "Gemini Models");
+        assert_eq!(result[0].remaining_fraction, 0.78);
+        assert_eq!(result[1].remaining_fraction, 0.0);
+        assert_eq!(result[1].window, "5h");
+        assert!(quota_windows(&json!({"status":"ERROR"})).is_empty());
+    }
+
+    #[test]
     fn verification_challenge_only_offers_google_continuation() {
         assert!(verification_challenge("ordinary session").is_none());
-        let challenge = |host| verification_challenge(&format!(
+        let challenge = |host| {
+            verification_challenge(&format!(
             "VALIDATION_REQUIRED\n  \"validation_url\": \"https://{host}/v3/signin/continue?x=1\","
-        )).unwrap().url;
+        ))
+            .unwrap()
+            .url
+        };
         assert!(challenge("accounts.google.com").is_some());
         assert!(challenge("accounts.google.com.example.org").is_none());
         assert!(challenge("accounts.google.com@other.example").is_none());
@@ -1378,21 +1551,41 @@ W1215 11:14:59 browser.go:403] token refresh failed: oauth2: "invalid_grant""#
 
     #[test]
     fn profile_dir_from_args_handles_split_and_equals_forms() {
-        let split = vec!["acp".into(), "--stdio".into(), "--gemini-dir".into(), "/tmp/p1".into()];
-        assert_eq!(profile_dir_from_args(&split), Some(PathBuf::from("/tmp/p1")));
+        let split = vec![
+            "acp".into(),
+            "--stdio".into(),
+            "--gemini-dir".into(),
+            "/tmp/p1".into(),
+        ];
+        assert_eq!(
+            profile_dir_from_args(&split),
+            Some(PathBuf::from("/tmp/p1"))
+        );
         let equals = vec!["acp".into(), "--gemini_dir=/tmp/p2".into()];
-        assert_eq!(profile_dir_from_args(&equals), Some(PathBuf::from("/tmp/p2")));
-        assert_eq!(profile_dir_from_args(&["acp".into(), "--stdio".into()]), None);
+        assert_eq!(
+            profile_dir_from_args(&equals),
+            Some(PathBuf::from("/tmp/p2"))
+        );
+        assert_eq!(
+            profile_dir_from_args(&["acp".into(), "--stdio".into()]),
+            None
+        );
     }
 
     #[test]
     fn verification_is_distinct_from_sign_in_failure() {
-        for message in ["VALIDATION_REQUIRED", "403: Verify your account to continue."] {
+        for message in [
+            "VALIDATION_REQUIRED",
+            "403: Verify your account to continue.",
+        ] {
             let error = account_error(message.into());
             assert!(error.contains("Google verification"));
             assert!(error.ends_with(message));
         }
-        assert_eq!(account_error("Authentication required".into()), "Authentication required");
+        assert_eq!(
+            account_error("Authentication required".into()),
+            "Authentication required"
+        );
     }
 
     #[test]
@@ -1446,8 +1639,14 @@ W1215 11:14:59 browser.go:403] token refresh failed: oauth2: "invalid_grant""#
         inst.home_path = profile_dir.to_string_lossy().into_owned();
 
         let cmd = driver.build_login_command(&inst, &[]).unwrap();
-        assert!(paths_match(&profile_dir.join("cli-home/.gemini/antigravity-cli"), &profile_dir.join("antigravity-cli")));
-        assert!(cmd.env_vars.iter().any(|(key,value)| key=="HOME" && Path::new(value)==profile_dir.join("cli-home")));
+        assert!(paths_match(
+            &profile_dir.join("cli-home/.gemini/antigravity-cli"),
+            &profile_dir.join("antigravity-cli")
+        ));
+        assert!(cmd
+            .env_vars
+            .iter()
+            .any(|(key, value)| key == "HOME" && Path::new(value) == profile_dir.join("cli-home")));
         assert_eq!(
             cmd.args,
             vec![
@@ -1551,10 +1750,16 @@ fi
         assert_eq!(probed.models[0].id, "gemini-4-neon");
         assert_eq!(
             probed.supported_modes,
-            vec!["default".to_string(), "auto".to_string(), "turbo".to_string()]
+            vec![
+                "default".to_string(),
+                "auto".to_string(),
+                "turbo".to_string()
+            ]
         );
 
-        let blocked = driver.probe(&inst, &[("CHECK_BLOCKED".into(), "1".into())], temp.path()).await;
+        let blocked = driver
+            .probe(&inst, &[("CHECK_BLOCKED".into(), "1".into())], temp.path())
+            .await;
         assert!(blocked.auth.is_authenticated());
         assert!(blocked.verification.is_some());
         assert!(blocked.models.is_empty());
@@ -1726,7 +1931,11 @@ done
         );
         assert!(a.auth.is_authenticated());
         assert!(b.auth.is_authenticated());
-        assert_eq!(spawns(), 1, "concurrent probes must coalesce onto one process");
+        assert_eq!(
+            spawns(),
+            1,
+            "concurrent probes must coalesce onto one process"
+        );
 
         let guard = enter_session(Some(&profile_dir));
         let cached = driver.probe(&inst, &[], temp.path()).await;
@@ -1741,12 +1950,20 @@ done
             .error
             .as_deref()
             .is_some_and(|msg| msg.contains("temporarily unavailable")));
-        assert_eq!(spawns(), 1, "invalidated active session must stay busy, not spawn");
+        assert_eq!(
+            spawns(),
+            1,
+            "invalidated active session must stay busy, not spawn"
+        );
 
         drop(guard);
         let fresh = driver.probe(&inst, &[], temp.path()).await;
         assert!(fresh.auth.is_authenticated());
-        assert_eq!(spawns(), 2, "idle profile after session end probes normally");
+        assert_eq!(
+            spawns(),
+            2,
+            "idle profile after session end probes normally"
+        );
     }
 
     #[cfg(unix)]

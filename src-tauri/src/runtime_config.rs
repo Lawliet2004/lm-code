@@ -21,12 +21,20 @@ pub struct RuntimeConfig {
     pub inference_slots: u32,
 }
 
-fn default_inference_slots() -> u32 { 1 }
-fn default_enabled() -> bool { true }
+fn default_inference_slots() -> u32 {
+    1
+}
+fn default_enabled() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
-pub enum CacheType { F16, Q8_0, Q4_0 }
+pub enum CacheType {
+    F16,
+    Q8_0,
+    Q4_0,
+}
 
 impl Default for RuntimeConfig {
     fn default() -> Self {

@@ -33,7 +33,8 @@ impl Default for RuntimeStatus {
     fn default() -> Self {
         Self {
             phase: "stopped".into(),
-            message: "Local GGUF runtime is disabled; use API providers or connected accounts.".into(),
+            message: "Local GGUF runtime is disabled; use API providers or connected accounts."
+                .into(),
             model_path: None,
             loaded_config: None,
             effective_context_length: None,
@@ -64,7 +65,11 @@ impl Runtime {
     pub fn inspect(&mut self) -> RuntimeStatus {
         self.status.clone()
     }
-    pub async fn load(&mut self, _preferences: &Preferences, _config: &RuntimeConfig) -> Result<RuntimeStatus, String> {
+    pub async fn load(
+        &mut self,
+        _preferences: &Preferences,
+        _config: &RuntimeConfig,
+    ) -> Result<RuntimeStatus, String> {
         Err("Local GGUF models are disabled in this build. Use an API provider or connected account.".into())
     }
     pub async fn stop(&mut self) -> Result<RuntimeStatus, String> {

@@ -259,6 +259,7 @@ mod tests {
                 stdin_prompt: None,
             },
         };
+        agent.instance.approval_mode = "ask".into();
         let (method, p) = agent.thread();
         assert_eq!(method, "thread/resume");
         assert_eq!(p["threadId"], "existing");

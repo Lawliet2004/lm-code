@@ -69,7 +69,9 @@ pub(crate) fn same_canonical_path(left: &Path, right: &Path) -> bool {
         comparable(left) == comparable(right)
     }
     #[cfg(not(windows))]
-    { left == right }
+    {
+        left == right
+    }
 }
 
 /// Open each parent separately without following links. Holding the parent
@@ -212,7 +214,8 @@ impl FileReadTracker {
         if self.hashes.len() >= Self::MAX_ENTRIES && !self.hashes.contains_key(path) {
             return;
         }
-        self.hashes.insert(path.to_string(), sha256.to_ascii_lowercase());
+        self.hashes
+            .insert(path.to_string(), sha256.to_ascii_lowercase());
     }
 
     pub fn observe_result(&mut self, result: &Value) {
@@ -259,7 +262,11 @@ impl FileReadTracker {
         };
         let lookup_path = |map: &serde_json::Map<String, Value>| -> Option<String> {
             for key in ["path", "file_path", "filepath"] {
-                if let Some(path) = map.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                if let Some(path) = map
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
                     return Some(path.to_string());
                 }
             }
@@ -521,14 +528,23 @@ fn extract_outline_symbols(path: &str, text: &str, max_symbols: usize) -> (Vec<S
     let mut truncated = false;
     for (idx, raw_line) in text.lines().enumerate() {
         let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
+        if trimmed.is_empty()
+            || trimmed.starts_with("//")
+            || trimmed.starts_with("/*")
+            || trimmed.starts_with('*')
+        {
             continue;
         }
         let matched = match ext.as_str() {
             "rs" => is_rust_symbol(trimmed),
             "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => is_ts_js_symbol(trimmed),
             "py" => is_python_symbol(raw_line, trimmed),
-            "go" => trimmed.starts_with("func ") || trimmed.starts_with("type ") || trimmed.starts_with("const ") || trimmed.starts_with("var "),
+            "go" => {
+                trimmed.starts_with("func ")
+                    || trimmed.starts_with("type ")
+                    || trimmed.starts_with("const ")
+                    || trimmed.starts_with("var ")
+            }
             "md" | "markdown" => trimmed.starts_with('#'),
             "css" | "scss" | "less" => {
                 trimmed.ends_with('{')
@@ -566,7 +582,9 @@ fn extract_outline_symbols(path: &str, text: &str, max_symbols: usize) -> (Vec<S
             }
             "toml" => trimmed.starts_with('[') && trimmed.ends_with(']'),
             "json" => {
-                raw_line.starts_with("  \"") && !raw_line.starts_with("    ") && trimmed.contains("\":")
+                raw_line.starts_with("  \"")
+                    && !raw_line.starts_with("    ")
+                    && trimmed.contains("\":")
             }
             "yaml" | "yml" => {
                 !raw_line.starts_with(' ') && !trimmed.starts_with('#') && trimmed.contains(':')
@@ -587,7 +605,10 @@ fn extract_outline_symbols(path: &str, text: &str, max_symbols: usize) -> (Vec<S
 
 fn is_rust_symbol(trimmed: &str) -> bool {
     let rest = if let Some(after) = trimmed.strip_prefix("pub(") {
-        after.split_once(')').map(|(_, tail)| tail.trim_start()).unwrap_or(trimmed)
+        after
+            .split_once(')')
+            .map(|(_, tail)| tail.trim_start())
+            .unwrap_or(trimmed)
     } else {
         trimmed.strip_prefix("pub ").unwrap_or(trimmed).trim_start()
     };
@@ -629,7 +650,10 @@ fn is_ts_js_symbol(trimmed: &str) -> bool {
         || rest.starts_with("enum ")
         || rest.starts_with("namespace ")
         || ((rest.starts_with("const ") || rest.starts_with("let "))
-            && (trimmed.contains("=>") || trimmed.contains("function(") || trimmed.contains(" = {") || trimmed.starts_with("export ")))
+            && (trimmed.contains("=>")
+                || trimmed.contains("function(")
+                || trimmed.contains(" = {")
+                || trimmed.starts_with("export ")))
 }
 
 fn is_python_symbol(raw: &str, trimmed: &str) -> bool {
@@ -767,24 +791,44 @@ impl Workspace {
         if path.split('/').any(|part| part.starts_with('.')) {
             return Err("Hidden preview resources are not served.".into());
         }
-        let extension = Path::new(path).extension().and_then(|v| v.to_str()).unwrap_or("").to_ascii_lowercase();
+        let extension = Path::new(path)
+            .extension()
+            .and_then(|v| v.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
         let mime = match extension.as_str() {
             "html" | "htm" => "text/html; charset=utf-8",
             "css" => "text/css; charset=utf-8",
             "js" | "mjs" => "text/javascript; charset=utf-8",
             "json" => "application/json",
-            "png" => "image/png", "jpg" | "jpeg" => "image/jpeg",
-            "gif" => "image/gif", "webp" => "image/webp", "svg" => "image/svg+xml",
-            "ico" => "image/x-icon", "woff" => "font/woff", "woff2" => "font/woff2",
-            "ttf" => "font/ttf", "wasm" => "application/wasm",
-            "mp3" => "audio/mpeg", "ogg" => "audio/ogg", "wav" => "audio/wav",
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "svg" => "image/svg+xml",
+            "ico" => "image/x-icon",
+            "woff" => "font/woff",
+            "woff2" => "font/woff2",
+            "ttf" => "font/ttf",
+            "wasm" => "application/wasm",
+            "mp3" => "audio/mpeg",
+            "ogg" => "audio/ogg",
+            "wav" => "audio/wav",
             _ => return Err("Only static web assets can be previewed.".into()),
         };
-        let _guard = self.transaction_lock.read().map_err(|_| "Workspace transaction lock unavailable.")?;
-        let file = open_file_no_links(&self.directory, path, OpenOptions::new().read(true)).map_err(|e| e.to_string())?;
+        let _guard = self
+            .transaction_lock
+            .read()
+            .map_err(|_| "Workspace transaction lock unavailable.")?;
+        let file = open_file_no_links(&self.directory, path, OpenOptions::new().read(true))
+            .map_err(|e| e.to_string())?;
         let mut bytes = Vec::new();
-        file.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-        if bytes.len() > 4 * 1024 * 1024 { return Err("Preview resource exceeds 4 MiB.".into()); }
+        file.take(4 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() > 4 * 1024 * 1024 {
+            return Err("Preview resource exceeds 4 MiB.".into());
+        }
         Ok((bytes, mime))
     }
     /// Raw UTF-8 source for the configured language server, using the same
@@ -823,7 +867,11 @@ impl Workspace {
         self.development_optional_bytes(path, max)?
             .ok_or_else(|| "Development input does not exist.".into())
     }
-    pub(crate) fn development_optional_bytes(&self, path: &str, max: usize) -> Result<Option<Vec<u8>>, String> {
+    pub(crate) fn development_optional_bytes(
+        &self,
+        path: &str,
+        max: usize,
+    ) -> Result<Option<Vec<u8>>, String> {
         let _guard = self
             .transaction_lock
             .read()
@@ -859,8 +907,8 @@ impl Workspace {
             .map_err(|_| "Workspace transaction lock unavailable.")?;
         patch::ensure_clear(&self.directory)?;
         valid_path(path, false)?;
-        let (parent, leaf) = parent_no_links(&self.directory, path)
-            .map_err(|error| error.to_string())?;
+        let (parent, leaf) =
+            parent_no_links(&self.directory, path).map_err(|error| error.to_string())?;
         let meta = match parent.symlink_metadata(&leaf) {
             Ok(meta) => meta,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -967,17 +1015,31 @@ impl Workspace {
         self.permission_db = Some(database.to_path_buf());
         self
     }
-    fn search_permissions(&self, name: &str) -> Result<Option<crate::permission_rules::SearchPermissions>, String> {
-        self.permission_db.as_ref().map(|database| {
-            crate::permission_rules::search_permissions_from_db(database, &self.selected_root, &self.root, &format!("workspace_{name}"))
-        }).transpose()
+    fn search_permissions(
+        &self,
+        name: &str,
+    ) -> Result<Option<crate::permission_rules::SearchPermissions>, String> {
+        self.permission_db
+            .as_ref()
+            .map(|database| {
+                crate::permission_rules::search_permissions_from_db(
+                    database,
+                    &self.selected_root,
+                    &self.root,
+                    &format!("workspace_{name}"),
+                )
+            })
+            .transpose()
     }
     pub fn call(&self, name: &str, arguments: Value) -> Result<Value, String> {
         self.call_with_cancellation(name, arguments, None)
     }
 
     pub(crate) fn call_with_cancellation(
-        &self, name: &str, arguments: Value, cancel: Option<&tokio::sync::watch::Receiver<()>>,
+        &self,
+        name: &str,
+        arguments: Value,
+        cancel: Option<&tokio::sync::watch::Receiver<()>>,
     ) -> Result<Value, String> {
         crate::tool_spec::check_argument_bytes(name, arguments.to_string().len())?;
         // Reads share the root guard; writes and recovery take it exclusively
@@ -1005,8 +1067,10 @@ impl Workspace {
         if name != "recover_patch" {
             patch::ensure_clear(&self.directory)?;
         }
-        let mut instruction_paths = ["path", "source", "destination"].iter()
-            .filter_map(|key| arguments[*key].as_str().map(str::to_owned)).collect::<Vec<_>>();
+        let mut instruction_paths = ["path", "source", "destination"]
+            .iter()
+            .filter_map(|key| arguments[*key].as_str().map(str::to_owned))
+            .collect::<Vec<_>>();
         if let Some(files) = arguments["files"].as_array() {
             for item in files {
                 if let Some(path) = item["path"].as_str() {
@@ -1044,8 +1108,11 @@ impl Workspace {
             }
             "search_content" | "glob_files" => {
                 let permissions = self.search_permissions(name)?;
-                if name == "search_content" { self.search_content(arguments, permissions.as_ref()) }
-                else { self.glob_files(arguments, permissions.as_ref()) }
+                if name == "search_content" {
+                    self.search_content(arguments, permissions.as_ref())
+                } else {
+                    self.glob_files(arguments, permissions.as_ref())
+                }
             }
             "list_files" => {
                 let request: PathRequest =
@@ -1062,15 +1129,26 @@ impl Workspace {
                 let mut truncated = false;
                 let permissions = self.search_permissions("list_files")?;
                 let mut restricted = false;
-                for (scanned, entry) in directory.entries().map_err(|error| error.to_string())?.enumerate() {
+                for (scanned, entry) in directory
+                    .entries()
+                    .map_err(|error| error.to_string())?
+                    .enumerate()
+                {
                     if scanned >= 500 {
                         truncated = true;
                         break;
                     }
                     let entry = entry.map_err(|error| error.to_string())?;
                     let name = entry.file_name().to_string_lossy().into_owned();
-                    let path = if request.path == "." { name.clone() } else { format!("{}/{}", request.path, name) };
-                    if permissions.as_ref().is_some_and(|permissions| !permissions.allows(&path)) {
+                    let path = if request.path == "." {
+                        name.clone()
+                    } else {
+                        format!("{}/{}", request.path, name)
+                    };
+                    if permissions
+                        .as_ref()
+                        .is_some_and(|permissions| !permissions.allows(&path))
+                    {
                         restricted = true;
                         continue;
                     }
@@ -1078,8 +1156,10 @@ impl Workspace {
                     entries.push(json!({"name":name,"kind":if kind.is_symlink() { "link" } else if kind.is_dir() { "directory" } else { "file" }}));
                 }
                 entries.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-                Ok(json!({"entries":entries,"truncated":truncated || restricted,"incomplete":truncated || restricted,
-                    "warnings":if restricted { vec!["Some entries were excluded by permission rules; results are incomplete."] } else { vec![] }}))
+                Ok(
+                    json!({"entries":entries,"truncated":truncated || restricted,"incomplete":truncated || restricted,
+                    "warnings":if restricted { vec!["Some entries were excluded by permission rules; results are incomplete."] } else { vec![] }}),
+                )
             }
             "read_file" => {
                 let request: ReadRequest =
@@ -1139,7 +1219,10 @@ impl Workspace {
                         results.push(json!({"path": item.path, "error": error}));
                         continue;
                     }
-                    if permissions.as_ref().is_some_and(|policy| !policy.allows(&item.path)) {
+                    if permissions
+                        .as_ref()
+                        .is_some_and(|policy| !policy.allows(&item.path))
+                    {
                         results.push(json!({"path": item.path, "error": "Access to this path is restricted by permission rules."}));
                         continue;
                     }
@@ -1175,14 +1258,18 @@ impl Workspace {
                         continue;
                     }
                     if bytes.len() > 1_048_576 {
-                        results.push(json!({"path": item.path, "error": "File grew beyond the read limit."}));
+                        results.push(
+                            json!({"path": item.path, "error": "File grew beyond the read limit."}),
+                        );
                         continue;
                     }
                     let sha256 = format!("{:x}", Sha256::digest(&bytes));
                     let text = match String::from_utf8(bytes) {
                         Ok(text) => text,
                         Err(_) => {
-                            results.push(json!({"path": item.path, "error": "File is not UTF-8 text."}));
+                            results.push(
+                                json!({"path": item.path, "error": "File is not UTF-8 text."}),
+                            );
                             continue;
                         }
                     };
@@ -1239,7 +1326,10 @@ impl Workspace {
                         files.push(json!({"path": path, "error": error}));
                         continue;
                     }
-                    if permissions.as_ref().is_some_and(|policy| !policy.allows(&path)) {
+                    if permissions
+                        .as_ref()
+                        .is_some_and(|policy| !policy.allows(&path))
+                    {
                         files.push(json!({"path": path, "error": "Access to this path is restricted by permission rules."}));
                         continue;
                     }
@@ -1271,7 +1361,9 @@ impl Workspace {
                         continue;
                     }
                     if bytes.len() > 1_048_576 {
-                        files.push(json!({"path": path, "error": "File grew beyond the outline limit."}));
+                        files.push(
+                            json!({"path": path, "error": "File grew beyond the outline limit."}),
+                        );
                         continue;
                     }
                     let sha256 = format!("{:x}", Sha256::digest(&bytes));
@@ -1320,11 +1412,13 @@ impl Workspace {
                     return Err("New file content exceeds 1 MiB.".into());
                 }
                 let (parent, name, created_dirs) =
-                    ensure_parent_dirs_no_links(&self.directory, &request.path).map_err(|error| {
-                        format!("Could not prepare parent directory: {error}")
-                    })?;
+                    ensure_parent_dirs_no_links(&self.directory, &request.path)
+                        .map_err(|error| format!("Could not prepare parent directory: {error}"))?;
                 let mut options = OpenOptions::new();
-                options.write(true).create_new(true).follow(FollowSymlinks::No);
+                options
+                    .write(true)
+                    .create_new(true)
+                    .follow(FollowSymlinks::No);
                 #[cfg(unix)]
                 {
                     use cap_std::fs::OpenOptionsExt;
@@ -1496,7 +1590,9 @@ impl Workspace {
             if let Some(changes) = value["changes"].as_array() {
                 for change in changes {
                     for key in ["path", "destination"] {
-                        if let Some(path) = change[key].as_str() { paths.push(path.to_owned()); }
+                        if let Some(path) = change[key].as_str() {
+                            paths.push(path.to_owned());
+                        }
                     }
                 }
             }
@@ -1509,7 +1605,9 @@ impl Workspace {
                 }
             }
             if !files.is_empty() {
-                let chain = crate::instructions::InstructionChain { files: files.into_values().collect() };
+                let chain = crate::instructions::InstructionChain {
+                    files: files.into_values().collect(),
+                };
                 value["instructions"] = json!(chain.render());
             }
             value
@@ -1520,7 +1618,11 @@ impl Workspace {
     /// Formatting never fails the write: the bytes are already on disk. A
     /// formatter that fails is reported in the tool result, not raised, so a
     /// broken toolchain cannot lose a successful write.
-    fn auto_format(&self, relative: &str, cancel: Option<&tokio::sync::watch::Receiver<()>>) -> Option<crate::formatter::FormatOutcome> {
+    fn auto_format(
+        &self,
+        relative: &str,
+        cancel: Option<&tokio::sync::watch::Receiver<()>>,
+    ) -> Option<crate::formatter::FormatOutcome> {
         match crate::formatter::format_file_detailed(
             &self.root,
             relative,
@@ -1567,9 +1669,18 @@ impl Workspace {
     /// though nothing else touched the file. The pre-format hash is kept as
     /// `preFormatSha256` so the write itself stays auditable, and
     /// `reformatted` says whether the formatter changed anything.
-    fn apply_auto_format(&self, result: &mut Value, path: &str, pre_format_sha256: &str, cancel: Option<&tokio::sync::watch::Receiver<()>>) {
+    fn apply_auto_format(
+        &self,
+        result: &mut Value,
+        path: &str,
+        pre_format_sha256: &str,
+        cancel: Option<&tokio::sync::watch::Receiver<()>>,
+    ) {
         let outcome = self.auto_format(path, cancel);
-        let changed = outcome.as_ref().map(|outcome| outcome.changed).unwrap_or(false);
+        let changed = outcome
+            .as_ref()
+            .map(|outcome| outcome.changed)
+            .unwrap_or(false);
         let post_format_sha256 = self
             .current_sha256(path)
             .unwrap_or_else(|| pre_format_sha256.to_string());
@@ -1594,8 +1705,14 @@ impl Workspace {
             },
         );
         // Keep the per-change hash in step with the bytes on disk.
-        if let Some(changes) = object.get_mut("changes").and_then(|value| value.as_array_mut()) {
-            if let Some(change) = changes.first_mut().and_then(|change| change.as_object_mut()) {
+        if let Some(changes) = object
+            .get_mut("changes")
+            .and_then(|value| value.as_array_mut())
+        {
+            if let Some(change) = changes
+                .first_mut()
+                .and_then(|change| change.as_object_mut())
+            {
                 if change.get("path").and_then(|value| value.as_str()) == Some(path) {
                     change.insert("sha256".to_string(), json!(post_format_sha256));
                     if changed {
@@ -1606,7 +1723,11 @@ impl Workspace {
         }
     }
     /// Format the single file a journalled write changed.
-    fn format_changed_file(&self, result: &mut Value, cancel: Option<&tokio::sync::watch::Receiver<()>>) {
+    fn format_changed_file(
+        &self,
+        result: &mut Value,
+        cancel: Option<&tokio::sync::watch::Receiver<()>>,
+    ) {
         let Some(change) = result
             .get("changes")
             .and_then(|changes| changes.as_array())
@@ -2167,13 +2288,19 @@ mod tests {
         // create_file creates nested parents automatically and accepts > 64 KiB up to 1 MiB.
         let large = "a".repeat(100_000);
         let created = workspace
-            .call("create_file", json!({"path":"src/scene/rig/Camera.tsx","content":large}))
+            .call(
+                "create_file",
+                json!({"path":"src/scene/rig/Camera.tsx","content":large}),
+            )
             .unwrap();
         assert_eq!(created["bytesWritten"], 100_000);
         assert!(temp.path().join("src/scene/rig/Camera.tsx").is_file());
         // create_directory creates nested parents automatically.
         workspace
-            .call("create_directory", json!({"path":"assets/models/exported/gltf"}))
+            .call(
+                "create_directory",
+                json!({"path":"assets/models/exported/gltf"}),
+            )
             .unwrap();
         assert!(temp.path().join("assets/models/exported/gltf").is_dir());
         // write_file and apply_patch create nested parents automatically.
@@ -2192,10 +2319,16 @@ mod tests {
             let outside = tempfile::tempdir().unwrap();
             symlink(outside.path(), temp.path().join("escape")).unwrap();
             assert!(workspace
-                .call("create_file", json!({"path":"escape/nested/pwn.txt","content":"no"}))
+                .call(
+                    "create_file",
+                    json!({"path":"escape/nested/pwn.txt","content":"no"})
+                )
                 .is_err());
             assert!(workspace
-                .call("write_file", json!({"path":"escape/nested/pwn2.txt","content":"no"}))
+                .call(
+                    "write_file",
+                    json!({"path":"escape/nested/pwn2.txt","content":"no"})
+                )
                 .is_err());
             assert!(!outside.path().join("nested").exists());
         }
@@ -2237,7 +2370,10 @@ mod tests {
         let files = batch["files"].as_array().unwrap();
         assert_eq!(files.len(), 3);
         assert!(files[0]["sha256"].as_str().unwrap().len() == 64);
-        assert!(files[0]["content"].as_str().unwrap().contains("pub fn build_mesh"));
+        assert!(files[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("pub fn build_mesh"));
         assert_eq!(files[1]["endLine"], 2);
         assert!(files[2]["error"].is_string());
 
@@ -2246,21 +2382,34 @@ mod tests {
             .call("outline", json!({"paths":["src/lib.rs","src/App.tsx"]}))
             .unwrap();
         let rust_syms = outlined["files"][0]["symbols"].as_array().unwrap();
-        assert!(rust_syms.iter().any(|s| s.as_str().unwrap().contains("pub struct Mesh")));
-        assert!(rust_syms.iter().any(|s| s.as_str().unwrap().contains("pub fn build_mesh")));
+        assert!(rust_syms
+            .iter()
+            .any(|s| s.as_str().unwrap().contains("pub struct Mesh")));
+        assert!(rust_syms
+            .iter()
+            .any(|s| s.as_str().unwrap().contains("pub fn build_mesh")));
         let ts_syms = outlined["files"][1]["symbols"].as_array().unwrap();
-        assert!(ts_syms.iter().any(|s| s.as_str().unwrap().contains("export function App")));
+        assert!(ts_syms
+            .iter()
+            .any(|s| s.as_str().unwrap().contains("export function App")));
 
         // FileReadTracker auto-fills omitted expected_sha256 after read, while unread files still fail.
         let mut tracker = FileReadTracker::new();
         assert!(workspace
-            .call("edit_file", json!({"path":"src/lib.rs","old_text":"count: 3","new_text":"count: 6"}))
+            .call(
+                "edit_file",
+                json!({"path":"src/lib.rs","old_text":"count: 3","new_text":"count: 6"})
+            )
             .is_err());
         tracker.observe_result(&crate::tool_envelope::success(batch));
-        let mut args = json!({"file_path":"src/lib.rs","old_string":"count: 3","new_string":"count: 6"});
+        let mut args =
+            json!({"file_path":"src/lib.rs","old_string":"count: 3","new_string":"count: 6"});
         tracker.inject_expected_sha256("workspace_edit_file", &mut args);
         let tools = workspace.clone().tools();
-        let edit_tool = tools.iter().find(|t| t.alias == "workspace_edit_file").unwrap();
+        let edit_tool = tools
+            .iter()
+            .find(|t| t.alias == "workspace_edit_file")
+            .unwrap();
         let prepared = edit_tool.prepare_arguments(args).unwrap();
         assert_eq!(prepared["path"], "src/lib.rs");
         assert_eq!(prepared["old_text"], "count: 3");

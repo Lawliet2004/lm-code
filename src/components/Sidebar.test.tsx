@@ -133,6 +133,48 @@ describe('Sidebar project folders and actions', () => {
     expect(screen.queryByText('Documents')).not.toBeInTheDocument();
   });
 
+  it('previews the folder outside the scrolling list and dismisses it on scroll', async () => {
+    render(<Sidebar page="chat" onPage={vi.fn()} conversations={sampleConversations} activeId="chat-1"
+      onSelect={vi.fn()} onNew={vi.fn()} busy={false} search="" onSearch={vi.fn()}
+      theme="dark" onTheme={vi.fn()} workspace={sampleWorkspace} />);
+    const folder = screen.getByRole('button', { name: 'Alpha Project' });
+    await userEvent.hover(folder);
+    const preview = await screen.findByRole('tooltip');
+    expect(preview.parentElement).toBe(document.body);
+    expect(preview).toHaveTextContent('C:/projects/alpha');
+    expect(preview).toHaveTextContent('1 chat');
+    fireEvent.scroll(folder.closest('.sidebar-scroll')!);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+  });
+
+  it('shows a delayed conversation preview with title, relative time, and project only', async () => {
+    const conversations = sampleConversations.map((conversation, index) => index === 0
+      ? { ...conversation, updatedAt: Date.now() - 17 * 60 * 60 * 1000, modelId: 'debug-model' }
+      : conversation);
+    render(<Sidebar page="chat" onPage={vi.fn()} conversations={conversations} activeId="chat-1"
+      onSelect={vi.fn()} onNew={vi.fn()} busy={false} search="" onSearch={vi.fn()}
+      theme="dark" onTheme={vi.fn()} workspace={sampleWorkspace} />);
+    const row = screen.getByRole('button', { name: /^Alpha task chat/ });
+    expect(row).not.toHaveAttribute('title');
+    await userEvent.hover(row);
+    const preview = await screen.findByRole('tooltip');
+    expect(preview).toHaveClass('conversation-hover-preview');
+    expect(preview.firstElementChild).toHaveTextContent('Alpha task chat');
+    expect(preview).toHaveTextContent('17 hours ago');
+    expect(preview).toHaveTextContent('Alpha Project');
+    expect(preview).not.toHaveTextContent('debug-model');
+    expect(preview).not.toHaveTextContent('main');
+    expect(preview).not.toHaveTextContent('Computer');
+    expect(preview.parentElement).toBe(document.body);
+    await userEvent.unhover(row);
+    await waitFor(() => expect(document.querySelector('[role="tooltip"]')).not.toBeInTheDocument());
+
+    await userEvent.hover(row);
+    expect(await screen.findByRole('tooltip')).toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
+    expect(document.querySelector('[role="tooltip"]')).not.toBeInTheDocument();
+  });
+
   it('starts a new chat directly scoped to a particular project folder via + button', async () => {
     const onNew = vi.fn();
     render(

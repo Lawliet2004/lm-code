@@ -93,17 +93,39 @@ pub struct VoiceAgentConfig {
     pub last_voice_conversation_id: Option<String>,
 }
 
-fn default_true() -> bool { true }
-fn default_auth_source() -> String { "auto".into() }
-fn default_shortcut_new() -> String { "Shift+Super".into() }
-fn default_shortcut_followup() -> String { "Alt+Super".into() }
-fn default_approval_mode() -> String { "auto".into() }
-fn default_busy_followup() -> String { "queue".into() }
-fn default_pill_position() -> String { "bottom".into() }
-fn default_pill_style() -> String { "standard".into() }
-fn default_pill_size() -> String { "regular".into() }
-fn default_pill_surface() -> String { "charcoal".into() }
-fn default_pill_waveform() -> String { "bars".into() }
+fn default_true() -> bool {
+    true
+}
+fn default_auth_source() -> String {
+    "auto".into()
+}
+fn default_shortcut_new() -> String {
+    "Shift+Super".into()
+}
+fn default_shortcut_followup() -> String {
+    "Alt+Super".into()
+}
+fn default_approval_mode() -> String {
+    "auto".into()
+}
+fn default_busy_followup() -> String {
+    "queue".into()
+}
+fn default_pill_position() -> String {
+    "bottom".into()
+}
+fn default_pill_style() -> String {
+    "standard".into()
+}
+fn default_pill_size() -> String {
+    "regular".into()
+}
+fn default_pill_surface() -> String {
+    "charcoal".into()
+}
+fn default_pill_waveform() -> String {
+    "bars".into()
+}
 
 impl Default for VoiceAgentConfig {
     fn default() -> Self {
@@ -163,7 +185,12 @@ impl VoiceAgentConfig {
             _ => "regular",
         };
         PillConfig {
-            position: if self.pill_position == "top" { "top" } else { "bottom" }.into(),
+            position: if self.pill_position == "top" {
+                "top"
+            } else {
+                "bottom"
+            }
+            .into(),
             style: style.into(),
             size: size.into(),
             surface: match self.pill_surface.as_str() {
@@ -214,7 +241,10 @@ impl VoiceAgentConfig {
         ) {
             self.pill_surface = default_pill_surface();
         }
-        if !matches!(self.pill_waveform.as_str(), "bars" | "ribbon" | "ink" | "dots") {
+        if !matches!(
+            self.pill_waveform.as_str(),
+            "bars" | "ribbon" | "ink" | "dots"
+        ) {
             self.pill_waveform = default_pill_waveform();
         }
         self
@@ -367,10 +397,7 @@ impl VoiceAgentManager {
     }
 
     pub fn snapshot(&self) -> VoiceAgentState {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn update_state<F>(&self, app: &AppHandle, f: F) -> VoiceAgentState
@@ -387,7 +414,11 @@ impl VoiceAgentManager {
         snap
     }
 
-    pub fn apply_config(&self, app: &AppHandle, cfg: &VoiceAgentConfig) -> ShortcutRegistrationReport {
+    pub fn apply_config(
+        &self,
+        app: &AppHandle,
+        cfg: &VoiceAgentConfig,
+    ) -> ShortcutRegistrationReport {
         let app_for_signals = app.clone();
         let report = self.shortcuts.start(
             cfg.enabled,
@@ -589,7 +620,10 @@ impl VoiceAgentManager {
                     .active
                     .lock()
                     .ok()
-                    .and_then(|s| s.as_ref().map(|a| a.generation == gen && !a.cancelled.load(Ordering::Acquire)))
+                    .and_then(|s| {
+                        s.as_ref()
+                            .map(|a| a.generation == gen && !a.cancelled.load(Ordering::Acquire))
+                    })
                     .unwrap_or(false);
                 if still_active && !shown_flag.swap(true, Ordering::SeqCst) {
                     let expanded = pill::pill_expanded_for_phase(&pill_cfg_show, "listening");
@@ -611,7 +645,10 @@ impl VoiceAgentManager {
             mic::run_capture_loop(device, audio_tx, stop_mic_task, move |lvl| {
                 let mgr = app_mic.state::<VoiceAgentManager>();
                 let should_emit = {
-                    let mut last = mgr.last_level_emit.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut last = mgr
+                        .last_level_emit
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
                     if last.elapsed() >= Duration::from_millis(45) {
                         *last = Instant::now();
                         true
@@ -851,7 +888,10 @@ impl VoiceAgentManager {
         self.active
             .lock()
             .ok()
-            .and_then(|slot| slot.as_ref().map(|a| a.generation == gen && !a.cancelled.load(Ordering::Acquire)))
+            .and_then(|slot| {
+                slot.as_ref()
+                    .map(|a| a.generation == gen && !a.cancelled.load(Ordering::Acquire))
+            })
             .unwrap_or(false)
     }
 
@@ -865,7 +905,13 @@ impl VoiceAgentManager {
         }
     }
 
-    fn finish_generation_error(&self, app: &AppHandle, gen: u64, action: VoiceAction, message: String) {
+    fn finish_generation_error(
+        &self,
+        app: &AppHandle,
+        gen: u64,
+        action: VoiceAction,
+        message: String,
+    ) {
         if !self.clear_generation_if_current(gen) {
             return;
         }
@@ -1066,7 +1112,7 @@ pub fn voice_agent_disconnect_auth(
     Ok(status)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn voice_agent_list_microphones() -> Result<Vec<AudioInputDevice>, String> {
     Ok(mic::list_audio_inputs())
 }
@@ -1211,19 +1257,15 @@ mod tests {
         assert_eq!(mini_sanitized.pill_waveform, "ribbon");
         assert!(!mini_sanitized.pill_live_transcript);
 
-        let transcript_cfg: VoiceAgentConfig = serde_json::from_str(
-            r#"{"pillSize":"large","pillLiveTranscript":true}"#,
-        )
-        .unwrap();
+        let transcript_cfg: VoiceAgentConfig =
+            serde_json::from_str(r#"{"pillSize":"large","pillLiveTranscript":true}"#).unwrap();
         let transcript_sanitized = transcript_cfg.sanitize();
         assert_eq!(transcript_sanitized.pill_style, "transcript");
         assert_eq!(transcript_sanitized.pill_size, "large");
         assert!(transcript_sanitized.pill_live_transcript);
 
-        let standard_cfg: VoiceAgentConfig = serde_json::from_str(
-            r#"{"pillSize":"compact","pillLiveTranscript":false}"#,
-        )
-        .unwrap();
+        let standard_cfg: VoiceAgentConfig =
+            serde_json::from_str(r#"{"pillSize":"compact","pillLiveTranscript":false}"#).unwrap();
         let standard_sanitized = standard_cfg.sanitize();
         assert_eq!(standard_sanitized.pill_style, "standard");
         assert_eq!(standard_sanitized.pill_size, "compact");

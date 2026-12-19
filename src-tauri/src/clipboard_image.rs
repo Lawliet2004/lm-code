@@ -120,7 +120,12 @@ pub fn decode_file_uri(uri: &str) -> Option<PathBuf> {
 fn is_supported_image_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .map(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp"))
+        .map(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "webp"
+            )
+        })
         .unwrap_or(false)
 }
 
@@ -328,7 +333,8 @@ mod tests {
         );
 
         let jpeg = [255u8, 216, 255, 224, 0, 16];
-        let image = build_clipboard_image(&jpeg, Some("/tmp/photo.jpg")).expect("jpeg should succeed");
+        let image =
+            build_clipboard_image(&jpeg, Some("/tmp/photo.jpg")).expect("jpeg should succeed");
         assert_eq!(image.mime_type, "image/jpeg");
         assert_eq!(image.name, "photo.jpg");
 
@@ -366,11 +372,10 @@ mod tests {
         let img_path = dir.path().join("screen shot.png");
         let png = [137u8, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4];
         std::fs::write(&img_path, png).unwrap();
-        let uri = format!(
-            "file://{}",
-            img_path.to_str().unwrap().replace(' ', "%20")
-        );
-        let result = read_image_from_uris(&[uri]).unwrap().expect("should read image");
+        let uri = format!("file://{}", img_path.to_str().unwrap().replace(' ', "%20"));
+        let result = read_image_from_uris(&[uri])
+            .unwrap()
+            .expect("should read image");
         assert_eq!(result.name, "screen shot.png");
         assert_eq!(result.mime_type, "image/png");
         assert_eq!(result.size, png.len());

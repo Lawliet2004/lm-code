@@ -255,7 +255,9 @@ fn rewrap_envelope(
     };
     let mut metadata = result.get("metadata").cloned().unwrap_or_else(|| json!({}));
     metadata["truncated"] = json!(true);
-    if let Some(outcome) = crate::tool_envelope::operation_status(result).filter(|outcome| *outcome != status.as_str()) {
+    if let Some(outcome) =
+        crate::tool_envelope::operation_status(result).filter(|outcome| *outcome != status.as_str())
+    {
         metadata["outcomeStatus"] = json!(outcome);
     }
     metadata["artifactId"] = json!(artifact_id);
@@ -334,8 +336,10 @@ fn native_summary(
     let enveloped = result.get("schemaVersion").and_then(Value::as_str)
         == Some(crate::tool_envelope::SCHEMA_VERSION);
     let family = result.pointer("/metadata/family").and_then(Value::as_str);
-    let workspace_read = matches!(artifact.tool_name.as_str(), "read_file" | "workspace_read_file")
-        && family == Some("workspace");
+    let workspace_read = matches!(
+        artifact.tool_name.as_str(),
+        "read_file" | "workspace_read_file"
+    ) && family == Some("workspace");
     if enveloped && family != Some("harness") && !workspace_read {
         return None;
     }
@@ -348,10 +352,16 @@ fn native_summary(
                 "message":"See artifact.","retryable":false,
                 "sideEffects":result.pointer("/error/sideEffects").and_then(Value::as_str).unwrap_or("unknown")})
         };
-        let bounded_status = if status == "success" { "partial" } else { status };
+        let bounded_status = if status == "success" {
+            "partial"
+        } else {
+            status
+        };
         let mut metadata = json!({"family":result["metadata"]["family"],"truncated":true,
             "sideEffects":result.pointer("/metadata/sideEffects").and_then(Value::as_str).unwrap_or("unknown")});
-        if let Some(outcome) = crate::tool_envelope::operation_status(result).filter(|outcome| *outcome != bounded_status) {
+        if let Some(outcome) = crate::tool_envelope::operation_status(result)
+            .filter(|outcome| *outcome != bounded_status)
+        {
             metadata["outcomeStatus"] = json!(outcome);
         }
         crate::tool_envelope::make(
@@ -503,7 +513,11 @@ fn lifecycle_excerpt(
         // The tool's own `status` says whether the PROCESS is still running.
         // The envelope's `status` describes the call, so the process state
         // needs its own field to survive bounding.
-        if let Some(value) = source.get("processState").or_else(|| source.get("status")).and_then(Value::as_str) {
+        if let Some(value) = source
+            .get("processState")
+            .or_else(|| source.get("status"))
+            .and_then(Value::as_str)
+        {
             insert(&["processStatus"], &json!(value));
         }
         if let Some(value) = source.get("exitCode") {
@@ -687,8 +701,15 @@ fn development_excerpt(
     }
     if tool == "verification_report" {
         let mut summary = out.clone();
-        let payload = if crate::tool_envelope::is_envelope(&out) { &mut summary["data"] } else { &mut summary };
-        if let Some(verdict) = source.pointer("/check/report/verdict").and_then(Value::as_str) {
+        let payload = if crate::tool_envelope::is_envelope(&out) {
+            &mut summary["data"]
+        } else {
+            &mut summary
+        };
+        if let Some(verdict) = source
+            .pointer("/check/report/verdict")
+            .and_then(Value::as_str)
+        {
             payload["check"]["report"]["verdict"] = json!(truncate_utf8(verdict, 32));
         }
         if source["completionPending"] == true {
@@ -711,7 +732,8 @@ fn development_excerpt(
 /// Fit its actual text and cursor together, including the normalized envelope
 /// overhead, instead of capturing the page into another unreadable artifact.
 fn artifact_page_excerpt(result: &Value, tool: &str, budget: usize) -> Option<Value> {
-    if tool != "artifact_read" || crate::tool_envelope::failed(result)
+    if tool != "artifact_read"
+        || crate::tool_envelope::failed(result)
         || result.get("error").is_some_and(|error| !error.is_null())
     {
         return None;
@@ -729,21 +751,30 @@ fn artifact_page_excerpt(result: &Value, tool: &str, budget: usize) -> Option<Va
         let mut metadata = result["metadata"].clone();
         metadata["truncated"] = json!(true);
         crate::tool_envelope::make(
-            crate::tool_envelope::Status::Partial, data,
-            result["artifacts"].as_array()?.clone(), None, metadata,
+            crate::tool_envelope::Status::Partial,
+            data,
+            result["artifacts"].as_array()?.clone(),
+            None,
+            metadata,
         )
     } else {
         data
     };
-    let boundaries: Vec<usize> = text.char_indices().map(|(index, _)| index)
-        .chain(std::iter::once(text.len())).collect();
+    let boundaries: Vec<usize> = text
+        .char_indices()
+        .map(|(index, _)| index)
+        .chain(std::iter::once(text.len()))
+        .collect();
     let chars = boundaries.len() - 1;
     let set_page = |out: &mut Value, kept: usize| {
         let page = if enveloped { &mut out["data"] } else { out };
         page["excerpt"] = json!(&text[..boundaries[kept]]);
         page["limit"] = json!(kept);
         page["hasMore"] = json!(kept < chars || source["hasMore"] == true);
-        page["nextOffset"] = json!(source["offset"].as_u64().unwrap_or_default().saturating_add(kept as u64));
+        page["nextOffset"] = json!(source["offset"]
+            .as_u64()
+            .unwrap_or_default()
+            .saturating_add(kept as u64));
     };
     if serialized_len(&out) > budget {
         return None;
@@ -754,10 +785,16 @@ fn artifact_page_excerpt(result: &Value, tool: &str, budget: usize) -> Option<Va
     while low < high {
         let mid = low + (high - low + 1) / 2;
         set_page(&mut out, mid);
-        if serialized_len(&out) <= budget { low = mid; } else { high = mid - 1; }
+        if serialized_len(&out) <= budget {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
     }
     set_page(&mut out, low);
-    if low == 0 && !text.is_empty() { return None; }
+    if low == 0 && !text.is_empty() {
+        return None;
+    }
     Some(out)
 }
 
@@ -774,15 +811,21 @@ pub(crate) fn capture_tool_result(
     // and captured artifacts. The legacy readers still accept either shape.
     if crate::tool_envelope::is_envelope(&result) {
         for field in ["content", "diff", "stdout", "stderr"] {
-            if result.get(field).is_some_and(|value|
-                result["data"].get(field) == Some(value) || result["data"]["logs"].get(field) == Some(value)) {
-                if let Some(fields) = result.as_object_mut() { fields.remove(field); }
+            if result.get(field).is_some_and(|value| {
+                result["data"].get(field) == Some(value)
+                    || result["data"]["logs"].get(field) == Some(value)
+            }) {
+                if let Some(fields) = result.as_object_mut() {
+                    fields.remove(field);
+                }
             }
         }
     }
     let original_status = result.get("status").cloned();
     let (mut bounded, artifact) = bound_tool_result(result, tool, owner, run, budget);
-    let Some(artifact) = artifact else { return (bounded, None); };
+    let Some(artifact) = artifact else {
+        return (bounded, None);
+    };
     if save(&artifact).is_ok() {
         return (bounded, Some(artifact.id));
     }
@@ -798,8 +841,9 @@ pub(crate) fn capture_tool_result(
                 }
             }
             Value::Array(items) => {
-                items.retain(|item| item.as_str() != Some(id)
-                    && item["id"] != id && item["artifactId"] != id);
+                items.retain(|item| {
+                    item.as_str() != Some(id) && item["id"] != id && item["artifactId"] != id
+                });
                 for item in items {
                     remove_pointer(item, id);
                 }
@@ -811,49 +855,69 @@ pub(crate) fn capture_tool_result(
         }
     }
     remove_pointer(&mut bounded, &artifact.id);
-    let notice = "Full tool output could not be saved. The operation may already have taken effect.";
+    let notice =
+        "Full tool output could not be saved. The operation may already have taken effect.";
     if crate::tool_envelope::is_envelope(&bounded) {
         if let Some(status) = original_status {
             bounded["metadata"]["operationStatus"] = status;
         }
         bounded["metadata"]["artifactCapture"] = json!("failed");
         if bounded.pointer("/error/message").and_then(Value::as_str) == Some("See artifact.") {
-            bounded["error"]["message"] = json!("The tool reported an error and its full output could not be saved.");
+            bounded["error"]["message"] =
+                json!("The tool reported an error and its full output could not be saved.");
         }
     }
     bounded["_notice"] = json!(notice);
     (bounded, None)
 }
 
-fn file_read_excerpt(result: &Value, tool: &str, artifact: &ArtifactRecord, budget: usize) -> Option<Value> {
+fn file_read_excerpt(
+    result: &Value,
+    tool: &str,
+    artifact: &ArtifactRecord,
+    budget: usize,
+) -> Option<Value> {
     if !matches!(tool, "read_file" | "workspace_read_file" | "file_read") {
         return None;
     }
     let envelope = crate::tool_envelope::is_envelope(result);
-    let trusted_family = if tool == "file_read" { "harness" } else { "workspace" };
+    let trusted_family = if tool == "file_read" {
+        "harness"
+    } else {
+        "workspace"
+    };
     if envelope && result.pointer("/metadata/family") != Some(&json!(trusted_family)) {
         return None;
     }
     let source = if envelope { &result["data"] } else { result };
-    let sha = source["sha256"].as_str().filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))?;
+    let sha = source["sha256"]
+        .as_str()
+        .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))?;
     let total = source["totalLines"].as_u64()?;
     let path = source["path"].as_str()?;
     let instructions = source["instructions"].as_str();
     let mut essential = json!({"sha256":sha,"totalLines":total});
     if instructions.is_some() {
         essential["instructionsIncomplete"] = json!(true);
-        essential["instructionsNotice"] = json!("Read applicable project rules in the full artifact before editing this path.");
+        essential["instructionsNotice"] =
+            json!("Read applicable project rules in the full artifact before editing this path.");
     }
     let mut out = native_summary(result, essential, artifact, budget)?;
     // Rules (or their recovery notice) take priority over optional path copies
     // and content excerpts. Every insertion still obeys the serialized bound.
     if let Some(instructions) = instructions {
         let mut candidate = out.clone();
-        let target = if envelope { &mut candidate["data"] } else { &mut candidate };
+        let target = if envelope {
+            &mut candidate["data"]
+        } else {
+            &mut candidate
+        };
         target["instructions"] = json!(instructions);
         target.as_object_mut()?.remove("instructionsIncomplete");
         target.as_object_mut()?.remove("instructionsNotice");
-        if serialized_len(&candidate) <= budget { out = candidate; }
+        if serialized_len(&candidate) <= budget {
+            out = candidate;
+        }
     }
     if envelope {
         let mut candidate = out.clone();
@@ -862,7 +926,11 @@ fn file_read_excerpt(result: &Value, tool: &str, artifact: &ArtifactRecord, budg
             out = candidate;
         }
     }
-    for (key, value) in [("sha256", json!(sha)), ("totalLines", json!(total)), ("path", json!(path))] {
+    for (key, value) in [
+        ("sha256", json!(sha)),
+        ("totalLines", json!(total)),
+        ("path", json!(path)),
+    ] {
         let mut candidate = out.clone();
         candidate[key] = value;
         if key == "sha256" {
@@ -1355,13 +1423,8 @@ pub fn bound_tool_result(
                         }
                     }
                     inner = json!({"data": shrunk});
-                    wrapped_minimal = rewrap_envelope(
-                        &result,
-                        inner.clone(),
-                        &id,
-                        size_bytes,
-                        &sha256,
-                    );
+                    wrapped_minimal =
+                        rewrap_envelope(&result, inner.clone(), &id, size_bytes, &sha256);
                 }
                 wrapped_minimal
             } else {
@@ -1616,8 +1679,11 @@ mod tests {
                 .unwrap();
             if polled["state"] == "exited" {
                 assert_eq!(polled["exitCode"], 0);
-                assert!(registry.retained_output("owner", root, id).unwrap()["output"]
-                    .to_string().contains("bounded handle works"));
+                assert!(
+                    registry.retained_output("owner", root, id).unwrap()["output"]
+                        .to_string()
+                        .contains("bounded handle works")
+                );
                 complete = true;
                 break;
             }
@@ -1813,22 +1879,40 @@ mod tests {
                     );
                     if canonical_only {
                         page.as_object_mut().unwrap().retain(|key, _| {
-                            matches!(key.as_str(), "schemaVersion" | "status" | "data" | "error" | "metadata" | "artifacts")
+                            matches!(
+                                key.as_str(),
+                                "schemaVersion"
+                                    | "status"
+                                    | "data"
+                                    | "error"
+                                    | "metadata"
+                                    | "artifacts"
+                            )
                         });
                     }
-                    let (bounded, artifact) = bound_tool_result(page, "artifact_read", "c-1", None, budget);
+                    let (bounded, artifact) =
+                        bound_tool_result(page, "artifact_read", "c-1", None, budget);
                     assert!(bounded.to_string().len() <= budget, "budget {budget}");
                     assert!(crate::tool_envelope::validate_envelope(&bounded).is_ok());
                     let data = &bounded["data"];
-                    assert_eq!(data["id"], record.id, "paging must retain the original artifact, budget {budget}");
+                    assert_eq!(
+                        data["id"], record.id,
+                        "paging must retain the original artifact, budget {budget}"
+                    );
                     assert_eq!(data["offset"], offset);
                     let excerpt = data["excerpt"].as_str().unwrap();
                     assert_eq!(data["nextOffset"], offset + excerpt.chars().count());
-                    assert!(!excerpt.is_empty(), "paging must make progress at budget {budget}");
+                    assert!(
+                        !excerpt.is_empty(),
+                        "paging must make progress at budget {budget}"
+                    );
                     if data["hasMore"] == true {
                         assert_eq!(data["limit"], excerpt.chars().count());
                     }
-                    assert!(artifact.is_none(), "an existing artifact page must not create another artifact");
+                    assert!(
+                        artifact.is_none(),
+                        "an existing artifact page must not create another artifact"
+                    );
                     recovered.push_str(excerpt);
                     if data["hasMore"] == false {
                         break;
@@ -2000,13 +2084,8 @@ mod tests {
         );
         assert!(crate::tool_envelope::validate_envelope(&bounded).is_ok());
         // The bounded result continues through the continuation rules.
-        let next = crate::continuation::continuation_after_tool(
-            false,
-            "web_search",
-            &bounded,
-            0,
-            false,
-        );
+        let next =
+            crate::continuation::continuation_after_tool(false, "web_search", &bounded, 0, false);
         assert!(
             matches!(
                 next,
@@ -2041,13 +2120,8 @@ mod tests {
             artifact.is_none(),
             "a small failure does not need an artifact"
         );
-        let next = crate::continuation::continuation_after_tool(
-            false,
-            "file_write",
-            &bounded,
-            0,
-            false,
-        );
+        let next =
+            crate::continuation::continuation_after_tool(false, "file_write", &bounded, 0, false);
         assert!(matches!(
             next,
             crate::continuation::Continuation::Stop {
@@ -2071,13 +2145,8 @@ mod tests {
         );
         let (bounded, _) = bound_tool_result(normalized, "run_code", "c-1", None, 4096);
         assert_eq!(bounded["status"], "unknown");
-        let next = crate::continuation::continuation_after_tool(
-            false,
-            "run_code",
-            &bounded,
-            0,
-            false,
-        );
+        let next =
+            crate::continuation::continuation_after_tool(false, "run_code", &bounded, 0, false);
         assert!(
             matches!(
                 next,
@@ -2112,10 +2181,15 @@ fn write_artifact_copy(
             max_encoded / 1024 / 1024
         ));
     }
-    let bytes = if ["image/png", "image/jpeg", "image/webp", "application/pdf"].contains(&mime_type) {
+    let bytes = if ["image/png", "image/jpeg", "image/webp", "application/pdf"].contains(&mime_type)
+    {
         let prefix = format!("data:{mime_type};base64,");
         let decoded = base64::engine::general_purpose::STANDARD
-            .decode(content.strip_prefix(&prefix).ok_or("Invalid binary artifact data.")?)
+            .decode(
+                content
+                    .strip_prefix(&prefix)
+                    .ok_or("Invalid binary artifact data.")?,
+            )
             .map_err(|_| "Invalid binary artifact encoding.")?;
         if mime_type == "application/pdf" && !decoded.starts_with(b"%PDF-") {
             return Err("Invalid PDF data.".into());
@@ -2185,7 +2259,9 @@ mod copy_tests {
         assert_eq!(bounded["data"]["sha256"], sha);
         assert_eq!(bounded["sha256"], sha);
         assert_ne!(bounded["_sha256"], bounded["sha256"]);
-        let (unavailable, id) = capture_tool_result(input, "read_file", "owner", None, 512, |_| Err("disk full".into()));
+        let (unavailable, id) = capture_tool_result(input, "read_file", "owner", None, 512, |_| {
+            Err("disk full".into())
+        });
         assert!(id.is_none());
         assert!(!unavailable.to_string().contains(&artifact.unwrap().id));
         assert!(unavailable.get("_artifactId").is_none());
@@ -2195,5 +2271,4 @@ mod copy_tests {
         assert_eq!(unavailable["data"]["sha256"], sha);
         crate::tool_envelope::validate_envelope(&unavailable).unwrap();
     }
-
 }

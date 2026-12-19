@@ -327,7 +327,9 @@ struct MentionRef {
 fn split_mention_line_spec(raw: &str) -> (&str, Option<String>) {
     if let Some((path, suffix)) = raw.rsplit_once(':') {
         let valid_suffix = !suffix.is_empty()
-            && suffix.bytes().all(|b| b.is_ascii_digit() || b == b'-' || b == b':')
+            && suffix
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b == b'-' || b == b':')
             && suffix.bytes().any(|b| b.is_ascii_digit());
         if valid_suffix && !path.is_empty() {
             return (path, Some(suffix.to_string()));
@@ -344,8 +346,8 @@ fn extract_file_mentions(text: &str) -> Vec<MentionRef> {
     while i < chars.len() {
         let (byte_idx, ch) = chars[i];
         if ch == '@' {
-            let preceded_ok = i == 0
-                || matches!(chars[i - 1].1, c if c.is_whitespace() || "([{\"'".contains(c));
+            let preceded_ok =
+                i == 0 || matches!(chars[i - 1].1, c if c.is_whitespace() || "([{\"'".contains(c));
             if preceded_ok {
                 let start = byte_idx + ch.len_utf8();
                 let mut end = start;
@@ -480,9 +482,8 @@ pub(crate) fn mentioned_files_guidance(
                         }
                     }
                     Err(_) => {
-                        priority_list.push(format!(
-                            "- {label} [non-UTF-8 file, {total_len} bytes]"
-                        ));
+                        priority_list
+                            .push(format!("- {label} [non-UTF-8 file, {total_len} bytes]"));
                     }
                 }
             }
@@ -761,7 +762,8 @@ mod tests {
             ("/code-review", "code review"),
             ("/impeccable polish Sidebar", "Impeccable"),
         ] {
-            let hint = workflow_guidance(input).unwrap_or_else(|| panic!("missing hint for {input}"));
+            let hint =
+                workflow_guidance(input).unwrap_or_else(|| panic!("missing hint for {input}"));
             assert!(hint.contains(expected), "{input} -> {hint}");
         }
         let attached = serde_json::json!({
@@ -771,7 +773,12 @@ mod tests {
         })
         .to_string();
         assert!(workflow_guidance(&attached).unwrap().contains("Impeccable"));
-        for none_case in ["hello", "/diagram flow", "/goal GOAL.md", "please review code"] {
+        for none_case in [
+            "hello",
+            "/diagram flow",
+            "/goal GOAL.md",
+            "please review code",
+        ] {
             assert!(workflow_guidance(none_case).is_none(), "{none_case}");
         }
     }
@@ -807,16 +814,30 @@ mod tests {
         let hint = mentioned_files_guidance(&store, root.to_str().unwrap(), &prompt).unwrap();
         assert!(hint.contains("src/main.rs (focus lines 1-3)"), "{hint}");
         assert!(hint.contains("fn main() {}"), "{hint}");
-        assert!(hint.contains("src/bin.dat [binary file, 4 bytes]"), "{hint}");
-        assert!(hint.contains("src/utf8.txt") && hint.contains("truncated preview"), "{hint}");
-        assert!(hint.contains("src/secret.env [blocked by saved permission rules]"), "{hint}");
-        assert!(!hint.contains("SECRET=super"), "must never leak denied content");
+        assert!(
+            hint.contains("src/bin.dat [binary file, 4 bytes]"),
+            "{hint}"
+        );
+        assert!(
+            hint.contains("src/utf8.txt") && hint.contains("truncated preview"),
+            "{hint}"
+        );
+        assert!(
+            hint.contains("src/secret.env [blocked by saved permission rules]"),
+            "{hint}"
+        );
+        assert!(
+            !hint.contains("SECRET=super"),
+            "must never leak denied content"
+        );
         assert!(hint.contains("src/ (directory)"), "{hint}");
         assert!(!hint.contains("@media"), "{hint}");
         assert!(!hint.contains("escape"), "{hint}");
         assert!(!hint.contains("example.com"), "{hint}");
 
-        assert!(mentioned_files_guidance(&store, root.to_str().unwrap(), "no mentions here").is_none());
+        assert!(
+            mentioned_files_guidance(&store, root.to_str().unwrap(), "no mentions here").is_none()
+        );
     }
 
     #[test]
