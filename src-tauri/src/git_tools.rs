@@ -159,7 +159,7 @@ pub fn registry() -> Vec<crate::tool_spec::ToolSpec> {
         json!({"message":{"type":"string","minLength":1,"maxLength":10000},"expected_tree":{"type":"string","pattern":"^(?:[a-f0-9]{40}|[a-f0-9]{64})$","description":"The full stagedTree hash reviewed in git_diff(kind=staged). Rejected if the index changed. Commit only from the repository root."}}),
         &["message", "expected_tree"],
     );
-    commit["x-locallm-always-ask"] = json!(true);
+    commit["x-lmcode-always-ask"] = json!(true);
     vec![
         ("git_status".into(),"Inspect Git status, branch, literal changed paths and staged-tree hash in the selected workspace. Does not stage, discard or commit files. Review git_diff(kind=staged) before requesting a commit.".into(),schema(json!({}),&[])),
         ("git_diff".into(),"Read a bounded Git diff: working compares disk to index, staged compares index to HEAD (or empty tree), all compares disk to HEAD. Optional literal paths scope the diff. Staged output includes a checked stagedTree pin for commit review. Git metadata may be refreshed; external writers can race these optimistic checks.".into(),schema(json!({"kind":{"type":"string","enum":["working","staged","all"],"default":"working"},"paths":paths}),&[])),
@@ -168,12 +168,12 @@ pub fn registry() -> Vec<crate::tool_spec::ToolSpec> {
         ("git_commit".into(),"Request an explicitly approved commit of the reviewed staged tree with a message. Requires expected_tree from git_diff(kind=staged); rejects a stale pin or workspace subdirectory. Always asks for user approval, even in Full Access. The model cannot supply confirmation. Uses normal Git hooks/configuration; no automatic retry after uncertain outcomes.".into(),commit),
         ("git_branch".into(),"Create a local branch or switch to an existing branch without force/reset/discard flags. Git refuses conflicting disk changes. No remote push, fetch, deletion or shell interpolation.".into(),schema(json!({"action":{"type":"string","enum":["create","switch"]},"name":{"type":"string","minLength":1,"maxLength":240}}),&["action","name"])),
         ("git_history".into(),"Read the latest at most 50 local commits as structured IDs, authors, dates and subjects. Empty repositories return an empty list. limitReached means older history may exist.".into(),schema(json!({}),&[])),
-        ("worktree_enter".into(),"Create an isolated Git worktree under app data on a new conversation-specific locallm branch and switch this conversation's task workspace to it, so further file and shell work happens there until worktree_exit. Always asks for approval.".into(),{
+        ("worktree_enter".into(),"Create an isolated Git worktree under app data on a new conversation-specific lmcode branch and switch this conversation's task workspace to it, so further file and shell work happens there until worktree_exit. Always asks for approval.".into(),{
             let mut schema=schema(json!({"name":{"type":"string","pattern":"^[a-z0-9-]{1,40}$"},"base":{"type":"string","maxLength":200,"default":"HEAD"}}),&["name"]);
-            schema["x-locallm-always-ask"]=json!(true);schema}),
-        ("worktree_exit".into(),"Switch the conversation's task workspace back to the original directory and optionally remove the created worktree. Removal refuses uncommitted changes; the locallm branch is kept. Always asks for approval.".into(),{
+            schema["x-lmcode-always-ask"]=json!(true);schema}),
+        ("worktree_exit".into(),"Switch the conversation's task workspace back to the original directory and optionally remove the created worktree. Removal refuses uncommitted changes; the lmcode branch is kept. Always asks for approval.".into(),{
             let mut schema=schema(json!({"action":{"type":"string","enum":["keep","remove"]},"expected_clean":{"type":"boolean","default":false}}),&["action"]);
-            schema["x-locallm-always-ask"]=json!(true);schema}),
+            schema["x-lmcode-always-ask"]=json!(true);schema}),
     ].into_iter().map(crate::tool_spec::ToolSpec::from).collect()
 }
 
@@ -286,7 +286,7 @@ pub async fn execute_worktree(
             if !std::fs::canonicalize(parent).map_err(|e| e.to_string())?.starts_with(&data_root) {
                 return Err("Worktree directory resolves outside application data.".into());
             }
-            let branch = format!("locallm/{}-{}", args.name, conversation_id);
+            let branch = format!("lmcode/{}-{}", args.name, conversation_id);
             let base_commit = git(repo.to_str().ok_or("Repository path is not UTF-8.")?, &["rev-parse", "--verify", "--end-of-options", &format!("{base}^{{commit}}")]).await
                 .map_err(|e| format!("Cannot resolve the worktree base: {e}"))?;
             let previous = {
@@ -855,7 +855,7 @@ mod tests {
             crate::workspace_ui::select_task_workspace(&store, root, Some(&id)).unwrap();
             let path = state.data_dir.join("worktrees").join(&id).join("pending");
             std::fs::create_dir_all(&path).unwrap();
-            store.save_setting(&worktree_key(&id), &json!({"original":root,"path":path.to_string_lossy(),"branch":"locallm/pending","state":"creating"})).unwrap();
+            store.save_setting(&worktree_key(&id), &json!({"original":root,"path":path.to_string_lossy(),"branch":"lmcode/pending","state":"creating"})).unwrap();
             crate::workspace_ui::reserve_worktree_removal(&store, &path, &id).unwrap();
             assert!(crate::workspace_ui::ensure_workspace_available(&store, &path.to_string_lossy()).is_err());
             id
@@ -1252,9 +1252,9 @@ mod tests {
         assert!(!crate::subagents::local_tools(&snapshot, &policy)
             .iter()
             .any(|t| owns(&t.alias)));
-        std::fs::create_dir(root.join(".locallm-transactions")).unwrap();
+        std::fs::create_dir(root.join(".lmcode-transactions")).unwrap();
         std::fs::write(
-            root.join(".locallm-transactions")
+            root.join(".lmcode-transactions")
                 .join(format!("{}.json", "a".repeat(32))),
             "pending",
         )

@@ -342,7 +342,7 @@ fn load_pdf(bytes: &[u8]) -> Result<lopdf::Document, String> {
     })
 }
 
-fn inspect_pdf(bytes: &[u8], out: &mut Map<String, Value>) -> Result<(), String> {
+pub(crate) fn inspect_pdf(bytes: &[u8], out: &mut Map<String, Value>) -> Result<(), String> {
     let doc = load_pdf(bytes)?;
     let pages: Vec<u32> = doc.get_pages().keys().copied().collect();
     if pages.len() > MAX_PDF_PAGES {
@@ -358,7 +358,7 @@ fn inspect_pdf(bytes: &[u8], out: &mut Map<String, Value>) -> Result<(), String>
     Ok(())
 }
 
-fn read_pdf(bytes: &[u8], start: u32, count: u32) -> Result<Value, String> {
+pub(crate) fn read_pdf(bytes: &[u8], start: u32, count: u32) -> Result<Value, String> {
     let doc = load_pdf(bytes)?;
     let pages: Vec<u32> = doc.get_pages().keys().copied().collect();
     if pages.len() > MAX_PDF_PAGES {

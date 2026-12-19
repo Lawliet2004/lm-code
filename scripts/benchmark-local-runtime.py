@@ -125,10 +125,10 @@ def main():
                 print(json.dumps(measured), flush=True)
             report['afterInference'] = memory(process.pid)
             if options.tool_probe:
-                with request('/v1/chat/completions', {'messages': [{'role': 'user', 'content': 'Call locallm_probe with value 42. Do not answer in prose.'}], 'tools': [{'type': 'function', 'function': {'name': 'locallm_probe', 'description': 'Return the supplied test value. This diagnostic never executes a tool.', 'parameters': {'type': 'object', 'properties': {'value': {'type': 'integer', 'const': 42}}, 'required': ['value'], 'additionalProperties': False}}}], 'tool_choice': {'type': 'function', 'function': {'name': 'locallm_probe'}}, 'temperature': 0, 'max_tokens': 256, 'stream': False, 'cache_prompt': False, 'chat_template_kwargs': {'enable_thinking': False}}, timeout=90) as response:
+                with request('/v1/chat/completions', {'messages': [{'role': 'user', 'content': 'Call lmcode_probe with value 42. Do not answer in prose.'}], 'tools': [{'type': 'function', 'function': {'name': 'lmcode_probe', 'description': 'Return the supplied test value. This diagnostic never executes a tool.', 'parameters': {'type': 'object', 'properties': {'value': {'type': 'integer', 'const': 42}}, 'required': ['value'], 'additionalProperties': False}}}], 'tool_choice': {'type': 'function', 'function': {'name': 'lmcode_probe'}}, 'temperature': 0, 'max_tokens': 256, 'stream': False, 'cache_prompt': False, 'chat_template_kwargs': {'enable_thinking': False}}, timeout=90) as response:
                     probe = json.load(response)
                 calls = probe.get('choices', [{}])[0].get('message', {}).get('tool_calls') or []
-                if len(calls) != 1 or calls[0].get('type') != 'function' or not calls[0].get('id') or calls[0].get('function', {}).get('name') != 'locallm_probe' or json.loads(calls[0]['function']['arguments']) != {'value': 42}:
+                if len(calls) != 1 or calls[0].get('type') != 'function' or not calls[0].get('id') or calls[0].get('function', {}).get('name') != 'lmcode_probe' or json.loads(calls[0]['function']['arguments']) != {'value': 42}:
                     raise RuntimeError('The model did not produce the required native structured diagnostic call')
                 report['toolProbe'] = probe
                 print('Native structured tool call verified; no tool executed.', flush=True)

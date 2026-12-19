@@ -1,25 +1,27 @@
 // Right-side canvas: a resizable panel rendering the selected artifact
 // (OpenUI program, HTML or code) with a Source view and version history.
 // Later blocks sharing an artifact title supersede earlier versions.
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Check, ChevronLeft, ChevronRight, Copy, Maximize2, X } from 'lucide-react';
 import type { CanvasArtifact } from '../lib/canvas';
+import { isSvgPreview } from '../lib/sidebarLinks';
+import { HtmlPreviewFrame } from './HtmlPreviewFrame';
 
 const KIND_LABELS: Record<string, string> = {
   mermaid: 'Diagram',
   'lm-visual': 'Visual',
-  'locallm-diagram': 'Diagram',
-  'locallm-chart': 'Chart',
-  'locallm-flow': 'Flow',
-  'locallm-flashcards': 'Flashcards',
-  'locallm-quiz': 'Quiz',
-  'locallm-template': 'Template',
-  'locallm-simulation': 'Simulation',
-  'locallm-sketch': 'Sketch',
+  'lmcode-diagram': 'Diagram',
+  'lmcode-chart': 'Chart',
+  'lmcode-flow': 'Flow',
+  'lmcode-flashcards': 'Flashcards',
+  'lmcode-quiz': 'Quiz',
+  'lmcode-template': 'Template',
+  'lmcode-simulation': 'Simulation',
+  'lmcode-sketch': 'Sketch',
 };
 
 function formatKnowledgeLanguage(language: string) {
-  return KIND_LABELS[language] ?? KIND_LABELS[language.replace(/^lm-/, 'locallm-')] ?? language;
+  return KIND_LABELS[language] ?? KIND_LABELS[language.replace(/^lm-/, 'lmcode-')] ?? language;
 }
 
 const GenUiSurface = lazy(() => import('../genui/GenUiSurface').then(module => ({ default: module.GenUiSurface })));
@@ -27,7 +29,7 @@ const KnowledgeArtifactBlock = lazy(() => import('../knowledge/components/Knowle
 
 const MIN_WIDTH = 340;
 const MAX_WIDTH = 860;
-const WIDTH_KEY = 'locallm-canvas-width';
+const WIDTH_KEY = 'lmcode-canvas-width';
 
 function clampWidth(width: number) {
   return Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(width)));
@@ -50,9 +52,16 @@ export function CanvasPanel({ artifact, versionCount, onVersion, onClose, onFoll
   const [fullscreen, setFullscreen] = useState(false);
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const panelElRef = useRef<HTMLElement>(null);
   const drag = useRef(false);
+  const dragWidthRef = useRef(width);
+  const dragRafRef = useRef<number | null>(null);
+  const pendingDragWidthRef = useRef<number | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const fullscreenBtnRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => () => {
+    if (dragRafRef.current !== null) cancelAnimationFrame(dragRafRef.current);
+  }, []);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -99,27 +108,31 @@ export function CanvasPanel({ artifact, versionCount, onVersion, onClose, onFoll
     } catch { /* Clipboard unavailable. */ }
   };
 
-  const resize = (next: number) => {
+  const commitWidth = (next: number) => {
     const clamped = clampWidth(next);
+    dragWidthRef.current = clamped;
     setWidth(clamped);
     try { localStorage.setItem(WIDTH_KEY, String(clamped)); } catch { /* ignore */ }
+  };
+  const finishDrag = () => {
+    if (!drag.current) return;
+    drag.current = false;
+    if (dragRafRef.current !== null) {
+      cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+    if (pendingDragWidthRef.current !== null) {
+      dragWidthRef.current = pendingDragWidthRef.current;
+      pendingDragWidthRef.current = null;
+    }
+    commitWidth(dragWidthRef.current);
   };
 
   const shownTab = hasPreview ? tab : 'source';
   const previewLabel = artifact.kind === 'openui' || artifact.kind === 'knowledge' ? 'Rendered' : 'Preview';
-  // Give bare HTML fragments a legible baseline — the sandboxed document
-  // inherits neither the app's fonts nor its theme, so inject one.
-  const previewDoc = useMemo(() => {
-    if (artifact.kind !== 'html') return artifact.code;
-    const dark = document.documentElement.dataset.theme === 'dark'
-      || (document.documentElement.dataset.theme !== 'light' && Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches));
-    const base = `<style>html{color-scheme:${dark ? 'dark' : 'light'}}body{font-family:'IBM Plex Sans',system-ui,sans-serif;margin:0;padding:16px;line-height:1.55;font-size:14px;background:${dark ? '#1f2521' : '#ffffff'};color:${dark ? '#e5eae4' : '#26382f'}}</style>`;
-    return /<head[^>]*>/i.test(artifact.code)
-      ? artifact.code.replace(/<head[^>]*>/i, match => match + base)
-      : base + artifact.code;
-  }, [artifact]);
+  const allowHtmlScripts = !isSvgPreview(artifact.title, undefined, artifact.language);
 
-  return <aside className="canvas-panel" style={{ '--canvas-w': `${width}px` } as React.CSSProperties} aria-label={`Canvas: ${artifact.title}`}>
+  return <aside ref={panelElRef} className="canvas-panel" style={{ '--canvas-w': `${width}px` } as React.CSSProperties} aria-label={`Canvas: ${artifact.title}`}>
     <div
       className="canvas-resize"
       role="separator"
@@ -127,16 +140,33 @@ export function CanvasPanel({ artifact, versionCount, onVersion, onClose, onFoll
       aria-label="Resize canvas"
       tabIndex={0}
       onKeyDown={event => {
-        if (event.key === 'ArrowLeft') { event.preventDefault(); resize(width + 24); }
-        if (event.key === 'ArrowRight') { event.preventDefault(); resize(width - 24); }
+        if (event.key === 'ArrowLeft') { event.preventDefault(); commitWidth(width + 24); }
+        if (event.key === 'ArrowRight') { event.preventDefault(); commitWidth(width - 24); }
       }}
       onPointerDown={event => {
         drag.current = true;
+        dragWidthRef.current = width;
         event.currentTarget.setPointerCapture(event.pointerId);
       }}
-      onPointerMove={event => { if (drag.current) resize(window.innerWidth - event.clientX); }}
-      onPointerUp={event => { drag.current = false; event.currentTarget.releasePointerCapture(event.pointerId); }}
-      onPointerCancel={() => { drag.current = false; }}
+      onPointerMove={event => {
+        if (!drag.current) return;
+        pendingDragWidthRef.current = clampWidth(window.innerWidth - event.clientX);
+        if (dragRafRef.current === null) {
+          dragRafRef.current = requestAnimationFrame(() => {
+            dragRafRef.current = null;
+            if (pendingDragWidthRef.current === null) return;
+            dragWidthRef.current = pendingDragWidthRef.current;
+            pendingDragWidthRef.current = null;
+            panelElRef.current?.style.setProperty('--canvas-w', `${dragWidthRef.current}px`);
+          });
+        }
+      }}
+      onPointerUp={event => {
+        finishDrag();
+        if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+      }}
+      onPointerCancel={finishDrag}
+      onLostPointerCapture={finishDrag}
     />
     <header className="canvas-header">
       <div className="canvas-title">
@@ -192,10 +222,12 @@ export function CanvasPanel({ artifact, versionCount, onVersion, onClose, onFoll
         </Suspense>
       )}
       {shownTab === 'preview' && artifact.kind === 'html' && (
-        <>
-          <iframe className="canvas-frame" sandbox="" title={artifact.title} srcDoc={previewDoc} />
-          <p className="canvas-note">Scripts are disabled in the canvas preview.</p>
-        </>
+        <HtmlPreviewFrame
+          code={artifact.code}
+          title={artifact.title}
+          className="canvas-frame"
+          allowScripts={allowHtmlScripts}
+        />
       )}
       {shownTab === 'source' && <pre className="canvas-source" tabIndex={0}><code>{artifact.code}</code></pre>}
     </div>
@@ -255,7 +287,13 @@ export function CanvasPanel({ artifact, versionCount, onVersion, onClose, onFoll
                 <GenUiSurface code={artifact.code} onFollowUp={onFollowUp} />
               </Suspense>
             ) : (
-              <iframe className="canvas-frame" sandbox="" title={artifact.title} srcDoc={previewDoc} />
+              <HtmlPreviewFrame
+                code={artifact.code}
+                title={artifact.title}
+                className="canvas-frame"
+                allowScripts={allowHtmlScripts}
+                showNote={false}
+              />
             )}
           </div>
         </div>

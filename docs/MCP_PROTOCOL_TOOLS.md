@@ -3,7 +3,7 @@
 Selected live MCP sources now expose five native protocol tools when the server
 advertises the corresponding capability:
 
-| Tool suffix (under `__locallm_mcp_`) | Wire operation |
+| Tool suffix (under `__lmcode_mcp_`) | Wire operation |
 |---|---|
 | `resources_list` | `resources/list` |
 | `resource_templates_list` | `resources/templates/list` |
@@ -17,7 +17,7 @@ The selected connector source owns every operation; a URI or prompt name cannot
 switch peers. Selecting only an ordinary server tool does not automatically
 select protocol tools. A protocol tool can also be selected individually.
 Servers with only resources/prompts now connect without an erroneous `tools/list`
-request. A server tool using the reserved `__locallm_mcp_` prefix is rejected
+request. A server tool using the reserved `__lmcode_mcp_` prefix is rejected
 explicitly rather than silently replacing or retargeting its identity.
 
 The `mcp_resources_prompts` capability gates assembly and stale dispatch.

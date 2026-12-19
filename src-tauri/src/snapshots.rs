@@ -1014,7 +1014,7 @@ fn write_atomic(
     permissions: Option<Permissions>,
     verify_target: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    let temporary = format!(".locallm-snap-{}.tmp", uuid::Uuid::new_v4());
+    let temporary = format!(".lmcode-snap-{}.tmp", uuid::Uuid::new_v4());
     let mut file = parent.open_with(&temporary, OpenOptions::new().write(true).create_new(true))
         .map_err(|e| format!("Cannot stage restored file: {e}"))?;
     let replace = permissions.is_some();
@@ -1084,28 +1084,30 @@ pub fn prune(
     if doomed.is_empty() {
         return Ok(0);
     }
-    let mut blobs: Vec<String> = Vec::new();
+    let mut blobs: std::collections::HashSet<String> = std::collections::HashSet::new();
     with_transaction(store, |connection| {
+        let mut files = connection
+            .prepare_cached("SELECT sha256 FROM snapshot_files WHERE snapshot_id=?1 AND deleted=0")
+            .map_err(db_error)?;
+        let mut del_files = connection
+            .prepare_cached("DELETE FROM snapshot_files WHERE snapshot_id=?1")
+            .map_err(db_error)?;
+        let mut del_reverts = connection
+            .prepare_cached("DELETE FROM staged_reverts WHERE snapshot_id=?1")
+            .map_err(db_error)?;
+        let mut del_snap = connection
+            .prepare_cached("DELETE FROM snapshots WHERE id=?1")
+            .map_err(db_error)?;
         for id in &doomed {
-            let mut files = connection
-                .prepare("SELECT sha256 FROM snapshot_files WHERE snapshot_id=?1 AND deleted=0")
-                .map_err(db_error)?;
             let hashes: Vec<String> = files
                 .query_map([id], |row| row.get::<_, String>(0))
                 .map_err(db_error)?
                 .map(|row| row.map_err(db_error))
                 .collect::<Result<Vec<String>, String>>()?;
-            drop(files);
             blobs.extend(hashes);
-            connection
-                .execute("DELETE FROM snapshot_files WHERE snapshot_id=?1", [id])
-                .map_err(db_error)?;
-            connection
-                .execute("DELETE FROM staged_reverts WHERE snapshot_id=?1", [id])
-                .map_err(db_error)?;
-            connection
-                .execute("DELETE FROM snapshots WHERE id=?1", [id])
-                .map_err(db_error)?;
+            del_files.execute([id]).map_err(db_error)?;
+            del_reverts.execute([id]).map_err(db_error)?;
+            del_snap.execute([id]).map_err(db_error)?;
         }
         Ok(())
     })?;
@@ -1124,15 +1126,15 @@ pub fn prune(
 
 /// True when any surviving snapshot still refers to this content.
 fn referenced(store: &crate::store::Store, sha256: &str) -> Result<bool, String> {
-    let count: i64 = store
+    let exists: bool = store
         .connection
         .query_row(
-            "SELECT COUNT(*) FROM snapshot_files WHERE sha256=?1",
+            "SELECT EXISTS(SELECT 1 FROM snapshot_files WHERE sha256=?1 LIMIT 1)",
             [sha256],
             |row| row.get(0),
         )
         .map_err(db_error)?;
-    Ok(count > 0)
+    Ok(exists)
 }
 
 /// The workspace a conversation's files live in: the project the task is

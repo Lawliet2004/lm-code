@@ -25,6 +25,7 @@ export const accentColors = {
 export const palettePresets = { classic: 'LM Code', graphite: 'Graphite', indigo: 'Indigo' } as const;
 export const syntaxPresets = { auto: 'Match palette', lagoon: 'Lagoon', ember: 'Ember', bloom: 'Bloom', contrast: 'High contrast' } as const;
 export const tintLevels = { auto: 'Default', off: 'Controls only', subtle: 'Subtle', rich: 'Rich' } as const;
+export const glossLevels = { Paper: 0, Satin: 25, Glossy: 50, Glass: 100 } as const;
 export const codeFonts = { jetbrains: 'JetBrains Mono', system: 'System mono', courier: 'Courier' } as const;
 
 export const colorGroups = [
@@ -73,6 +74,7 @@ export interface AppearancePreferences {
   theme: ThemePreference;
   accent: keyof typeof accentColors;
   finish: 'paper' | 'glossy';
+  glossiness: number;
   tint: keyof typeof tintLevels;
   thinking: 'ribbon' | 'pulse';
   syntax: keyof typeof syntaxPresets;
@@ -93,10 +95,10 @@ export interface AppearancePreferences {
   darkColors: PaletteOverrides;
 }
 
-export const APPEARANCE_STORAGE_KEY = 'locallm-appearance';
+export const APPEARANCE_STORAGE_KEY = 'lmcode-appearance';
 export const defaultAppearance: Readonly<AppearancePreferences> = {
   theme: 'light', accent: 'cobalt', chatFont: 'plex', chatFontSize: 16,
-  finish: 'paper', tint: 'auto', thinking: 'ribbon', syntax: 'auto', codeFont: 'jetbrains',
+  finish: 'paper', glossiness: glossLevels.Paper, tint: 'auto', thinking: 'ribbon', syntax: 'auto', codeFont: 'jetbrains',
   boldKeywords: false, italicComments: true,
   codeFontSize: 13, density: 'comfortable', chatWidth: 'standard', motion: 'system',
   motionSpeed: 'standard', palette: 'classic', lightColors: {}, darkColors: {}, homeWallpaper: 'none', customWallpaper: '',
@@ -110,14 +112,21 @@ function size(value: unknown, min: number, max: number, fallback: number): numbe
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max ? value : fallback;
 }
 
+function finishForGlossiness(level: number): AppearancePreferences['finish'] {
+  return level === glossLevels.Paper ? 'paper' : 'glossy';
+}
+
 /** Validate each preference independently so old or damaged values stay recoverable. */
 export function normalizeAppearance(value: unknown): AppearancePreferences {
   const prefs = value && typeof value === 'object' ? value as Record<string, unknown> : {};
   const customWallpaper = validWallpaperData(prefs.customWallpaper) ? prefs.customWallpaper : '';
+  // Older saves only have the binary finish. Keep it in sync for older clients.
+  const glossiness = size(prefs.glossiness, 0, 100, prefs.finish === 'glossy' ? glossLevels.Glossy : glossLevels.Paper);
   return {
     theme: choice(prefs.theme, ['light', 'dark', 'system'], defaultAppearance.theme),
     accent: choice(prefs.accent, Object.keys(accentColors) as (keyof typeof accentColors)[], defaultAppearance.accent),
-    finish: choice(prefs.finish, ['paper', 'glossy'], defaultAppearance.finish),
+    finish: finishForGlossiness(glossiness),
+    glossiness,
     tint: choice(prefs.tint, Object.keys(tintLevels) as (keyof typeof tintLevels)[], defaultAppearance.tint),
     thinking: choice(prefs.thinking, ['ribbon', 'pulse'], defaultAppearance.thinking),
     syntax: choice(prefs.syntax, Object.keys(syntaxPresets) as (keyof typeof syntaxPresets)[], defaultAppearance.syntax),
@@ -146,7 +155,7 @@ export function loadAppearance(): AppearancePreferences {
     if (saved) {
       try { return normalizeAppearance(JSON.parse(saved)); } catch { /* Fall back to the previous theme preference. */ }
     }
-    return normalizeAppearance({ theme: localStorage.getItem('locallm-theme') });
+    return normalizeAppearance({ theme: localStorage.getItem('lmcode-theme') });
   } catch { return { ...defaultAppearance }; }
 }
 
@@ -167,7 +176,9 @@ export function applyAppearance(preferences: AppearancePreferences, theme = reso
   const root = document.documentElement;
   root.dataset.theme = theme;
   root.dataset.accent = preferences.accent;
-  root.dataset.finish = preferences.finish;
+  root.dataset.finish = finishForGlossiness(preferences.glossiness);
+  root.toggleAttribute('data-glass', preferences.glossiness > glossLevels.Glossy);
+  root.style.setProperty('--gloss-level', String(preferences.glossiness / 100));
   root.dataset.thinking = preferences.thinking;
   root.dataset.syntax = preferences.syntax;
   root.dataset.codeFont = preferences.codeFont;

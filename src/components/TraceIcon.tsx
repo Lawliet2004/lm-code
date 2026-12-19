@@ -4,12 +4,12 @@ import {
   Compass,
   Pencil,
   Images,
-  FileSearch,
+  Eye,
   FolderSearch,
   Globe,
   ListChecks,
   Search,
-  BookOpen,
+  Brain,
   Wrench,
 } from 'lucide-react';
 
@@ -37,9 +37,9 @@ export const TRACE_ICONS: Record<TraceKind, IconComponent> = {
   search: Search,
   folder: FolderSearch,
   explore: Compass,
-  read: FileSearch,
+  read: Eye,
   tool: Wrench,
-  thought: BookOpen,
+  thought: Brain,
   system: Archive,
 };
 

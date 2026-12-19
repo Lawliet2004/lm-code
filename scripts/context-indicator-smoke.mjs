@@ -33,7 +33,7 @@ try {
 } finally {
   await invoke('cancel_generation');
   await expect.poll(async () => { try { await invoke('save_preferences', { preferences: original.preferences }); return true; } catch { return false; } }, { timeout: 30000 }).toBe(true);
-  if (chat) { await invoke('delete_conversation', { id: chat.id }); await page.evaluate(id => localStorage.removeItem(`locallm-draft:${id}`), chat.id); }
+  if (chat) { await invoke('delete_conversation', { id: chat.id }); await page.evaluate(id => localStorage.removeItem(`lmcode-draft:${id}`), chat.id); }
   if (original.runtime.phase !== 'ready') await invoke('unload_model');
   await page.reload();
   await browser.close();

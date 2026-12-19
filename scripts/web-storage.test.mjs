@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 test('persistent cache migrates old rows, bounds weather reports and clears cache without deleting research history', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'locallm-storage-'));
+  const directory = mkdtempSync(join(tmpdir(), 'lmcode-storage-'));
   const path = join(directory, 'cache.sqlite');
   try {
     const old = new DatabaseSync(path);

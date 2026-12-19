@@ -8,7 +8,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('appearance preferences', () => {
   it('migrates an existing theme and recovers from corrupt saved preferences', () => {
-    localStorage.setItem('locallm-theme', 'dark');
+    localStorage.setItem('lmcode-theme', 'dark');
     expect(loadAppearance()).toEqual({ ...defaultAppearance, theme: 'dark' });
     localStorage.setItem(APPEARANCE_STORAGE_KEY, '{broken json');
     expect(loadAppearance().theme).toBe('dark');
@@ -18,6 +18,20 @@ describe('appearance preferences', () => {
     expect(normalizeAppearance({ theme: 'dark', accent: 'invalid', chatFontSize: 200, codeFontSize: -1, density: 'compact', motion: true, chatWidth: '__proto__' }))
       .toEqual({ ...defaultAppearance, theme: 'dark', density: 'compact' });
     expect(normalizeAppearance(null)).toEqual(defaultAppearance);
+  });
+
+  it('migrates binary finishes and validates the gloss level independently', () => {
+    expect(normalizeAppearance({ finish: 'paper' }).glossiness).toBe(0);
+    expect(normalizeAppearance({ finish: 'glossy' }).glossiness).toBe(50);
+    for (const glossiness of [-1, 101, 3.5, '80', null]) {
+      expect(normalizeAppearance({ glossiness, theme: 'dark' })).toEqual({ ...defaultAppearance, theme: 'dark' });
+    }
+    expect(normalizeAppearance({ glossiness: 0, finish: 'glossy' }).finish).toBe('paper');
+    expect(normalizeAppearance({ glossiness: 100, finish: 'paper' }).finish).toBe('glossy');
+    applyAppearance({ ...defaultAppearance, glossiness: 1 });
+    expect(document.documentElement).toHaveAttribute('data-finish', 'glossy');
+    expect(document.documentElement.style.getPropertyValue('--gloss-level')).toBe('0.01');
+    applyAppearance(defaultAppearance);
   });
 
   it('restores the original palette after an alternate accent and supports dark accents', () => {

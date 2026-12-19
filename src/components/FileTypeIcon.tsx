@@ -1,135 +1,10 @@
 import { memo } from 'react';
+import { registryIconKind, type FileIconKind } from '../lib/fileRegistry';
 
-export type FileIconKind =
-  | 'react'
-  | 'react-test'
-  | 'ts'
-  | 'js'
-  | 'html'
-  | 'css'
-  | 'scss'
-  | 'json'
-  | 'rust'
-  | 'python'
-  | 'markdown'
-  | 'shell'
-  | 'yaml'
-  | 'toml'
-  | 'sql'
-  | 'vue'
-  | 'svelte'
-  | 'go'
-  | 'java'
-  | 'cpp'
-  | 'ruby'
-  | 'php'
-  | 'docker'
-  | 'image'
-  | 'xml'
-  | 'config'
-  | 'file';
+export type { FileIconKind };
 
 export function fileIconKind(path: string): FileIconKind {
-  const leaf = (path.split(/[\\/]/).pop() ?? path).toLowerCase();
-  if (leaf === 'dockerfile' || leaf.endsWith('.dockerfile') || leaf.startsWith('docker-compose.')) return 'docker';
-  if (leaf === 'makefile' || leaf === 'justfile' || leaf.startsWith('.env') || leaf === '.gitignore' || leaf === '.editorconfig' || leaf === '.npmrc' || leaf.startsWith('.eslintrc') || leaf.startsWith('.prettierrc') || leaf.endsWith('.lock')) return 'config';
-  if (/\.(test|spec)\.(tsx|jsx)$/.test(leaf)) return 'react-test';
-
-  const dot = leaf.lastIndexOf('.');
-  const ext = dot > 0 ? leaf.slice(dot + 1) : '';
-  switch (ext) {
-    case 'tsx':
-    case 'jsx':
-      return 'react';
-    case 'ts':
-    case 'mts':
-    case 'cts':
-      return 'ts';
-    case 'js':
-    case 'mjs':
-    case 'cjs':
-      return 'js';
-    case 'html':
-    case 'htm':
-      return 'html';
-    case 'css':
-      return 'css';
-    case 'scss':
-    case 'sass':
-    case 'less':
-      return 'scss';
-    case 'json':
-    case 'jsonc':
-    case 'json5':
-      return 'json';
-    case 'rs':
-      return 'rust';
-    case 'py':
-    case 'pyi':
-    case 'pyw':
-      return 'python';
-    case 'md':
-    case 'mdx':
-      return 'markdown';
-    case 'sh':
-    case 'bash':
-    case 'zsh':
-    case 'fish':
-    case 'ps1':
-    case 'bat':
-    case 'cmd':
-      return 'shell';
-    case 'yml':
-    case 'yaml':
-      return 'yaml';
-    case 'toml':
-    case 'ini':
-    case 'cfg':
-    case 'conf':
-      return 'toml';
-    case 'sql':
-    case 'sqlite':
-    case 'db':
-      return 'sql';
-    case 'vue':
-      return 'vue';
-    case 'svelte':
-      return 'svelte';
-    case 'go':
-      return 'go';
-    case 'java':
-    case 'kt':
-    case 'kts':
-    case 'gradle':
-      return 'java';
-    case 'c':
-    case 'h':
-    case 'cpp':
-    case 'hpp':
-    case 'cc':
-    case 'cxx':
-    case 'cs':
-      return 'cpp';
-    case 'rb':
-      return 'ruby';
-    case 'php':
-      return 'php';
-    case 'svg':
-    case 'png':
-    case 'jpg':
-    case 'jpeg':
-    case 'gif':
-    case 'webp':
-    case 'ico':
-      return 'image';
-    case 'xml':
-    case 'plist':
-    case 'csproj':
-    case 'xaml':
-      return 'xml';
-    default:
-      return 'file';
-  }
+  return registryIconKind(path);
 }
 
 function BadgeSvg({
@@ -318,6 +193,52 @@ export const FileTypeIcon = memo(function FileTypeIcon({
           <rect x="2" y="2.5" width="12" height="11" rx="1.8" stroke="currentColor" strokeWidth="1.25" />
           <circle cx="5.7" cy="5.8" r="1.1" fill="currentColor" />
           <path d="m2.5 11.5 3.3-3.2 2.4 2.2 2-1.8 3.3 2.8" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case 'pdf':
+      return <BadgeSvg kind={kind} size={size} className={className} bg="var(--file-icon-pdf)" fg="var(--file-icon-ts-fg)" label="PDF" />;
+    case 'word':
+      return <BadgeSvg kind={kind} size={size} className={className} bg="var(--file-icon-word)" fg="var(--file-icon-ts-fg)" label="DOC" />;
+    case 'excel':
+      return <BadgeSvg kind={kind} size={size} className={className} bg="var(--file-icon-excel)" fg="var(--file-icon-ts-fg)" label="XLS" />;
+    case 'powerpoint':
+      return <BadgeSvg kind={kind} size={size} className={className} bg="var(--file-icon-ppt)" fg="var(--file-icon-ts-fg)" label="PPT" />;
+    case 'csv':
+      return <BadgeSvg kind={kind} size={size} className={className} bg="var(--file-icon-csv)" fg="var(--file-icon-ts-fg)" label="CSV" />;
+    case 'archive':
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" data-file-icon={kind} className={cls} style={{ color: 'var(--file-icon-archive)' }}>
+          <rect x="2.2" y="2.5" width="11.6" height="11" rx="1.8" stroke="currentColor" strokeWidth="1.25" />
+          <path d="M8 2.5v2.2M8 6.2v1.6M6.8 9.2h2.4v2.3H6.8z" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case 'audio':
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" data-file-icon={kind} className={cls} style={{ color: 'var(--file-icon-audio)' }}>
+          <path d="M6.4 11.4V4.2l6.2-1.4v7.2" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="4.7" cy="11.5" r="1.7" stroke="currentColor" strokeWidth="1.2" />
+          <circle cx="10.9" cy="10.1" r="1.7" stroke="currentColor" strokeWidth="1.2" />
+        </svg>
+      );
+    case 'video':
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" data-file-icon={kind} className={cls} style={{ color: 'var(--file-icon-video)' }}>
+          <rect x="1.8" y="3.2" width="12.4" height="9.6" rx="1.8" stroke="currentColor" strokeWidth="1.25" />
+          <path d="M6.7 5.8 10.7 8l-4 2.2V5.8Z" fill="currentColor" />
+        </svg>
+      );
+    case 'text':
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" data-file-icon={kind} className={cls} style={{ color: 'var(--file-icon-text)' }}>
+          <path d="M3.5 2h6L12.5 5v9h-9V2Z" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round" />
+          <path d="M5.5 7.2h5M5.5 9.6h5M5.5 11.8h3.2" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" />
+        </svg>
+      );
+    case 'binary':
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" data-file-icon={kind} className={cls} style={{ color: 'var(--file-icon-binary)' }}>
+          <rect x="2.2" y="2.2" width="11.6" height="11.6" rx="1.8" stroke="currentColor" strokeWidth="1.25" />
+          <path d="M5.5 5.4h1.4v5.2H5.5M9.2 5.4h1.6v5.2H9.2z" stroke="currentColor" strokeWidth="1.15" strokeLinejoin="round" />
         </svg>
       );
     case 'xml':

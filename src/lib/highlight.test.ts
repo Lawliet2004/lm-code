@@ -51,9 +51,11 @@ describe('languageFromPath', () => {
     expect(languageFromPath('changes.patch')).toBe('diff');
   });
 
-  it('returns null for names without a useful extension', () => {
-    expect(languageFromPath('LICENSE')).toBeNull();
-    expect(languageFromPath('.env')).toBeNull();
+  it('returns null for names without a useful extension and highlights dotfiles', () => {
+    expect(languageFromPath('LICENSE')).toBe('plaintext');
+    expect(languageFromPath('.env')).toBe('ini');
+    expect(languageFromPath('.bashrc')).toBe('bash');
+    expect(languageFromPath('script.scala')).toBe('scala');
     expect(languageFromPath('archive.')).toBeNull();
     expect(languageFromPath(null)).toBeNull();
     expect(languageFromPath(undefined)).toBeNull();

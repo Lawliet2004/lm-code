@@ -291,9 +291,12 @@ html.voice-pill-window #root {
 .vp-bars i {
   display: block;
   width: 2.5px;
+  height: 100%;
   border-radius: var(--radius-pill);
   background: currentColor;
-  will-change: height, opacity;
+  transform-origin: center;
+  transform: scaleY(0.18);
+  will-change: transform, opacity;
 }
 
 .vp-dots {
@@ -384,7 +387,16 @@ html.voice-pill-window #root {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .voice-pill-hud,
+  .voice-pill-close,
   .voice-pill-hud[data-phase='listening'] .voice-pill-dot {
     animation: none;
+    transition: none;
   }
+}
+:root[data-motion=reduced] .voice-pill-hud,
+:root[data-motion=reduced] .voice-pill-close,
+:root[data-motion=reduced] .voice-pill-hud[data-phase='listening'] .voice-pill-dot {
+  animation: none;
+  transition: none;
 }

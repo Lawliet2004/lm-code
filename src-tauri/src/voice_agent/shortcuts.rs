@@ -16,7 +16,7 @@ use std::{
 
 // Must NOT end with `.desktop` — KDE KGlobalAccel treats `.desktop` names as
 // installed KServiceActionComponent files and rejects dynamic `setShortcutKeys`.
-pub const APP_ID: &str = "app.locallm.LMCode";
+pub const APP_ID: &str = "app.lmcode.LMCode";
 pub const ACTION_NEW: &str = "voice-agent-new";
 pub const ACTION_FOLLOWUP: &str = "voice-agent-followup";
 pub const DOUBLE_PRESS_MS: u64 = 380;
@@ -944,8 +944,9 @@ fn check_kwin_supports_modifier_only(conn: &zbus::blocking::Connection) -> bool 
     let Ok(info): Result<String, _> = proxy.call("supportInformation", &()) else {
         return false;
     };
-    let re = regex::Regex::new(r"KWin version:\s*(\d+)\.(\d+)").unwrap();
-    if let Some(caps) = re.captures(&info) {
+    static RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"KWin version:\s*(\d+)\.(\d+)").unwrap());
+    if let Some(caps) = RE.captures(&info) {
         let major: u32 = caps[1].parse().unwrap_or(0);
         let minor: u32 = caps[2].parse().unwrap_or(0);
         return (major, minor) >= (6, 1);

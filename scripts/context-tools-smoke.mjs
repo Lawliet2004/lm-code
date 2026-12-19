@@ -1,13 +1,13 @@
-// Native acceptance. Start LocalLM with CDP enabled and a local model loaded at 8192.
-// LOCALLM_CDP_URL can override the default WebView debugging endpoint.
+// Native acceptance. Start LM Code with CDP enabled and a local model loaded at 8192.
+// LMCODE_CDP_URL can override the default WebView debugging endpoint.
 import { chromium, expect } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 
-const browser = await chromium.connectOverCDP(process.env.LOCALLM_CDP_URL ?? 'http://127.0.0.1:9223');
+const browser = await chromium.connectOverCDP(process.env.LMCODE_CDP_URL ?? 'http://127.0.0.1:9223');
 try {
   const page = browser.contexts().flatMap(context => context.pages())
     .find(page => /^http:\/\/(localhost|127\.0\.0\.1):1420\//.test(page.url()));
-  if (!page) throw new Error('LocalLM native webview is not open.');
+  if (!page) throw new Error('LM Code native webview is not open.');
   const title = `Context and tools verification ${Date.now()}`;
   await page.evaluate(async title => {
     const { api } = await import('/src/lib/api.ts');

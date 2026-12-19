@@ -11,7 +11,7 @@ const run = (command, args, env = process.env) => new Promise((resolve, reject) 
   child.once('exit', (code, signal) => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error(`${command} exited ${code ?? signal}`)); });
 });
 await run('cargo', ['build', '--manifest-path', 'src-tauri/Cargo.toml', '--example', 'browser_layout_smoke']);
-const display = spawn(process.env.LOCALLM_XVFB_BIN || 'Xvfb', ['-displayfd', '1', '-screen', '0', '1280x800x24', '-nolisten', 'tcp', '-ac', '-noreset'], { stdio: ['ignore', 'pipe', 'inherit'] });
+const display = spawn(process.env.LMCODE_XVFB_BIN || 'Xvfb', ['-displayfd', '1', '-screen', '0', '1280x800x24', '-nolisten', 'tcp', '-ac', '-noreset'], { stdio: ['ignore', 'pipe', 'inherit'] });
 try {
   const number = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Xvfb startup timed out.')), 10000);
@@ -22,7 +22,7 @@ try {
   });
   await run('src-tauri/target/debug/examples/browser_layout_smoke', [], {
     ...process.env, DISPLAY: `:${number}`, WAYLAND_DISPLAY: '', GDK_BACKEND: 'x11', XDG_SESSION_TYPE: 'x11',
-    LOCALLM_BROWSER_TEST_ISOLATED: '1',
+    LMCODE_BROWSER_TEST_ISOLATED: '1',
   });
 } finally {
   if (display.exitCode === null && display.signalCode === null) {

@@ -32,7 +32,7 @@ def main():
     parser.add_argument('--strict', action='store_true')
     parser.add_argument('--unit', action='store_true')
     parser.add_argument('--only', action='append', choices=['http', 'node', 'debugpy', 'codelldb', 'rust-lsp', 'typescript-lsp', 'postgres', 'mysql', 'native-profiler'])
-    parser.add_argument('--output', type=pathlib.Path, default=pathlib.Path(tempfile.gettempdir()) / 'locallm-development-acceptance')
+    parser.add_argument('--output', type=pathlib.Path, default=pathlib.Path(tempfile.gettempdir()) / 'lmcode-development-acceptance')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     records = []
@@ -76,17 +76,17 @@ def main():
         else:
             records.append(dict(name=name, required=False, status='not-run', reason='Enable --unit'))
 
-    cc, cc_missing = executable('LOCALLM_CC', 'cc')
+    cc, cc_missing = executable('LMCODE_CC', 'cc')
     if cc:
-        os.environ['LOCALLM_CC'] = cc
+        os.environ['LMCODE_CC'] = cc
     tests = [
         ('http', 'api_tools::transport_tests::actual_http_', None),
         ('node', 'real_node_inspector_capture', None if shutil.which('node') else 'Installed Node is unavailable'),
     ]
     for name, variable, version, test in [
-        ('debugpy', 'LOCALLM_DEBUGPY_PYTHON', ['-c', 'import debugpy'], 'debug_tools::acceptance::real_debugpy'),
-        ('rust-lsp', 'LOCALLM_RUST_ANALYZER', ['--version'], 'real_rust_'),
-        ('typescript-lsp', 'LOCALLM_TYPESCRIPT_LANGUAGE_SERVER', None, 'real_typescript_'),
+        ('debugpy', 'LMCODE_DEBUGPY_PYTHON', ['-c', 'import debugpy'], 'debug_tools::acceptance::real_debugpy'),
+        ('rust-lsp', 'LMCODE_RUST_ANALYZER', ['--version'], 'real_rust_'),
+        ('typescript-lsp', 'LMCODE_TYPESCRIPT_LANGUAGE_SERVER', None, 'real_typescript_'),
     ]:
         path, missing = executable(variable)
         if not missing and version:
@@ -97,23 +97,23 @@ def main():
             except (OSError, subprocess.TimeoutExpired):
                 missing = variable + ' prerequisite probe failed'
         tests.append((name, test, missing))
-    _, missing = executable('LOCALLM_CODELLDB')
+    _, missing = executable('LMCODE_CODELLDB')
     tests.append(('codelldb', 'debug_tools::acceptance::real_codelldb', missing or cc_missing))
     for engine, label in [('PG', 'postgres'), ('MYSQL', 'mysql')]:
         missing = None
         for suffix in ['PORT', 'PASSWORD', 'DUMP', 'RESTORE']:
-            variable = 'LOCALLM_ACCEPTANCE_' + engine + '_' + suffix
+            variable = 'LMCODE_ACCEPTANCE_' + engine + '_' + suffix
             if not os.environ.get(variable):
                 missing = 'Provide isolated disposable ' + label + ' fixture variables; see docs/DEVELOPMENT_COMPLETION.md'
             elif suffix in ('DUMP', 'RESTORE'):
                 _, invalid = executable(variable)
                 missing = missing or invalid
         tests.append((label, 'real_' + label + '_readonly_and_disposable_rehearsal', missing))
-    profiler, missing = executable('LOCALLM_NATIVE_PROFILER', 'perf' if sys.platform.startswith('linux') else None)
+    profiler, missing = executable('LMCODE_NATIVE_PROFILER', 'perf' if sys.platform.startswith('linux') else None)
     if not missing and (not args.only or 'native-profiler' in args.only):
-        os.environ['LOCALLM_NATIVE_PROFILER'] = profiler
+        os.environ['LMCODE_NATIVE_PROFILER'] = profiler
         if sys.platform.startswith('linux'):
-            with tempfile.TemporaryDirectory(prefix='locallm-perf-probe-') as temp:
+            with tempfile.TemporaryDirectory(prefix='lmcode-perf-probe-') as temp:
                 try:
                     probe = subprocess.run([profiler, 'record', '-e', 'cpu-clock:u', '--call-graph', 'dwarf', '-o', str(pathlib.Path(temp)/'probe.data'), '--', shutil.which('true') or '/usr/bin/true'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
                     (args.output/'native-profiler-probe.log').write_bytes(probe.stdout)
@@ -122,7 +122,7 @@ def main():
                         missing = ('Native perf recording is permission-blocked' if any(s in reason.lower() for s in ['permission', 'operation not permitted', 'perf_event_paranoid', 'access to performance monitoring']) else 'Native perf recording prerequisite failed') + '; see native-profiler-probe.log. No OS permissions changed.'
                 except (OSError, subprocess.TimeoutExpired):
                     missing = 'Native perf probe could not complete; no OS permissions changed'
-        elif sys.platform == 'win32' and not all(os.environ.get(v) for v in ['LOCALLM_PROFILE_EXPORTER', 'LOCALLM_WPA_PROFILE']):
+        elif sys.platform == 'win32' and not all(os.environ.get(v) for v in ['LMCODE_PROFILE_EXPORTER', 'LMCODE_WPA_PROFILE']):
             missing = 'Configure installed WPA exporter and a CPU export profile'
     tests.append(('native-profiler', 'real_native_profiler_capture', missing or cc_missing))
 
@@ -132,7 +132,7 @@ def main():
             records.append(dict(name=name, required=False, status='skipped', reason='Not selected by --only'))
             continue
         run(name, [cargo, 'test', '--lib', test, '--', '--ignored', '--nocapture'], ROOT/'src-tauri', missing, real=True)
-    report = dict(schemaVersion='locallm.development-acceptance/1', createdAt=datetime.datetime.now(datetime.timezone.utc).isoformat(), platform=sys.platform, strict=args.strict, results=records)
+    report = dict(schemaVersion='lmcode.development-acceptance/1', createdAt=datetime.datetime.now(datetime.timezone.utc).isoformat(), platform=sys.platform, strict=args.strict, results=records)
     report['accepted'] = all(r['status'] == 'passed' for r in records if r['required'])
     (args.output/'report.json').write_text(json.dumps(report, indent=2)+'\n', encoding='utf-8')
     return 1 if any(r['status'] == 'failed' or args.strict and r['required'] and r['status'] != 'passed' for r in records) else 0

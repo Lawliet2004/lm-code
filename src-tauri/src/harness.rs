@@ -688,7 +688,7 @@ async fn execute_inner(
             if !execution.bash.enabled {
                 return Err("Local execution is disabled. Enable it in Execution settings to open a preview.".into());
             }
-            if execution.bash.always_ask && !ctx.inherit_tools.iter().any(|tool| tool.alias == alias && tool.tool.input_schema["x-locallm-always-ask"] == true) {
+            if execution.bash.always_ask && !ctx.inherit_tools.iter().any(|tool| tool.alias == alias && tool.tool.input_schema["x-lmcode-always-ask"] == true) {
                 return Err("Execution approval policy changed; refresh tools before opening a preview.".into());
             }
             if *ctx.state.cancel_signal().borrow() {

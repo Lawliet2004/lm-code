@@ -1,4 +1,4 @@
-# LocalLM agent notes
+# LM Code agent notes
 
 Tauri app: Rust backend in `src-tauri/`, React/TypeScript frontend in `src/`.
 
@@ -21,7 +21,7 @@ Tauri app: Rust backend in `src-tauri/`, React/TypeScript frontend in `src/`.
 
 ## Conventions
 
-- Tool results use the versioned `locallm.tool-envelope/1` contract; normalize
+- Tool results use the versioned `lmcode.tool-envelope/1` contract; normalize
   once at model-visible boundaries (`tool_envelope.rs`).
 - Tool contracts live in `tool_spec.rs`: a `ToolSpec` carries the name, the
   description, the input schema and an optional output schema. Output

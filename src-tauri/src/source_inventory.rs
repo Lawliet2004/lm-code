@@ -10,7 +10,7 @@ pub fn relevant(path: &str) -> bool {
                 | "dist"
                 | "build"
                 | ".git"
-                | ".locallm-transactions"
+                | ".lmcode-transactions"
                 | "coverage"
                 | "__pycache__"
         )

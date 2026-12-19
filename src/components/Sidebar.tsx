@@ -1,17 +1,23 @@
+import { GIT_BRANCH_CHANGED_EVENT } from '../lib/gitEvents';
 import { ChatMark } from './ChatMark';
 import { ProjectViewMenu, useProjectView } from './ProjectViewMenu';
-import { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { SessionRunIndicator } from './SessionRunIndicator';
 import './Sidebar.css';
 import {
+  Activity,
   Archive,
   Check,
   ChevronDown,
-  Folder,
-  FolderOpen,
-  FolderPlus,
+  Circle,
   CircleAlert,
   Clock3,
+  Folder,
+  FolderGit2,
+  FolderOpen,
+  FolderPlus,
+  GitBranch,
+  Layers,
   MessageCircle,
   MoreHorizontal,
   Pencil,
@@ -19,16 +25,20 @@ import {
   Pin,
   Plus,
   Search,
+  SquareDashed,
   Trash2,
   X,
 } from 'lucide-react';
 import { confirm, open } from '@tauri-apps/plugin-dialog';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
+import { extractDroppedFiles, isFileDrag } from '../lib/attachments';
 import { allProjects, conversationProjectId, groupByProject } from '../lib/projects';
+import { useProjectSettings } from '../lib/projectSettings';
 import { formatDriverLabel } from '../lib/providerHub';
 import type { Conversation, Hit, Project, ProviderHubSnapshot, WorkspaceIndex } from '../lib/types';
+import { ProjectIconBadge } from './ProjectIconBadge';
 
-export type Page = 'chat' | 'general' | 'knowledge' | 'appearance' | 'api-providers' | 'harnesses' | 'voice-agent' | 'connectors' | 'skills' | 'execution' | 'bash' | 'python' | 'web-search' | 'inference' | 'diagnostics' | 'security' | 'git' | 'browser-use' | 'tools' | 'hooks' | 'permission-rules' | 'plugins' | 'snapshots' | 'keybindings' | 'projects' | 'worktrees' | 'maintenance' | 'about' | 'archive';
+export type Page = 'chat' | 'general' | 'knowledge' | 'appearance' | 'api-providers' | 'harnesses' | 'threads' | 'voice-agent' | 'scheduled-tasks' | 'connectors' | 'skills' | 'execution' | 'bash' | 'python' | 'web-search' | 'inference' | 'diagnostics' | 'security' | 'git' | 'issues' | 'pull-requests' | 'usage' | 'browser-use' | 'tools' | 'hooks' | 'permission-rules' | 'plugins' | 'snapshots' | 'keybindings' | 'projects' | 'worktrees' | 'maintenance' | 'about' | 'archive';
 
 interface Props {
   page: Page;
@@ -56,6 +66,12 @@ interface Props {
   projectId?: string | null;
   lastProjectId?: string | null;
   onHit?: (id: string, messageId: string) => void;
+  footer?: ReactNode;
+  headerLeading?: ReactNode;
+  headerTrailing?: ReactNode;
+  onHeaderDoubleClick?: () => void;
+  externalDragActive?: boolean;
+  onDropFiles?: (files: File[]) => void;
 }
 
 function formatRelativeTime(timestamp: number, now: number): string {
@@ -74,7 +90,7 @@ function formatRelativeTime(timestamp: number, now: number): string {
 
 function readCollapsedFolders(): Record<string, boolean> {
   try {
-    const raw = localStorage.getItem('locallm-collapsed-folders');
+    const raw = localStorage.getItem('lmcode-collapsed-folders');
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
@@ -86,7 +102,7 @@ function readCollapsedFolders(): Record<string, boolean> {
   }
 }
 
-const MRU_STORAGE_KEY = 'locallm-project-mru-v1';
+const MRU_STORAGE_KEY = 'lmcode-project-mru-v1';
 
 function readProjectMru(): Record<string, number> {
   try {
@@ -112,7 +128,7 @@ function clampSidebarWidth(value: number): number {
 
 function readSidebarWidth(): number {
   try {
-    return clampSidebarWidth(Number(localStorage.getItem('locallm-sidebar-width')) || SIDEBAR_DEFAULT_WIDTH);
+    return clampSidebarWidth(Number(localStorage.getItem('lmcode-sidebar-width')) || SIDEBAR_DEFAULT_WIDTH);
   } catch {
     return SIDEBAR_DEFAULT_WIDTH;
   }
@@ -130,9 +146,9 @@ function newProjectId(): string {
 }
 
 // Older conversations can have the first few bytes of an attachment message as their title.
-function historyTitle(title: string) {
-  if (!title.startsWith('{"kind":"locallm-attachments-v1"')) return title;
-  const text = /^\{"kind":"locallm-attachments-v1","text":"((?:[^"\\]|\\.)*)/.exec(title)?.[1];
+export function historyTitle(title: string) {
+  if (!title.startsWith('{"kind":"lmcode-attachments-v1"')) return title;
+  const text = /^\{"kind":"lmcode-attachments-v1","text":"((?:[^"\\]|\\.)*)/.exec(title)?.[1];
   if (!text) return 'Attached files';
   try {
     return JSON.parse(`"${text}"`).trim() || 'Attached files';
@@ -143,6 +159,8 @@ function historyTitle(title: string) {
 
 export function Sidebar(props: Props) {
   const [width, setWidth] = useState(readSidebarWidth);
+  const [sidebarDragging, setSidebarDragging] = useState(false);
+  const sidebarDragDepth = useRef(0);
   const resizeHandleRef = useRef<HTMLDivElement>(null);
   const resizePointerId = useRef<number | null>(null);
   const resizeOriginLeft = useRef(0);
@@ -150,11 +168,14 @@ export function Sidebar(props: Props) {
   const pendingWidthRef = useRef<number | null>(null);
   const resizeRafRef = useRef<number | null>(null);
 
+  const sidebarWidthTarget = () =>
+    (resizeHandleRef.current?.closest('.app') as HTMLElement | null) ?? document.documentElement;
+
   useEffect(() => {
     liveWidthRef.current = width;
-    document.documentElement.style.setProperty('--sidebar-width', `${width}px`);
+    sidebarWidthTarget().style.setProperty('--sidebar-width', `${width}px`);
     try {
-      localStorage.setItem('locallm-sidebar-width', String(width));
+      localStorage.setItem('lmcode-sidebar-width', String(width));
     } catch {
       // Storage may be full or denied; the in-memory width keeps the sidebar usable.
     }
@@ -170,7 +191,7 @@ export function Sidebar(props: Props) {
       pendingWidthRef.current = null;
       if (commit) {
         liveWidthRef.current = applied;
-        document.documentElement.style.setProperty('--sidebar-width', `${applied}px`);
+        sidebarWidthTarget().style.setProperty('--sidebar-width', `${applied}px`);
         resizeHandleRef.current?.setAttribute('aria-valuenow', String(applied));
       }
     }
@@ -191,14 +212,14 @@ export function Sidebar(props: Props) {
       setSearchOpen(true);
       setTimeout(() => document.querySelector<HTMLInputElement>('input[aria-label="Search conversations"]')?.focus(), 0);
     };
-    window.addEventListener('locallm-search', showSearch);
-    return () => window.removeEventListener('locallm-search', showSearch);
+    window.addEventListener('lmcode-search', showSearch);
+    return () => window.removeEventListener('lmcode-search', showSearch);
   }, []);
 
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>(readCollapsedFolders);
   useEffect(() => {
     try {
-      localStorage.setItem('locallm-collapsed-folders', JSON.stringify(collapsedFolders));
+      localStorage.setItem('lmcode-collapsed-folders', JSON.stringify(collapsedFolders));
     } catch {
       // Ignore storage quota or private-mode errors.
     }
@@ -234,10 +255,12 @@ export function Sidebar(props: Props) {
     const row = menu.closest('.codex-chat-item, .codex-folder-header');
     if (!row) return;
     const rect = row.getBoundingClientRect();
-    menu.style.left = Math.max(8, rect.right - menu.offsetWidth) + 'px';
+    const menuWidth = menu.offsetWidth;
+    const menuHeight = menu.offsetHeight;
     const below = rect.bottom + 3;
-    const above = rect.top - menu.offsetHeight - 3;
-    menu.style.top = Math.max(8, below + menu.offsetHeight <= window.innerHeight - 8 ? below : above) + 'px';
+    const above = rect.top - menuHeight - 3;
+    menu.style.left = Math.max(8, rect.right - menuWidth) + 'px';
+    menu.style.top = Math.max(8, below + menuHeight <= window.innerHeight - 8 ? below : above) + 'px';
     function dismiss(event: Event) {
       if (event.type === 'scroll' && !(event.target instanceof Element && event.target.matches('.sidebar-scroll'))) return;
       setMenuOpenId(null);
@@ -408,8 +431,32 @@ export function Sidebar(props: Props) {
   }, [props.search, searchAttempt]);
 
   const [view, changeView] = useProjectView();
+  const projectSettings = useProjectSettings();
   const grouping = view['Group By'];
   const sort = view['Sort By'];
+  const queryLower = props.search.trim().toLowerCase();
+  const showBranchMetadata = grouping === 'None' || !!queryLower;
+  const [branches, setBranches] = useState<Record<string, string>>({});
+  const assigned = new Set(props.conversations.map(c => workspace.tasks[c.id]?.projectId));
+  const checkoutIds = JSON.stringify(workspace.projects.filter(p => assigned.has(p.id)).map(p => p.id).sort());
+  useEffect(() => {
+    if (!showBranchMetadata || !nativeAvailable || !api.projectBranches || checkoutIds === '[]') return;
+    const ids: string[] = JSON.parse(checkoutIds);
+    let revision = 0;
+    const refresh = async () => {
+      const request = ++revision;
+      const next = await api.projectBranches(ids).catch(() => ({}));
+      if (request === revision) setBranches(next);
+    };
+    void refresh();
+    window.addEventListener('focus', refresh);
+    window.addEventListener(GIT_BRANCH_CHANGED_EVENT, refresh);
+    return () => {
+      revision++;
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener(GIT_BRANCH_CHANGED_EVENT, refresh);
+    };
+  }, [showBranchMetadata, checkoutIds]);
   const [repos, setRepos] = useState<Record<string, string>>({});
   const [repoLoading, setRepoLoading] = useState(false);
   const projectPaths = JSON.stringify(workspace.projects.map(p => [p.id, p.path]));
@@ -452,7 +499,6 @@ export function Sidebar(props: Props) {
     }
   }
   const visibleHits = hits.filter(hit => matches(hit.conversationId));
-  const queryLower = props.search.trim().toLowerCase();
   const matchingTitleConversations = props.conversations.map(item =>
     item.title.startsWith('{"kind":') ? { ...item, title: historyTitle(item.title) } : item
   ).filter(item =>
@@ -484,6 +530,8 @@ export function Sidebar(props: Props) {
     );
   }
   const ordered = (grouping === 'Project' ? [...effectiveProjects] : []).sort((a, b) => {
+    const pinDiff = Number(Boolean(projectSettings[b.id]?.pinned)) - Number(Boolean(projectSettings[a.id]?.pinned));
+    if (pinDiff !== 0) return pinDiff;
     if (sort === 'Title') return a.name.localeCompare(b.name);
     if (sort === 'Manual Order') return (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity);
     if (sort === 'Last Updated') {
@@ -510,7 +558,7 @@ export function Sidebar(props: Props) {
       };
     }
     const instanceId = props.providerHub?.config.defaultInstanceId;
-    if (instanceId && instanceId !== 'locallm') {
+    if (instanceId && instanceId !== 'lmcode') {
       const inst = hubInstances.get(instanceId);
       const label = inst?.displayName.trim() || (inst ? formatDriverLabel(inst.driver) : formatDriverLabel(instanceId));
       return { key: `agent:${instanceId}`, label };
@@ -520,7 +568,7 @@ export function Sidebar(props: Props) {
   const resolveConversationModel = (c: Conversation): string => {
     if (c.modelId) return c.modelId;
     const instanceId = props.providerHub?.config.defaultInstanceId;
-    if (instanceId && instanceId !== 'locallm') {
+    if (instanceId && instanceId !== 'lmcode') {
       const inst = hubInstances.get(instanceId);
       if (inst?.model) return inst.model;
       const statusItem = props.providerHub?.statuses.find(s => s.instanceId === instanceId);
@@ -531,7 +579,10 @@ export function Sidebar(props: Props) {
     return 'No model selected';
   };
   const filtering = view.archived || view.Filters !== 'All';
-  const groups = grouping === 'Project' ? ordered.filter(p => !filtering || conversationsByProject.get(p.id)?.length) : [];
+  const groups = grouping === 'Project'
+    ? ordered.filter(p => (view.archived || !projectSettings[p.id]?.archived || p.id === props.projectId)
+      && (!filtering || conversationsByProject.get(p.id)?.length))
+    : [];
   const unfiledConversations = grouping === 'None' ? activeConversations :
     grouping === 'Project' ? conversationsByProject.get(null) ?? [] : [];
   if (grouping !== 'Project' && grouping !== 'None') {
@@ -639,28 +690,71 @@ export function Sidebar(props: Props) {
     props.onDeleteConversations?.([c.id]);
   }
 
-  function renderChatItem(c: Conversation, inPinned = false) {
+  function renderGroupIcon(group: Project, isCollapsed: boolean) {
+    if (grouping === 'Project') {
+      const iconConfig = projectSettings[group.id]?.icon;
+      if (iconConfig && iconConfig.kind !== 'auto') {
+        return <ProjectIconBadge projectId={group.id} name={group.name} config={iconConfig} size="xs" />;
+      }
+      const FolderIcon = isCollapsed ? Folder : FolderOpen;
+      return <FolderIcon size={16} className="codex-folder-icon" aria-hidden="true" />;
+    }
+    if (grouping === 'Repo') {
+      if (group.path) return <FolderGit2 size={15} className="codex-folder-icon" aria-hidden="true" />;
+      const FolderIcon = isCollapsed ? Folder : FolderOpen;
+      return <FolderIcon size={15} className="codex-folder-icon" aria-hidden="true" />;
+    }
+    if (grouping === 'Environment') {
+      return <Layers size={15} className="codex-folder-icon" aria-hidden="true" />;
+    }
+    if (group.name === 'Input needed' || group.name === 'Unsent request') {
+      return <CircleAlert size={14} className="codex-folder-icon" aria-hidden="true" />;
+    }
+    if (group.name === 'Waiting for a slot') {
+      return <Clock3 size={14} className="codex-folder-icon" aria-hidden="true" />;
+    }
+    if (group.name === 'Working') {
+      return <Activity size={14} className="codex-folder-icon" aria-hidden="true" />;
+    }
+    if (group.name === 'New response') {
+      return <MessageCircle size={14} className="codex-folder-icon" aria-hidden="true" />;
+    }
+    return <Circle size={12} className="codex-folder-icon" aria-hidden="true" />;
+  }
+
+  function renderChatItem(
+    c: Conversation,
+    options: { inPinned?: boolean; inStatusGroup?: boolean; detailed?: boolean } = {},
+  ) {
+    const inPinned = !!options.inPinned;
+    const isDetailed = options.detailed ?? grouping === 'None';
     const rowKey = `${inPinned ? 'pin' : 'chat'}:${c.id}`;
     const meta = workspace.tasks[c.id] ?? { projectId: null, archived: false, pinned: false };
     const active = isChatActive(c.id);
     const state = status(c.id);
     const isRunning = !!props.sessionRuns?.[c.id]?.generating;
     const needsAttention = state === 'Input needed';
-    const projectName = projects.get(meta.projectId ?? '')?.name ?? 'Unfiled';
-    const subtitle = view.Subtitle === 'Project' ? projectName
-      : view.Subtitle === 'Model' ? resolveConversationModel(c)
-      : view.Subtitle === 'Status' ? state : inPinned ? projectName : '';
+    const project = projects.get(meta.projectId ?? '');
+    const projectName = project?.name ?? 'No project';
+    const branch = isDetailed && project ? branches[project.id] : undefined;
+    const subtitle = view.Subtitle === 'Model' ? resolveConversationModel(c)
+      : view.Subtitle === 'Status' ? state
+      : inPinned && !isDetailed ? projectName : '';
     const showTime = view.Decorations === 'Time and pins' || view.Decorations === 'Time';
     const showPins = view.Decorations === 'Time and pins' || view.Decorations === 'Pins';
     const time = showTime ? formatRelativeTime(c.updatedAt, now) : '';
     const itemBusy = navBusy || isRunning;
-    const detail = view.Subtitle !== 'Status' && (needsAttention || state === 'Waiting for a slot' || state === 'Unsent request')
+    const rawDetail = view.Subtitle !== 'Status' && (needsAttention || state === 'Waiting for a slot' || state === 'Unsent request')
       ? state : subtitle;
+    const detail = options.inStatusGroup && rawDetail === state ? '' : rawDetail;
     const indicator = needsAttention || state === 'Unsent request' ? <CircleAlert size={15} className="chat-attention" />
       : state === 'Waiting for a slot' ? <Clock3 size={14} />
       : isRunning && view['Running Indicator'] !== 'Off' ? <SessionRunIndicator style={view['Running Indicator']} />
       : state === 'New response' ? <span className="chat-unread" />
       : showPins && meta.pinned ? <Pin size={13} className="chat-pin-icon" /> : null;
+    const rowTitle = [c.title, !isDetailed && grouping !== 'Project' ? projectName : '', state === 'Idle' ? '' : state]
+      .filter(Boolean)
+      .join(' · ');
 
     if (renamingRow === rowKey) {
       return (
@@ -698,29 +792,39 @@ export function Sidebar(props: Props) {
     return (
       <div
         key={rowKey}
-        className={`sidebar-task codex-chat-item ${active ? 'active-conversation' : ''} ${isRunning ? 'is-running' : ''} ${needsAttention ? 'is-attention' : ''} ${menuOpenId === rowKey ? 'menu-open' : ''}`}
+        className={`sidebar-task codex-chat-item ${isDetailed ? 'is-detailed' : 'is-compact'} ${active ? 'active-conversation' : ''} ${isRunning ? 'is-running' : ''} ${needsAttention ? 'is-attention' : ''} ${menuOpenId === rowKey ? 'menu-open' : ''}`}
       >
         <button
           className="codex-chat-btn"
           aria-label={c.title}
           aria-current={active ? 'page' : undefined}
-          aria-description={[inPinned ? projectName : '', state === 'Idle' ? '' : state].filter(Boolean).join(', ') || undefined}
+          aria-description={[projectName, branch, time, state === 'Idle' ? '' : state].filter(Boolean).join(', ') || undefined}
           disabled={navBusy}
           onClick={() => {
             const pid = conversationProjectId(workspace, c.id);
             if (pid) touchProjectMru(pid);
             props.onSelect(c.id);
           }}
-          title={state === 'Idle' ? c.title : `${c.title} · ${state}`}
+          title={rowTitle}
         >
           {indicator && <span className="chat-marker" aria-hidden="true">{indicator}</span>}
           <span className="codex-chat-copy">
+            {isDetailed && (
+              <span className="thread-project">
+                {project ? <ProjectIconBadge projectId={project.id} name={project.name} config={projectSettings[project.id]?.icon} size="xs" />
+                  : <SquareDashed size={14} aria-hidden="true" />}
+                <span title={project?.path}>{projectName}</span>
+              </span>
+            )}
             <span className="codex-chat-title">{c.title}</span>
+            {branch && <span className="thread-branch" title={branch}>
+              <GitBranch size={12} aria-hidden="true" /><span>{branch}</span>
+            </span>}
             {detail && <small className={needsAttention ? 'chat-attention' : ''}>{detail}</small>}
           </span>
         </button>
         <div className="codex-chat-trailing">
-          {time && <time className="codex-chat-time" dateTime={new Date(c.updatedAt).toISOString()}>{time}</time>}
+          {time && <time className="codex-chat-time" title={new Date(c.updatedAt).toLocaleString()} dateTime={new Date(c.updatedAt).toISOString()}>{time}</time>}
           <button
             className="icon-button codex-chat-more-btn"
             aria-label={`Options for ${c.title}`}
@@ -796,8 +900,57 @@ export function Sidebar(props: Props) {
     );
   }
 
+  const sectionHeading = view.archived
+    ? 'Archived'
+    : grouping === 'Project' ? 'Projects'
+    : grouping === 'Repo' ? 'Repositories'
+    : grouping === 'Environment' ? 'Environments'
+    : grouping === 'Status' ? 'Status'
+    : 'Conversations';
+  const flatRowLayout = grouping === 'None';
+
   return (
-    <aside className="sidebar codex-sidebar" aria-label="Conversations">
+    <aside
+      className="sidebar codex-sidebar"
+      aria-label="Conversations"
+      data-drop-zone="sidebar"
+      data-drop-active={(sidebarDragging || props.externalDragActive) ? 'true' : undefined}
+      onDragEnter={event => {
+        if (!isFileDrag(event.dataTransfer)) return;
+        event.preventDefault();
+        sidebarDragDepth.current += 1;
+        setSidebarDragging(true);
+      }}
+      onDragOver={event => {
+        if (!isFileDrag(event.dataTransfer)) return;
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+        setSidebarDragging(true);
+      }}
+      onDragLeave={event => {
+        if (event.relatedTarget && event.currentTarget.contains(event.relatedTarget as Node)) return;
+        sidebarDragDepth.current = Math.max(0, sidebarDragDepth.current - 1);
+        if (sidebarDragDepth.current === 0) setSidebarDragging(false);
+      }}
+      onDrop={event => {
+        if (!isFileDrag(event.dataTransfer)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        sidebarDragDepth.current = 0;
+        setSidebarDragging(false);
+        const dropped = extractDroppedFiles(event.dataTransfer);
+        if (dropped.length) props.onDropFiles?.(dropped);
+      }}
+    >
+      {(sidebarDragging || props.externalDragActive) && (
+        <div className="drop-overlay" aria-live="polite">
+          <div className="drop-overlay-card">
+            <FolderPlus size={20} aria-hidden="true" />
+            <strong>Drop folder to add project</strong>
+            <span>Files attach to the active chat</span>
+          </div>
+        </div>
+      )}
       <div
         ref={resizeHandleRef}
         className="sidebar-resize"
@@ -834,7 +987,7 @@ export function Sidebar(props: Props) {
               const applied = pendingWidthRef.current;
               pendingWidthRef.current = null;
               liveWidthRef.current = applied;
-              document.documentElement.style.setProperty('--sidebar-width', `${applied}px`);
+              sidebarWidthTarget().style.setProperty('--sidebar-width', `${applied}px`);
               resizeHandleRef.current?.setAttribute('aria-valuenow', String(applied));
             });
           }
@@ -856,8 +1009,9 @@ export function Sidebar(props: Props) {
         }}
       />
 
-      {/* Home navigation & top actions */}
+      {/* Integrated top bar aligned with center and right column headers */}
       <div className="sidebar-top-bar">
+        {props.headerLeading}
         <button
           className="sidebar-brand-btn"
           aria-label="LM Code home"
@@ -866,11 +1020,20 @@ export function Sidebar(props: Props) {
           onClick={() => props.onPage('chat')}
         >
           <ChatMark />
-          <span>LM Code</span>
         </button>
+        {props.headerTrailing}
+        <div
+          className="titlebar-drag-region sidebar-header-drag"
+          data-tauri-drag-region
+          aria-hidden="true"
+          onDoubleClick={props.onHeaderDoubleClick}
+        />
+      </div>
+
+      <div className="sidebar-new-row">
         <div className="sidebar-top-actions">
           <button
-            className="icon-button"
+            className="icon-button sidebar-search-toggle"
             aria-label={showSearchField ? 'Close search' : 'Search conversations'}
             title={showSearchField ? 'Close search' : 'Search (Ctrl+K)'}
             aria-expanded={showSearchField}
@@ -880,23 +1043,30 @@ export function Sidebar(props: Props) {
             }}
           >
             {showSearchField ? <X size={16} /> : <Search size={16} />}
+            <span>{showSearchField ? 'Close search' : 'Search'}</span>
           </button>
           <ProjectViewMenu view={view} change={changeView}
             markRead={Object.values(props.sessionRuns ?? {}).some(run => run.unread) ? props.onMarkAllRead : undefined} />
+          <button
+            className="add-project-btn"
+            aria-label="Add project"
+            title="Add project folder"
+            disabled={navBusy || saving || !nativeAvailable}
+            onClick={() => void addProject()}
+          >
+            <FolderPlus size={16} />
+          </button>
+          <button
+            className="icon-button new-chat"
+            aria-label="New conversation"
+            title={newChatTargetName ? `New chat in ${newChatTargetName}` : 'New chat — add a project folder first'}
+            disabled={navBusy}
+            onClick={handleNewChat}
+          >
+            <PenSquare size={16} />
+          </button>
         </div>
       </div>
-
-      <button
-        className="sidebar-action-item new-chat"
-        aria-label="New conversation"
-        title={newChatTargetName ? `New chat in ${newChatTargetName}` : 'New chat — add a project folder first'}
-        disabled={navBusy}
-        onClick={handleNewChat}
-      >
-        <PenSquare size={16} />
-        <span>New chat</span>
-        <kbd aria-hidden="true">Ctrl N</kbd>
-      </button>
 
       {showSearchField && (
         <label className="search-field sidebar-search">
@@ -934,7 +1104,7 @@ export function Sidebar(props: Props) {
           </button>
           {!pinnedCollapsed && (
             <div className="sidebar-scroll sidebar-pinned-list">
-              {pinnedConversations.map(c => renderChatItem(c, true))}
+              {pinnedConversations.map(c => renderChatItem(c, { inPinned: true, detailed: flatRowLayout }))}
             </div>
           )}
         </section>
@@ -942,21 +1112,12 @@ export function Sidebar(props: Props) {
 
       {!queryLower && (
         <div className="sidebar-section-header">
-          <span>{view.archived ? 'Archived' : grouping === 'Project' ? 'Projects' : 'Conversations'}</span>
+          <span>{sectionHeading}</span>
           {view.Filters !== 'All' && (
             <button className="sidebar-filter" aria-label={`Clear filter ${view.Filters}`} title="Clear filter" onClick={() => changeView({ Filters: 'All' })}>
               {view.Filters}<X size={12} />
             </button>
           )}
-          <button
-            className="add-project-btn"
-            aria-label="Add project"
-            title="Add project folder"
-            disabled={navBusy || saving || !nativeAvailable}
-            onClick={() => void addProject()}
-          >
-            <FolderPlus size={16} />
-          </button>
         </div>
       )}
 
@@ -971,7 +1132,7 @@ export function Sidebar(props: Props) {
               <span>{searching ? 'Searching conversations…' : 'Search results'}</span>
               <span>{matchingTitleConversations.length + visibleHits.length}</span>
             </div>
-            {matchingTitleConversations.map(c => renderChatItem(c))}
+            {matchingTitleConversations.map(c => renderChatItem(c, { detailed: true }))}
             {visibleHits.length > 0 && (
               <div className="search-hits-group">
                 <div className="search-hits-heading">
@@ -1011,12 +1172,11 @@ export function Sidebar(props: Props) {
               const preview = previewRows(projectConversations);
               const totalCount = projectConversations.length;
               const hasMore = preview.length < totalCount;
-              const FolderIcon = isCollapsed ? Folder : FolderOpen;
 
               return (
                 <div className="codex-project-group" key={project.id}>
                   <div
-                    className={`codex-folder-header ${props.projectId === project.id ? 'active-folder' : ''} ${projectMenuOpenId === project.id ? 'menu-open' : ''}`}
+                    className={`codex-folder-header ${grouping === 'Project' && props.projectId === project.id ? 'active-folder' : ''} ${projectMenuOpenId === project.id ? 'menu-open' : ''}`}
                     onContextMenu={e => {
                       e.preventDefault();
                       if (grouping === 'Project') setProjectMenuOpenId(project.id);
@@ -1033,7 +1193,7 @@ export function Sidebar(props: Props) {
                         size={13}
                         className={`codex-folder-chevron ${isCollapsed ? 'collapsed' : ''}`}
                       />
-                      <FolderIcon size={16} className="codex-folder-icon" />
+                      {renderGroupIcon(project, isCollapsed)}
                       <span className="codex-folder-name">{project.name}</span>
                     </button>
 
@@ -1132,7 +1292,9 @@ export function Sidebar(props: Props) {
                         <p className="codex-folder-empty">No chats yet</p>
                       )}
 
-                      {(isExpanded ? projectConversations : preview).map(c => renderChatItem(c))}
+                      {(isExpanded ? projectConversations : preview).map(c =>
+                        renderChatItem(c, { detailed: false, inStatusGroup: grouping === 'Status' }),
+                      )}
 
                       {hasMore && (
                         <button
@@ -1150,7 +1312,9 @@ export function Sidebar(props: Props) {
 
             {unfiledConversations.length > 0 && (
               <div className="codex-project-group">
-                {(unfiledExpanded ? unfiledConversations : unfiledPreview).map(c => renderChatItem(c))}
+                {(unfiledExpanded ? unfiledConversations : unfiledPreview).map(c =>
+                  renderChatItem(c, { detailed: flatRowLayout }),
+                )}
                 {unfiledConversations.length > unfiledPreview.length && (
                   <button
                     className="codex-see-all-btn"
@@ -1181,8 +1345,8 @@ export function Sidebar(props: Props) {
                   <span className="codex-folder-count" aria-hidden="true">{archivedConversations.length}</span>
                 </div>
                 {archivedExpanded && (
-                  <div className="codex-nested-tasks">
-                    {archivedConversations.map(c => renderChatItem(c))}
+                  <div className={`codex-nested-tasks ${flatRowLayout ? 'is-detailed' : ''}`}>
+                    {archivedConversations.map(c => renderChatItem(c, { detailed: flatRowLayout }))}
                   </div>
                 )}
               </div>
@@ -1201,6 +1365,7 @@ export function Sidebar(props: Props) {
           </>
         )}
       </div>
+      {props.footer}
     </aside>
   );
 }

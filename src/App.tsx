@@ -1,12 +1,14 @@
 import { toolOperationId } from './lib/toolActivity';
 import { toolOutput } from './lib/toolOutput';
 import { publishTurnItem } from './lib/turnItems';
-import { CommandPalette } from './components/CommandPalette';
-import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
+import { createPortal } from 'react-dom';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { mergeAccounts, useProviderHub } from './hooks/useProviderHub';
 import { useAgentSelection } from './hooks/useAgentSelection';
 import { useSessionRuns } from './hooks/useSessionRuns';
 import { useZoom } from './hooks/useZoom';
+import { useNativeFileDrop, type ResolvedDropTarget } from './hooks/useNativeFileDrop';
 import { formatZoomPercent } from './lib/zoom';
 import { Check, X, ArrowLeft, ArrowRight } from 'lucide-react';
 
@@ -14,27 +16,33 @@ import { confirm, open, save } from '@tauri-apps/plugin-dialog';
 
 import { api, errorMessage, nativeAvailable } from './lib/api';
 
-import { defaultRuntimeConfig, type Bootstrap, type Message, type PendingTurn, type ToolApproval, type ToolSelection, type AccessMode, type ModelSelection, type RememberedTools, type FavoriteModel, type HarnessReasoningEffort, type HarnessSelectionChange, type VoiceStateSnapshot } from './lib/types';
+import { defaultRuntimeConfig, type Bootstrap, type Message, type PendingTurn, type ToolApproval, type ToolSelection, type AccessMode, type ModelSelection, type RememberedTools, type FavoriteModel, type HarnessApprovalMode, type HarnessReasoningEffort, type HarnessSelectionChange, type VoiceStateSnapshot } from './lib/types';
 import { formatHarnessName, resolveActiveModelInfo } from './components/HarnessModelPicker';
 import { buildUpdatedDefaultConfig, snapshotToLegacyState } from './lib/providerHub';
 
-import { Sidebar, type Page } from './components/Sidebar';
+import { Sidebar, historyTitle, type Page } from './components/Sidebar';
+import { ChatMark } from './components/ChatMark';
 
-import type { Attachment } from './lib/attachments';
+import { composeMessage, droppedItemToAttachment, readAttachment, type Attachment } from './lib/attachments';
+import { deliverToDropTarget } from './lib/dropTargets';
 
 import { Chat } from './components/Chat';
-import { LiveVoice } from './components/LiveVoice';
 
 import { ApprovalDialog, PermissionSelector } from './components/ToolControls';
 
 import { WindowControls } from './components/WindowControls';
 import { WorkspacePanel, type WorkspacePanelRequest } from './components/WorkspacePanel';
+import { ImagePreviewDialog } from './components/ImageLightbox';
+import { SidebarRouterProvider, type SidebarDocumentPayload, type SidebarOpenLinkOptions, type SidebarRouter } from './lib/sidebarContext';
 import { ThreadDetails } from './components/ThreadDetails';
 import { TabDock } from './components/TabDock';
 import { SettingsModal } from './components/SettingsModal';
 import { SettingsRouter } from './settings/SettingsRouter';
 import { SETTINGS_REGISTRY } from './settings/registry';
 import { useAppearance } from './lib/useAppearance';
+
+const CommandPalette = lazy(() => import('./components/CommandPalette').then(m => ({ default: m.CommandPalette })));
+const LiveVoice = lazy(() => import('./components/LiveVoice').then(m => ({ default: m.LiveVoice })));
 
 import type { WorkspaceIndex } from './lib/types';
 
@@ -92,12 +100,17 @@ function sourcesForNewConversation(sources: string[], hasWorkspace: boolean) {
 export default function App() {
 
   const [workspacePanelHost, setWorkspacePanelHost] = useState<HTMLDivElement | null>(null);
+  const [floatingPreviewHost, setFloatingPreviewHost] = useState<HTMLDivElement | null>(null);
   const [workspaceToggleHost, setWorkspaceToggleHost] = useState<HTMLElement | null>(null);
   const [threadDetailsToggleHost, setThreadDetailsToggleHost] = useState<HTMLElement | null>(null);
+  const [panelOccupiesTopRight, setPanelOccupiesTopRight] = useState(false);
+  const [conversationWindowControlsHost, setConversationWindowControlsHost] = useState<HTMLElement | null>(null);
+  const [workspaceWindowControlsHost, setWorkspaceWindowControlsHost] = useState<HTMLElement | null>(null);
   const [threadDetailsOpen, setThreadDetailsOpen] = useState(false);
   const { primaryEditor: preferredExternalEditor, refresh: refreshExternalEditors } = useDetectedEditors(nativeAvailable);
   const openExternalWorkspaceRef = useRef<() => Promise<void>>(async () => {});
   const [workspacePanelRequest, setWorkspacePanelRequest] = useState<WorkspacePanelRequest | null>(null);
+  const [sidebarPreviewImage, setSidebarPreviewImage] = useState<{ src: string; alt?: string } | null>(null);
   const [forking, setForking] = useState(false);
   const [workspaceIndex, setWorkspaceIndex] = useState<WorkspaceIndex>({ projects: [], tasks: {} });
 
@@ -254,7 +267,7 @@ export default function App() {
 
   const [selectedConnectors, setSelectedConnectors] = useState<string[]>([]);
 
-  const [accessMode, setAccessMode] = useState<AccessMode>('ask');
+  const [accessMode, setAccessMode] = useState<AccessMode>('fullAccess');
 
   // Planning is scoped to the conversation. Its read-only investigation
   // precedes plan approval and the normal tool loop.
@@ -294,7 +307,10 @@ export default function App() {
   const setChatNotice = (notice: string) => sessions.update(sessionKey, { notice });
   const setPlanMode = (planMode: boolean) => sessions.update(sessionKey, { planMode });
   const approvalOrder = useRef<string[]>([]);
-  const approvalEntries = Object.entries(sessions.runs).flatMap(([id, run]) => run.approvals.map(request => ({ id, request })));
+  const approvalEntries = useMemo(
+    () => Object.entries(sessions.runs).flatMap(([id, run]) => run.approvals.map(request => ({ id, request }))),
+    [sessions.runs],
+  );
   const visibleApprovals = approvalEntries.filter(entry => entry.id === sessionKey);
   const approvalEntry = visibleApprovals.find(entry => entry.request.id === approvalOrder.current[0]) ?? visibleApprovals[0];
   const approval = approvalEntry?.request;
@@ -499,19 +515,43 @@ export default function App() {
   }, [hub.error]);
   const agent = useAgentSelection(activeId, sessionKey, externalHarnessConfig, setError);
   const activeHarness = agent.harness;
-  const usingExternalHarness = activeHarness !== 'locallm';
+  const usingExternalHarness = activeHarness !== 'lmcode';
   const activeHarnessModel = agent.model;
   const activeHarnessEffort = agent.reasoningEffort;
   const activeHarnessApprovalMode = usingExternalHarness ? agent.approvalMode : null;
   const scope = activeId ? projectId : draftProjectId;
   const overrides = scope ? externalHarnessConfig?.projectOverrides?.[scope] : undefined;
-  const scopedHarnesses = externalHarnesses.map(status => {
+  const scopedHarnesses = useMemo(() => externalHarnesses.map(status => {
     const enabled = overrides?.[status.id] ?? status.enabled;
     return { ...status, enabled, connected: enabled && status.connected };
-  });
+  }), [externalHarnesses, overrides]);
   async function selectHarnessSelection(change: HarnessSelectionChange) {
     setError('');
     await agent.select(change);
+  }
+  async function changeHarnessApprovalMode(mode: HarnessApprovalMode) {
+    setError('');
+    await selectHarnessSelection({
+      harness: activeHarness,
+      model: activeHarnessModel ?? undefined,
+      reasoningEffort: (activeHarnessEffort as HarnessReasoningEffort | null) ?? undefined,
+      approvalMode: mode,
+    });
+    if (!nativeAvailable || !snapshot || typeof api.saveProviderHubConfig !== 'function') return;
+    const exists = snapshot.config.instances.some(inst => inst.id === activeHarness);
+    if (!exists) return;
+    try {
+      const nextCfg = {
+        ...snapshot.config,
+        instances: snapshot.config.instances.map(inst =>
+          inst.id === activeHarness ? { ...inst, approvalMode: mode } : inst,
+        ),
+      };
+      const savedCfg = await api.saveProviderHubConfig(nextCfg);
+      hub.setSnapshot(current => (current ? { ...current, config: savedCfg } : current));
+    } catch (e) {
+      setError(errorMessage(e));
+    }
   }
   const [voiceOwner,setVoiceOwner] = useState<string|null>(null);
   const voiceSend = useRef<((text:string)=>Promise<void>)|null>(null);
@@ -659,7 +699,7 @@ export default function App() {
   function searchConversations() {
     setPage('chat');
     setCollapsed(false);
-    setTimeout(() => window.dispatchEvent(new Event('locallm-search')), 0);
+    setTimeout(() => window.dispatchEvent(new Event('lmcode-search')), 0);
   }
 
   function goHome() {
@@ -672,7 +712,7 @@ export default function App() {
     navigate('chat');
 
     setRenaming(false);
-    setAccessMode(rememberedTools.current.accessMode ?? 'ask');
+    setAccessMode(rememberedTools.current.accessMode ?? 'fullAccess');
 
     setPreset('standard');
     setSelectedConnectors(sourcesForNewConversation(rememberedTools.current.sources, Boolean(activeProject?.path)));
@@ -709,7 +749,7 @@ export default function App() {
     try { saveDraft(null, ''); } catch (e) { setError(errorMessage(e)); }
     switchDraft(null);
 
-    setAccessMode(rememberedTools.current.accessMode ?? 'ask');
+    setAccessMode(rememberedTools.current.accessMode ?? 'fullAccess');
 
 
 
@@ -825,7 +865,7 @@ export default function App() {
 
       }
 
-      if (usingExternalHarness && await agent.select({ harness: 'locallm' }) === false) {
+      if (usingExternalHarness && await agent.select({ harness: 'lmcode' }) === false) {
         throw new Error('Could not switch this chat to the built-in runtime.');
       }
     } catch (e) { setError(errorMessage(e)); throw e; }
@@ -842,9 +882,9 @@ export default function App() {
       if (!activeId) {
         setSessionBuiltInModel(null);
       }
-      if (snapshot && snapshot.config.defaultInstanceId !== 'locallm' && typeof api.saveProviderHubConfig === 'function') {
+      if (snapshot && snapshot.config.defaultInstanceId !== 'lmcode' && typeof api.saveProviderHubConfig === 'function') {
         const savedCfg = await api.saveProviderHubConfig(
-          buildUpdatedDefaultConfig(snapshot.config, snapshot.statuses, 'locallm'),
+          buildUpdatedDefaultConfig(snapshot.config, snapshot.statuses, 'lmcode'),
         );
         hub.setSnapshot(current =>
           current
@@ -898,7 +938,7 @@ export default function App() {
           : current,
       );
       if (
-        instanceId !== 'locallm' &&
+        instanceId !== 'lmcode' &&
         (!prevStatus?.enabled || prevStatus.models.length === 0) &&
         typeof api.probeProviderInstance === 'function'
       ) {
@@ -971,7 +1011,7 @@ export default function App() {
         setSelectedConnectors(restoreRememberedSources(rememberedTools.current.sources, hasRestoredWorkspace));
 
         setSelectedTools(rememberedTools.current.tools);
-        setAccessMode(rememberedTools.current.accessMode ?? 'ask');
+        setAccessMode(rememberedTools.current.accessMode ?? 'fullAccess');
 
       }
 
@@ -1068,14 +1108,12 @@ export default function App() {
     for (const [id, run] of Object.entries(sessions.runs)) {
       const prior = prev[id];
       const approvalCount = run.approvals.length;
-      const convTitle = data.conversations.find(c => c.id === id)?.title ?? 'LM Code';
-      const isBackground = document.hidden || id !== activeIdRef.current;
-      if (prior && isBackground) {
-        if (prior.generating && !run.generating && !run.error) {
-          notifyUser('Response ready', convTitle);
-        } else if (approvalCount > prior.approvals) {
-          notifyUser('Approval needed', convTitle);
-        }
+      const finishedInBackground = prior ? (prior.generating && !run.generating && !run.error) : false;
+      const needsApproval = prior ? approvalCount > prior.approvals : false;
+      if ((finishedInBackground || needsApproval) && (document.hidden || id !== activeIdRef.current)) {
+        const convTitle = data.conversations.find(c => c.id === id)?.title ?? 'LM Code';
+        if (finishedInBackground) notifyUser('Response ready', convTitle);
+        else if (needsApproval) notifyUser('Approval needed', convTitle);
       }
       next[id] = { generating: run.generating, approvals: approvalCount };
     }
@@ -1143,13 +1181,13 @@ export default function App() {
 
     }
 
-    catch (e) { if (version === selection.current) { setError(errorMessage(e)); activeIdRef.current = null; setActiveId(null); switchDraft(null); setSelectedConnectors(sourcesForNewConversation(rememberedTools.current.sources, false)); setSelectedTools(rememberedTools.current.tools); setAccessMode(rememberedTools.current.accessMode ?? 'ask'); } }
+    catch (e) { if (version === selection.current) { setError(errorMessage(e)); activeIdRef.current = null; setActiveId(null); switchDraft(null); setSelectedConnectors(sourcesForNewConversation(rememberedTools.current.sources, false)); setSelectedTools(rememberedTools.current.tools); setAccessMode(rememberedTools.current.accessMode ?? 'fullAccess'); } }
 
     finally { if (version === selection.current) setLoading(false); }
 
   }
 
-  async function send(content: string, recoveryId?: string, resumeFailedMessageId?: string, resumeTaskId?: string) {
+  async function send(content: string, recoveryId?: string, resumeFailedMessageId?: string, resumeTaskId?: string, planModeOverride?: boolean) {
 
     if (agent.readFailed) throw new Error('Select an account for this conversation before sending.');
     if (usingExternalHarness && !resolvedExternalModelInfo) throw new Error('Select an available model for this account before sending.');
@@ -1285,6 +1323,38 @@ export default function App() {
       if (!resumeFailedMessageId) setMessages(current => [...current, { id: 'pending-user', conversationId, role: 'user', content, reasoning: '', status: 'complete', createdAt: Date.now() }]);
 
       request.backendStarted = true;
+      // Leading-edge + trailing-edge rAF throttle: flush the first chunk
+      // immediately (0 ms TTFT), and coalesce dense bursts to <= 1 commit/frame.
+      const pendingDeltas = new Map<string, { content: string; reasoning: string }>();
+      let deltaFrame: number | null = null;
+      let lastDeltaFlush = 0;
+      const flushPendingDeltas = () => {
+        if (deltaFrame !== null) {
+          cancelAnimationFrame(deltaFrame);
+          deltaFrame = null;
+        }
+        if (pendingDeltas.size === 0) return;
+        lastDeltaFlush = performance.now();
+        const batch = Array.from(pendingDeltas.entries());
+        pendingDeltas.clear();
+        setMessages(current => {
+          let next = current;
+          let changed = false;
+          for (const [messageId, delta] of batch) {
+            const idx = next.findIndex(message => message.id === messageId);
+            if (idx >= 0) {
+              if (!changed) { next = next.slice(); changed = true; }
+              const message = next[idx];
+              next[idx] = { ...message, content: message.content + delta.content, reasoning: message.reasoning + delta.reasoning };
+            } else if (delta.content || delta.reasoning) {
+              if (!changed) { next = next.slice(); changed = true; }
+              next.push({ id: messageId, conversationId, role: 'assistant', content: delta.content, reasoning: delta.reasoning, status: 'streaming', createdAt: Date.now() });
+            }
+          }
+          return next;
+        });
+      };
+      try {
       await api.sendMessage(conversationId, content, event => {
         if (pendingSends.current.get(conversationId) !== request) return;
         if (request.cancelled && !retriedEarlyStop) {
@@ -1293,6 +1363,7 @@ export default function App() {
         }
         if (event.item) { publishTurnItem(event.item); return; }
         if (event.presentation) {
+          flushPendingDeltas();
           setMessages(current => current.map(message => message.id === event.messageId ? { ...message, presentation: { ...event.presentation!, sourceText: event.presentation!.sourceText || message.presentation?.sourceText || message.content } } : message));
           return;
         }
@@ -1323,7 +1394,7 @@ export default function App() {
           streamedTools.add(toolMsgId);
 
           if (stream.type === 'started') {
-
+            flushPendingDeltas();
             setMessages(current => {
 
               if (current.some(m => m.id === toolMsgId)) return current;
@@ -1393,6 +1464,7 @@ export default function App() {
           }
 
           if (stream.type === 'finished') {
+            flushPendingDeltas();
             const output = toolOutput.read(conversationId, toolMsgId);
 
             setMessages(current =>
@@ -1436,22 +1508,39 @@ export default function App() {
         }
 
         if (!event.messageId || (!event.replaceDraft && !event.content && !event.reasoning)) return;
-        setMessages(current => {
+        if (event.replaceDraft) {
+          pendingDeltas.delete(event.messageId);
+          flushPendingDeltas();
+          lastDeltaFlush = 0;
+          setMessages(current => {
+            const existing = current.find(message => message.id === event.messageId);
+            if (existing) return current.map(message => message.id === event.messageId ? {
+              ...message,
+              content: event.content,
+              reasoning: event.reasoning,
+            } : message);
+            if (!event.content && !event.reasoning) return current;
+            return [...current, { id: event.messageId, conversationId, role: 'assistant', content: event.content, reasoning: event.reasoning, status: 'streaming', createdAt: Date.now() }];
+          });
+          return;
+        }
+        const entry = pendingDeltas.get(event.messageId);
+        if (entry) {
+          entry.content += event.content;
+          entry.reasoning += event.reasoning;
+        } else {
+          pendingDeltas.set(event.messageId, { content: event.content, reasoning: event.reasoning });
+        }
+        if (lastDeltaFlush === 0 || performance.now() - lastDeltaFlush >= 16) {
+          flushPendingDeltas();
+        } else if (deltaFrame === null) {
+          deltaFrame = requestAnimationFrame(flushPendingDeltas);
+        }
 
-          const existing = current.find(message => message.id === event.messageId);
-
-          if (existing) return current.map(message => message.id === event.messageId ? {
-            ...message,
-            content: event.replaceDraft ? event.content : message.content + event.content,
-            reasoning: event.replaceDraft ? event.reasoning : message.reasoning + event.reasoning,
-          } : message);
-
-          if (!event.content && !event.reasoning) return current;
-          return [...current, { id: event.messageId, conversationId, role: 'assistant', content: event.content, reasoning: event.reasoning, status: 'streaming', createdAt: Date.now() }];
-
-        });
-
-      }, selectedConnectors, selectedTools, planMode, undefined, recoveryId, resumeFailedMessageId, resumeTaskId);
+      }, selectedConnectors, selectedTools, planModeOverride ?? planMode, undefined, recoveryId, resumeFailedMessageId, resumeTaskId);
+      } finally {
+        flushPendingDeltas();
+      }
       setChatNotice('');
 
     } catch (e) {
@@ -1680,6 +1769,38 @@ export default function App() {
       seq: (current?.seq ?? 0) + 1,
     }));
   }, []);
+  const openWorkspaceLink = useCallback((url: string, options?: SidebarOpenLinkOptions) => {
+    setPage('chat');
+    setWorkspacePanelRequest(current => ({
+      kind: 'browser',
+      seq: (current?.seq ?? 0) + 1,
+      url,
+      title: options?.title,
+      linkKind: options?.linkKind,
+      reuse: options?.reuse,
+    }));
+  }, []);
+  const openWorkspaceDocument = useCallback((doc: SidebarDocumentPayload) => {
+    setPage('chat');
+    setWorkspacePanelRequest(current => ({
+      kind: 'document',
+      seq: (current?.seq ?? 0) + 1,
+      doc,
+    }));
+  }, []);
+  const openWorkspaceImage = useCallback((imageRoot: string, imagePath: string) => {
+    const normalized = imagePath.replace(/\\/g, '/').replace(/^\.\//, '');
+    const title = normalized.split('/').pop() ?? normalized;
+    openWorkspaceDocument({
+      kind: 'image',
+      title,
+      root: imageRoot,
+      path: normalized,
+    });
+  }, [openWorkspaceDocument]);
+  const openPreviewImage = useCallback((image: { src: string; alt?: string }) => {
+    setSidebarPreviewImage(image);
+  }, []);
   const handleForkMessage = useCallback((messageId: string) => {
     const currentId = activeIdRef.current;
     if (currentId) void forkConversationRef.current(currentId, messageId);
@@ -1730,6 +1851,15 @@ export default function App() {
   const projects = allProjects(workspaceIndex);
   const activeProject = projects.find(p => p.id === scope);
   const activeProjectName = activeProject?.name ?? '';
+  const sidebarRouter = useMemo<SidebarRouter>(() => ({
+    openFile: openWorkspaceFile,
+    openLink: openWorkspaceLink,
+    openDocument: openWorkspaceDocument,
+    openImage: openPreviewImage,
+    openWorkspaceImage,
+    openReview: openWorkspaceReview,
+    workspacePath: activeProject?.path,
+  }), [openWorkspaceFile, openWorkspaceLink, openWorkspaceDocument, openPreviewImage, openWorkspaceImage, openWorkspaceReview, activeProject?.path]);
 
   openExternalWorkspaceRef.current = async () => {
     const targetPath = activeProject?.path;
@@ -1820,6 +1950,12 @@ export default function App() {
         setReviewRequest(value => value + 1);
       }}
       workspaceIndex={workspaceIndex}
+      onWorkspaceChange={index => {
+        setWorkspaceIndex(index);
+        if (projectId && !index.projects.some(p => p.id === projectId)) {
+          setProjectId(null);
+        }
+      }}
       onUnarchiveConversation={async id => {
         setWorkspaceIndex(await api.saveTaskMeta(id, { ...(workspaceIndex.tasks[id] ?? { archived: false, pinned: false }), archived: false }));
       }}
@@ -1827,111 +1963,388 @@ export default function App() {
     />
   );
 
-  return <div className={`app desktop-app ${collapsed ? 'sidebar-collapsed' : ''}`}>
+  const sideChatCallbacksRef = useRef({
+    agentForNewChat: () => agent.forNewChat(resolvedExternalModelInfo?.id),
+    onToggleFavoriteModel: toggleFavoriteModel,
+    onSetDefaultProvider: setDefaultProvider,
+    onRefreshHarnesses: refreshExternalHarnesses,
+    onConfigureHarnesses: (account?: string) => { setAccountSettings(account); navigate('harnesses'); },
+    onConfigureApi: () => navigate('api-providers'),
+    onConfigureModel: () => navigate(usingExternalHarness ? 'harnesses' : 'api-providers'),
+    onTaskMetaChanged: (index: WorkspaceIndex) => setWorkspaceIndex(index),
+    onPromoteConversation: async (convId: string) => {
+      const existingMeta = workspaceIndex.tasks[convId];
+      const nextIndex = await api.saveTaskMeta(convId, {
+        projectId: existingMeta?.projectId ?? scope ?? null,
+        archived: false,
+        pinned: existingMeta?.pinned ?? false,
+        sideChat: false,
+      });
+      setWorkspaceIndex(nextIndex);
+      const refreshed = normalizeBootstrap(await api.bootstrap());
+      setData(refreshed);
+      await selectConversation(convId);
+    },
+  });
+  sideChatCallbacksRef.current = {
+    agentForNewChat: () => agent.forNewChat(resolvedExternalModelInfo?.id),
+    onToggleFavoriteModel: toggleFavoriteModel,
+    onSetDefaultProvider: setDefaultProvider,
+    onRefreshHarnesses: refreshExternalHarnesses,
+    onConfigureHarnesses: (account?: string) => { setAccountSettings(account); navigate('harnesses'); },
+    onConfigureApi: () => navigate('api-providers'),
+    onConfigureModel: () => navigate(usingExternalHarness ? 'harnesses' : 'api-providers'),
+    onTaskMetaChanged: (index: WorkspaceIndex) => setWorkspaceIndex(index),
+    onPromoteConversation: async (convId: string) => {
+      const existingMeta = workspaceIndex.tasks[convId];
+      const nextIndex = await api.saveTaskMeta(convId, {
+        projectId: existingMeta?.projectId ?? scope ?? null,
+        archived: false,
+        pinned: existingMeta?.pinned ?? false,
+        sideChat: false,
+      });
+      setWorkspaceIndex(nextIndex);
+      const refreshed = normalizeBootstrap(await api.bootstrap());
+      setData(refreshed);
+      await selectConversation(convId);
+    },
+  };
 
-    <div className="app-menubar" aria-label="Application toolbar">
+  const sideChatBusy = modelBusy || agent.pending || savingTools;
+  const sideChatRuntimeReady = data.runtime.phase === 'ready';
+  const sideChatContext = useMemo(() => ({
+    ready: chatReady,
+    busy: sideChatBusy,
+    modelLabel,
+    projectId: scope,
+    agentForNewChat: () => sideChatCallbacksRef.current.agentForNewChat(),
+    modelSelection: usingExternalHarness ? undefined : modelSelection,
+    preferredModel: data.preferredModel,
+    reasoningMode: data.preferences.reasoningMode,
+    connectorIds: selectedConnectors,
+    connectorTools: selectedTools,
+    accessMode,
+    externalHarnesses: scopedHarnesses,
+    externalHarnessConfig,
+    activeHarness,
+    activeHarnessModel,
+    activeHarnessEffort,
+    activeHarnessApprovalMode,
+    providers: data.providers,
+    runtimeReady: sideChatRuntimeReady,
+    runtimeModelPath: data.runtime.modelPath,
+    onToggleFavoriteModel: (fav: FavoriteModel) => sideChatCallbacksRef.current.onToggleFavoriteModel(fav),
+    onSetDefaultProvider: (
+      instanceId: string,
+      options?: { modelId?: string; preferredModel?: ModelSelection },
+    ) => sideChatCallbacksRef.current.onSetDefaultProvider(instanceId, options),
+    onRefreshHarnesses: () => sideChatCallbacksRef.current.onRefreshHarnesses(),
+    refreshingHarnesses,
+    onConfigureHarnesses: (account?: string) => sideChatCallbacksRef.current.onConfigureHarnesses(account),
+    onConfigureApi: () => sideChatCallbacksRef.current.onConfigureApi(),
+    onConfigureModel: () => sideChatCallbacksRef.current.onConfigureModel(),
+    onTaskMetaChanged: (index: WorkspaceIndex) => sideChatCallbacksRef.current.onTaskMetaChanged(index),
+    onPromoteConversation: (convId: string) => sideChatCallbacksRef.current.onPromoteConversation(convId),
+  }), [
+    chatReady,
+    sideChatBusy,
+    modelLabel,
+    scope,
+    usingExternalHarness,
+    modelSelection,
+    data.preferredModel,
+    data.preferences.reasoningMode,
+    selectedConnectors,
+    selectedTools,
+    accessMode,
+    scopedHarnesses,
+    externalHarnessConfig,
+    activeHarness,
+    activeHarnessModel,
+    activeHarnessEffort,
+    activeHarnessApprovalMode,
+    data.providers,
+    sideChatRuntimeReady,
+    data.runtime.modelPath,
+    refreshingHarnesses,
+  ]);
 
-      <div className="menubar-nav-group">
-        <button
-          className="icon-button menubar-nav-btn menubar-sidebar-toggle"
-          aria-label="Toggle sidebar"
-          title="Toggle sidebar (Ctrl+B)"
-          onClick={() => setCollapsed(!collapsed)}
-        >
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
-            <rect x="2" y="2" width="12" height="12" rx="2" />
-            <line x1="6" y1="2" x2="6" y2="14" />
-          </svg>
-        </button>
-        <button
-          className="icon-button menubar-nav-btn"
-          aria-label="Back"
-          disabled={navigationBusy || (activeId ? navigation.cursor <= 0 : navigation.cursor < 0)}
-          onClick={() => {
-            const cursor = activeId ? navigation.cursor - 1 : navigation.cursor;
-            const targetId = navigation.ids[cursor];
-            if (targetId) void selectConversation(targetId, true, cursor);
-          }}
-        >
-          <ArrowLeft size={16} />
-        </button>
-        <button
-          className="icon-button menubar-nav-btn"
-          aria-label="Forward"
-          disabled={navigationBusy || navigation.cursor >= navigation.ids.length - 1}
-          onClick={() => {
-            const cursor = navigation.cursor + 1;
-            const targetId = navigation.ids[cursor];
-            if (targetId) void selectConversation(targetId, true, cursor);
-          }}
-        >
-          <ArrowRight size={16} />
-        </button>
-      </div>
+  const attachImageToDraft = useCallback(({ name, dataUrl }: { name: string; dataUrl: string }) => {
+    const owner = sessionKey;
+    const approxBytes = Math.round(((dataUrl.split(',')[1]?.length ?? 0) * 3) / 4);
+    const attachment: Attachment = {
+      id: crypto.randomUUID(),
+      name,
+      size: approxBytes,
+      content: '',
+      imageUrl: dataUrl,
+    };
+    setAttachmentDrafts(current => ({
+      ...current,
+      [owner]: [...(current[owner] ?? []), attachment],
+    }));
+    navigate('chat');
+  }, [sessionKey]);
 
-      <details className="app-menu" name="application-menu"><summary>File</summary><div><button onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); setPaletteOpen(true); }}>Commands… <kbd>Ctrl+Shift+P</kbd></button><button disabled={navigationBusy} onClick={event => { newConversation(); event.currentTarget.closest('details')?.removeAttribute('open'); }}>New task <kbd>Ctrl+N</kbd></button><button disabled={!active || busy} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); void exportChat(); }}>Save a copy…</button></div></details>
+  const dropContextRef = useRef({
+    sessionKey,
+    activeId,
+    workspaceIndex,
+    attachmentDrafts,
+    busy: globalBusy,
+    generating,
+  });
+  dropContextRef.current = {
+    sessionKey,
+    activeId,
+    workspaceIndex,
+    attachmentDrafts,
+    busy: globalBusy,
+    generating,
+  };
 
-      <details className="app-menu" name="application-menu">
-        <summary>Edit</summary>
-        <div>
-          <button disabled={!active || busy} onClick={event => { if (active) { setTitle(active.title); setRenaming(true); } event.currentTarget.closest('details')?.removeAttribute('open'); }}>Rename task</button>
-          {page === 'chat' && active && <button disabled={busy} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); void removeConversation(); }}>Delete task</button>}
-          <button onClick={event => { searchConversations(); event.currentTarget.closest('details')?.removeAttribute('open'); }}>Search tasks <kbd>Ctrl+K</kbd></button>
-          {page === 'chat' && projects.length > 0 && (
-            <label className="task-project-field">
-              Task project
-              <select value={projectId ?? projects[0]?.id} disabled={busy} onChange={event => void selectProject(event.target.value)}>
-                {projects.map(project => <option value={project.id} key={project.id}>{project.name}</option>)}
-              </select>
-            </label>
-          )}
-        </div>
-      </details>
+  const attachToMainDraft = useCallback((added: Attachment[], owner: string) => {
+    const existing = dropContextRef.current.attachmentDrafts[owner] ?? [];
+    if (existing.length + added.length > 8) {
+      return 'Attach up to 8 files per message.';
+    }
+    try {
+      composeMessage(draftValue.current, [...existing, ...added]);
+    } catch (e) {
+      return errorMessage(e);
+    }
+    setAttachmentDrafts(current => ({
+      ...current,
+      [owner]: [...(current[owner] ?? []), ...added],
+    }));
+    return '';
+  }, []);
 
+  const handleBrowserSidebarDropFiles = useCallback(async (files: File[]) => {
+    if (!files.length) return;
+    const owner = dropContextRef.current.sessionKey;
+    try {
+      const added = await Promise.all(files.map(readAttachment));
+      const limitErr = attachToMainDraft(added, owner);
+      sessions.update(owner, { error: limitErr });
+      if (!limitErr) navigate('chat');
+    } catch (e) {
+      sessions.update(owner, { error: errorMessage(e) });
+      navigate('chat');
+    }
+  }, [attachToMainDraft, sessions]);
 
+  const handleNativeDropPaths = useCallback(async (paths: string[], target: ResolvedDropTarget) => {
+    if (!nativeAvailable || !paths.length) return;
+    const owner = dropContextRef.current.sessionKey;
+    const conversationId = dropContextRef.current.activeId;
+    try {
+      const items = await api.readDroppedPaths(paths);
+      const directories: { path: string; name: string }[] = [];
+      const attachments: Attachment[] = [];
+      const errors: string[] = [];
 
-      <details className="app-menu" name="application-menu">
-        <summary>View</summary>
-        <div>
-          <button disabled={!viewZoom.canZoomIn} onClick={event => { viewZoom.zoomIn(); event.currentTarget.closest('details')?.removeAttribute('open'); }}>Zoom in <kbd>Ctrl++</kbd></button>
-          <button disabled={!viewZoom.canZoomOut} onClick={event => { viewZoom.zoomOut(); event.currentTarget.closest('details')?.removeAttribute('open'); }}>Zoom out <kbd>Ctrl+-</kbd></button>
-          <button disabled={viewZoom.isDefaultZoom} onClick={event => { viewZoom.resetZoom(); event.currentTarget.closest('details')?.removeAttribute('open'); }}>Reset zoom <kbd>Ctrl+0</kbd></button>
-        </div>
-      </details>
-
-      <details className="app-menu" name="application-menu"><summary>Help</summary><div className="shortcut-help"><strong>Workspace shortcuts</strong><span>Sidebar <kbd>Ctrl+B</kbd></span><span>Thread details <kbd>Ctrl+Shift+B</kbd></span><span>Open in editor <kbd>Ctrl+O</kbd></span><span>Side chat <kbd>Ctrl+Shift+S</kbd></span><span>Review <kbd>Ctrl+Shift+G</kbd></span><span>Terminal <kbd>Ctrl+`</kbd></span><span>Browser <kbd>Ctrl+T</kbd></span><span>Files <kbd>Ctrl+P</kbd></span><span>Zoom in / out <kbd>Ctrl++ / -</kbd></span><span>Zoom wheel <kbd>Ctrl+Scroll</kbd></span><span>Reset zoom <kbd>Ctrl+0</kbd></span></div></details>
-
-      <WindowControls
-        onError={setError}
-        leading={
-          <div className="menubar-right-actions">
-            {!viewZoom.isDefaultZoom && (
-              <button
-                type="button"
-                className="menubar-zoom-badge"
-                aria-label={`Zoom ${zoomPercent}, reset to 100%`}
-                title={`Zoom ${zoomPercent} · Click to reset (Ctrl+0)`}
-                onClick={() => viewZoom.resetZoom()}
-              >
-                {zoomPercent}
-              </button>
-            )}
-            <span className="menubar-action-slot" ref={setThreadDetailsToggleHost} />
-            <span className="menubar-action-slot" ref={setWorkspaceToggleHost} />
-          </div>
+      for (const item of items) {
+        if (item.kind === 'directory') {
+          directories.push({ path: item.path, name: item.name });
+        } else if (item.kind === 'error') {
+          errors.push(item.message);
+        } else {
+          const att = droppedItemToAttachment(item);
+          if (att) attachments.push(att);
         }
-      />
+      }
+
+      const notices: string[] = [];
+
+      if (directories.length) {
+        let nextIndex = dropContextRef.current.workspaceIndex;
+        const addedNames: string[] = [];
+        let firstOpenedPath: string | null = null;
+
+        const saveFolderAsProject = async (dir: { path: string; name: string }) => {
+          const existing = nextIndex.projects.find(p => p.path === dir.path);
+          if (existing) {
+            nextIndex = touchWorkspaceProject(nextIndex, existing.id);
+            setWorkspaceIndex(nextIndex);
+            rememberLastProject(existing.id);
+            return existing;
+          }
+          const id = crypto.randomUUID();
+          const savedIndex = await api.saveProject({ id, name: dir.name.slice(0, 120) || 'Project', path: dir.path });
+          nextIndex = savedIndex;
+          setWorkspaceIndex(savedIndex);
+          const saved = savedIndex.projects.find(p => p.id === id) ?? savedIndex.projects.find(p => p.path === dir.path);
+          if (saved?.id) rememberLastProject(saved.id);
+          addedNames.push(dir.name);
+          return saved ?? null;
+        };
+
+        for (let i = 0; i < directories.length; i += 1) {
+          const dir = directories[i];
+          try {
+            if (target.zone !== 'sidebar' && i === 0 && !dropContextRef.current.busy && !dropContextRef.current.generating) {
+              const result = await api.setTaskWorkspace(dir.path, conversationId);
+              nextIndex = result.workspace;
+              setWorkspaceIndex(result.workspace);
+              rememberLastProject(result.project.id);
+              setProjectCleared(false);
+              setProjectId(result.project.id);
+              if (!conversationId) {
+                setSelectedConnectors(current => sourcesForNewConversation(current.length ? current : rememberedTools.current.sources, true));
+              }
+              firstOpenedPath = dir.name;
+            } else {
+              const saved = await saveFolderAsProject(dir);
+              if (target.zone === 'sidebar' && i === directories.length - 1 && saved?.id) {
+                setProjectCleared(false);
+                setProjectId(saved.id);
+              }
+            }
+          } catch (e) {
+            // Fall back to registering as a project if the active thread cannot switch mid-turn.
+            try {
+              await saveFolderAsProject(dir);
+              notices.push(`Added "${dir.name}" to projects.`);
+            } catch {
+              errors.push(errorMessage(e));
+            }
+          }
+        }
+
+        if (firstOpenedPath) {
+          notices.push(`Opened "${firstOpenedPath}" as workspace.`);
+        } else if (addedNames.length === 1) {
+          notices.push(`Added "${addedNames[0]}" to projects.`);
+        } else if (addedNames.length > 1) {
+          notices.push(`Added ${addedNames.length} folders to projects.`);
+        }
+      }
+
+      if (target.zone === 'sidechat' && (attachments.length || errors.length)) {
+        if (deliverToDropTarget(target.element, { attachments, errors })) {
+          if (notices.length) sessions.update(owner, { notice: notices.join(' ') });
+          return;
+        }
+      }
+
+      if (attachments.length) {
+        const limitErr = attachToMainDraft(attachments, owner);
+        if (limitErr) errors.push(limitErr);
+      }
+
+      sessions.update(owner, {
+        error: errors.length ? errors.join(' ') : '',
+        ...(notices.length ? { notice: notices.join(' ') } : {}),
+      });
+      if (attachments.length || (directories.length && target.zone !== 'sidebar') || errors.length) {
+        navigate('chat');
+      }
+    } catch (e) {
+      sessions.update(owner, { error: errorMessage(e) });
+      navigate('chat');
+    }
+  }, [attachToMainDraft, sessions]);
+
+  const nativeDrop = useNativeFileDrop(handleNativeDropPaths);
+
+  const toggleWindowMaximize = useCallback(() => {
+    if (!nativeAvailable) return;
+    void getCurrentWindow().toggleMaximize().catch(e => setError(errorMessage(e)));
+  }, []);
+
+  const sidebarToggleButton = (
+    <button
+      className="icon-button menubar-nav-btn menubar-sidebar-toggle"
+      aria-label="Toggle sidebar"
+      title="Toggle sidebar (Ctrl+B)"
+      onClick={() => setCollapsed(!collapsed)}
+    >
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+        <rect x="2" y="2" width="12" height="12" rx="2" />
+        <line x1="6" y1="2" x2="6" y2="14" />
+      </svg>
+    </button>
+  );
+
+  const historyNavButtons = (
+    <div className="menubar-history-group">
+      <button
+        className="icon-button menubar-nav-btn"
+        aria-label="Back"
+        disabled={navigationBusy || (activeId ? navigation.cursor <= 0 : navigation.cursor < 0)}
+        onClick={() => {
+          const cursor = activeId ? navigation.cursor - 1 : navigation.cursor;
+          const targetId = navigation.ids[cursor];
+          if (targetId) void selectConversation(targetId, true, cursor);
+        }}
+      >
+        <ArrowLeft size={15} />
+      </button>
+      <button
+        className="icon-button menubar-nav-btn"
+        aria-label="Forward"
+        disabled={navigationBusy || navigation.cursor >= navigation.ids.length - 1}
+        onClick={() => {
+          const cursor = navigation.cursor + 1;
+          const targetId = navigation.ids[cursor];
+          if (targetId) void selectConversation(targetId, true, cursor);
+        }}
+      >
+        <ArrowRight size={15} />
+      </button>
     </div>
+  );
 
-    <TabDock page={page} onPage={navigate} theme={theme} onTheme={toggleTheme} />
+  const activeWindowControlsHost = panelOccupiesTopRight
+    ? workspaceWindowControlsHost
+    : conversationWindowControlsHost;
+  const topbarThreadLabel = active ? historyTitle(active.title) : 'New thread';
 
-    {!collapsed && <Sidebar workspace={workspaceIndex} onWorkspace={setWorkspaceIndex} projectId={projectId} lastProjectId={lastUsedProjectId} onProject={id => void selectProject(id)} onDeleteConversations={ids => removeConversations(ids)} onRenameConversation={renameConversationById} onHit={(id, messageId) => { setHitId(messageId); void selectConversation(id); }} page={page} onPage={nextPage => nextPage === 'chat' ? goHome() : navigate(nextPage)} conversations={data.conversations} activeId={activeId} onSelect={id => void selectConversation(id)} onNew={targetProjectId => void newConversation(targetProjectId)} busy={globalBusy} navigationBusy={navigationBusy} providers={data.providers} providerHub={snapshot} onMarkAllRead={sessions.markAllRead} sessionRuns={sessions.runs} pendingConversationIds={data.pendingConversationIds} search={search} onSearch={setSearch} theme={theme} onTheme={toggleTheme} />}
+  return <SidebarRouterProvider value={sidebarRouter}><div className={`app desktop-app ${collapsed ? 'sidebar-collapsed' : ''}`}>
+
+    {!collapsed && <Sidebar
+      footer={<TabDock page={page} onPage={navigate} />}
+      workspace={workspaceIndex}
+      onWorkspace={setWorkspaceIndex}
+      projectId={projectId}
+      lastProjectId={lastUsedProjectId}
+      onProject={id => void selectProject(id)}
+      onDeleteConversations={ids => removeConversations(ids)}
+      onRenameConversation={renameConversationById}
+      onHit={(id, messageId) => { setHitId(messageId); void selectConversation(id); }}
+      page={page}
+      onPage={nextPage => nextPage === 'chat' ? goHome() : navigate(nextPage)}
+      conversations={data.conversations}
+      activeId={activeId}
+      onSelect={id => void selectConversation(id)}
+      onNew={targetProjectId => void newConversation(targetProjectId)}
+      busy={globalBusy}
+      navigationBusy={navigationBusy}
+      providers={data.providers}
+      providerHub={snapshot}
+      onMarkAllRead={sessions.markAllRead}
+      sessionRuns={sessions.runs}
+      pendingConversationIds={data.pendingConversationIds}
+      search={search}
+      onSearch={setSearch}
+      theme={theme}
+      onTheme={toggleTheme}
+      headerLeading={sidebarToggleButton}
+      headerTrailing={historyNavButtons}
+      onHeaderDoubleClick={toggleWindowMaximize}
+      externalDragActive={nativeDrop.activeZone === 'sidebar'}
+      onDropFiles={files => void handleBrowserSidebarDropFiles(files)}
+    />}
 
     {approval && <ApprovalDialog key={approval.id} sessionLabel={data.conversations.find(item => item.id === approvalEntry?.id)?.title} request={approval} onResolve={allow => api.resolveToolApproval(approval.id, allow)} onResolveAskUser={(choice) => api.resolveAskUser(approval.id, choice)} onResolveMcpInput={(action, content) => api.resolveMcpInput(approval.id, action, content)} />}
 
-    <main className="workspace" id="main-content"><CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={[
+    <main className="workspace" id="main-content">{paletteOpen && <Suspense fallback={null}><CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={[
       { id: 'plan', label: planMode ? 'Turn off plan before acting' : 'Plan before acting', category: 'Action', disabled: busy, run: () => setPlanMode(!planMode) },
       { id: 'new', label: 'New conversation', category: 'Action', shortcut: 'Ctrl+N', disabled: navigationBusy, run: () => void newConversation() },
+      { id: 'export-chat', label: 'Save a copy…', category: 'Action', keywords: 'export save conversation download', disabled: !active || busy, run: () => void exportChat() },
+      { id: 'rename-chat', label: 'Rename task', category: 'Action', keywords: 'edit title conversation', disabled: !active || busy, run: () => { if (active) { setTitle(active.title); setRenaming(true); } } },
+      { id: 'delete-chat', label: 'Delete task', category: 'Action', keywords: 'remove delete conversation', disabled: !active || busy || page !== 'chat', run: () => void removeConversation() },
       { id: 'search', label: 'Search conversations', category: 'Action', shortcut: 'Ctrl+K', run: searchConversations },
       { id: 'sidebar', label: 'Toggle sidebar', category: 'View', shortcut: 'Ctrl+B', run: () => setCollapsed(value => !value) },
       { id: 'thread-details', label: 'Toggle thread details', category: 'View', shortcut: 'Ctrl+Shift+B', run: () => setThreadDetailsOpen(value => !value) },
@@ -1959,11 +2372,67 @@ export default function App() {
       { id: 'zoom-out', label: 'Zoom out', category: 'View', shortcut: 'Ctrl+-', keywords: 'zoom scale shrink', disabled: !viewZoom.canZoomOut, run: viewZoom.zoomOut },
       { id: 'zoom-reset', label: 'Reset zoom', category: 'View', shortcut: 'Ctrl+0', keywords: 'zoom 100% actual size', disabled: viewZoom.isDefaultZoom, run: viewZoom.resetZoom },
       { id: 'theme', label: `Use ${theme === 'dark' ? 'light' : 'dark'} theme`, category: 'View', run: toggleTheme },
-    ]} />
+    ]} /></Suspense>}
 
 
 
       <div className="workspace-split"><div className="workspace-conversation">
+      <header
+        className={`conversation-topbar ${panelOccupiesTopRight ? '' : 'has-window-controls'}`}
+        aria-label="Conversation toolbar"
+      >
+        <div className="conversation-topbar-left">
+          {collapsed && (
+            <div className="conversation-topbar-nav">
+              {sidebarToggleButton}
+              <button
+                className="sidebar-brand-btn conversation-brand-btn"
+                aria-label="LM Code home"
+                title="Home"
+                disabled={navigationBusy}
+                onClick={() => goHome()}
+              >
+                <ChatMark />
+              </button>
+              {historyNavButtons}
+              <span className="conversation-topbar-divider" aria-hidden="true" />
+            </div>
+          )}
+          <div className="conversation-topbar-breadcrumb" title={activeProjectName ? `${activeProjectName} / ${topbarThreadLabel}` : topbarThreadLabel}>
+            {activeProjectName && (
+              <>
+                <span className="conversation-topbar-project">{activeProjectName}</span>
+                <span className="conversation-topbar-sep" aria-hidden="true">/</span>
+              </>
+            )}
+            <span className="conversation-topbar-thread">{topbarThreadLabel}</span>
+          </div>
+        </div>
+        <div
+          className="titlebar-drag-region conversation-topbar-drag"
+          data-tauri-drag-region
+          aria-hidden="true"
+          onDoubleClick={toggleWindowMaximize}
+        />
+        <div className="menubar-right-actions conversation-topbar-actions">
+          {!viewZoom.isDefaultZoom && (
+            <button
+              type="button"
+              className="menubar-zoom-badge"
+              aria-label={`Zoom ${zoomPercent}, reset to 100%`}
+              title={`Zoom ${zoomPercent} · Click to reset (Ctrl+0)`}
+              onClick={() => viewZoom.resetZoom()}
+            >
+              {zoomPercent}
+            </button>
+          )}
+          <span className="menubar-action-slot" ref={setThreadDetailsToggleHost} />
+          {!panelOccupiesTopRight && <span className="menubar-action-slot" ref={setWorkspaceToggleHost} />}
+        </div>
+        {!panelOccupiesTopRight && (
+          <span className="conversation-window-controls-slot" ref={setConversationWindowControlsHost} />
+        )}
+      </header>
       <ThreadDetails
         open={threadDetailsOpen}
         onToggle={() => setThreadDetailsOpen(value => !value)}
@@ -1992,10 +2461,6 @@ export default function App() {
           navigate('chat');
           setWorkspacePanelRequest(current => ({ kind: 'files', seq: (current?.seq ?? 0) + 1 }));
         }}
-        onOpenTerminal={() => {
-          navigate('chat');
-          setWorkspacePanelRequest(current => ({ kind: 'terminal', seq: (current?.seq ?? 0) + 1 }));
-        }}
         onRunScript={command => {
           navigate('chat');
           setWorkspacePanelRequest(current => ({ kind: 'terminal', seq: (current?.seq ?? 0) + 1, command }));
@@ -2003,7 +2468,10 @@ export default function App() {
       />
       <WorkspacePanel
         host={workspacePanelHost}
+        floatingHost={floatingPreviewHost}
         toggleHost={workspaceToggleHost}
+        onTopRightChange={setPanelOccupiesTopRight}
+        onWindowControlsHostChange={setWorkspaceWindowControlsHost}
         reviewRequest={reviewRequest}
         panelRequest={workspacePanelRequest}
         onChooseWorkspace={chooseTaskWorkspace}
@@ -2012,47 +2480,17 @@ export default function App() {
         revision={`${projectId}:${activeId}`}
         visible={page === 'chat'}
         onReveal={() => navigate('chat')}
-        sideChat={{
-          ready: chatReady,
-          busy: modelBusy || agent.pending || savingTools,
-          modelLabel,
-          projectId: scope,
-          agentForNewChat: () => agent.forNewChat(resolvedExternalModelInfo?.id),
-          modelSelection: usingExternalHarness ? undefined : modelSelection,
-          preferredModel: data.preferredModel,
-          reasoningMode: data.preferences.reasoningMode,
-          connectorIds: selectedConnectors,
-          connectorTools: selectedTools,
-          accessMode,
-          externalHarnesses: scopedHarnesses,
-          externalHarnessConfig,
-          activeHarness,
-          activeHarnessModel,
-          activeHarnessEffort,
-          activeHarnessApprovalMode,
-          providers: data.providers,
-          runtimeReady: data.runtime.phase === 'ready',
-          runtimeModelPath: data.runtime.modelPath,
-          onToggleFavoriteModel: toggleFavoriteModel,
-          onRefreshHarnesses: refreshExternalHarnesses,
-          refreshingHarnesses,
-          onConfigureHarnesses: account => { setAccountSettings(account); navigate('harnesses'); },
-          onConfigureApi: () => navigate('api-providers'),
-          onConfigureModel: () => navigate(usingExternalHarness ? 'harnesses' : 'api-providers'),
-          onTaskMetaChanged: index => setWorkspaceIndex(index),
-          onPromoteConversation: async convId => {
-            const existingMeta = workspaceIndex.tasks[convId];
-            const nextIndex = await api.saveTaskMeta(convId, {
-              projectId: existingMeta?.projectId ?? scope ?? null,
-              archived: false,
-              pinned: existingMeta?.pinned ?? false,
-              sideChat: false,
-            });
-            setWorkspaceIndex(nextIndex);
-            const refreshed = normalizeBootstrap(await api.bootstrap());
-            setData(refreshed);
-            await selectConversation(convId);
-          },
+        sideChat={sideChatContext}
+        onAttachImage={attachImageToDraft}
+        onOpenWorkspaceImage={openWorkspaceImage}
+        onFollowUp={text => {
+          if (chatReady && !globalBusy) {
+            navigate('chat');
+            void send(text);
+          } else {
+            changeDraft(previous => (previous.trim() ? `${previous}\n\n${text}` : text));
+            navigate('chat');
+          }
         }}
       />
       {renaming && (
@@ -2077,6 +2515,7 @@ export default function App() {
         projectPath={activeProject?.path}
 
         attachmentDrafts={attachmentDrafts}
+        externalDragActive={nativeDrop.activeZone === 'chat'}
 
         onAttachmentDraftsChange={change => setAttachmentDrafts(current => {
           const next = typeof change === 'function' ? change(current) : change;
@@ -2130,14 +2569,7 @@ export default function App() {
             approvalMode={activeHarnessApprovalMode}
             onApprovalModeChange={
               usingExternalHarness
-                ? mode =>
-                    void selectHarnessSelection({
-                      harness: activeHarness,
-                      model: activeHarnessModel ?? undefined,
-                      reasoningEffort:
-                        (activeHarnessEffort as HarnessReasoningEffort | null) ?? undefined,
-                      approvalMode: mode,
-                    })
+                ? mode => void changeHarnessApprovalMode(mode)
                 : undefined
             }
             selectedProvider={selectedProvider}
@@ -2183,7 +2615,7 @@ export default function App() {
 
         connectorTools={selectedTools}
 
-        onSend={content => liveVoice && voiceSend.current ? voiceSend.current(content) : send(content)}
+        onSend={(content, options) => liveVoice && voiceSend.current ? voiceSend.current(content) : send(content, undefined, undefined, undefined, options?.planMode)}
         onSideQuestion={quote => {
           setWorkspacePanelRequest(current => ({
             kind: 'sidechat',
@@ -2216,6 +2648,7 @@ export default function App() {
         onConfigure={() => navigate('api-providers')}
 
         planMode={planMode}
+        onTogglePlanMode={setPlanMode}
 
         liveActivity={liveActivity}
 
@@ -2244,7 +2677,7 @@ export default function App() {
           return true;
         }}
         voiceState={voiceState}
-        voicePanel={liveVoice && <LiveVoice planMode={planMode} sendRef={voiceSend} accounts={scopedHarnesses} active={activeHarness} projectId={scope}
+        voicePanel={liveVoice && <Suspense fallback={null}><LiveVoice planMode={planMode} sendRef={voiceSend} accounts={scopedHarnesses} active={activeHarness} projectId={scope}
           conversation={async (account) => {
             if (activeId) {
               if(account && account!==activeHarness){
@@ -2253,13 +2686,13 @@ export default function App() {
               if(activeIdRef.current!==activeId)throw Error('The active conversation changed.');
               return activeId;
             }
-            if (account && account !== 'locallm' && !draftProjectId) throw Error('Add a project folder before starting a voice coding call.');
+            if (account && account !== 'lmcode' && !draftProjectId) throw Error('Add a project folder before starting a voice coding call.');
             const owner = selection.current;
             const conversation = await api.createConversation(draftProjectId ?? undefined, account && account!==activeHarness ? {harness:account} : agent.forNewChat(resolvedExternalModelInfo?.id));
             const id = conversation.id;
             if (draftProjectId) rememberLastProject(draftProjectId);
             if (
-              (!account || account === 'locallm') &&
+              (!account || account === 'lmcode') &&
               !usingExternalHarness &&
               typeof api.saveConversationModel === 'function' &&
               ((conversation.providerId ?? null) !== (modelSelection.providerId ?? null) ||
@@ -2290,7 +2723,7 @@ export default function App() {
             }).catch(e => setError(errorMessage(e)));
           }}
           close={() => setVoiceOwner(null)}
-        />}
+        /></Suspense>}
         voiceActive={liveVoice}
         onLiveVoice={nativeAvailable ? () => setVoiceOwner(sessionKey) : undefined}
         onToggleVoice={nativeAvailable ? toggleLiveVoice : undefined}
@@ -2303,8 +2736,14 @@ export default function App() {
 
       />
 
+      <div className="floating-preview-host" ref={setFloatingPreviewHost} />
       </div><div className="workspace-panel-host" ref={setWorkspacePanelHost} /></div>
     </main>
+
+    {activeWindowControlsHost && createPortal(
+      <WindowControls onError={setError} showDragRegion={false} />,
+      activeWindowControlsHost,
+    )}
 
     {page !== 'chat' && (
       <SettingsModal
@@ -2316,6 +2755,13 @@ export default function App() {
       </SettingsModal>
     )}
 
-  </div>;
+    <ImagePreviewDialog
+      open={Boolean(sidebarPreviewImage)}
+      src={sidebarPreviewImage?.src}
+      alt={sidebarPreviewImage?.alt}
+      onClose={() => setSidebarPreviewImage(null)}
+    />
+
+  </div></SidebarRouterProvider>;
 
 }

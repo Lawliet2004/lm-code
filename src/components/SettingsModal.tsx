@@ -26,8 +26,13 @@ export function SettingsModal({
   children: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   // Capture the trigger before the dialog takes focus so close restores it.
   const opener = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [page]);
 
   useEffect(() => {
     const element = dialog.current;
@@ -108,7 +113,7 @@ export function SettingsModal({
               </button>
             </div>
           </header>
-          <div className="settings-scroll" key={page}>{children}</div>
+          <div className="settings-scroll" ref={scrollRef}>{children}</div>
         </div>
       </div>
     </dialog>

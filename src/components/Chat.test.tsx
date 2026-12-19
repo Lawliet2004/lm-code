@@ -1,6 +1,7 @@
 import { render, screen, fireEvent, act, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Chat } from './Chat';
+import { notifyGitBranchChanged } from '../lib/gitEvents';
 import type { Message, ProviderConnection } from '../lib/types';
 
 const apiMocks = vi.hoisted(() => ({
@@ -12,6 +13,7 @@ const apiMocks = vi.hoisted(() => ({
   getTodos: vi.fn<() => Promise<any[]>>(async () => []),
   getSessionEvents: vi.fn<() => Promise<any[]>>(async () => []),
   readClipboardImage: vi.fn<() => Promise<any>>(async () => null),
+  workspaceGit: vi.fn<() => Promise<any>>(async () => ({ repository: false, branch: '', branches: [], upstream: null, status: '', diff: '', files: [] })),
 }));
 vi.mock('../lib/api', () => ({
   nativeAvailable: true,
@@ -27,6 +29,7 @@ vi.mock('../lib/api', () => ({
     getTodos: apiMocks.getTodos,
     getSessionEvents: apiMocks.getSessionEvents,
     readClipboardImage: apiMocks.readClipboardImage,
+    workspaceGit: apiMocks.workspaceGit,
   },
 }));
 
@@ -43,6 +46,8 @@ afterEach(() => {
   apiMocks.compactConversation.mockResolvedValue({ note: '', checkpoint: null });
   apiMocks.readClipboardImage.mockReset();
   apiMocks.readClipboardImage.mockResolvedValue(null);
+  apiMocks.workspaceGit.mockReset();
+  apiMocks.workspaceGit.mockResolvedValue({ repository: false, branch: '', branches: [], upstream: null, status: '', diff: '', files: [] });
 });
 
 const props = { generating: false, ready: true, loading: false, onSend: vi.fn(), onCancel: vi.fn(), onConfigure: vi.fn() };
@@ -171,6 +176,75 @@ describe('home composer surface', () => {
 
     rerender(<Chat {...props} conversationKey="c1" messages={[]} projectName="agent test" />);
     expect(container.querySelector('.composer-meta-bar')).toBeNull();
+  });
+
+  it('shows the Git branch only before the conversation starts and removes the footer bar afterward', async () => {
+    apiMocks.workspaceGit.mockResolvedValue({
+      repository: true,
+      branch: 'main',
+      branches: ['main', 'feature/ui'],
+      upstream: 'origin/main',
+      status: '',
+      diff: '',
+      files: [],
+    });
+    const msg: Message = { id: 'm1', conversationId: 'c1', role: 'user', content: 'Inspect files', reasoning: '', status: 'complete', createdAt: 1 };
+    const { container, rerender } = render(
+      <Chat
+        {...props}
+        conversationKey="new"
+        messages={[]}
+        projectName="lm-code"
+        projectPath="/work/lm-code"
+      />,
+    );
+
+    const branchEl = await waitFor(() => {
+      const el = container.querySelector('.composer-branch-meta');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(within(branchEl as HTMLElement).getByText('main')).toBeInTheDocument();
+
+    apiMocks.workspaceGit.mockResolvedValueOnce({
+      repository: true,
+      branch: 'feature/ui',
+      branches: ['main', 'feature/ui'],
+      upstream: null,
+      status: '',
+      diff: '',
+      files: [],
+    });
+    act(() => {
+      notifyGitBranchChanged();
+    });
+    await waitFor(() => expect(within(container.querySelector('.composer-branch-meta') as HTMLElement).getByText('feature/ui')).toBeInTheDocument());
+
+    rerender(
+      <Chat
+        {...props}
+        conversationKey="c1"
+        messages={[msg]}
+        projectName="lm-code"
+        projectPath="/work/lm-code"
+      />,
+    );
+    expect(container.querySelector('.composer-branch-meta')).toBeNull();
+    expect(container.querySelector('.composer-footer-bar')).toBeNull();
+    expect(container.querySelector('.composer-meta-bar')).toBeNull();
+
+    rerender(
+      <Chat
+        {...props}
+        conversationKey="new"
+        messages={[]}
+        generating
+        projectName="lm-code"
+        projectPath="/work/lm-code"
+      />,
+    );
+    expect(container.querySelector('.composer-branch-meta')).toBeNull();
+    expect(container.querySelector('.composer-footer-bar')).toBeNull();
   });
 });
 describe('chat action reporting and submission', () => {
@@ -360,6 +434,28 @@ describe('chat action reporting and submission', () => {
     await screen.findByRole('button', { name: 'Remove diagram.png' });
     expect(apiMocks.readClipboardImage).toHaveBeenCalledTimes(1);
   });
+  it('opens a pasted composer image in the full-screen preview on click and closes on backdrop click', async () => {
+    const pngBase64 = btoa(String.fromCharCode(137, 80, 78, 71, 13, 10, 26, 10));
+    apiMocks.readClipboardImage.mockResolvedValueOnce({
+      name: 'preview-me.png',
+      mimeType: 'image/png',
+      base64: pngBase64,
+      size: 8,
+    });
+    render(<Chat {...props} messages={[]} />);
+    const input = screen.getByLabelText('Message');
+    fireEvent.paste(input, { clipboardData: { files: [], items: [], getData: () => '' } });
+    const previewButton = await screen.findByRole('button', { name: 'Preview preview-me.png' });
+    fireEvent.click(previewButton);
+    expect(screen.queryByRole('button', { name: /back/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Edit image' })).toBeInTheDocument();
+    const stage = document.querySelector('.image-lightbox-stage')!;
+    expect(stage).toHaveAttribute('data-zoom-state', 'fit');
+    fireEvent.click(document.querySelector('.lightbox-img')!);
+    expect(stage).toHaveAttribute('data-zoom-state', 'zoomed');
+    fireEvent.click(stage);
+    expect(document.querySelector('.image-lightbox-stage')).toBeNull();
+  });
   it('attaches file contents and removes chips', async () => {
     const onSend = vi.fn(async (_content: string) => {});
     render(<Chat {...props} messages={[]} onSend={onSend} />);
@@ -427,7 +523,7 @@ describe('chat action reporting and submission', () => {
       id: 'search-page', conversationId: 'chat', role: 'tool', reasoning: '', createdAt: 0, status: 'complete',
       content: JSON.stringify({
         request: { connector: 'Harness', name: 'workspace_search_content', arguments: { query: 'render' } },
-        result: { schemaVersion: 'locallm.tool-envelope/1', status: 'success', data: {
+        result: { schemaVersion: 'lmcode.tool-envelope/1', status: 'success', data: {
           matches: [{ path: 'src/App.tsx', line: 24 }, { path: 'src/Chat.tsx', line: 92 }], hasMore: true,
         } },
       }),
@@ -557,10 +653,54 @@ it('hands off the backend tool status to the matching live transcript row', () =
   expect(view.container.querySelector('.activity-live')).toBeNull();
   expect(screen.getByTestId('status-running')).toHaveTextContent(/^npm test$/);
   expect(screen.queryByRole('button', { name: /Stop response|Permissions/ })).toBeNull();
-  expect(screen.getByLabelText('Transcript status')).not.toHaveTextContent(/tokens|tools/i);
-  expect(screen.getByRole('button', { name: 'Interrupt response' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Interrupt response' })).toBeNull();
+  expect(screen.queryByText('esc to interrupt')).toBeNull();
+  expect(screen.queryByLabelText('Transcript status')).toBeNull();
   fireEvent.keyDown(screen.getByRole('region', { name: 'Conversation transcript' }), { key: 'Escape' });
   expect(onCancel).toHaveBeenCalledOnce();
+});
+
+it('shows a floating jump-to-latest button with running dots only while generating', () => {
+  const messages: Message[] = [
+    { id: 'user-1', conversationId: 'chat', role: 'user', content: 'Hello', reasoning: '', status: 'complete', createdAt: 0 },
+    { id: 'assistant-1', conversationId: 'chat', role: 'assistant', content: 'Answer', reasoning: '', status: 'complete', createdAt: 1 },
+  ];
+  const view = render(<Chat {...props} messages={messages} generating={false} />);
+  const scroller = screen.getByRole('region', { name: 'Conversation transcript' });
+  const scrollTo = vi.fn();
+  Object.defineProperty(scroller, 'scrollHeight', { value: 1200, configurable: true });
+  Object.defineProperty(scroller, 'clientHeight', { value: 400, configurable: true });
+  Object.defineProperty(scroller, 'scrollTop', { value: 800, writable: true, configurable: true });
+  scroller.scrollTo = scrollTo;
+
+  // Hidden when at the bottom, even while generating.
+  expect(screen.queryByRole('button', { name: 'Jump to latest message' })).toBeNull();
+  view.rerender(<Chat {...props} messages={messages} generating />);
+  expect(screen.queryByRole('button', { name: 'Jump to latest message' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Interrupt response' })).toBeNull();
+
+  // Idle and scrolled up: shows arrow-only floating button without animated dots.
+  view.rerender(<Chat {...props} messages={messages} generating={false} />);
+  scroller.scrollTop = 100;
+  fireEvent.scroll(scroller);
+  const idleButton = screen.getByRole('button', { name: 'Jump to latest message' });
+  expect(idleButton).toHaveClass('transcript-jump');
+  expect(idleButton).not.toHaveClass('is-running');
+  expect(idleButton.querySelector('.transcript-jump-dots')).toBeNull();
+  expect(idleButton.querySelector('.transcript-jump-arrow')).toBeInTheDocument();
+
+  // Generating and scrolled up: shows three running dots and arrow for hover swap.
+  view.rerender(<Chat {...props} messages={messages} generating />);
+  const runningButton = screen.getByRole('button', { name: 'Jump to latest message' });
+  expect(runningButton).toHaveClass('transcript-jump', 'is-running');
+  expect(runningButton).toHaveAttribute('data-running', 'true');
+  expect(runningButton.querySelectorAll('.transcript-jump-dots > span')).toHaveLength(3);
+  expect(runningButton.querySelector('.transcript-jump-arrow')).toBeInTheDocument();
+
+  // Clicking jumps to the bottom and hides the button.
+  fireEvent.click(runningButton);
+  expect(scrollTo).toHaveBeenCalledWith({ top: 1200, behavior: 'smooth' });
+  expect(screen.queryByRole('button', { name: 'Jump to latest message' })).toBeNull();
 });
 
 it('shows no writing indicator once answer text is on screen, while keeping tool status', () => {
@@ -763,7 +903,7 @@ it('renders reasoning block with thinking indicator while streaming and thought 
   const { rerender } = render(<Chat {...props} messages={[streamingMsg]} generating={true} />);
 
   expect(screen.getByText('Reasoning')).toBeInTheDocument();
-  expect(screen.getByText('Analyzing query parameters...')).toHaveClass('reasoning-excerpt');
+  expect(screen.getByText('Analyzing query parameters...')).toHaveClass('trace-thought-label', 'reasoning-excerpt');
   fireEvent.click(screen.getByText('Reasoning'));
   expect(screen.getByText('Analyzing query parameters...')).toBeInTheDocument();
 
@@ -1097,7 +1237,7 @@ it('keeps image previews and grouped edits in order when a completed turn is reo
   expect(screen.getByText('Edited 2 files')).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'Worked · 4 steps' }));
   expect(screen.getByText('Checking the design')).toBeVisible();
-  expect(view.container.querySelector('.trace-icon-thought .lucide-book-open')).toBeInTheDocument();
+  expect(view.container.querySelector('.trace-icon-thought .lucide-brain')).toBeInTheDocument();
   const images = screen.getByRole('button', { name: 'Viewed 2 images' });
   const edits = screen.getByRole('button', { name: 'Edited files' });
   expect(images.compareDocumentPosition(edits) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -1109,4 +1249,85 @@ it('keeps image previews and grouped edits in order when a completed turn is reo
   const steps = within(document.getElementById(edits.getAttribute('aria-controls')!)!);
   expect(steps.getByTitle('src/one.ts')).toHaveTextContent('one.ts');
   expect(steps.getByTitle('src/two.ts')).toHaveTextContent('two.ts');
+});
+
+it('renders user images above the bubble with centered turn timestamp and hover meta controls', () => {
+  const now = new Date();
+  const ts1 = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 16, 32, 0).getTime();
+  const ts2 = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 16, 34, 0).getTime();
+  const ts3 = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 20, 6, 0).getTime();
+  const imagePayload = (text: string, count: number) => JSON.stringify({
+    kind: 'lmcode-attachments-v1',
+    text,
+    attachments: Array.from({ length: count }, (_, idx) => ({
+      name: `shot-${idx + 1}.png`,
+      content: '',
+      imageUrl: `data:image/png;base64,iVBORw0KGgo=`,
+    })),
+  });
+  const messages: Message[] = [
+    { id: 'u1', conversationId: 'chat', role: 'user', status: 'complete', content: imagePayload('Single image prompt', 1), reasoning: '', createdAt: ts1 },
+    { id: 'a1', conversationId: 'chat', role: 'assistant', status: 'complete', content: 'Done.', reasoning: '', createdAt: ts1 + 10_000 },
+    { id: 'u2', conversationId: 'chat', role: 'user', status: 'complete', content: 'Quick follow-up', reasoning: '', createdAt: ts2 },
+    { id: 'a2', conversationId: 'chat', role: 'assistant', status: 'complete', content: 'Noted.', reasoning: '', createdAt: ts2 + 5_000 },
+    { id: 'u3', conversationId: 'chat', role: 'user', status: 'complete', content: imagePayload('Three images prompt', 3), reasoning: '', createdAt: ts3 },
+  ];
+
+  const { container } = render(<Chat {...props} ready messages={messages} />);
+
+  // Turn timestamp separators appear for the first turn and after >= 5 minutes, not for rapid follow-ups.
+  const separators = Array.from(container.querySelectorAll('.turn-timestamp')).map(el => el.textContent);
+  expect(separators).toEqual(['Today 16:32', 'Today 20:06']);
+
+  const firstUser = container.querySelector('[data-message-id="u1"]') as HTMLElement;
+  const firstImages = firstUser.querySelector('.message-user-images') as HTMLElement;
+  const firstBubble = firstUser.querySelector('.message-user-bubble') as HTMLElement;
+  const firstMeta = firstUser.querySelector('.message-user-meta') as HTMLElement;
+
+  expect(firstImages).toBeInTheDocument();
+  expect(firstUser.querySelector('details.message-attachment')).toBeNull();
+  expect(firstImages.compareDocumentPosition(firstBubble) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(firstBubble.compareDocumentPosition(firstMeta) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(within(firstMeta).getByText('16:32')).toBeInTheDocument();
+  expect(within(firstMeta).getByRole('button', { name: 'Copy message' })).toBeInTheDocument();
+  expect(within(firstMeta).getByRole('button', { name: 'Edit and resend' })).toBeInTheDocument();
+
+  const thirdUser = container.querySelector('[data-message-id="u3"]') as HTMLElement;
+  expect(thirdUser.querySelectorAll('.message-user-images img')).toHaveLength(3);
+  expect(within(thirdUser.querySelector('.message-user-meta') as HTMLElement).getByText('20:06')).toBeInTheDocument();
+  expect(within(thirdUser).getByAltText('shot-1.png')).toBeVisible();
+  expect(within(thirdUser).getByAltText('shot-3.png')).toBeVisible();
+});
+
+it('keeps non-image attachments inside the user bubble and preserves images when editing', () => {
+  const send = vi.fn();
+  const payload = JSON.stringify({
+    kind: 'lmcode-attachments-v1',
+    text: 'Check these',
+    attachments: [
+      { name: 'screen.png', content: '', imageUrl: 'data:image/png;base64,abc' },
+      { name: 'notes.txt', content: 'hello world' },
+    ],
+  });
+  const { container } = render(
+    <Chat
+      {...props}
+      ready
+      onSend={send}
+      messages={[{ id: 'u1', conversationId: 'chat', role: 'user', status: 'complete', content: payload, reasoning: '', createdAt: Date.now() }]}
+    />,
+  );
+  const user = container.querySelector('[data-message-id="u1"]') as HTMLElement;
+  const bubble = user.querySelector('.message-user-bubble') as HTMLElement;
+  expect(user.querySelectorAll('.message-user-images img')).toHaveLength(1);
+  expect(bubble.querySelector('details.message-attachment summary')).toHaveTextContent('notes.txt');
+
+  fireEvent.click(within(user).getByRole('button', { name: 'Edit and resend' }));
+  const input = within(user).getByRole('textbox', { name: 'Edit message' });
+  fireEvent.change(input, { target: { value: 'Updated prompt' } });
+  fireEvent.click(within(user).getByRole('button', { name: 'Send edited' }));
+  expect(send).toHaveBeenCalledTimes(1);
+  const sent = JSON.parse(send.mock.calls[0][0]);
+  expect(sent.text).toBe('Updated prompt');
+  expect(sent.attachments).toHaveLength(2);
 });

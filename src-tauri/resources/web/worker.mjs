@@ -6320,7 +6320,7 @@ var PinnedPageFetcher = class {
 * result is null — there is no unrestricted browser fallback.
 */
 var EDGE_CANDIDATES = [
-	process.env.LOCALLM_EDGE_PATH,
+	process.env.LMCODE_EDGE_PATH,
 	"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
 	"C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
 	process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, "Microsoft\\Edge\\Application\\msedge.exe") : void 0

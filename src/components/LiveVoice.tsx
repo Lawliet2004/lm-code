@@ -108,7 +108,7 @@ export function LiveVoice({
     sendRef.current = async (content) => {
       try {
         if (
-          content.startsWith('{"kind":"locallm-attachments-v1"') ||
+          content.startsWith('{"kind":"lmcode-attachments-v1"') ||
           content.includes('Attached files (reference data;')
         )
           throw Error('End the voice call before sending attachments.');

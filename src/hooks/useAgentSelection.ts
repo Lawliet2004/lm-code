@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
+import { defaultApprovalModeForDriver } from '../lib/agentModes';
 import type { ExternalHarnessConfig } from '../lib/types';
 
 type Choice = { harness: string; model?: string | null; reasoningEffort?: string | null; approvalMode?: string | null };
@@ -28,13 +29,14 @@ export function useAgentSelection(id: string | null, _owner: string, config: Ext
     setFailedRead(undefined);
     void api.getConversationHarness(id).then(state => {
       if (revision.current !== version) return;
-      setSavedDb({
+        const effectiveHarness = state.effectiveHarness ?? state.overrideHarness ?? config?.defaultHarness ?? 'lmcode';
+        setSavedDb({
         owner: id,
         overrideHarness: state.overrideHarness ?? null,
-        effectiveHarness: state.effectiveHarness ?? state.overrideHarness ?? config?.defaultHarness ?? 'locallm',
+        effectiveHarness,
         model: state.effectiveModel ?? null,
         reasoningEffort: state.effectiveReasoningEffort ?? null,
-        approvalMode: state.effectiveApprovalMode || 'default',
+        approvalMode: state.effectiveApprovalMode || defaultApprovalModeForDriver(effectiveHarness),
       });
     }).catch(() => {
       if (revision.current === version) {
@@ -44,12 +46,12 @@ export function useAgentSelection(id: string | null, _owner: string, config: Ext
     return () => { revision.current++; };
   }, [id, needsRead]);
 
-  const harness = sessionChoice?.harness ?? config?.defaultHarness ?? 'locallm';
+  const harness = sessionChoice?.harness ?? config?.defaultHarness ?? 'lmcode';
   const defaults = config?.connectors[harness];
   const options = {
     model: sessionChoice?.model || defaults?.model || null,
     reasoningEffort: sessionChoice?.reasoningEffort ?? (defaults?.reasoningEffort || null),
-    approvalMode: sessionChoice?.approvalMode || defaults?.approvalMode || 'default',
+    approvalMode: sessionChoice?.approvalMode || defaults?.approvalMode || defaultApprovalModeForDriver(harness),
   };
 
   async function select(change: Choice) {
@@ -71,7 +73,7 @@ export function useAgentSelection(id: string | null, _owner: string, config: Ext
           effectiveHarness: state.effectiveHarness,
           model: state.effectiveModel ?? null,
           reasoningEffort: state.effectiveReasoningEffort ?? null,
-          approvalMode: state.effectiveApprovalMode || 'default',
+          approvalMode: state.effectiveApprovalMode || defaultApprovalModeForDriver(state.effectiveHarness),
         });
       }
     } catch (e) {
@@ -86,25 +88,25 @@ export function useAgentSelection(id: string | null, _owner: string, config: Ext
   return {
     harness, ...options, select,
     clearDraft: () => setSessionChoice(null),
-    forNewChat: (model?: string) => harness === 'locallm' ? { harness } : { harness, ...options, model: model ?? options.model },
+    forNewChat: (model?: string) => harness === 'lmcode' ? { harness } : { harness, ...options, model: model ?? options.model },
     pending: saving || Boolean(needsRead && savedDb?.owner !== id && failedRead !== id),
     readFailed: false,
     async pin(conversationId: string, model?: string) {
       if (id !== conversationId) return;
       const targetModel = model ?? options.model ?? null;
       const targetEffort = options.reasoningEffort ?? null;
-      const targetApproval = options.approvalMode ?? 'default';
+      const targetApproval = options.approvalMode ?? defaultApprovalModeForDriver(harness);
       const db = savedDb?.owner === conversationId ? savedDb : null;
       const matchesDb = Boolean(
         db &&
         db.effectiveHarness === harness &&
-        (db.overrideHarness !== null || harness === 'locallm') &&
+        (db.overrideHarness !== null || harness === 'lmcode') &&
         (db.model || null) === (targetModel || null) &&
         (db.reasoningEffort || null) === (targetEffort || null) &&
         db.approvalMode === targetApproval,
       );
       if (matchesDb) return;
-      if (!db && harness === 'locallm' && !sessionChoice && !targetModel) return;
+      if (!db && harness === 'lmcode' && !sessionChoice && !targetModel) return;
       if (!await select({
         harness,
         model: targetModel,

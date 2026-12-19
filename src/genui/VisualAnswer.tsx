@@ -23,6 +23,8 @@ import {
 } from "./grounding";
 import { numericTables, codeSamples } from "./authoritativeData";
 import { nativeAvailable } from "../lib/api";
+import { classifyExternalLink } from "../lib/sidebarLinks";
+import { useSidebarRouter } from "../lib/sidebarContext";
 import { openUrl } from "@tauri-apps/plugin-opener";
 export default function VisualAnswer({
   record: p,
@@ -35,6 +37,7 @@ export default function VisualAnswer({
   const [text, setText] = useState(false),
     [error, setError] = useState("");
   const [renderFailed, setRenderFailed] = useState(false);
+  const sidebar = useSidebarRouter();
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pending = useRef<Record<string, unknown> | undefined>(undefined);
   const persist = useCallback(() => {
@@ -154,12 +157,17 @@ export default function VisualAnswer({
                   setError(
                     "That link is absent from the original answer and evidence.",
                   );
-                } else if (nativeAvailable) {
-                  void openUrl(action.url).catch(() =>
-                    setError("Could not open the link."),
-                  );
                 } else {
-                  window.open(action.url, "_blank", "noopener,noreferrer");
+                  const classified = classifyExternalLink(action.url);
+                  if (sidebar && classified) {
+                    sidebar.openLink(classified.url, { title: classified.title, linkKind: classified.kind });
+                  } else if (nativeAvailable) {
+                    void openUrl(action.url).catch(() =>
+                      setError("Could not open the link."),
+                    );
+                  } else {
+                    window.open(action.url, "_blank", "noopener,noreferrer");
+                  }
                 }
               }}
             />

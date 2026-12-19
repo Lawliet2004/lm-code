@@ -16,8 +16,9 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::BufReader,
+    io::{AsyncReadExt, BufReader},
     process::{ChildStdin, ChildStdout, Command},
+    task::JoinHandle,
 };
 
 /// A stored model is a preference, never evidence of access for this account.
@@ -40,10 +41,13 @@ pub(super) fn require_model(
     )
 }
 
+const MAX_STDERR_TAIL_BYTES: usize = 64 * 1024;
+
 pub(crate) struct Rpc {
     child: Box<dyn ChildWrapper>,
     stdin: Option<ChildStdin>,
     reader: BufReader<ChildStdout>,
+    stderr_task: Option<JoinHandle<String>>,
     buf: Vec<u8>,
     id: u64,
     cancel: Option<tokio::sync::watch::Receiver<bool>>,
@@ -67,19 +71,70 @@ impl Rpc {
     }
 
     pub fn spawn(cmd: Command, label: &str) -> Result<Self, String> {
-        let mut child = wrap_stdio_command(cmd, false)
+        Self::spawn_inner(cmd, label, false)
+    }
+
+    pub fn spawn_with_stderr(cmd: Command, label: &str) -> Result<Self, String> {
+        Self::spawn_inner(cmd, label, true)
+    }
+
+    fn spawn_inner(cmd: Command, label: &str, capture_stderr: bool) -> Result<Self, String> {
+        let mut child = wrap_stdio_command(cmd, capture_stderr)
             .spawn()
             .map_err(|e| format!("Could not start {label}: {e}"))?;
         let stdin = child.stdin().take().ok_or("Agent stdin unavailable")?;
         let reader = BufReader::new(child.stdout().take().ok_or("Agent stdout unavailable")?);
+        let stderr_task = if capture_stderr {
+            child.stderr().take().map(|mut pipe| {
+                tokio::spawn(async move {
+                    let mut tail = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        match pipe.read(&mut chunk).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                if n >= MAX_STDERR_TAIL_BYTES {
+                                    tail.clear();
+                                    tail.extend_from_slice(&chunk[n - MAX_STDERR_TAIL_BYTES..n]);
+                                } else {
+                                    let overflow = (tail.len() + n).saturating_sub(MAX_STDERR_TAIL_BYTES);
+                                    if overflow > 0 {
+                                        tail.drain(..overflow);
+                                    }
+                                    tail.extend_from_slice(&chunk[..n]);
+                                }
+                            }
+                        }
+                    }
+                    String::from_utf8_lossy(&tail).into_owned()
+                })
+            })
+        } else {
+            None
+        };
         Ok(Self {
             child,
             stdin: Some(stdin),
             reader,
+            stderr_task,
             buf: vec![],
             id: 0,
             cancel: None,
         })
+    }
+
+    pub async fn take_stderr(&mut self) -> String {
+        let Some(handle) = self.stderr_task.take() else {
+            return String::new();
+        };
+        let abort = handle.abort_handle();
+        match tokio::time::timeout(Duration::from_millis(500), handle).await {
+            Ok(Ok(text)) => text,
+            _ => {
+                abort.abort();
+                String::new()
+            }
+        }
     }
 
     pub async fn send(&mut self, msg: Value) -> Result<(), String> {
@@ -148,14 +203,28 @@ impl Rpc {
     }
 
     pub async fn stop(&mut self) {
-        // Close stdin first so ACP/RPC servers can flush pending token writes and exit cleanly
-        // before falling back to a forced kill.
+        // Close stdin first so ACP/RPC servers can flush pending token writes and exit cleanly.
         self.stdin.take();
-        if tokio::time::timeout(Duration::from_millis(500), self.child.wait())
+        if matches!(self.child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        if tokio::time::timeout(Duration::from_secs(2), self.child.wait())
             .await
             .is_ok()
         {
             return;
+        }
+        #[cfg(unix)]
+        if let Some(pid) = self.child.id().filter(|&id| id > 0 && id <= i32::MAX as u32) {
+            if let Some(pgid) = rustix::process::Pid::from_raw(pid as i32) {
+                let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::TERM);
+            }
+            if tokio::time::timeout(Duration::from_secs(2), self.child.wait())
+                .await
+                .is_ok()
+            {
+                return;
+            }
         }
         let _ = self.child.start_kill();
         let _ = tokio::time::timeout(Duration::from_secs(2), self.child.wait()).await;
@@ -199,6 +268,7 @@ impl<'a> Turn<'a> {
         Ok(Self {
             ctx,
             result: ProtocolTurnResult {
+                usage: Vec::new(),
                 answer: String::new(),
                 reasoning: String::new(),
                 session_id: Some(session_id),

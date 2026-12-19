@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 // Local MCP failure-mode acceptance: cancellation during approval, tool
 // failure, unexpected server exit, and disconnect each produce accurate
 // durable outcomes with the real MiniCPM model.
-const directory = mkdtempSync(join(tmpdir(), 'locallm-mcp-fail-'));
+const directory = mkdtempSync(join(tmpdir(), 'lmcode-mcp-fail-'));
 const name = `Local failure fixture ${Date.now()}`;
 const script = join(directory, 'server.cjs');
 writeFileSync(script, `

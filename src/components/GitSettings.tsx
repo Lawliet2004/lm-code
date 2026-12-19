@@ -9,6 +9,8 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
+import { isPlainPrimaryClick } from '../lib/sidebarLinks';
+import { useSidebarRouter } from '../lib/sidebarContext';
 import type { GitAction, GitPullRequest as GitPrItem, GitReview } from '../lib/types';
 
 export interface GitUiPreferences {
@@ -16,7 +18,7 @@ export interface GitUiPreferences {
   stashIncludeUntracked: boolean;
 }
 
-const GIT_PREFS_KEY = 'locallm-git-prefs';
+const GIT_PREFS_KEY = 'lmcode-git-prefs';
 
 export function readGitPreferences(): GitUiPreferences {
   try {
@@ -51,6 +53,7 @@ export function GitSettings({
 }) {
   const [git, setGit] = useState<GitReview | null>(null);
   const [error, setError] = useState('');
+  const sidebar = useSidebarRouter();
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
   const [identityName, setIdentityName] = useState('');
@@ -357,7 +360,17 @@ export function GitSettings({
                               ({pr.headRefName}{pr.author?.login ? ` · @${pr.author.login}` : ''})
                             </span>{' '}
                             {pr.url && (
-                              <a href={pr.url} target="_blank" rel="noreferrer" aria-label={`Open PR #${pr.number}`}>
+                              <a
+                                href={pr.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                aria-label={`Open PR #${pr.number}`}
+                                onClick={sidebar && /^https?:\/\//i.test(pr.url) ? event => {
+                                  if (!isPlainPrimaryClick(event)) return;
+                                  event.preventDefault();
+                                  sidebar.openLink(pr.url, { title: `PR #${pr.number}`, linkKind: 'pr' });
+                                } : undefined}
+                              >
                                 <ExternalLink size={12} />
                               </a>
                             )}

@@ -21,7 +21,7 @@ impl Guardian {
         command
             .args([
                 "-c",
-                "trap '' INT TERM HUP; IFS= read -r locallm_owner; kill -9 -$$",
+                "trap '' INT TERM HUP; IFS= read -r lmcode_owner; kill -9 -$$",
             ])
             .env_clear()
             .current_dir("/")

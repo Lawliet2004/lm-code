@@ -1,0 +1,1027 @@
+/* Scheduled tasks settings page & New/Edit task modal.
+   Uses semantic tokens from src/tokens.css exclusively so light/dark themes
+   and custom accents stay cohesive. */
+
+.desktop-app .settings-modal .settings-page.scheduled-tasks-page,
+.settings-modal .settings-page.scheduled-tasks-page {
+  max-width: 760px;
+  padding: 16px 32px 56px;
+}
+
+/* Centered top scope bar: "Applying settings for [project] across [All environments]" */
+.st-scope-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 4px 0 30px;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+
+.st-scope-label {
+  white-space: nowrap;
+}
+
+.st-popover-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.st-scope-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  max-width: 240px;
+  padding: 0 9px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1;
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+
+.st-scope-trigger.is-env,
+.st-scope-trigger.is-plain {
+  padding-left: 11px;
+}
+
+.st-scope-trigger:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+
+.st-scope-trigger-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-scope-chevron {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+/* Floating popover menus (shared by scope bar and modal dropdowns) */
+.st-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 45;
+  min-width: 224px;
+  max-width: min(340px, calc(100vw - 40px));
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--elevated);
+  box-shadow: var(--shadow-md);
+}
+
+.st-popover.is-full {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+}
+
+.st-popover.is-right {
+  left: auto;
+  right: 0;
+}
+
+.st-popover.is-up {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+.st-popover.is-searchable {
+  padding-top: 0;
+}
+
+.st-popover-search {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 9px;
+  margin: 0 -5px 4px;
+  background: var(--elevated);
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.st-popover-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  padding: 0;
+  box-shadow: none;
+}
+
+.st-popover-search input:focus {
+  outline: none;
+  box-shadow: none;
+}
+
+.st-popover-group-label {
+  padding: 6px 9px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.st-popover-divider {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--border);
+}
+
+.st-popover-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 450;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.st-popover-item:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.st-popover-item.is-selected {
+  background: color-mix(in srgb, var(--accent) 10%, var(--elevated));
+  font-weight: 550;
+}
+
+.st-popover-item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.st-popover-item-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.st-popover-item-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-popover-item-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-popover-item-check {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.st-popover-empty {
+  padding: 12px 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+  text-align: center;
+}
+
+/* Main section header & action */
+.st-section {
+  width: 100%;
+}
+
+.st-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 0 2px;
+}
+
+.st-section-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--text);
+}
+
+.st-new-task-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+.st-new-task-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* Empty state card matching reference */
+.st-empty-card {
+  padding: 19px 22px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.st-empty-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text);
+}
+
+.st-empty-desc {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+/* Populated task list card */
+.st-task-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.st-task-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+  transition: background-color 110ms ease;
+}
+
+.st-task-row + .st-task-row {
+  border-top: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+}
+
+.st-task-row:hover {
+  background: color-mix(in srgb, var(--hover) 32%, var(--surface));
+}
+
+.st-task-row.is-paused {
+  opacity: 0.72;
+}
+
+.st-task-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.st-task-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.st-task-name {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.st-schedule-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--cat-command) 24%, var(--border));
+  background: color-mix(in srgb, var(--cat-command) 8%, var(--surface));
+  color: var(--cat-command);
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.st-schedule-chip.is-paused {
+  border-color: var(--border);
+  background: var(--overlay);
+  color: var(--muted);
+}
+
+.st-schedule-chip.is-webhook {
+  border-color: color-mix(in srgb, var(--cat-web) 24%, var(--border));
+  background: color-mix(in srgb, var(--cat-web) 8%, var(--surface));
+  color: var(--cat-web);
+}
+
+.st-schedule-chip.is-once {
+  border-color: color-mix(in srgb, var(--cat-reasoning) 24%, var(--border));
+  background: color-mix(in srgb, var(--cat-reasoning) 8%, var(--surface));
+  color: var(--cat-reasoning);
+}
+
+.st-task-prompt {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.st-task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.st-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.st-meta-item-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-task-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding-top: 1px;
+}
+
+.st-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.st-icon-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.st-icon-btn.is-danger:hover:not(:disabled) {
+  background: var(--error-bg);
+  color: var(--error);
+}
+
+.st-run-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  margin-right: 2px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.st-run-btn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+
+/* Subtle pill switch matching LM Code's Projects settings aesthetic */
+.settings-modal .settings-page.scheduled-tasks-page input[type='checkbox'].switch.st-switch {
+  width: 36px;
+  min-width: 36px;
+  height: 21px;
+  min-height: 21px;
+  margin-left: 6px;
+  border: 1px solid color-mix(in srgb, var(--text) 14%, var(--border));
+  background: color-mix(in srgb, var(--text) 16%, var(--surface));
+}
+
+.settings-modal .settings-page.scheduled-tasks-page input[type='checkbox'].switch.st-switch::before {
+  top: 2px;
+  left: 2px;
+  width: 15px;
+  height: 15px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--text) 20%, transparent);
+}
+
+.settings-modal .settings-page.scheduled-tasks-page input[type='checkbox'].switch.st-switch:checked {
+  background: var(--button-bg);
+  border-color: var(--button-bg);
+}
+
+.settings-modal .settings-page.scheduled-tasks-page input[type='checkbox'].switch.st-switch:checked::before {
+  transform: translateX(15px);
+  background: var(--button-text);
+  box-shadow: none;
+}
+
+.st-status-note {
+  margin: 12px 2px 0;
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ── New / Edit Task Modal (native nested <dialog> rendered in top layer) ── */
+.st-modal-dialog {
+  width: min(560px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 44px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--elevated);
+  color: var(--text);
+  font-family: var(--font-sans);
+  box-shadow: var(--shadow-lg);
+  overflow: visible;
+}
+
+.st-modal-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  animation: st-modal-in calc(150ms * var(--motion-scale)) var(--ease);
+}
+
+.st-modal-dialog::backdrop {
+  background: color-mix(in srgb, var(--background) 56%, transparent);
+  backdrop-filter: blur(8px);
+}
+
+@keyframes st-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+}
+
+.st-modal-form {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 44px);
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 15px;
+}
+
+.st-modal-header {
+  position: relative;
+  padding: 24px 52px 14px 26px;
+  flex-shrink: 0;
+}
+
+.st-modal-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: var(--text);
+}
+
+.st-modal-subtitle {
+  margin: 7px 0 0;
+  font-size: 13.5px;
+  line-height: 1.48;
+  color: var(--secondary);
+}
+
+.st-modal-close {
+  position: absolute;
+  top: 18px;
+  right: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.st-modal-close:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.st-modal-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 26px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 17px;
+}
+
+.st-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.st-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.st-field-label {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text);
+}
+
+.st-field-hint {
+  margin: -1px 0 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.st-input,
+.st-textarea,
+.st-select-trigger {
+  box-sizing: border-box;
+  width: 100%;
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  color: var(--text);
+  background: var(--input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease), background-color var(--dur) var(--ease);
+}
+
+.st-input,
+.st-select-trigger {
+  height: 38px;
+  padding: 0 12px;
+}
+
+.st-input::placeholder,
+.st-textarea::placeholder {
+  color: var(--muted);
+}
+
+.st-input:hover:not(:disabled),
+.st-textarea:hover:not(:disabled),
+.st-select-trigger:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.st-input:focus-visible,
+.st-textarea:focus-visible,
+.st-select-trigger:focus-visible,
+.st-model-trigger:focus-visible,
+.st-btn:focus-visible,
+.st-modal-close:focus-visible,
+.st-seg-btn:focus-visible,
+.st-day-btn:focus-visible {
+  outline: none;
+  border-color: var(--focus-border);
+  box-shadow: var(--ring);
+}
+
+.st-select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.st-select-trigger-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.st-select-trigger-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.st-select-trigger-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-textarea {
+  min-height: 88px;
+  padding: 10px 12px;
+  line-height: 1.48;
+  resize: vertical;
+}
+
+/* Compact Model pill button matching reference */
+.st-model-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.st-model-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  max-width: 100%;
+  padding: 0 12px 0 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+
+.st-model-trigger:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+
+.st-model-trigger-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.st-model-trigger-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Schedule trigger builder */
+.st-schedule-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--overlay) 58%, var(--surface));
+}
+
+.st-segmented {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--overlay);
+}
+
+.st-seg-btn {
+  height: 29px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--secondary);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.st-seg-btn:hover {
+  color: var(--text);
+}
+
+.st-seg-btn.is-active {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--text);
+  font-weight: 550;
+  box-shadow: var(--shadow-sm);
+}
+
+.st-schedule-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--secondary);
+}
+
+.st-number-input {
+  width: 78px;
+  height: 34px;
+  padding: 0 10px;
+}
+
+.st-time-input {
+  width: 132px;
+  height: 34px;
+  padding: 0 10px;
+}
+
+.st-datetime-input {
+  width: 100%;
+  max-width: 260px;
+  height: 34px;
+  padding: 0 10px;
+}
+
+.st-unit-select {
+  height: 34px;
+  padding: 0 28px 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--input);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.st-day-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.st-day-btn {
+  height: 28px;
+  min-width: 42px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--secondary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.st-day-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.st-day-btn.is-active {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.st-webhook-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.st-webhook-input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--secondary);
+}
+
+.st-schedule-preview {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.st-modal-error {
+  margin: 0 26px 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--error) 35%, var(--border));
+  background: var(--error-bg);
+  color: var(--error);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.st-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 26px 20px;
+  flex-shrink: 0;
+}
+
+.st-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+.st-btn-sm {
+  height: 34px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+
+.st-btn-secondary {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.st-btn-secondary:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+
+.st-btn-primary {
+  border: 1px solid var(--button-bg);
+  background: var(--button-bg);
+  color: var(--button-text);
+  font-weight: 550;
+}
+
+.st-btn-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--button-bg) 90%, var(--button-text));
+  border-color: color-mix(in srgb, var(--button-bg) 90%, var(--button-text));
+}
+
+.st-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+@media (max-width: 760px) {
+  .desktop-app .settings-modal .settings-page.scheduled-tasks-page,
+  .settings-modal .settings-page.scheduled-tasks-page {
+    padding: 14px 16px 36px;
+  }
+
+  .st-scope-bar {
+    margin-bottom: 22px;
+  }
+
+  .st-task-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .st-task-actions {
+    justify-content: flex-end;
+  }
+}
+
+@media (max-width: 540px) {
+  .st-modal-dialog {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+    border-radius: 14px;
+  }
+
+  .st-modal-header {
+    padding: 20px 46px 12px 18px;
+  }
+
+  .st-modal-body {
+    padding: 8px 18px 18px;
+  }
+
+  .st-modal-footer {
+    padding: 12px 18px 16px;
+  }
+
+  .st-field-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .st-segmented {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

@@ -45,6 +45,7 @@
 .live-orb {
   --tone: var(--accent);
   --energy: 0;
+  position: relative;
   flex: 0 0 auto;
   height: 13px;
   width: 13px;
@@ -53,11 +54,17 @@
   background:
     radial-gradient(circle at 30% 20%, var(--glass-rim), transparent 50%),
     linear-gradient(145deg, var(--cat-web), var(--tone) 68%);
-  box-shadow: 0 0 0 calc(3px + 4px * var(--energy)) color-mix(in srgb, var(--tone) 12%, transparent);
   transform: scale(calc(1 + 0.28 * var(--energy)));
-  transition:
-    transform 95ms linear,
-    box-shadow 120ms linear;
+}
+.live-orb::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+  border-radius: 50%;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--tone) 12%, transparent);
+  transform: scale(calc(0.68 + 0.32 * var(--energy)));
+  opacity: calc(0.4 + 0.6 * var(--energy));
 }
 .live-voice[data-phase='Speaking'] .live-orb {
   --tone: var(--cat-reasoning);
@@ -74,7 +81,7 @@
   animation: voice-breathe calc(1.3s * var(--motion-scale)) ease-in-out infinite alternate;
 }
 .live-voice[data-phase='Thinking'] .live-orb {
-  animation-duration: 0.55s;
+  animation-duration: calc(0.55s * var(--motion-scale));
   --tone: var(--cat-reasoning);
 }
 .live-caption {

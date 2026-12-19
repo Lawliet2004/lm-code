@@ -12,6 +12,9 @@ const mocks = vi.hoisted(() => ({
   openPath: vi.fn(),
   closeTerminalForTab: vi.fn(),
   editorRead: vi.fn(),
+  editorReadMedia: vi.fn(),
+  editorReadPdfText: vi.fn(),
+  editorPreviewFile: vi.fn(),
   editorSave: vi.fn(),
   closeHandlers: [] as ((event: { preventDefault: () => void }) => Promise<void>)[],
   destroy: vi.fn(),
@@ -28,6 +31,9 @@ vi.mock('../lib/api', () => ({
     workspaceSearch: mocks.workspaceSearch,
     setWorkspace: mocks.setWorkspace,
     editorRead: mocks.editorRead,
+    editorReadMedia: mocks.editorReadMedia,
+    editorReadPdfText: mocks.editorReadPdfText,
+    editorPreviewFile: mocks.editorPreviewFile,
     editorSave: mocks.editorSave,
   },
 }));
@@ -42,14 +48,38 @@ vi.mock('./TerminalPanel', async () => {
   const { useEffect } = await import('react');
   return {
     // Recording real mounts proves the keyed remount per terminal tab.
-    TerminalPanel: ({ tabKey, root }: { tabKey: string; root?: string }) => {
+    TerminalPanel: ({ tabKey, root, onMetaChange }: { tabKey: string; root?: string; onMetaChange?: (meta: { cwd?: string | null; home?: string | null; title?: string | null; processName?: string | null }) => void }) => {
       useEffect(() => { mocks.terminalMounts.push(tabKey); mocks.terminalRoots.push(root); }, []);
-      return <div data-testid="terminal-panel" data-root={root ?? ''}>{tabKey}</div>;
+      return (
+        <div data-testid="terminal-panel" data-root={root ?? ''}>
+          <span>{tabKey}</span>
+          {onMetaChange && (
+            <>
+              <button type="button" onClick={() => onMetaChange({ cwd: '/home/papan/Desktop/Projects/lm-code/src-tauri', home: '/home/papan', processName: 'bash', title: 'papan@host: ~/Desktop/Projects/lm-code/src-tauri' })}>Simulate cd src-tauri</button>
+              <button type="button" onClick={() => onMetaChange({ cwd: '/home/papan/Desktop/Projects/lm-code/src-tauri', home: '/home/papan', processName: 'cargo', title: 'papan@host: ~/Desktop/Projects/lm-code/src-tauri' })}>Simulate cargo run</button>
+            </>
+          )}
+        </div>
+      );
     },
     closeTerminalForTab: mocks.closeTerminalForTab,
   };
 });
-vi.mock('./BrowserPanel', () => ({ BrowserPanel: () => <div data-testid="browser-panel" />, closeBrowserForTab: vi.fn().mockResolvedValue(undefined) }));
+vi.mock('./BrowserPanel', () => ({
+  BrowserPanel: ({ floating, onFloat, onNavigate, onStateChange }: { floating?: boolean; onFloat?: () => void; onNavigate?: (url: string) => void; onStateChange?: (meta: { url?: string | null; title?: string | null; favicon?: string | null; loading?: boolean }) => void }) => (
+    <div data-testid={floating ? 'browser-panel-floating' : 'browser-panel'}>
+      {onFloat && <button type="button" onClick={onFloat}>Float preview over chat</button>}
+      {onNavigate && <button type="button" onClick={() => onNavigate('https://example.com/app')}>Go example</button>}
+      {onStateChange && (
+        <>
+          <button type="button" onClick={() => onStateChange({ url: 'https://chatgpt.com/', title: 'ChatGPT', favicon: 'data:image/png;base64,iVBORw0KGgo=', loading: false })}>Load ChatGPT</button>
+          <button type="button" onClick={() => onStateChange({ url: 'https://github.com/org/repo', title: null, favicon: null, loading: true })}>Load GitHub</button>
+        </>
+      )}
+    </div>
+  ),
+  closeBrowserForTab: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock('./EditorTree', () => ({
   WorkspaceTree: ({ onOpenFile, hidden }: { onOpenFile: (path: string) => void; hidden: boolean }) => <div hidden={hidden} data-testid="workspace-tree"><button onClick={() => onOpenFile('main.ts')}>main.ts</button></div>,
 }));
@@ -64,6 +94,17 @@ describe('WorkspacePanel', () => {
     mocks.workspaceGit.mockResolvedValue({ branch: 'main', branches: ['main', 'dev'], status: '', diff: '' });
     mocks.workspaceSearch.mockResolvedValue({ results: [], truncated: false });
     mocks.editorRead.mockResolvedValue({ content: 'original', sha256: 'initial' });
+    mocks.editorReadMedia.mockResolvedValue({ mimeType: 'application/pdf', base64: btoa('%PDF-1.4\n'), sizeBytes: 9, sha256: 'pdf', totalPages: 1, encrypted: false });
+    mocks.editorReadPdfText.mockResolvedValue({ pages: [{ page: 1, chars: 5, text: 'hello' }], totalPages: 1, returnedPages: [1, 1], truncated: false, extraction: 'text-layer only' });
+    mocks.editorPreviewFile.mockResolvedValue({
+      kind: 'image',
+      mimeType: 'image/png',
+      base64: 'iVBORw0KGgo=',
+      sizeBytes: 8,
+      width: 1,
+      height: 1,
+      detectedFormat: 'png',
+    });
     mocks.editorSave.mockResolvedValue({ content: 'changed', sha256: 'saved' });
   });
 
@@ -96,7 +137,7 @@ describe('WorkspacePanel', () => {
     await user.click(screen.getByRole('button', { name: 'Toggle workspace panel' }));
     const launcher = document.querySelector<HTMLElement>('nav.workspace-empty')!;
     expect(launcher.getAttribute('aria-label')).toBe('Workspace shortcuts');
-    expect(within(launcher).getByRole('heading', { name: 'Open a surface' })).toBeInTheDocument();
+    expect(within(launcher).getByRole('heading', { name: 'Workspace tools' })).toBeInTheDocument();
     for (const label of ['Browser', 'Terminal', 'Files', 'Diff', 'Side chat']) {
       expect(within(launcher).getByRole('button', { name: new RegExp(`^${label}`) })).toBeInTheDocument();
     }
@@ -105,13 +146,13 @@ describe('WorkspacePanel', () => {
     expect(within(launcher).queryByRole('button', { name: /^Device/ })).not.toBeInTheDocument();
     await user.click(within(launcher).getByRole('button', { name: /^Files/ }));
     expect(await screen.findByTestId('workspace-tree')).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: /^Files/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^workspace/ })).toBeInTheDocument();
     // The + menu launches a second feature tab while the first stays open.
     await user.click(document.querySelector<HTMLElement>('.workspace-add summary')!);
     await user.click(within(document.querySelector<HTMLElement>('.workspace-add nav')!).getByRole('button', { name: /^Browser/ }));
     expect(await screen.findByTestId('browser-panel')).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: /^Files/ })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: /^New tab/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^workspace/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^Browser/ })).toBeInTheDocument();
   });
 
   it('supports single-letter surface shortcuts on the empty launcher and dock toggles', async () => {
@@ -144,7 +185,7 @@ describe('WorkspacePanel', () => {
     expect(await screen.findByTestId('terminal-panel')).toBeInTheDocument();
     await user.click(screen.getAllByRole('button', { name: 'Expand panel' })[0]);
     expect(document.querySelector('.workspace-panel.panel-expanded')).not.toBeNull();
-    await user.click(screen.getByRole('button', { name: 'Close Terminal' }));
+    await user.click(screen.getByRole('button', { name: 'Close Terminal 1' }));
     expect(screen.queryByTestId('terminal-panel')).not.toBeInTheDocument();
     expect(mocks.closeTerminalForTab).toHaveBeenCalled();
     fireEvent.keyDown(window, { key: 'G', ctrlKey: true, shiftKey: true });
@@ -225,8 +266,73 @@ describe('WorkspacePanel', () => {
     await waitFor(() => expect(mocks.terminalMounts).toHaveLength(3));
     expect(mocks.terminalMounts[2]).toBe(firstKey);
     expect(screen.getByTestId('terminal-panel')).toHaveTextContent(firstKey);
-    fireEvent.click(screen.getAllByRole('button', { name: 'Close Terminal' })[1]);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close workspace' })[1]);
     await waitFor(() => expect(mocks.closeTerminalForTab).toHaveBeenCalledWith(secondKey));
+  });
+
+  it('shows only new and delete actions in the floating terminal toolbar without split options', async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await user.click(screen.getByRole('button', { name: 'Toggle workspace panel' }));
+    await user.click(within(document.querySelector<HTMLElement>('nav.workspace-empty')!).getByRole('button', { name: /^Terminal/ }));
+    const toolbar = await screen.findByRole('toolbar', { name: 'Terminal actions' });
+    expect(within(toolbar).getByRole('button', { name: 'New terminal' })).toBeInTheDocument();
+    expect(within(toolbar).getByRole('button', { name: 'Delete workspace' })).toBeInTheDocument();
+    expect(within(toolbar).queryByRole('button', { name: /split/i })).not.toBeInTheDocument();
+    await user.click(within(toolbar).getByRole('button', { name: 'New terminal' }));
+    expect(screen.getAllByRole('tab', { name: /^workspace/ })).toHaveLength(2);
+    await user.click(within(screen.getByRole('toolbar', { name: 'Terminal actions' })).getByRole('button', { name: 'Delete workspace' }));
+    await waitFor(() => expect(mocks.closeTerminalForTab).toHaveBeenCalled());
+    expect(screen.getAllByRole('tab', { name: /^workspace/ })).toHaveLength(1);
+  });
+
+  it('shows scroll tabs left and right buttons only when tabs overflow', async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await user.click(screen.getByRole('button', { name: 'Toggle workspace panel' }));
+    fireEvent.keyDown(window, { key: '`', ctrlKey: true });
+    expect(screen.queryByRole('button', { name: 'Scroll tabs left' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Scroll tabs right' })).not.toBeInTheDocument();
+
+    const list = screen.getByRole('tablist', { name: 'Workspace tabs' });
+    Object.defineProperty(list, 'clientWidth', { configurable: true, value: 180 });
+    Object.defineProperty(list, 'scrollWidth', { configurable: true, value: 520 });
+    Object.defineProperty(list, 'scrollLeft', { configurable: true, writable: true, value: 0 });
+    const scrollBy = vi.fn((arg: { left?: number }) => { list.scrollLeft += arg.left ?? 0; });
+    list.scrollBy = scrollBy as unknown as typeof list.scrollBy;
+
+    // Trigger recalculation by adding a second terminal tab.
+    await user.click(screen.getByRole('button', { name: 'New terminal' }));
+    const leftBtn = await screen.findByRole('button', { name: 'Scroll tabs left' });
+    const rightBtn = screen.getByRole('button', { name: 'Scroll tabs right' });
+    expect(leftBtn).toBeDisabled();
+    expect(rightBtn).toBeEnabled();
+    await user.click(rightBtn);
+    expect(scrollBy).toHaveBeenCalledWith(expect.objectContaining({ left: 160 }));
+  });
+
+  it('floats a browser preview over chat, collapses the panel when sole tab, and docks back', async () => {
+    const user = userEvent.setup();
+    const floatingHost = document.createElement('div');
+    document.body.appendChild(floatingHost);
+    const { unmount } = render(<WorkspacePanel floatingHost={floatingHost} busy={false} revision="proj:conv-1" />);
+    try {
+      await user.click(screen.getByRole('button', { name: 'Toggle workspace panel' }));
+      await user.click(within(document.querySelector<HTMLElement>('nav.workspace-empty')!).getByRole('button', { name: /^Browser/ }));
+      await user.click(await screen.findByRole('button', { name: 'Go example' }));
+      await user.click(screen.getByRole('button', { name: 'Float preview over chat' }));
+      expect(screen.queryByRole('complementary', { name: 'Workspace inspector' })).not.toBeInTheDocument();
+      const card = within(floatingHost).getByRole('region', { name: /Floating preview: example\.com/ });
+      expect(card).toBeInTheDocument();
+      expect(within(card).getByTestId('browser-panel-floating')).toBeInTheDocument();
+      await user.click(within(card).getByRole('button', { name: 'Open preview in panel' }));
+      expect(screen.getByRole('complementary', { name: 'Workspace inspector' })).toBeVisible();
+      expect(await screen.findByTestId('browser-panel')).toBeInTheDocument();
+      expect(within(floatingHost).queryByTestId('browser-panel-floating')).not.toBeInTheDocument();
+    } finally {
+      unmount();
+      floatingHost.remove();
+    }
   });
 
   it('filters change counts and opens the selected patch without staging it', async () => {
@@ -316,7 +422,7 @@ describe('WorkspacePanel', () => {
     // Pressing S on the empty launcher opens a Side chat tab.
     fireEvent.keyDown(window, { key: 's' });
     expect(screen.getByRole('tab', { name: /^Side chat/ })).toBeInTheDocument();
-    const sideInput = screen.getByRole('textbox', { name: 'Side chat message' });
+    const sideInput = await screen.findByRole('textbox', { name: 'Side chat message' });
     await user.type(sideInput, 'Quick side question');
 
     // Open a file tab and switch away, then verify Ctrl+Shift+S focuses Side chat without saving the file.
@@ -363,5 +469,160 @@ describe('WorkspacePanel', () => {
     );
     await waitFor(() => expect(screen.getByLabelText('Code')).toHaveAttribute('data-focus-line', '24'));
     expect(screen.getAllByRole('tab', { name: /Chat\.test\.tsx/ })).toHaveLength(1);
+  });
+
+  it('routes workspace images, office docs, PDFs, PR/issue/browser links, and versioned documents to the right sidebar', async () => {
+    const { rerender } = render(
+      <WorkspacePanel
+        busy={false}
+        revision="p1:c1"
+        workspacePath="/repo"
+        panelRequest={{ kind: 'file', seq: 1, path: 'assets/shot.png' }}
+      />,
+    );
+    const imgTab = await screen.findByRole('tab', { name: /shot\.png/ });
+    expect(imgTab.querySelector('[data-file-icon="image"]')).not.toBeNull();
+    await waitFor(() => expect(mocks.editorPreviewFile).toHaveBeenCalledWith('/repo', 'assets/shot.png'));
+    expect(await screen.findByRole('img', { name: 'shot.png' })).toBeInTheDocument();
+
+    // PDF opens in right sidebar as a dedicated PDF tab (not FileEditor).
+    rerender(
+      <WorkspacePanel
+        busy={false}
+        revision="p1:c1"
+        workspacePath="/repo"
+        panelRequest={{ kind: 'file', seq: 2, path: 'docs/spec.pdf' }}
+      />,
+    );
+    const pdfTab = await screen.findByRole('tab', { name: /spec\.pdf/ });
+    expect(pdfTab.querySelector('[data-file-icon="pdf"]')).not.toBeNull();
+    expect(mocks.editorRead).not.toHaveBeenCalled();
+
+    // PR link opens a browser tab titled PR #42 and deduplicates on repeat click.
+    rerender(
+      <WorkspacePanel
+        busy={false}
+        revision="p1:c1"
+        workspacePath="/repo"
+        panelRequest={{ kind: 'browser', seq: 3, url: 'https://github.com/org/repo/pull/42', title: 'PR #42', linkKind: 'pr' }}
+      />,
+    );
+    expect(await screen.findByRole('tab', { name: 'PR #42' })).toBeInTheDocument();
+    rerender(
+      <WorkspacePanel
+        busy={false}
+        revision="p1:c1"
+        workspacePath="/repo"
+        panelRequest={{ kind: 'browser', seq: 4, url: 'https://github.com/org/repo/pull/42', title: 'PR #42', linkKind: 'pr' }}
+      />,
+    );
+    expect(screen.getAllByRole('tab', { name: 'PR #42' })).toHaveLength(1);
+
+    // Issue link opens a distinct browser tab.
+    rerender(
+      <WorkspacePanel
+        busy={false}
+        revision="p1:c1"
+        workspacePath="/repo"
+        panelRequest={{ kind: 'browser', seq: 5, url: 'https://github.com/org/repo/issues/7', title: 'Issue #7', linkKind: 'issue' }}
+      />,
+    );
+    expect(await screen.findByRole('tab', { name: 'Issue #7' })).toBeInTheDocument();
+
+    // Code document tab renders highlighted code with version pager.
+    rerender(
+      <WorkspacePanel
+        busy={false}
+        revision="p1:c1"
+        workspacePath="/repo"
+        panelRequest={{
+          kind: 'document',
+          seq: 6,
+          doc: {
+            kind: 'document',
+            title: 'helper.ts',
+            content: 'export const v = 2;',
+            language: 'typescript',
+            canvas: {
+              groupKey: 'code:helper.ts',
+              canvasKind: 'code',
+              version: 2,
+              versions: [
+                { id: '1', title: 'helper.ts', kind: 'code', language: 'typescript', code: 'export const v = 1;', version: 1, messageId: 'm1' },
+                { id: '2', title: 'helper.ts', kind: 'code', language: 'typescript', code: 'export const v = 2;', version: 2, messageId: 'm2' },
+              ],
+            },
+          },
+        }}
+      />,
+    );
+    expect(await screen.findByRole('tab', { name: /helper\.ts/ })).toBeInTheDocument();
+    expect(await screen.findByLabelText('typescript source')).toHaveTextContent('export const v = 2;');
+    fireEvent.click(screen.getByRole('button', { name: 'Previous version' }));
+    expect(await screen.findByLabelText('typescript source')).toHaveTextContent('export const v = 1;');
+  });
+
+  it('displays live browser titles with favicons, clears stale state across origins, and mirrors them in floating previews', async () => {
+    const user = userEvent.setup();
+    const floatingHost = document.createElement('div');
+    document.body.appendChild(floatingHost);
+    const { unmount } = render(<WorkspacePanel floatingHost={floatingHost} busy={false} revision="proj:conv-1" workspacePath="/projects/lm-code" />);
+    try {
+      await user.click(screen.getByRole('button', { name: 'Toggle workspace panel' }));
+      await user.click(within(document.querySelector<HTMLElement>('nav.workspace-empty')!).getByRole('button', { name: /^Browser/ }));
+      await user.click(await screen.findByRole('button', { name: 'Load ChatGPT' }));
+      const chatTab = await screen.findByRole('tab', { name: 'ChatGPT' });
+      const favicon = chatTab.querySelector<HTMLImageElement>('img.workspace-tab-favicon');
+      expect(favicon).not.toBeNull();
+      expect(favicon?.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=');
+      expect(chatTab).toHaveAttribute('title', 'ChatGPT\nhttps://chatgpt.com/');
+
+      // Floating preview card displays the same website name and favicon logo.
+      await user.click(screen.getByRole('button', { name: 'Float preview over chat' }));
+      const card = within(floatingHost).getByRole('region', { name: 'Floating preview: ChatGPT' });
+      expect(card.querySelector('img.floating-preview-favicon')?.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=');
+      await user.click(within(card).getByRole('button', { name: 'Open preview in panel' }));
+
+      // Cross-origin navigation clears stale ChatGPT title & favicon and shows loading spinner.
+      await user.click(await screen.findByRole('button', { name: 'Load GitHub' }));
+      const ghTab = await screen.findByRole('tab', { name: 'github.com' });
+      expect(ghTab.querySelector('img.workspace-tab-favicon')).toBeNull();
+      expect(ghTab.querySelector('.is-spinning')).not.toBeNull();
+    } finally {
+      unmount();
+      floatingHost.remove();
+    }
+  });
+
+  it('tracks live folder tab name, terminal cwd and running process, and disambiguates duplicate filenames', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<WorkspacePanel busy={false} revision="p1:c1" workspacePath="/home/papan/Desktop/Projects/lm-code" />);
+    await user.click(screen.getByRole('button', { name: 'Toggle workspace panel' }));
+
+    // Folder tab shows open folder name and updates on workspace switch.
+    await user.click(within(document.querySelector<HTMLElement>('nav.workspace-empty')!).getByRole('button', { name: /^Files/ }));
+    expect(await screen.findByRole('tab', { name: 'lm-code' })).toHaveAttribute('title', '/home/papan/Desktop/Projects/lm-code');
+    rerender(<WorkspacePanel busy={false} revision="p2:c2" workspacePath="/home/papan/Desktop/Projects/other-app" />);
+    expect(await screen.findByRole('tab', { name: 'other-app' })).toHaveAttribute('title', '/home/papan/Desktop/Projects/other-app');
+
+    // Terminal tab opens with project folder name (alongside the folder tab) and updates live on cd and command launch.
+    await user.click(document.querySelector<HTMLElement>('.workspace-add summary')!);
+    await user.click(within(document.querySelector<HTMLElement>('.workspace-add nav')!).getByRole('button', { name: /^Terminal/ }));
+    expect(await screen.findAllByRole('tab', { name: 'other-app' })).toHaveLength(2);
+    await user.click(await screen.findByRole('button', { name: 'Simulate cd src-tauri' }));
+    const cdTab = await screen.findByRole('tab', { name: 'src-tauri' });
+    expect(cdTab).toHaveAttribute('title', '~/Desktop/Projects/lm-code/src-tauri');
+    await user.click(screen.getByRole('button', { name: 'Simulate cargo run' }));
+    expect(await screen.findByRole('tab', { name: 'cargo — src-tauri' })).toHaveAttribute('title', 'cargo — ~/Desktop/Projects/lm-code/src-tauri');
+
+    // Duplicate file basenames show muted parent folder disambiguators.
+    rerender(<WorkspacePanel busy={false} revision="p2:c2" workspacePath="/repo" panelRequest={{ kind: 'file', seq: 1, path: 'src/components/index.ts' }} />);
+    rerender(<WorkspacePanel busy={false} revision="p2:c2" workspacePath="/repo" panelRequest={{ kind: 'file', seq: 2, path: 'src/lib/index.ts' }} />);
+    await waitFor(() => {
+      const indexTabs = screen.getAllByRole('tab', { name: /index\.ts/ });
+      expect(indexTabs).toHaveLength(2);
+      expect(indexTabs[0].querySelector('.workspace-tab-context')).toHaveTextContent('components');
+      expect(indexTabs[1].querySelector('.workspace-tab-context')).toHaveTextContent('lib');
+    });
   });
 });

@@ -6,7 +6,7 @@ import type { Project } from '../lib/types';
 const PROJECTS: Project[] = [
   { id: 'p1', name: 'Desktop', path: '/home/user/Desktop' },
   { id: 'p2', name: 'dynavec', path: '/home/user/Projects/dynavec' },
-  { id: 'p3', name: 'localLM', path: '/home/user/Projects/localLM' },
+  { id: 'p3', name: 'lmCode', path: '/home/user/Projects/lmCode' },
 ];
 
 describe('ProjectPicker', () => {

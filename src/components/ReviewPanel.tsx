@@ -11,6 +11,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
+import { notifyGitBranchChanged } from '../lib/gitEvents';
 import { confirm } from '@tauri-apps/plugin-dialog';
 import { DiffLines, diffCounts } from './DiffView';
 import { HIGHLIGHT_MAX_CHARS } from '../lib/highlight';
@@ -91,7 +92,7 @@ export function ReviewPanel({ root, revision, busy, onChoose, onOpenFile }: {
   async function switchBranch(branch: string) {
     const issuedRoot = root;
     setLoading(true); setError(''); setNotice('');
-    try { const result = await api.workspaceGit(branch, issuedRoot); if (rootRef.current === issuedRoot) { setGit(result); setSelectedCommit(null); } }
+    try { const result = await api.workspaceGit(branch, issuedRoot); if (rootRef.current === issuedRoot) { setGit(result); setSelectedCommit(null); notifyGitBranchChanged(); } }
     catch (e) { if (rootRef.current === issuedRoot) setError(errorMessage(e)); }
     finally { if (rootRef.current === issuedRoot) setLoading(false); }
   }
@@ -110,6 +111,7 @@ export function ReviewPanel({ root, revision, busy, onChoose, onOpenFile }: {
         const result = await api.workspaceGitAction(issuedRoot, request);
         if (rootRef.current === issuedRoot) {
           setGit(result);
+          notifyGitBranchChanged();
           if (request.action === 'commit' || request.action === 'commitAmend') {
             setCommitMessage('');
             setAmendCommit(false);

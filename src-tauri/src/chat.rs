@@ -113,11 +113,11 @@ impl ThinkFilter {
 }
 
 const FINAL_ANSWER_INSTRUCTION: &str =
-    "Give the user a visible final answer now, using the conversation and tool results already collected. State any unresolved work or missing evidence honestly. Do not call tools, repeat progress updates, or expose private reasoning.";
+    "Provide the final answer now from the recorded tool results. State unresolved work or missing evidence plainly. Do not call tools or expose private reasoning.";
 const EMPTY_FINAL_ANSWER_ERROR: &str =
     "The model finished without a visible answer after tool work completed. Please retry the request.";
-const RESEARCH_STALLED: &str = "Research stopped because repeated web calls made no progress. Give the best answer supported by the results already collected, cite each source with its URL (https://…) where available, and clearly state any unresolved questions. Do not claim the research or unfinished plan steps are complete. Do not call tools.";
-const RESEARCH_STALLED_FALLBACK: &str = "Research stopped after repeated unproductive web calls. The model could not produce a supported final answer. The collected tool results remain available; unresolved claims have not been verified.";
+const RESEARCH_STALLED: &str = "Repeated web calls added no new evidence. Answer from the results already collected with source URLs (https://…), state open gaps clearly, and do not call tools.";
+const RESEARCH_STALLED_FALLBACK: &str = "Research stopped after repeated unproductive web calls. Collected tool results remain available; unresolved claims are unverified.";
 
 #[derive(Default)]
 struct ResearchProgress {
@@ -419,6 +419,7 @@ fn needs_final_answer(finalizing: bool, has_calls: bool, round_answer: &str) -> 
 
 /// Recovery never executes a truncated call or changes the user's saved
 /// settings. Reserve room for a fresh, complete call on the next round.
+#[cfg(test)]
 fn recovery_response_budget(current: u32, input: u64, context: u32, model_limit: Option<u32>) -> u32 {
     let room = u64::from(context).saturating_sub(input.saturating_add(512)).min(32768) as u32;
     current.saturating_mul(2).max(8192)
@@ -941,22 +942,6 @@ pub struct TurnPlan {
     pub selection: crate::providers::ModelSelection,
     pub access_mode: crate::permissions::AccessMode,
     pub context_length: u32,
-    /// Prefer parent slot 0 for cache reuse. Competing sessions let llama.cpp
-    /// select an available slot; remote providers do not use a slot hint.
-    pub id_slot: Option<i64>,
-    /// The AREX research contract was applied to this turn's tool set — the
-    /// model answers through its `finish` tool, which must stay reachable on
-    /// finalizing rounds.
-    pub arex_tools: bool,
-}
-
-impl TurnPlan {
-    /// AREX contract on the local llama.cpp runtime — the only backend where
-    /// tool_choice suppression removes the model's trained answer path and
-    /// literal call markup leaks into the answer text.
-    fn local_arex(&self) -> bool {
-        self.arex_tools && matches!(self.backend, Backend::Local { .. })
-    }
 }
 
 fn add_tool_notice(notice: &mut Option<String>, next: String) {
@@ -1067,7 +1052,7 @@ async fn assemble_turn_for_task(
     connector_tools: Option<Vec<crate::connectors::ToolSelection>>,
     options: TurnOptions<'_>,
 ) -> Result<TurnPlan, String> {
-    let (exists, preset_id, inline_hint) = {
+    let (exists, preset_id, inline_hint, workflow_hint) = {
         let store = state.database()?;
         let exists = !conversation_id.is_empty() && store.conversation_exists(conversation_id)?;
         let preset_id = match options.new_chat_preset.filter(|_| !exists) {
@@ -1076,7 +1061,12 @@ async fn assemble_turn_for_task(
                 .conversation_preset(conversation_id)
                 .unwrap_or_else(|_| crate::presets::STANDARD.to_string()),
         };
-        (exists, preset_id, crate::knowledge::inline_guidance(&store, conversation_id, content))
+        (
+            exists,
+            preset_id,
+            crate::knowledge::inline_guidance(&store, conversation_id, content),
+            crate::knowledge::workflow_guidance(content),
+        )
     };
     let workspace_path = if let Some(path) = options.draft_workspace {
         path
@@ -1125,6 +1115,12 @@ async fn assemble_turn_for_task(
         (None, None)
     };
     let coding_surface = use_workspace && (goal.is_some() || preset.id == crate::presets::CODING);
+    let mentioned_files_hint = if use_workspace && capability_policy.denial("workspace_files").is_none() {
+        let store = state.database()?;
+        crate::knowledge::mentioned_files_guidance(&store, &workspace_path, content)
+    } else {
+        None
+    };
     let use_execution = connector_ids.iter().any(|id| id == "__execution")
         && preset.sources.iter().any(|source| source == "__execution");
     connector_ids.retain(|id| id != "__execution");
@@ -1230,11 +1226,9 @@ async fn assemble_turn_for_task(
     };
     let skill_instructions = {
         let skills = state.skills.lock().await;
-        let instructions = skills.instructions(&active_skills)?;
-        if preset.skills {
-            if let Some(reader) = skills.reader(&active_skills)? {
-                tools.push(reader);
-            }
+        let (instructions, reader) = skills.instructions_and_reader(&active_skills, preset.skills)?;
+        if let Some(reader) = reader {
+            tools.push(reader);
         }
         instructions
     };
@@ -1267,8 +1261,9 @@ async fn assemble_turn_for_task(
     let worker_runtime_error = crate::web_search::worker_runtime_error(&execution_config);
     let web_disabled = state.database()?.setting::<bool>("web_search_disabled")?;
     let offline = state.database()?.setting::<bool>("offline_mode")?;
+    let mut git_available: Option<bool> = None;
     for alias in &preset.harness {
-        if crate::git_tools::owns(alias) && !crate::git_tools::available() {
+        if crate::git_tools::owns(alias) && !*git_available.get_or_insert_with(crate::git_tools::available) {
             let notice="Git tools were skipped because Git is unavailable. Install Git or configure PATH to enable repository operations.";
             if !tool_notice.as_deref().unwrap_or("").contains(notice) {
                 add_tool_notice(&mut tool_notice, notice.into());
@@ -1359,14 +1354,14 @@ async fn assemble_turn_for_task(
                     | "workspace_open_preview"
             ) && execution_config.bash.always_ask
             {
-                tool.tool.input_schema["x-locallm-always-ask"] = json!(true);
+                tool.tool.input_schema["x-lmcode-always-ask"] = json!(true);
             }
             if crate::development_tools::execution_tool(alias) {
                 if !execution_config.bash.enabled {
                     continue;
                 }
                 if execution_config.bash.always_ask {
-                    tool.tool.input_schema["x-locallm-always-ask"] = json!(true);
+                    tool.tool.input_schema["x-lmcode-always-ask"] = json!(true);
                 }
             }
             tools.push(tool);
@@ -1381,7 +1376,7 @@ async fn assemble_turn_for_task(
                 continue;
             }
             let mut tool = crate::connectors::AgentTool::plugin(spec);
-            tool.tool.input_schema["x-locallm-always-ask"] = json!(true);
+            tool.tool.input_schema["x-lmcode-always-ask"] = json!(true);
             tools.push(tool);
         }
     }
@@ -1439,12 +1434,8 @@ async fn assemble_turn_for_task(
         let provider = state.database()?.provider(&provider_id)?.ok_or(
             "The selected provider was deleted. Choose another provider before sending a message.",
         )?;
-        // A custom API provider is explicitly configured (HTTPS-validated
-        // base URL, optional vault-stored credential, verified connection) and
-        // explicitly selected — that selection is the consent to call it.
-        // Account-subscription providers stay gated by the local-only policy.
         if crate::providers::is_subscription_format(&provider.api_format) {
-            crate::local_only::inference_allowed(&provider.base_url)?;
+            return Err(crate::inference::API_ONLY_HARNESS_ERROR.into());
         }
         if !provider.verified {
             return Err(
@@ -1460,19 +1451,7 @@ async fn assemble_turn_for_task(
                 "Configure the selected remote model's context capacity before sending a message.",
             )?;
         supports_images = model.supports_images;
-        if crate::providers::is_subscription_format(&provider.api_format) {
-            let kind = if provider.api_format == crate::providers::CHATGPT_SUBSCRIPTION
-                || provider.id == "chatgpt-subscription"
-            {
-                "chatgpt"
-            } else {
-                "grok"
-            };
-            let session = crate::subscription_auth::get_valid_session(&state.vault, kind).await?;
-            let (token, account_id) = (session.access_token, session.account_id);
-            Backend::subscription(&provider.name, &provider.base_url, token, account_id, model)?
-                .with_subscription_auth(state.vault.clone(), kind)
-        } else if provider.api_format == crate::providers::OPENAI_CHAT_COMPLETIONS
+        if provider.api_format == crate::providers::OPENAI_CHAT_COMPLETIONS
             || provider.api_format == crate::providers::OPENAI_RESPONSES
             || provider.api_format == crate::providers::FREETOKEN_OPENAI_COMPAT
             || provider.api_format == crate::providers::CLAUDE_MESSAGES
@@ -1490,22 +1469,10 @@ async fn assemble_turn_for_task(
             );
         }
     } else {
-        let mut runtime = state.runtime.lock().await;
-        if runtime.inspect().phase != "ready" {
-            return Err(
-                "Load a local model before sending a message, or choose a tested API provider."
-                    .into(),
-            );
-        }
-        supports_images = runtime.supports_images;
-        Backend::local(
-            runtime.endpoint.clone(),
-            runtime.api_key.clone(),
-            runtime.context_length,
-        )?
+        return Err(crate::inference::API_ONLY_HARNESS_ERROR.into());
     };
     if use_computer && !supports_images && tools.iter().any(|tool| tool.connector == "Computer") {
-        return Err("Computer use requires a model with image input. Load a vision projector or select a provider model with image support, or deselect Computer use in Tools.".into());
+        return Err("Computer use requires a model with image input. Select an API model with image support, or deselect Computer use in Tools.".into());
     }
     let context_length = backend.context_capacity();
     let access_mode = if exists {
@@ -1597,17 +1564,16 @@ async fn assemble_turn_for_task(
             preferences.reasoning_mode = mode;
         }
         backend.prepare_preferences(&mut preferences)?;
-        if (coding_surface || inline_hint.is_some())
-            && preferences.max_tokens > 0
-            && backend.context_is_estimate()
-        {
+        if (coding_surface || inline_hint.is_some()) && preferences.max_tokens > 0 {
             let round_limit = match preferences.reasoning_mode {
-                crate::store::ReasoningMode::Think => 32_768,
-                crate::store::ReasoningMode::Auto => 16_384,
+                crate::store::ReasoningMode::Think => preferences.max_tokens,
+                crate::store::ReasoningMode::Auto => 32_768,
                 crate::store::ReasoningMode::Quick => 8_192,
             };
             preferences.max_tokens = crate::context::fit_response_budget(
-                preferences.max_tokens.min(round_limit), context_length);
+                preferences.max_tokens.min(round_limit),
+                context_length,
+            );
         }
         let mut history = Vec::new();
         if exists {
@@ -1683,14 +1649,12 @@ async fn assemble_turn_for_task(
     if let Some(hint) = inline_hint {
         injections.push(("knowledge_intent".into(), hint));
     }
-    let arex_tools = crate::arex::adapt_tools(
-        if selection.provider_id.is_some() {
-            &selection.model_id
-        } else {
-            &preferences.model_path
-        },
-        &mut tools,
-    )?;
+    if let Some(hint) = workflow_hint {
+        injections.push(("workflow_command".into(), hint));
+    }
+    if let Some(hint) = mentioned_files_hint {
+        injections.push(("mentioned_files".into(), hint));
+    }
     if goal.is_some() {
         tools.retain(|tool| !matches!(tool.alias.as_str(), "worktree_enter" | "worktree_exit" | "session_move"));
         if backend.supports_tools() {
@@ -1711,32 +1675,24 @@ async fn assemble_turn_for_task(
     if tools.iter().any(|tool| tool.is_package_install()) {
         injections.push(("system_install".into(), "For system package installs use local_install_package (via tool_search if deferred). Never request passwords, invoke sudo or pkexec, or bypass a denied or failed installation.".into()));
     }
-    let arex_tools = arex_tools && offers("finish");
-    if arex_tools && offers("search") && offers("visit") && offers("update_context") {
-        injections.push((
-            "arex_research".into(),
-            crate::arex::RESEARCH_GUIDANCE.into(),
-        ));
-    }
     if coding_surface {
         let scope = if use_execution {
-            let mut scope = format!("The shell lifetime is {} seconds.", execution_config.bash.timeout_seconds);
+            let mut scope = format!("Shell timeout: {}s.", execution_config.bash.timeout_seconds);
             if offers("process_start") {
-                scope.push_str(" Start longer jobs with process_start and collect the final state. Omit timeout_seconds to use the configured lifetime.");
+                scope.push_str(" Use process_start for longer jobs.");
             }
             if offers("shell_run") {
-                scope.push_str(" The shell_run timeout_secs is only a wait.");
+                scope.push_str(" shell_run.timeout_secs is wait-only.");
             }
             if offers("verification_run") && offers("verification_report") {
-                scope.push_str(" Run each goal gate from cwd '.' with verification_run and collect verification_report for the affected source. For running checks, wait on the saved evidenceId with wait_ms instead of repeating the command.");
+                scope.push_str(" Run goal gates via verification_run (cwd '.') and poll verification_report with wait_ms.");
             }
-            scope.push_str(" Batch independent reads and reserve time for the final checks and handoff.");
             scope
         } else {
-            "Local execution is turned off for this turn.".into()
+            "Local execution is off.".into()
         };
         injections.push(("workspace_context".into(), format!(
-            "Selected workspace: {workspace_path}. Use workspace-relative paths and the SHA-256 from a fresh read for edits. {scope}"
+            "Workspace: {workspace_path} (use relative paths). {scope}"
         )));
     }
     if let Some(goal) = &goal {
@@ -1791,10 +1747,6 @@ async fn assemble_turn_for_task(
     let tool_definitions = advertised.into_iter()
         .map(crate::connectors::AgentTool::definition)
         .collect();
-    let id_slot = match &backend {
-        Backend::Local { .. } if state.session_runs.running_count() <= 1 => Some(0),
-        _ => None,
-    };
     let mut plan = TurnPlan {
         supports_images,
         preset,
@@ -1814,91 +1766,16 @@ async fn assemble_turn_for_task(
         selection,
         access_mode,
         context_length,
-        id_slot,
-        arex_tools,
     };
     inject_plan_mode(&mut plan, options.plan_mode, rules.as_ref());
-    if !options.retry_failed_round {
-        fit_local_tool_catalog(&mut plan, rules.as_ref(), discovery).await?;
-        if exists {
-            let aliases = plan.tools.iter().map(|tool| tool.alias.as_str()).collect::<Vec<_>>().join(",");
-            freeze_tool_catalog_for_turn(
-                &*state.database()?, conversation_id, format!("{selection_hash}:{aliases}"),
-                &plan.tool_definitions,
-            )?;
-        }
+    if !options.retry_failed_round && exists {
+        let aliases = plan.tools.iter().map(|tool| tool.alias.as_str()).collect::<Vec<_>>().join(",");
+        freeze_tool_catalog_for_turn(
+            &*state.database()?, conversation_id, format!("{selection_hash}:{aliases}"),
+            &plan.tool_definitions,
+        )?;
     }
     Ok(plan)
-}
-
-/// Keep a usable tool catalog even when the first request on a local model
-/// would fill its window with schemas. Check the rendered prompt without the
-/// transcript so growing history can be managed by the existing compaction path.
-async fn fit_local_tool_catalog(
-    plan: &mut TurnPlan,
-    rules: Option<&crate::permission_rules::RuleSet>,
-    discovery: bool,
-) -> Result<(), String> {
-    use crate::tool_discovery;
-    if plan.backend.context_is_estimate() || plan.tool_definitions.is_empty()
-        || !tool_discovery::wrappers_allowed(rules)
-    {
-        return Ok(());
-    }
-    async fn first_prompt_tokens(plan: &TurnPlan) -> Result<u64, String> {
-        let scratchpad = crate::prompt::volatile_scratchpad(&plan.injections);
-        let messages = crate::prompt::build_turn_messages(
-            &frozen_system_for(plan), &[], scratchpad.as_deref(), &plan.draft_message,
-        );
-        let request = request_payload(
-            &messages, &plan.tool_definitions, &plan.preferences, false, false, None, plan.local_arex(),
-        );
-        let payload = plan.backend.payload(&request)?;
-        plan.backend.count_tokens(&payload).await
-    }
-
-    let full = first_prompt_tokens(plan).await?;
-    if crate::context::validate_budget(full, plan.preferences.max_tokens, plan.context_length).is_ok() {
-        return Ok(());
-    }
-    if !discovery {
-        tool_discovery::attach_wrappers(&mut plan.tools)?;
-        plan.injections.push(("tool_discovery".into(), tool_discovery::GUIDANCE.into()));
-    }
-    let full_definitions = std::mem::take(&mut plan.tool_definitions);
-    let full_sdk = plan.ptc_sdk.take();
-    for include_workspace in [true, false] {
-        let definitions = tool_discovery::compact_local(&plan.tools, include_workspace);
-        if definitions == full_definitions {
-            continue;
-        }
-        plan.ptc_sdk = full_sdk.as_ref().map(|_| {
-            let aliases = definitions.iter()
-                .filter_map(|definition| definition["function"]["name"].as_str().map(str::to_owned))
-                .collect::<Vec<_>>();
-            crate::presets::ts_sdk(&aliases)
-        });
-        plan.tool_definitions = definitions;
-        let tokens = first_prompt_tokens(plan).await?;
-        // Prefer keeping workspace tools when they fit within the loaded context.
-        let fits_budget = crate::context::validate_budget(
-            tokens, plan.preferences.max_tokens, plan.context_length,
-        ).is_ok();
-        if tokens < full && (!include_workspace || fits_budget) {
-            add_tool_notice(
-                &mut plan.tool_notice,
-                "Some tool definitions were deferred to make room in the local context window.".into(),
-            );
-            return Ok(());
-        }
-    }
-    plan.tool_definitions = full_definitions;
-    plan.ptc_sdk = full_sdk;
-    if !discovery {
-        plan.tools.truncate(plan.tools.len() - 2);
-        plan.injections.pop();
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -2079,11 +1956,10 @@ impl<'a> TurnRounds<'a> {
     let mut verification = task.context.verification.clone();
     let result = async {
     let development_task = plan.injections.iter().any(|(kind, _)| kind == "development_task");
-    let mut finish_nudged_at = None;
+    let mut loop_state = crate::continuation::LoopState::default();
     let check_run_offered = plan.tools.iter().any(|tool| matches!(tool.alias.as_str(), "check_run" | "verification_run"));
     let mut repairs_used = 0u32;
     let mut output_recoveries = 0u32;
-    let mut overflow_recoveries = 0u32;
     let mut model_retries = 0;
     let mut round_preferences = plan.preferences.clone();
     // Non-retryable signatures are shared for the run: nested dispatch
@@ -2132,7 +2008,8 @@ impl<'a> TurnRounds<'a> {
                     // Reset deduplicated call signatures across segment boundaries so
                     // repeating checks or re-reading edited files in later hours counts as progress.
                     completed_calls.clear();
-                    if let Some(task) = ledger.as_ref() {
+                    if let Some(task) = ledger.as_mut() {
+                        task.context.verification = verification.clone();
                         save_ledger(state, task);
                     }
                     let store = state.database()?;
@@ -2150,7 +2027,10 @@ impl<'a> TurnRounds<'a> {
         }
         let finalizing = self.recovery_only || self.research_fallback.is_some() || self.finalization_retried;
         let final_budget_round = self.budget_exhausted;
-        if let Ok(mut b) = budgets.lock() { b.note_round(); }
+        let recount_needed = round > 0 || loop_state.retrying_same_round;
+        if loop_state.take_round_charge() {
+            if let Ok(mut b) = budgets.lock() { b.note_round(); }
+        }
         let _ = run.transition_to(crate::agent_run::RunState::Generating);
         let _ = state.database()?.update_run_status(&run.id, run.status, None, Some(&step_id));
         self.seq += 1;
@@ -2176,25 +2056,28 @@ impl<'a> TurnRounds<'a> {
             );
         }
 
-        if round > 0 {
+        if recount_needed {
             let tokens = tokio::select! {
                 _ = cancellation.changed() => return Ok(false),
-                result = prepare_context(plan, &round_preferences, messages, tool_use_denied, finalizing) => result?,
+                result = prepare_context_or_compact(
+                    state,
+                    &conversation_id,
+                    plan,
+                    &round_preferences,
+                    messages,
+                    tool_use_denied,
+                    finalizing,
+                    true,
+                    Some(&run.id),
+                    Some(&step_id),
+                ) => result?,
             };
             self.input_tokens = tokens;
         }
         let mut request = request_payload(
             messages, &plan.tool_definitions, &round_preferences, tool_use_denied, finalizing,
-            plan.id_slot, plan.local_arex(),
         );
-        request["locallm_cache_key"] = json!(crate::inference::prompt_cache_key(&conversation_id));
-        if round == 0 && !self.recovery_only && plan.history.is_empty()
-            && matches!(plan.backend, Backend::Local { .. })
-        {
-            // A new conversation starts with a cold local prompt. Subsequent
-            // rounds can reuse the prefix of this conversation's own request.
-            request["cache_prompt"] = json!(false);
-        }
+        request["lmcode_cache_key"] = json!(crate::inference::prompt_cache_key(&conversation_id));
         let payload = plan.backend.payload(&request)?;
         self.seq += 1;
         let _ = channel.send(ChatEvent::new(
@@ -2244,8 +2127,21 @@ impl<'a> TurnRounds<'a> {
         let reasoning_len_before_round = reasoning.len();
         // The verbatim-loop detector needs enough output to compare; it
         // then runs once per further ~1 KiB of generated text.
+        let allow_repetition = messages.iter().rev()
+            .find(|m| m["role"] == "user" && m["_continuation"] != true)
+            .and_then(|m| m["content"].as_str()).is_some_and(|request| {
+                let request = request.to_lowercase();
+                ["repeat", "repetition", "duplicate", "copies", "boilerplate", " times", "identical"].iter().any(|word| request.contains(word))
+            });
         let mut next_rep_check = 1_200usize;
         let mut repetition_stopped = false;
+        // Coalesce high-frequency streaming text/reasoning IPC events (~34 ms window)
+        // while sending the first token immediately with zero added latency.
+        const STREAM_IPC_INTERVAL: Duration = Duration::from_millis(34);
+        let mut pending_ans = String::new();
+        let mut pending_thought = String::new();
+        let mut last_ipc_flush: Option<Instant> = None;
+        let mut pending_thinking_phase = false;
         let interrupted = 'attempt: {
         let response = tokio::select! {
             _ = cancellation.changed() => return Ok(false),
@@ -2254,7 +2150,7 @@ impl<'a> TurnRounds<'a> {
         let mut stream = match response {
             Ok(Ok(response)) => response.bytes_stream(),
             Ok(Err(error)) => {
-                if is_context_overflow_error(&error) && overflow_recoveries < 3 {
+                if is_context_overflow_error(&error) && loop_state.consecutive_compactions < crate::continuation::LoopState::MAX_CONSECUTIVE_COMPACTIONS {
                     break 'attempt Some(("context_overflow", error));
                 }
                 if is_transient_stream_error(&error) {
@@ -2265,13 +2161,39 @@ impl<'a> TurnRounds<'a> {
             Err(_) => break 'attempt Some(("response_timeout", "Model did not respond within ten minutes.".into())),
         };
         'stream: loop {
-            let flush_deadline = [reasoning_item.flush_deadline(), tool_drafts.flush_deadline()].into_iter().flatten().min();
+            let ipc_deadline = if !pending_ans.is_empty() || !pending_thought.is_empty() {
+                last_ipc_flush.map(|t| tokio::time::Instant::from_std(t + STREAM_IPC_INTERVAL))
+            } else { None };
+            let flush_deadline = [reasoning_item.flush_deadline(), tool_drafts.flush_deadline(), ipc_deadline].into_iter().flatten().min();
             let next = tokio::select! {
-                _ = cancellation.changed() => return Ok(false),
+                _ = cancellation.changed() => {
+                    if !pending_ans.is_empty() || !pending_thought.is_empty() {
+                        self.seq += 1;
+                        let mut evt = ChatEvent::new(run, Some(&step_id), self.seq, if pending_thinking_phase { "Thinking…" } else { "Streaming response…" }, &assistant.id, &pending_ans, &pending_thought, None, None);
+                        evt.elapsed_secs = Some(round_start_time.elapsed().as_secs_f64());
+                        evt.round_index = Some(round);
+                        let _ = channel.send(evt);
+                        pending_ans.clear();
+                        pending_thought.clear();
+                    }
+                    return Ok(false);
+                },
                 _ = tokio::time::sleep_until(model_deadline) => break 'attempt Some(("generation_timeout", "The model stream exceeded the generation deadline.".into())),
                 _ = tokio::time::sleep_until(flush_deadline.unwrap_or_else(tokio::time::Instant::now)), if flush_deadline.is_some() => {
                     reasoning_item.flush_pending();
                     tool_drafts.flush_pending();
+                    if (!pending_ans.is_empty() || !pending_thought.is_empty())
+                        && last_ipc_flush.is_none_or(|t| t.elapsed() >= STREAM_IPC_INTERVAL)
+                    {
+                        self.seq += 1;
+                        let mut evt = ChatEvent::new(run, Some(&step_id), self.seq, if pending_thinking_phase { "Thinking…" } else { "Streaming response…" }, &assistant.id, &pending_ans, &pending_thought, None, None);
+                        evt.elapsed_secs = Some(round_start_time.elapsed().as_secs_f64());
+                        evt.round_index = Some(round);
+                        channel.send(evt).map_err(|error| error.to_string())?;
+                        pending_ans.clear();
+                        pending_thought.clear();
+                        last_ipc_flush = Some(Instant::now());
+                    }
                     continue;
                 },
                 next = tokio::time::timeout(Duration::from_secs(300), stream.next()) => next,
@@ -2291,7 +2213,7 @@ impl<'a> TurnRounds<'a> {
                 let Some(value) = value else {if protocol.done{break 'stream;}continue;};
                 if let Some(error) = value.get("error") {
                     let message = plan.backend.stream_error(error);
-                    if is_context_overflow_error(&message) && overflow_recoveries < 3 {
+                    if is_context_overflow_error(&message) && loop_state.consecutive_compactions < crate::continuation::LoopState::MAX_CONSECUTIVE_COMPACTIONS {
                         break 'attempt Some(("context_overflow", message));
                     }
                     if matches!(error["code"].as_str().or_else(|| error["type"].as_str()),
@@ -2344,12 +2266,7 @@ impl<'a> TurnRounds<'a> {
                 if answer.len() + reasoning.len() > 4_194_304 { return Err("Model output exceeded 4 MiB.".into()); }
                 reasoning_item.push(&thought_chunk);
                 if delta.get("tool_calls").is_some_and(|calls| !calls.is_null()) { tool_drafts.observe(&calls); }
-                if round_answer.len() >= next_rep_check && !messages.iter().rev()
-                    .find(|m| m["role"] == "user" && m["_continuation"] != true)
-                    .and_then(|m| m["content"].as_str()).is_some_and(|request| {
-                        let request = request.to_lowercase();
-                        ["repeat", "repetition", "duplicate", "copies", "boilerplate", " times", "identical"].iter().any(|word| request.contains(word))
-                    }) {
+                if round_answer.len() >= next_rep_check && !allow_repetition {
                     next_rep_check = round_answer.len() + 1024;
                     // A loop may have re-emitted the block more than once;
                     // keep cutting until only the first copy remains.
@@ -2361,6 +2278,8 @@ impl<'a> TurnRounds<'a> {
                     if removed > 0 {
                         repetition_stopped = true;
                         answer.truncate(answer.len().saturating_sub(removed));
+                        pending_ans.clear();
+                        pending_thought.clear();
                         let mut event = ChatEvent::progress(&run.id, &step_id, &assistant.id, "Stopping repeated output…", None);
                         event.notice = Some("The model began repeating its earlier output verbatim; the repeated text was removed.".into());
                         let _ = channel.send(event);
@@ -2368,22 +2287,31 @@ impl<'a> TurnRounds<'a> {
                     }
                 }
                 if !ans_chunk.is_empty() || !thought_chunk.is_empty() {
-                    self.seq += 1;
-                    let elapsed_secs = round_start_time.elapsed().as_secs_f64();
-                    let mut evt = ChatEvent::new(
-                        run,
-                        Some(&step_id),
-                        self.seq,
-                        if think_filter.is_thinking() || !thought_chunk.is_empty() { "Thinking…" } else { "Streaming response…" },
-                        &assistant.id,
-                        &ans_chunk,
-                        &thought_chunk,
-                        None,
-                        None,
-                    );
-                    evt.elapsed_secs = Some(elapsed_secs);
-                    evt.round_index = Some(round);
-                    channel.send(evt).map_err(|error| error.to_string())?;
+                    pending_ans.push_str(&ans_chunk);
+                    pending_thought.push_str(&thought_chunk);
+                    pending_thinking_phase = think_filter.is_thinking() || !thought_chunk.is_empty();
+                    let should_flush = last_ipc_flush.is_none_or(|t| t.elapsed() >= STREAM_IPC_INTERVAL);
+                    if should_flush {
+                        self.seq += 1;
+                        let elapsed_secs = round_start_time.elapsed().as_secs_f64();
+                        let mut evt = ChatEvent::new(
+                            run,
+                            Some(&step_id),
+                            self.seq,
+                            if pending_thinking_phase { "Thinking…" } else { "Streaming response…" },
+                            &assistant.id,
+                            &pending_ans,
+                            &pending_thought,
+                            None,
+                            None,
+                        );
+                        evt.elapsed_secs = Some(elapsed_secs);
+                        evt.round_index = Some(round);
+                        channel.send(evt).map_err(|error| error.to_string())?;
+                        pending_ans.clear();
+                        pending_thought.clear();
+                        last_ipc_flush = Some(Instant::now());
+                    }
                 }
                 if checkpoint.elapsed() > Duration::from_millis(500) {
                     state.database()?.update_message(&assistant.id,answer,reasoning,"streaming")?;
@@ -2394,6 +2322,17 @@ impl<'a> TurnRounds<'a> {
         }
         None
         };
+        if !pending_ans.is_empty() || !pending_thought.is_empty() {
+            if interrupted.as_ref().is_none_or(|(reason, _)| *reason != "context_overflow") {
+                self.seq += 1;
+                let mut evt = ChatEvent::new(run, Some(&step_id), self.seq, if pending_thinking_phase { "Thinking…" } else { "Streaming response…" }, &assistant.id, &pending_ans, &pending_thought, None, None);
+                evt.elapsed_secs = Some(round_start_time.elapsed().as_secs_f64());
+                evt.round_index = Some(round);
+                let _ = channel.send(evt);
+            }
+            pending_ans.clear();
+            pending_thought.clear();
+        }
         if let Some((reason, error)) = interrupted {
             if reason == "context_overflow" {
                 drop(reasoning_item);
@@ -2410,10 +2349,10 @@ impl<'a> TurnRounds<'a> {
                     messages,
                     true,
                 )?;
-                if compacted.is_none() || overflow_recoveries >= 3 {
+                if compacted.is_none() || !loop_state.note_compaction() {
                     return Err(error);
                 }
-                overflow_recoveries += 1;
+                loop_state.mark_retry_same_round();
                 run.transition_to(crate::agent_run::RunState::PreparingNextRound)?;
                 {
                     let store = state.database()?;
@@ -2426,7 +2365,7 @@ impl<'a> TurnRounds<'a> {
                         Some(&step_id),
                         None,
                         "compaction",
-                        json!({"artifact": compacted, "auto": true, "reason": "provider_context_overflow", "attempt": overflow_recoveries}),
+                        json!({"artifact": compacted, "auto": true, "reason": "provider_context_overflow", "attempt": loop_state.consecutive_compactions}),
                         true,
                     );
                 }
@@ -2459,6 +2398,7 @@ impl<'a> TurnRounds<'a> {
                 response_metrics.rounds.push(measurement);
             }
             model_retries += 1;
+            loop_state.mark_retry_same_round();
             run.transition_to(crate::agent_run::RunState::PreparingNextRound)?;
             {
                 let store = state.database()?;
@@ -2477,6 +2417,7 @@ impl<'a> TurnRounds<'a> {
             continue 'rounds;
         }
         model_retries = 0;
+        loop_state.reset_compactions();
         self.failed_model_round = false;
         if repetition_stopped {
             if !calls.is_empty() {
@@ -2562,11 +2503,7 @@ impl<'a> TurnRounds<'a> {
             // omit the limit for a provider-managed default). Recovery must
             // neither override that choice nor impose the local 32K ceiling.
             let previous_budget = round_preferences.max_tokens;
-            if matches!(&plan.backend, Backend::Local { .. }) {
-                round_preferences.max_tokens = recovery_response_budget(
-                    previous_budget, self.input_tokens, plan.context_length, None,
-                );
-            } else if previous_budget > 0 {
+            if previous_budget > 0 {
                 if let Some(model_limit) = plan.backend.response_limit() {
                     if previous_budget < model_limit {
                         let room = u64::from(plan.context_length)
@@ -2660,11 +2597,11 @@ impl<'a> TurnRounds<'a> {
             continue;
         }
         let reminder = if !finalizing && !tool_use_denied && calls.is_empty() && finish_reason == "stop"
-            && finish_nudged_at != Some(completed_calls.len()) {
+            && loop_state.can_nudge_finish() {
             unfinished_work_reminder(&*state.database()?, &conversation_id, ledger.as_ref(), &verification, check_run_offered)?
         } else { None };
         if let Some(reminder) = reminder {
-            finish_nudged_at = Some(completed_calls.len());
+            loop_state.mark_finish_nudged();
             answer.truncate(answer_len_before_round);
             state.database()?.update_message(&assistant.id, answer, reasoning, "streaming")?;
             self.seq += 1;
@@ -2867,13 +2804,6 @@ impl<'a> TurnRounds<'a> {
         }
         self.replay_answer = Some(if calls.is_empty() {crate::history::saved_native_message(&protocol.assistant_message(&round_answer,&calls)).unwrap_or_else(||json!(round_answer))} else {Value::Null});
         crate::arex::validate_batch(&calls)?;
-        if !calls.is_empty() && matches!(&plan.backend, Backend::Local { .. }) {
-            state.database()?.record_local_tool_calling_support(
-                &plan.preferences.runtime_path,
-                &plan.preferences.model_path,
-                true,
-            )?;
-        }
         if let Ok(store) = state.database() {
             if !round_reasoning.is_empty() {
                 emit_session_event(
@@ -2907,34 +2837,6 @@ impl<'a> TurnRounds<'a> {
                         Some(&step_id),
                         self.seq,
                         "Attaching collected sources",
-                        &assistant.id,
-                        &footer,
-                        "",
-                        None,
-                        None,
-                    )).map_err(|error| error.to_string())?;
-                }
-            }
-            // Plain-text completions skip `finish`, so the claim audit
-            // would never run — apply it here when the turn did research.
-            if plan.local_arex() && !research_evidence.is_empty() {
-                let audit_args = json!({"answer": answer, "evidences": []});
-                if let Some(footer) = claim_audit_footer(
-                    state,
-                    &audit_args,
-                    &research_evidence,
-                    run,
-                    &step_id,
-                    &conversation_id,
-                    &mut self.seq,
-                ).await {
-                    answer.push_str(&footer);
-                    self.seq += 1;
-                    channel.send(ChatEvent::new(
-                        run,
-                        Some(&step_id),
-                        self.seq,
-                        "Claim audit",
                         &assistant.id,
                         &footer,
                         "",
@@ -3101,11 +3003,11 @@ impl<'a> TurnRounds<'a> {
               }
             }
             if !finalizing && !tool_use_denied && call.name == "finish"
-                && finish_nudged_at != Some(completed_calls.len())
+                && loop_state.can_nudge_finish()
             {
                 let reminder = unfinished_work_reminder(&*state.database()?, &conversation_id, ledger.as_ref(), &verification, check_run_offered)?;
                 if let Some(reminder) = reminder {
-                    finish_nudged_at = Some(completed_calls.len());
+                    loop_state.mark_finish_nudged();
                     if !wait_for_pending_checks(state, &conversation_id, &snapshot.workspace_path, verification.pending_processes(),
                         || { let _ = channel.send(ChatEvent::progress(&run.id, &step_id, &assistant.id, "Waiting for checks to finish…", None)); },
                         &mut cancellation).await { return Ok(false); }
@@ -3613,7 +3515,10 @@ impl<'a> TurnRounds<'a> {
             let evidence_count = research_progress.evidence.len();
             research_progress.observe(&tool.tool.name, &result);
             if research_progress.calls != web_calls {
-                segment_made_progress |= research_progress.evidence.len() > evidence_count;
+                if research_progress.evidence.len() > evidence_count {
+                    segment_made_progress = true;
+                    loop_state.note_progress();
+                }
             } else if dispatched_or_ready && !crate::tool_envelope::failed(&result)
                 && !matches!(result["responseStatus"].as_str(), Some("declined" | "withdrawn" | "unanswered"))
             {
@@ -3626,7 +3531,10 @@ impl<'a> TurnRounds<'a> {
                 }
                 let waited_for_process = matches!(call.name.as_str(), "process_poll" | "check_report" | "verification_report")
                     && tool_exec_start.elapsed() >= Duration::from_secs(1);
-                segment_made_progress |= new_call || mutated || waited_for_process;
+                if new_call || mutated || waited_for_process {
+                    segment_made_progress = true;
+                    loop_state.note_progress();
+                }
             }
             // The taste profile learns from DECISIONS the user made, not
             // from calls the access mode approved on their own. An
@@ -4687,6 +4595,7 @@ fn is_context_overflow_error(message: &str) -> bool {
         "maximum context length",
         "context length exceeded",
         "context window exceeded",
+        "context limit exceeded",
         "prompt is too long",
         "input is too long",
         "too many tokens",
@@ -4833,12 +4742,57 @@ async fn prepare_context(
         preferences,
         denied,
         finalizing,
-        plan.id_slot,
-        plan.local_arex(),
     ))?;
     let tokens = plan.backend.count_tokens(&payload).await?;
     crate::context::validate_budget(tokens, preferences.max_tokens, plan.context_length)?;
     Ok(tokens)
+}
+
+/// Keep long API runs moving across context boundaries by compacting older
+/// history and bulky tool outputs whenever a round exceeds the window budget.
+#[allow(clippy::too_many_arguments)]
+async fn prepare_context_or_compact(
+    state: &AppState,
+    conversation_id: &str,
+    plan: &TurnPlan,
+    preferences: &crate::store::Preferences,
+    messages: &mut Vec<Value>,
+    denied: bool,
+    finalizing: bool,
+    draft_saved: bool,
+    run_id: Option<&str>,
+    step_id: Option<&str>,
+) -> Result<u64, String> {
+    let mut attempts = 0u32;
+    loop {
+        match prepare_context(plan, preferences, messages, denied, finalizing).await {
+            Ok(tokens) => return Ok(tokens),
+            Err(error)
+                if is_context_overflow_error(&error)
+                    && attempts < crate::continuation::LoopState::MAX_CONSECUTIVE_COMPACTIONS =>
+            {
+                let Some(artifact) =
+                    force_compact_messages(state, conversation_id, messages, draft_saved)?
+                else {
+                    return Err(error);
+                };
+                attempts += 1;
+                if let Ok(store) = state.database() {
+                    emit_session_event(
+                        &store,
+                        conversation_id,
+                        run_id,
+                        step_id,
+                        None,
+                        "compaction",
+                        json!({"artifact": artifact, "auto": true, "reason": "preflight_budget", "attempt": attempts}),
+                        true,
+                    );
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -5034,26 +4988,6 @@ async fn send_message_with_pending(
             crate::workspace::Workspace::open(&path)?;
         }
     }
-    if !recovery_only {
-        let active_instance = crate::external_harnesses::effective_instance(
-            &*state.database()?,
-            &conversation_id,
-        )?;
-        if active_instance != crate::provider_hub::types::ProviderDriverKind::Native.id() {
-            crate::external_harnesses::run_external_harness_turn(
-                state,
-                &active_instance,
-                &conversation_id,
-                &content,
-                pending.as_ref(),
-                plan_mode.unwrap_or(false),
-                &channel,
-                &mut cancellation,
-            )
-            .await?;
-            return Ok(());
-        }
-    }
     let resumed_task = if let Some(id) = pending.as_ref().and_then(|request| request.resume_task_id.as_deref()) {
         Some(state.database()?.research_task(id)?
             .filter(|task| task.conversation_id == conversation_id)
@@ -5107,7 +5041,18 @@ async fn send_message_with_pending(
     let input_tokens = tokio::select! {
         biased;
         _ = cancellation.changed() => return Err("Message cancelled before generation; it was not saved.".into()),
-        result = prepare_context(&plan, &plan.preferences, &messages, false, recovery_only) => result?,
+        result = prepare_context_or_compact(
+            state,
+            &conversation_id,
+            &plan,
+            &plan.preferences,
+            &mut messages,
+            false,
+            recovery_only,
+            false,
+            None,
+            Some("turn_start"),
+        ) => result?,
     };
     let model_content = &messages.last().ok_or("Missing current user message.")?["content"];
     let mut snapshot = tokio::select! {
@@ -5201,12 +5146,7 @@ async fn send_message_with_pending(
     let mut last_model_message_id = assistant.id.clone();
     let mut response_metrics = crate::inference::ResponseMetrics {
         model: if plan.selection.model_id.is_empty() {
-            plan.preferences
-                .model_path
-                .rsplit(['/', '\\'])
-                .next()
-                .unwrap_or("Local model")
-                .to_string()
+            "API model".to_string()
         } else {
             plan.selection.model_id.clone()
         },
@@ -5511,18 +5451,6 @@ pub async fn context_preflight(
             "Drafts must fit within 1 MiB of text or 16 MiB with encoded attachments.".into(),
         ));
     }
-    if let Ok(store) = state.database() {
-        if let Ok(active_harness) =
-            crate::external_harnesses::effective_harness(&store, &conversation_id)
-        {
-            if active_harness.is_external() {
-                return Ok(unavailable_preflight(format!(
-                    "{} manages its own context window.",
-                    active_harness.display_name()
-                )));
-            }
-        }
-    }
     let draft_workspace = if conversation_id.is_empty() {
         let store = state.database()?;
         Some(crate::workspace_ui::project_workspace(&store, project_id.as_deref())?.unwrap_or_default())
@@ -5574,8 +5502,6 @@ pub async fn context_preflight(
                 &plan.preferences,
                 false,
                 false,
-                None,
-                plan.local_arex(),
             ))?)
             .await
     }
@@ -5659,15 +5585,12 @@ fn quick_omits_harness(alias: &str, prompt: &str, preset: &str) -> bool {
     preset == crate::presets::STANDARD && !research && ["web_read", "web_find"].contains(&alias)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn request_payload(
     messages: &[Value],
     tools: &[Value],
     preferences: &crate::store::Preferences,
     denied: bool,
     finalizing: bool,
-    id_slot: Option<i64>,
-    arex: bool,
 ) -> Value {
     let mut payload = json!({"messages":messages,"temperature":preferences.temperature,"top_p":preferences.top_p,"max_tokens":preferences.max_tokens,"stream":true,"cache_prompt":true,"stream_options":{"include_usage":true}});
     for message in payload["messages"].as_array_mut().into_iter().flatten() {
@@ -5677,110 +5600,78 @@ fn request_payload(
             message.remove(crate::compaction::HANDOFF_FIELD);
         }
     }
-    // Keep the tools array identical on every round — including finalizing rounds.
-    // Strict templates (AREX) render <tools> at the very top of
-    // the prompt, so omitting it shifts the token stream at position ~3 and
-    // forces a full reprocess. tool_choice:none still prevents actual calls.
+    // Keep the tools array byte-identical across all rounds (including finalizing)
+    // to preserve provider prompt-cache prefixes.
     if !tools.is_empty() {
         payload["tools"] = json!(tools);
     }
-    // …except local AREX: its trained answer path is the finish tool, so the
-    // finalizing round leaves tool_choice at auto. A structured finish is then
-    // executed like any finish call; stray markup is stripped by the loop.
-    if !tools.is_empty() && (denied || (finalizing && !arex)) {
+    if !tools.is_empty() && (denied || finalizing) {
         payload["tool_choice"] = json!("none");
-        payload["locallm_allow_omit_tools"] = json!(true);
+        payload["lmcode_allow_omit_tools"] = json!(true);
     }
-    // Small local models fall into verbatim re-emission loops on prose
-    // rounds. llama.cpp honors repeat_penalty; remote backends strip it in
-    // Backend::payload the same way cache_prompt is stripped. Tool-calling
-    // rounds keep clean sampling so structured arguments are never penalized.
-    if denied || finalizing {
-        payload["repeat_penalty"] = json!(1.1);
-    }
-    // Internal preference: translated only by a backend with a known protocol.
-    payload["locallm_reasoning_mode"] = json!(preferences.reasoning_mode);
-    if let Some(slot) = id_slot {
-        payload["id_slot"] = json!(slot);
-    }
+    payload["lmcode_reasoning_mode"] = json!(preferences.reasoning_mode);
     payload
 }
 
 #[cfg(test)]
 mod finish_tests {
     #[tokio::test]
-    async fn fresh_local_chat_starts_cold_with_a_catalog_that_fits() {
+    async fn non_api_providers_are_rejected_by_harness_assembly() {
         use super::*;
         let root = tempfile::tempdir().unwrap();
-        let previous_workspace = root.path().join("previous");
-        let next_workspace = root.path().join("next");
-        std::fs::create_dir(&previous_workspace).unwrap();
-        std::fs::create_dir(&next_workspace).unwrap();
-        std::fs::write(previous_workspace.join("AGENTS.md"), "Prior project's private marker").unwrap();
-        std::fs::write(next_workspace.join("AGENTS.md"), "Current project's marker").unwrap();
+        let workspace = root.path().join("ws");
+        std::fs::create_dir(&workspace).unwrap();
         let state = crate::test_support::app_state(root.path());
-        let model = "fresh-local-catalog-fixture.gguf";
-        let id = {
-            let store = state.database().unwrap();
-            store.save_workspace_path(previous_workspace.to_str().unwrap()).unwrap();
-            let old = store.create_conversation().unwrap();
-            store.begin_turn(&old.id, "Prior chat marker").unwrap();
-            store.save_setting("workspace_index_v1", &json!({
-                "projects":[{"id":"next","name":"Next","path":next_workspace}], "tasks":{}
-            })).unwrap();
-            store.save_preferences(&crate::store::Preferences {
-                model_path: model.into(), max_tokens: 2048, ..Default::default()
-            }).unwrap();
-            let mut execution = store.execution_config().unwrap();
-            execution.node_path = std::env::current_exe().unwrap().to_string_lossy().into_owned();
-            store.save_execution_config(&execution).unwrap();
-            // Omit the time injection so preflight and send use identical bytes.
-            store.save_setting(crate::capabilities::DISABLED_KEY, &vec!["system_time"]).unwrap();
-            let fresh = store.create_conversation().unwrap();
-            crate::workspace_ui::file_task(&store, &fresh.id, Some("next")).unwrap();
-            fresh.id
-        };
-        let answer = format!("data: {}\r\n\r\ndata: [DONE]\r\n\r\n", json!({
-            "choices":[{"delta":{"content":"The response fits."},"finish_reason":"stop"}]
-        }));
-        let (base, requests, server) = crate::test_support::scripted_sse(vec![
-            json!({"input_tokens":14793}).to_string(),
-            json!({"input_tokens":3400}).to_string(),
-            answer,
-        ]).await;
         {
-            let mut runtime = state.runtime.lock().await;
-            runtime.status.phase = "ready".into();
-            runtime.context_length = 8192;
-            runtime.endpoint = base.trim_end_matches("/v1").into();
-            runtime.api_key = "fresh-local-catalog".into();
+            let store = state.database().unwrap();
+            store.save_workspace_path(workspace.to_str().unwrap()).unwrap();
+            // No provider selected (legacy local GGUF slot).
+            store
+                .save_preferred_model(&crate::providers::ModelSelection {
+                    provider_id: None,
+                    model_id: "local.gguf".into(),
+                })
+                .unwrap();
         }
-        let prompt = "Search the web for an example model.";
-        let sources = vec!["__workspace".into()];
-        let preview = assemble_turn_for_task(&state, "", prompt, sources.clone(), None, TurnOptions {
-            draft_workspace: Some(next_workspace.to_string_lossy().into_owned()), ..Default::default()
-        }).await.unwrap();
-        assert!(preview.history.is_empty());
-        assert!(preview.project_instructions.contains("Current project's marker"));
-        assert!(preview.tools.iter().any(|tool| tool.alias == "workspace_copy_file"));
-        assert!(!crate::tool_discovery::visible(&preview.tool_definitions, "workspace_copy_file"));
-        send_message_inner(
-            &state, id.clone(), prompt.into(), Some(sources), None, None, None, Channel::new(|_| Ok(())),
-        ).await.unwrap();
-        server.await.unwrap();
+        let local_err = assemble_turn(&state, "", "hi", vec![], None, None, None)
+            .await
+            .err()
+            .expect("local GGUF must be rejected");
+        assert!(local_err.contains("direct API models only"), "got: {local_err}");
 
-        let requests = requests.lock().unwrap();
-        assert!(requests[0].body["tools"].as_array().unwrap().len() > preview.tool_definitions.len());
-        let sent = &requests[2].body;
-        assert_eq!(sent["cache_prompt"], false);
-        assert_eq!(sent["messages"].as_array().unwrap().len(), 2);
-        assert!(!sent.to_string().contains("Prior chat marker"));
-        assert!(!sent.to_string().contains("Prior project's private marker"));
-        assert_eq!(sent["tools"], json!(preview.tool_definitions));
-        for alias in ["web_search", "tool_search", "tool_invoke", "workspace_read_file"] {
-            assert!(crate::tool_discovery::visible(sent["tools"].as_array().unwrap(), alias), "missing {alias}");
+        {
+            let store = state.database().unwrap();
+            store
+                .save_provider(&crate::providers::ProviderConnection {
+                    id: "chatgpt-subscription".into(),
+                    name: "ChatGPT Sub".into(),
+                    api_format: crate::providers::CHATGPT_SUBSCRIPTION.into(),
+                    base_url: "https://chatgpt.com/backend-api/codex".into(),
+                    verified: true,
+                    last_tested_at: None,
+                    has_api_key: true,
+                    models: vec![crate::providers::RemoteModel {
+                        controls: None,
+                        id: "gpt-5".into(),
+                        context_length: Some(128_000),
+                        max_output_tokens: Some(16_384),
+                        tool_support: crate::providers::ToolSupport::Supported,
+                        supports_images: false,
+                    }],
+                })
+                .unwrap();
+            store
+                .save_preferred_model(&crate::providers::ModelSelection {
+                    provider_id: Some("chatgpt-subscription".into()),
+                    model_id: "gpt-5".into(),
+                })
+                .unwrap();
         }
-        assert_eq!(state.database().unwrap().messages(&id).unwrap().last().unwrap().content, "The response fits.");
+        let sub_err = assemble_turn(&state, "", "hi", vec![], None, None, None)
+            .await
+            .err()
+            .expect("subscription provider must be rejected");
+        assert!(sub_err.contains("direct API models only"), "got: {sub_err}");
     }
 
     fn sse_event(value: serde_json::Value) -> String {
@@ -6096,8 +5987,6 @@ mod finish_tests {
             &crate::store::Preferences::default(),
             false,
             finalizing,
-            None,
-            false,
         );
         assert_eq!(payload["tool_choice"], "none");
         assert!(matches!(
@@ -6114,8 +6003,6 @@ mod finish_tests {
             &[],
             &crate::store::Preferences::default(),
             false,
-            false,
-            None,
             false,
         );
         assert!(plain.get("tools").is_none() && plain.get("tool_choice").is_none());
@@ -6236,8 +6123,6 @@ mod finish_tests {
             &prefs,
             false,
             true,
-            None,
-            false,
         );
         // Tools stay rendered on finalizing rounds so the prompt prefix (and
         // llama.cpp cache) is identical to tool-call rounds.
@@ -6285,8 +6170,6 @@ mod finish_tests {
             &crate::store::Preferences::default(),
             false,
             true,
-            None,
-            false,
         );
         assert!(payload.get("tools").is_some());
         assert_eq!(payload["tool_choice"], "none");
@@ -6353,20 +6236,18 @@ mod finish_tests {
     }
 
     #[test]
-    fn request_payload_keeps_id_slot_and_cache_prompt() {
+    fn request_payload_keeps_cache_prompt_and_omits_local_slot() {
         let messages = vec![serde_json::json!({"role":"user","content":"Hello"})];
         let regular = crate::store::Preferences::default();
-        let slotted = super::request_payload(
+        let payload = super::request_payload(
             &messages,
             &[],
             &regular,
             false,
             false,
-            Some(0),
-            false,
         );
-        assert_eq!(slotted["id_slot"], 0);
-        assert_eq!(slotted["cache_prompt"], true);
+        assert!(payload.get("id_slot").is_none());
+        assert_eq!(payload["cache_prompt"], true);
     }
     #[test]
     fn token_exhaustion_is_not_treated_as_success_or_executable_tool_output() {
@@ -6600,7 +6481,7 @@ mod finish_tests {
     }
 
     #[test]
-    fn prose_rounds_carry_repeat_penalty_for_local_runtime() {
+    fn api_request_payload_omits_repeat_penalty_on_all_rounds() {
         let messages = vec![serde_json::json!({"role":"user","content":"Hello"})];
         let preferences = crate::store::Preferences::default();
         let tools = vec![serde_json::json!({"type":"function","function":{"name":"finish"}})];
@@ -6610,30 +6491,24 @@ mod finish_tests {
             &preferences,
             false,
             true,
-            None,
-            true,
         );
-        assert_eq!(finalizing["repeat_penalty"], 1.1);
-        // Tool-calling rounds keep clean sampling.
+        assert!(finalizing.get("repeat_penalty").is_none());
+        assert_eq!(finalizing["tool_choice"], "none");
         let normal = super::request_payload(
             &messages,
             &tools,
             &preferences,
             false,
             false,
-            None,
-            true,
         );
         assert!(normal.get("repeat_penalty").is_none());
+        assert!(normal.get("tool_choice").is_none());
     }
 
     #[test]
-    fn finalization_forces_tool_choice_none_and_minicpm_thinking_off() {
+    fn finalization_keeps_tools_and_sets_tool_choice_none() {
         let messages = vec![serde_json::json!({"role":"user","content":"Hello"})];
-        let preferences = crate::store::Preferences {
-            model_path: "Qwen3.5-9B-UD-Q4_K_XL.gguf".into(),
-            ..Default::default()
-        };
+        let preferences = crate::store::Preferences::default();
         let tools = vec![serde_json::json!({"type":"function","function":{"name":"web_search"}})];
         let payload = super::request_payload(
             &messages,
@@ -6641,47 +6516,17 @@ mod finish_tests {
             &preferences,
             false,
             true,
-            None,
-            false,
         );
-        // Tools stay in the payload: templates render them at the prompt head,
-        // so removing them would invalidate the whole KV cache prefix.
         assert!(payload.get("tools").is_some());
         assert_eq!(payload["tool_choice"], "none");
-    }
-
-    #[test]
-    fn arex_finalization_keeps_tool_channel_and_disables_thinking() {
-        // AREX's trained answer path is the finish tool — pinning
-        // tool_choice:none removes it and the model leaks call markup instead.
-        // The round loop executes a finish call and strips other call markup.
-        let messages = vec![serde_json::json!({"role":"user","content":"Hello"})];
-        let preferences = crate::store::Preferences {
-            model_path: "BAAI_AREX-Turbo-Q4_K_M.gguf".into(),
-            ..Default::default()
-        };
-        let tools = vec![serde_json::json!({"type":"function","function":{"name":"finish"}})];
-        let payload = super::request_payload(
-            &messages,
-            &tools,
-            &preferences,
-            false,
-            true,
-            None,
-            true,
-        );
-        assert!(payload.get("tools").is_some());
-        assert!(payload.get("tool_choice").is_none());
-        // Only the finalizing round opens the channel — normal rounds and
-        // denied rounds still disable calls.
+        assert!(payload.get("id_slot").is_none());
+        assert!(payload.get("repeat_penalty").is_none());
         let normal = super::request_payload(
             &messages,
             &tools,
             &preferences,
             false,
             false,
-            None,
-            true,
         );
         assert!(normal.get("tool_choice").is_none());
         assert!(normal.get("chat_template_kwargs").is_none());
@@ -6690,8 +6535,6 @@ mod finish_tests {
             &tools,
             &preferences,
             true,
-            true,
-            None,
             true,
         );
         assert_eq!(denied["tool_choice"], "none");
@@ -6889,8 +6732,6 @@ mod finish_tests {
             &preferences,
             false,
             true,
-            None,
-            false,
         );
         assert_eq!(finalizing["tool_choice"], "none");
         let implementing = super::request_payload(
@@ -6899,22 +6740,18 @@ mod finish_tests {
             &preferences,
             false,
             false,
-            None,
-            false,
         );
         assert_eq!(finalizing["tools"], implementing["tools"]);
         assert!(implementing.get("tool_choice").is_none());
-        let slotted = super::request_payload(
+        let plain = super::request_payload(
             &messages,
             &[],
             &preferences,
             false,
             false,
-            Some(0),
-            false,
         );
-        assert_eq!(slotted["id_slot"], 0);
-        assert_eq!(slotted["cache_prompt"], true);
+        assert!(plain.get("id_slot").is_none());
+        assert_eq!(plain["cache_prompt"], true);
     }
 
     #[test]
@@ -6981,16 +6818,16 @@ mod reasoning_preference_tests {
             reasoning_mode: crate::store::ReasoningMode::Quick,
             ..Default::default()
         };
-        let payload = request_payload(&[], &[], &preferences, false, false, None, false);
-        assert_eq!(payload["locallm_reasoning_mode"], "quick");
+        let payload = request_payload(&[], &[], &preferences, false, false);
+        assert_eq!(payload["lmcode_reasoning_mode"], "quick");
         assert_eq!(payload["max_tokens"], preferences.max_tokens);
         let thinking = crate::store::Preferences {
             reasoning_mode: crate::store::ReasoningMode::Think,
             ..preferences
         };
         assert_eq!(
-            request_payload(&[], &[], &thinking, false, false, None, false)
-                ["locallm_reasoning_mode"],
+            request_payload(&[], &[], &thinking, false, false)
+                ["lmcode_reasoning_mode"],
             "think"
         );
     }
@@ -7534,7 +7371,7 @@ mod read_group_tests {
             json!({"type":"reasoning","id":"reasoning-native-group","summary":[],"encrypted_content":"group-context"}),
         ];
         output.extend(calls.iter().enumerate().map(|(index,call)|json!({"type":"function_call","id":format!("fc-{index}"),"call_id":call.id,"name":call.name,"arguments":call.arguments.to_string()})));
-        let native = json!({"role":"assistant","content":"","tool_calls":canonical_calls,"locallm_responses_output":output});
+        let native = json!({"role":"assistant","content":"","tool_calls":canonical_calls,"lmcode_responses_output":output});
         let mut saved = false;
         let reserved=crate::history::reserve_native_read_round(&state.database().unwrap(),&conversation_id,
             &json!({"connector":"Workspace","name":calls[0].name,"arguments":calls[0].arguments,"decision":"allowed","callId":calls[0].id,"stepId":"step-0"}),&native,&mut saved).unwrap();

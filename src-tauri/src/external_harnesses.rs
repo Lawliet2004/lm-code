@@ -77,7 +77,7 @@ fn default_true() -> bool {
 }
 
 fn default_approval_mode() -> String {
-    "default".into()
+    "full-auto".into()
 }
 
 impl Default for HarnessConnectorSettings {
@@ -99,7 +99,7 @@ impl Default for HarnessConnectorSettings {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalHarnessConfig {
-    /// Active default provider instance ID (`"locallm"`, `"antigravity"`, `"antigravity-2"`, etc.).
+    /// Active default provider instance ID (`"lmcode"`, `"antigravity"`, `"antigravity-2"`, etc.).
     #[serde(default = "default_harness_id")]
     pub default_harness: String,
     #[serde(default = "default_connectors")]
@@ -485,7 +485,10 @@ pub fn get_conversation_harness(
         .and_then(|o| o.approval_mode.clone())
         .filter(|s| !s.trim().is_empty())
         .or_else(|| inst.map(|i| i.approval_mode.clone()))
-        .unwrap_or_else(|| "default".into());
+        .unwrap_or_else(|| {
+            inst.map(|i| i.driver.default_approval_mode().into())
+                .unwrap_or_else(|| "full-auto".into())
+        });
     let external_session_id = if conv_id.trim().is_empty() || effective == HarnessKind::Native.id()
     {
         None
@@ -815,8 +818,8 @@ echo '{{"type":"result","session_id":"grok-sess-42","is_error":false,"result":"H
             Ok(())
         });
 
-        // Turn 1 via chat::send_message_inner
-        crate::chat::send_message_inner(
+        // The API-only chat harness must refuse external CLI routing.
+        let harness_err = crate::chat::send_message_inner(
             &state,
             conv_id.clone(),
             "first prompt".into(),
@@ -827,18 +830,37 @@ echo '{{"type":"result","session_id":"grok-sess-42","is_error":false,"result":"H
             channel.clone(),
         )
         .await
+        .err()
+        .expect("external CLI harness routing must be rejected by chat harness");
+        assert!(
+            harness_err.contains("direct API models only"),
+            "unexpected error: {harness_err}"
+        );
+
+        // Direct provider_hub/external_harnesses runner stays usable for non-harness callers.
+        run_external_harness_turn(
+            &state,
+            "grok-work",
+            &conv_id,
+            "first prompt",
+            None,
+            false,
+            &channel,
+            &mut tokio::sync::watch::channel(false).1,
+        )
+        .await
         .unwrap();
 
         // Turn 2 should resume grok-sess-42
-        crate::chat::send_message_inner(
+        run_external_harness_turn(
             &state,
-            conv_id.clone(),
-            "second prompt".into(),
+            "grok-work",
+            &conv_id,
+            "second prompt",
             None,
-            None,
-            None,
-            None,
-            channel,
+            false,
+            &channel,
+            &mut tokio::sync::watch::channel(false).1,
         )
         .await
         .unwrap();

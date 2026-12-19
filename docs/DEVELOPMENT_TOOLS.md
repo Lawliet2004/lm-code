@@ -45,7 +45,7 @@ Start returns `sessionId` during the configuration phase. Set source or
 exception breakpoints, then send `configurationDone` when supported. DAP source
 paths are workspace relative; line and column positions are one based.
 Inspection supports threads, stack traces, scopes, variables and exceptions.
-Frame and variable references are opaque, issued by LocalLM and invalidated
+Frame and variable references are opaque, issued by LM Code and invalidated
 on resume and subsequent stops. Old or fabricated IDs are rejected.
 
 Request, idle and total lifetime limits are independent of the shell execution
@@ -56,7 +56,7 @@ records. Reverse process-launch requests are refused. Disconnect does not ask
 the adapter to terminate an independently attached debuggee.
 
 For CodeLLDB, use `transport:"codelldb"` with an absolute adapter executable
-and its ordinary adapter arguments. LocalLM binds and retains `127.0.0.1:0`,
+and its ordinary adapter arguments. LM Code binds and retains `127.0.0.1:0`,
 launches the owned adapter with `--connect <port> --auth-token <random token>`,
 and checks its initial `Auth-Token` line before accepting DAP. Transport switches
 cannot be overridden through adapter arguments. This follows CodeLLDB's

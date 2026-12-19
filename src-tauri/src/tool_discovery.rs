@@ -8,7 +8,7 @@ pub const INVOKE: &str = "tool_invoke";
 pub const MAX_CATALOG: usize = 4096;
 pub const MAX_ADVERTISED: usize = 64;
 const MAX_CATALOG_BYTES: usize = 8 * 1024 * 1024;
-pub(crate) const GUIDANCE: &str = "Some authorized tool schemas are deferred to keep the request bounded. Use tool_search to find names and exact input schemas, then tool_invoke to call a discovered tool. Its original validation, approvals and audit still apply. Discovery does not broaden selected sources. Never call tool_search for inline Markdown diagrams, charts, quizzes, flashcards, or templates.";
+pub(crate) const GUIDANCE: &str = "Some authorized tools are deferred. Use tool_search to inspect schemas, then tool_invoke to call one; policies and approvals still apply. Never search for inline Markdown visuals.";
 // Preserve everyday read/edit/process tools when optional development families
 // push the catalog above the provider schema budget. Advanced tools remain
 // discoverable; alphabetical names must not displace core workspace reads.
@@ -66,18 +66,6 @@ const CODING: &[&str] = &[
     "verification_run", "verification_report", "check_run", "check_report",
     "subagent", "todo_add", "todo_update", "compact_conversation", "web_search",
     "ptc_run", "finish", "update_context",
-];
-
-// On a tight local window, keep search and turn controls directly callable.
-// The second group gives ordinary workspace tasks a direct read/edit path.
-const LOCAL_ESSENTIAL: &[&str] = &[
-    "web_search", "web_read", "web_open", "search", "visit", "plan_submit",
-    "ask_user", "goal_status", "goal_update",
-];
-const LOCAL_WORKSPACE: &[&str] = &[
-    "workspace_list_files", "workspace_read_file", "workspace_read_files", "workspace_outline",
-    "workspace_search_content", "workspace_create_file", "workspace_write_file",
-    "workspace_edit_file", "shell_run", "local_execute_command",
 ];
 
 pub fn registry() -> Vec<crate::tool_spec::ToolSpec> {
@@ -148,15 +136,6 @@ pub(crate) fn attach_wrappers(tools: &mut Vec<AgentTool>) -> Result<(), String> 
     Ok(())
 }
 
-pub(crate) fn compact_local(tools: &[AgentTool], include_workspace: bool) -> Vec<Value> {
-    let mut tools: Vec<_> = tools.iter().filter(|tool| {
-        let alias = tool.alias.as_str();
-        CORE.contains(&alias) || LOCAL_ESSENTIAL.contains(&alias)
-            || (include_workspace && LOCAL_WORKSPACE.contains(&alias))
-    }).collect();
-    tools.sort_by(|left, right| left.alias.cmp(&right.alias));
-    tools.into_iter().map(AgentTool::definition).collect()
-}
 pub fn advertised<'a>(tools: impl IntoIterator<Item = &'a AgentTool>) -> Vec<&'a AgentTool> {
     let mut ordered = tools.into_iter().collect::<Vec<_>>();
     ordered.sort_by(|a, b| a.alias.cmp(&b.alias));

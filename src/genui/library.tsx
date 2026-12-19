@@ -135,7 +135,7 @@ function GenuiButton({ props }: { props: Record<string, unknown> }) {
   );
 }
 
-export const locallmLibrary = createLibrary({
+export const lmCodeLibrary = createLibrary({
   id: catalog.GENUI_LIBRARY_VERSION,
   root: catalog.GENUI_ROOT,
   componentGroups: catalog.genuiComponentGroups,

@@ -5,7 +5,7 @@ from pathlib import Path
 import gi
 gi.require_version('Atspi', '2.0')
 from gi.repository import Atspi
-if os.environ.get('LOCALLM_DESKTOP_TEST_ISOLATED') != '1': raise SystemExit('Isolated display required.')
+if os.environ.get('LMCODE_DESKTOP_TEST_ISOLATED') != '1': raise SystemExit('Isolated display required.')
 output = Path(sys.argv[2]); app = subprocess.Popen([sys.argv[1]])
 results = []
 def walk(node, depth=0):

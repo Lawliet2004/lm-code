@@ -5,7 +5,7 @@ from pathlib import Path
 import gi
 gi.require_version('Atspi', '2.0')
 from gi.repository import Atspi
-if os.environ.get('LOCALLM_DESKTOP_TEST_ISOLATED') != '1': raise SystemExit('Isolated display required.')
+if os.environ.get('LMCODE_DESKTOP_TEST_ISOLATED') != '1': raise SystemExit('Isolated display required.')
 output = Path(sys.argv[2]); app = subprocess.Popen([sys.argv[1]])
 results = []
 def walk(node, depth=0):
@@ -47,7 +47,7 @@ try:
     subprocess.run([str(Path(sys.argv[1]).parent/'examples/review_type_smoke'), 'What is 2 + 2? Answer with the number only.'], check=True)
     sent_at = int(time.time()*1000)
     click('Send message')
-    database = output/'data/app.locallm.desktop/locallm.sqlite'
+    database = output/'data/app.lmcode.desktop/lm-code.sqlite'
     row = None
     until = time.monotonic()+100
     while time.monotonic()<until:

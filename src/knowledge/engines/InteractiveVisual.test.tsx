@@ -21,7 +21,7 @@ it('preserves visual source and revision identity and supports new and legacy qu
   expect(artifacts[0]).toMatchObject({ title: 'Oscillation', code, kind: 'knowledge' });
   expect(artifacts[1]).toMatchObject({ groupKey: artifacts[0].groupKey, version: 2 });
   const quiz = '{"id":"q","title":"Quiz","questions":[{"id":"1","type":"mcq","prompt":"Two plus two?","options":["3","4"],"answer":1}]}';
-  expect(parseKnowledgeFence('lm-quiz', quiz)).toEqual(parseKnowledgeFence('locallm-quiz', quiz));
+  expect(parseKnowledgeFence('lm-quiz', quiz)).toEqual(parseKnowledgeFence('lmcode-quiz', quiz));
   expect(parseKnowledgeFence('lm-quiz', quiz).ok).toBe(true);
   expect(parseKnowledgeFence('lm-visual', code)).toMatchObject({ ok: true, artifact: { source: code } });
   expect(parseKnowledgeFence('lm-visual', '1'.repeat(65537)).ok).toBe(false);

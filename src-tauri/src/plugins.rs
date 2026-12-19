@@ -19,7 +19,7 @@
 //! * the plugin tool must be gated behind the `local_execution` capability,
 //!   and
 //! * the plugin tool must always ask for approval (the registry marks the
-//!   schema with `x-locallm-always-ask`), exactly like `shell_run`.
+//!   schema with `x-lmcode-always-ask`), exactly like `shell_run`.
 //!
 //! The command is **argv, never a shell string**: `command[0]` is the
 //! program and `command[1..]` are its arguments, so no quoting, escaping or
@@ -413,7 +413,7 @@ pub fn registry(root: &Path) -> Vec<crate::tool_spec::ToolSpec> {
         .map(|plugin| {
             let mut input = plugin.arguments.clone();
             // A plugin runs with the user's privileges: it always asks.
-            input["x-locallm-always-ask"] = json!(true);
+            input["x-lmcode-always-ask"] = json!(true);
             crate::tool_spec::ToolSpec::new(
                 plugin.name.clone(),
                 plugin.description.clone(),
@@ -748,7 +748,7 @@ mod tests {
                 program,
                 "-c".to_string(),
                 script.to_string(),
-                "locallm-plugin".to_string(),
+                "lmcode-plugin".to_string(),
             ])
         }
     }
@@ -792,7 +792,7 @@ mod tests {
         assert_eq!(specs[0].name, "deploy");
         assert!(specs[0].has_output_contract());
         // A plugin always asks: it runs with the user's privileges.
-        assert_eq!(specs[0].input["x-locallm-always-ask"], json!(true));
+        assert_eq!(specs[0].input["x-lmcode-always-ask"], json!(true));
         assert!(owns(directory.path(), "deploy"));
         assert!(!owns(directory.path(), "missing"));
     }
@@ -959,7 +959,7 @@ mod tests {
         write(
             directory.path(),
             "missing",
-            &plugin_file("missing", json!(["locallm-plugin-that-does-not-exist"]), ""),
+            &plugin_file("missing", json!(["lmcode-plugin-that-does-not-exist"]), ""),
         );
         let (plugins, errors) = load(directory.path());
         assert!(plugins.is_empty());

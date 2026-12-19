@@ -73,7 +73,7 @@ export function PermissionSelector({
   iconOnly = false,
   accessMode = 'ask',
   onAccessModeChange,
-  activeHarness = 'locallm',
+  activeHarness = 'lmcode',
   externalHarnesses,
   approvalMode,
   onApprovalModeChange,
@@ -649,7 +649,7 @@ export function ApprovalDialog({ request, sessionLabel, onResolve, onResolveAskU
       {sessionLabel && <p className="approval-session">Conversation: {sessionLabel}</p>}
       <p>APT will use your system’s configured repositories. It may install dependencies, update software and run package scripts as root.</p>
       <pre className="approval-arguments">{request.installCommand}</pre>
-      <p>Enter your password only in the Linux authentication dialog from Polkit. LocalLM never needs your password.</p>
+      <p>Enter your password only in the Linux authentication dialog from Polkit. LM Code never needs your password.</p>
       {error && <p role="alert">{error}</p>}
       <div className="connector-actions">
         <button type="button" autoFocus className="secondary" disabled={busy} onClick={() => void resolve(false)}>Cancel</button>

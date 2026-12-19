@@ -90,7 +90,7 @@ async fn goal_tool_flow_keeps_independent_release_evidence_and_rechecks_after_ex
     let goal_file = "## 1. Create the release source\n## Verification commands\n```sh\ntest -f app.rs\ngrep -q release app.rs\n```\n";
     std::fs::write(root.join("GOAL.md"), goal_file).unwrap();
     let plan = assemble_turn(&state, &owner, "/goal GOAL.md", vec!["__workspace".into(), "__execution".into()], None, None, None).await.unwrap();
-    let wire = request_payload(&build_turn_messages(&plan), &plan.tool_definitions, &plan.preferences, false, false, None, false);
+    let wire = request_payload(&build_turn_messages(&plan), &plan.tool_definitions, &plan.preferences, false, false);
     assert_eq!(wire["messages"][0]["role"], "system");
     assert_eq!(wire["messages"].to_string().matches("Create the release source").count(), 1);
     assert!(plan.tool_definitions.len() <= 38, "got {} tools", plan.tool_definitions.len());
@@ -913,6 +913,105 @@ async fn provider_context_overflow_auto_compacts_and_retries_cleanly() {
     let events = store.session_events(&owner, None, None).unwrap();
     assert!(events.iter().any(|e| e.event_type == "compaction"
         && e.payload["reason"] == "provider_context_overflow"));
+}
+
+#[tokio::test]
+async fn transient_stream_retry_does_not_burn_segment_round_budget() {
+    use crate::research_tasks::{ResearchTask, TaskBudgets, TaskStatus};
+    let root = tempfile::tempdir().unwrap();
+    let state = crate::test_support::app_state(root.path());
+    crate::test_support::select_fixture_model(&state, root.path());
+    let draft = json!({"choices":[{"delta":{"content":"partial"}, "finish_reason":"tool_calls"}]});
+    let (base, requests, server) = crate::test_support::scripted_sse(vec![
+        format!("data: {draft}\r\n\r\n"),
+        call("read-1", "workspace_read_file", json!({"path":"missing-file.txt"})),
+        text("Done without renewing segment."),
+    ])
+    .await;
+    let owner = conversation(&state, base);
+    let mut task = ResearchTask::new(
+        &owner,
+        "Check file.",
+        TaskBudgets {
+            max_rounds: 2,
+            ..TaskBudgets::for_parent()
+        },
+    )
+    .unwrap();
+    task.status = TaskStatus::Paused;
+    state.database().unwrap().save_research_task(&task).unwrap();
+    send_registered_turn(
+        &state,
+        owner.clone(),
+        "Continue from checkpoint.".into(),
+        Some(vec!["__workspace".into()]),
+        Some(vec![]),
+        None,
+        None,
+        Channel::new(|_| Ok(())),
+        None,
+        None,
+        Some(task.id.clone()),
+    )
+    .await
+    .unwrap();
+    server.await.unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[2].body.get("tool_choice").is_none());
+    let store = state.database().unwrap();
+    let events = store.session_events(&owner, None, None).unwrap();
+    assert!(events
+        .iter()
+        .any(|event| event.event_type == "model_round_retry"));
+    assert!(!events
+        .iter()
+        .any(|event| event.event_type == "work_segment_continued"));
+}
+
+#[tokio::test]
+async fn proactive_preflight_compacts_before_aborting_a_long_round() {
+    let root = tempfile::tempdir().unwrap();
+    let state = crate::test_support::app_state(root.path());
+    crate::test_support::select_fixture_model(&state, root.path());
+    let (base, requests, server) = crate::test_support::scripted_sse(vec![
+        text("Compacted proactively and finished."),
+    ])
+    .await;
+    let owner = conversation(&state, base);
+    {
+        let store = state.database().unwrap();
+        let mut provider = store.provider("fixture-loopback").unwrap().unwrap();
+        provider.models[0].context_length = Some(8192);
+        provider.models[0].max_output_tokens = Some(512);
+        store.save_provider(&provider).unwrap();
+        let filler = "earlier context ".repeat(2000);
+        for _ in 0..2 {
+            let u = store.append_message(&owner, "user", "Earlier request.", "complete").unwrap();
+            let a = store.append_message(&owner, "assistant", &filler, "complete").unwrap();
+            let _ = (u, a);
+        }
+    }
+    send_registered_message(
+        &state,
+        owner.clone(),
+        "Answer cleanly after compaction.".into(),
+        Some(vec![]),
+        Some(vec![]),
+        None,
+        None,
+        Channel::new(|_| Ok(())),
+        None,
+    )
+    .await
+    .unwrap();
+    server.await.unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    let store = state.database().unwrap();
+    let events = store.session_events(&owner, None, None).unwrap();
+    assert!(events.iter().any(|event| {
+        event.event_type == "compaction" && event.payload["reason"] == "preflight_budget"
+    }));
 }
 
 #[test]

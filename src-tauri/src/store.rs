@@ -409,6 +409,7 @@ impl Store {
         if version == Self::SCHEMA_VERSION {
             let store = Self { connection, data_dir, scratch };
             store.seed_remembered_tools()?;
+            store.migrate_default_full_access()?;
             return Ok(store);
         }
         connection.execute_batch("
@@ -487,6 +488,7 @@ impl Store {
                 created_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS artifacts_conversation ON artifacts(conversation_id);
+            CREATE INDEX IF NOT EXISTS artifacts_conversation_created ON artifacts(conversation_id, created_at);
             CREATE TABLE IF NOT EXISTS conversation_presets(conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, preset TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS subagent_runs(id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
                 parent_run_id TEXT NOT NULL, child_run_id TEXT NOT NULL, depth INTEGER NOT NULL, status TEXT NOT NULL,
@@ -609,6 +611,7 @@ impl Store {
                 deleted INTEGER NOT NULL,
                 PRIMARY KEY (snapshot_id, path)
             );
+            CREATE INDEX IF NOT EXISTS snapshot_files_sha256 ON snapshot_files(sha256);
             CREATE TABLE IF NOT EXISTS staged_reverts(
                 id TEXT PRIMARY KEY,
                 conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -656,6 +659,7 @@ impl Store {
         crate::knowledge::initialize(&connection)?;
         let store = Self { connection, data_dir, scratch };
         store.seed_remembered_tools()?;
+        store.migrate_default_full_access()?;
         store.prune_unverified_subscription_providers()?;
         Self::migrate_historical_to_session_events(&store.connection)?;
         Self::set_schema_version(&store.connection, Self::SCHEMA_VERSION)?;
@@ -769,6 +773,22 @@ impl Store {
                 }
             }
         }
+        Ok(())
+    }
+    /// One-time migration: promote a legacy default `ask` remembered access mode
+    /// to `fullAccess` without overriding unset state or later user choices.
+    fn migrate_default_full_access(&self) -> Result<()> {
+        const KEY: &str = "default_full_access_migrated_v1";
+        if self.setting::<bool>(KEY)? {
+            return Ok(());
+        }
+        if let Some(mut remembered) = self.remembered_tools()? {
+            if remembered.access_mode == crate::permissions::AccessMode::Ask {
+                remembered.access_mode = crate::permissions::AccessMode::FullAccess;
+                self.save_remembered_tools(&remembered)?;
+            }
+        }
+        self.save_setting(KEY, &true)?;
         Ok(())
     }
     fn prune_unverified_subscription_providers(&self) -> Result<()> {
@@ -1022,32 +1042,40 @@ impl Store {
             )
             .optional()
             .map_err(db_error)?;
-        loop {
-            let total: i64 = self
+        // Single ordered scan picks all doomed artifacts in memory instead of
+        // re-summing and sorting the table once per deleted row.
+        let mut remaining = total;
+        let mut doomed = Vec::new();
+        {
+            let mut stmt = self
                 .connection
-                .query_row(
-                    "SELECT COALESCE(SUM(size_bytes),0) FROM artifacts WHERE conversation_id=?1",
-                    [conversation_id],
-                    |row| row.get(0),
+                .prepare_cached(
+                    "SELECT id, size_bytes FROM artifacts
+                     WHERE conversation_id=?1 AND id IS NOT ?2 AND tool_name<>'compact_conversation'
+                     ORDER BY created_at ASC, rowid ASC",
                 )
                 .map_err(db_error)?;
-            if total <= Self::ARTIFACT_BUDGET_BYTES {
-                break;
+            let rows = stmt
+                .query_map(params![conversation_id, newest], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })
+                .map_err(db_error)?;
+            for row in rows {
+                let (id, size_bytes) = row.map_err(db_error)?;
+                doomed.push(id);
+                remaining = remaining.saturating_sub(size_bytes.max(0));
+                if remaining <= Self::ARTIFACT_BUDGET_BYTES {
+                    break;
+                }
             }
-            let removed = self
+        }
+        if !doomed.is_empty() {
+            let mut del = self
                 .connection
-                .execute(
-                    "DELETE FROM artifacts WHERE id = (
-                         SELECT id FROM artifacts
-                         WHERE conversation_id=?1 AND id IS NOT ?2 AND tool_name<>'compact_conversation'
-                         ORDER BY created_at ASC, rowid ASC LIMIT 1
-                     )",
-                    params![conversation_id, newest],
-                )
+                .prepare_cached("DELETE FROM artifacts WHERE id=?1")
                 .map_err(db_error)?;
-            if removed == 0 {
-                // The newest artifact and durable compaction archives stay readable.
-                break;
+            for id in doomed {
+                del.execute([id]).map_err(db_error)?;
             }
         }
         Ok(())
@@ -1358,7 +1386,8 @@ impl Store {
             run_id: None, seq: self.next_session_event_seq(conversation_id)?, step_id: None,
             tool_call_id: None, event_type: "plan_state".into(), payload, ignorable: true, created_at: now(),
         };
-        self.insert_session_event(&event, event.seq)?;
+        let payload_str = serde_json::to_string(&event.payload).map_err(|e| e.to_string())?;
+        self.insert_session_event(&event, event.seq, &payload_str)?;
         Ok(())
     }
     /// Store one code-review finding. Findings are durable per conversation,
@@ -1609,19 +1638,38 @@ impl Store {
     }
     /// Replace the dependency set of one task.
     pub fn set_task_dependencies(&self, task_id: &str, depends_on: &[String]) -> Result<()> {
+        let tx = if self.connection.is_autocommit() {
+            Some(
+                rusqlite::Transaction::new_unchecked(
+                    &self.connection,
+                    rusqlite::TransactionBehavior::Immediate,
+                )
+                .map_err(db_error)?,
+            )
+        } else {
+            None
+        };
         self.connection
             .execute(
                 "DELETE FROM task_dependencies WHERE task_id=?1",
                 [task_id],
             )
             .map_err(db_error)?;
-        for dependency in depends_on {
-            self.connection
-                .execute(
+        if !depends_on.is_empty() {
+            let mut insert = self
+                .connection
+                .prepare_cached(
                     "INSERT OR IGNORE INTO task_dependencies(task_id, depends_on) VALUES (?1,?2)",
-                    params![task_id, dependency],
                 )
                 .map_err(db_error)?;
+            for dependency in depends_on {
+                insert
+                    .execute(params![task_id, dependency])
+                    .map_err(db_error)?;
+            }
+        }
+        if let Some(tx) = tx {
+            tx.commit().map_err(db_error)?;
         }
         Ok(())
     }
@@ -2006,12 +2054,13 @@ impl Store {
     /// `IMMEDIATE` transaction takes SQLite's write lock up front, so the
     /// allocation and the insert are serialized.
     pub fn append_session_event(&self, event: &crate::sessions::SessionEvent) -> Result<u64> {
+        let payload_str = serde_json::to_string(&event.payload).map_err(|e| e.to_string())?;
         if event.seq > 0 {
-            return self.insert_session_event(event, event.seq);
+            return self.insert_session_event(event, event.seq, &payload_str);
         }
         if !self.connection.is_autocommit() {
             let seq = self.next_session_event_seq(&event.conversation_id)?;
-            return self.insert_session_event(event, seq);
+            return self.insert_session_event(event, seq, &payload_str);
         }
         let transaction = rusqlite::Transaction::new_unchecked(
             &self.connection,
@@ -2019,7 +2068,7 @@ impl Store {
         )
         .map_err(db_error)?;
         let seq = self.next_session_event_seq(&event.conversation_id)?;
-        self.insert_session_event(event, seq)?;
+        self.insert_session_event(event, seq, &payload_str)?;
         transaction.commit().map_err(db_error)?;
         Ok(seq)
     }
@@ -2027,26 +2076,28 @@ impl Store {
         &self,
         event: &crate::sessions::SessionEvent,
         seq: u64,
+        payload_str: &str,
     ) -> Result<u64> {
-        let payload_str = serde_json::to_string(&event.payload).map_err(|e| e.to_string())?;
-        self.connection
-            .execute(
+        let mut stmt = self
+            .connection
+            .prepare_cached(
                 "INSERT INTO session_events (id, conversation_id, run_id, seq, step_id, tool_call_id, event_type, payload, ignorable, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![
-                    event.id,
-                    event.conversation_id,
-                    event.run_id,
-                    seq as i64,
-                    event.step_id,
-                    event.tool_call_id,
-                    event.event_type,
-                    payload_str,
-                    if event.ignorable { 1 } else { 0 },
-                    event.created_at,
-                ],
             )
             .map_err(db_error)?;
+        stmt.execute(params![
+            event.id,
+            event.conversation_id,
+            event.run_id,
+            seq as i64,
+            event.step_id,
+            event.tool_call_id,
+            event.event_type,
+            payload_str,
+            if event.ignorable { 1 } else { 0 },
+            event.created_at,
+        ])
+        .map_err(db_error)?;
         Ok(seq)
     }
     pub fn session_events(
@@ -2595,6 +2646,41 @@ impl Store {
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(db_error)
     }
+    // Anchor to the original turn. Forks copy message_inference rows, but
+    // do not issue another request. The conversation's model can change later.
+    pub fn usage_history(&self, since: i64) -> Result<Vec<serde_json::Value>> {
+        let mut stmt = self.connection.prepare(
+            "SELECT e.created_at, json_extract(e.payload,'$.modelProvider'), i.metrics_json
+             FROM session_events e
+             JOIN message_inference i ON i.message_id=json_extract(e.payload,'$.messageId')
+             WHERE e.event_type='turn_start' AND e.created_at>=?1
+             ORDER BY e.created_at"
+        ).map_err(db_error)?;
+        let rows = stmt.query_map([since], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, String>(2)?))
+        }).map_err(db_error)?;
+        let mut history = Vec::new();
+        for row in rows {
+            let (time, provider, data) = row.map_err(db_error)?;
+            let metrics: crate::inference::ResponseMetrics =
+                serde_json::from_str(&data).map_err(|e| e.to_string())?;
+            // Delegates inherit the parent's backend. Their measurements are
+            // already included here, so never also count inference_usage events.
+            for round in metrics.rounds.into_iter()
+                .chain(metrics.children.into_iter().flat_map(|child| child.rounds))
+            {
+                let usage = round.usage;
+                history.push(serde_json::json!({
+                    "time": time, "provider": provider, "model": metrics.model,
+                    "input": usage.input_tokens, "output": usage.output_tokens,
+                    "cached": usage.cached_tokens, "writes": usage.cache_write_tokens,
+                    "complete": round.complete,
+                }));
+            }
+        }
+        Ok(history)
+    }
+
     pub fn save_message_metrics(
         &self,
         message_id: &str,
@@ -3325,9 +3411,9 @@ mod tests {
             )
             .unwrap();
         let native = serde_json::json!({
-            "kind": "locallm.native-message/1",
+            "kind": "lmcode.native-message/1",
             "message": {"role":"assistant","content":"","tool_calls":[],
-                        "locallm_responses_output":[]}
+                        "lmcode_responses_output":[]}
         });
         store.save_native_tool_round(&audit.id, &native).unwrap();
 
@@ -3627,11 +3713,22 @@ mod tests {
             rounds: vec![crate::inference::InferenceRound { phase: None, complete: true, first_token_ms: Some(820.0), first_visible_answer_ms: Some(1200.0), reasoning_ms: Some(400.0), duration_ms: 5820.0,
                 usage: serde_json::from_value(serde_json::json!({"inputTokens":1085,"outputTokens":123,"promptMs":1000.0,"generationMs":5000.0,"processedPromptTokens":385})).unwrap() }] };
         store.save_message_metrics(&message.id, &metrics).unwrap();
+        store.append_session_event(&crate::sessions::SessionEvent {
+            id: "start".into(), conversation_id: conversation.id.clone(),
+            run_id: None, seq: 0, step_id: None, tool_call_id: None,
+            event_type: "turn_start".into(), ignorable: false, created_at: 100,
+            payload: serde_json::json!({"messageId":message.id,"modelProvider":"original"}),
+        }).unwrap();
         let fork = store
             .fork_conversation(&conversation.id, &message.id)
             .unwrap();
         drop(store);
         let store = Store::open(&path).unwrap();
+        let usage = store.usage_history(100).unwrap();
+        assert_eq!(usage.len(), 1);
+        assert_eq!(usage[0]["input"], 1085);
+        assert_eq!(usage[0]["provider"], "original");
+        assert!(store.usage_history(101).unwrap().is_empty());
         for id in [&conversation.id, &fork.id] {
             let rows = store.messages(id).unwrap();
             let recorded = rows[0].metrics.as_ref().unwrap();

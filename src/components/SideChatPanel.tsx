@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -8,6 +8,7 @@ import {
   Paperclip,
   RotateCcw,
   Square,
+  Upload,
   X,
 } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
@@ -17,10 +18,21 @@ import {
   clipboardImageToFile,
   composeMessage,
   extractClipboardFiles,
+  extractDroppedFiles,
   hasClipboardImageUri,
+  isFileDrag,
   readAttachment,
+  userMessageParts,
   type Attachment,
 } from '../lib/attachments';
+import { registerDropTarget } from '../lib/dropTargets';
+import { ImageLightbox, ImageLightboxAttachContext, ImagePreviewDialog, type EditedImageAttachInput } from './ImageLightbox';
+import { applyImageEditSave, restoreImageEditVersion } from '../lib/imageEditor';
+import { languageFromPath } from '../lib/highlight';
+import { isPdfPath } from '../lib/sidebarLinks';
+import { useSidebarRouter } from '../lib/sidebarContext';
+import { CodeBlock } from './CodeBlock';
+import { FileTypeIcon } from './FileTypeIcon';
 import { remoteModelReady } from '../lib/providers';
 import {
   COMPACT_EFFORT_LABELS,
@@ -91,6 +103,10 @@ export interface SideChatContext {
   runtimeReady?: boolean;
   runtimeModelPath?: string | null;
   onToggleFavoriteModel?: (fav: FavoriteModel) => Promise<void>;
+  onSetDefaultProvider?: (
+    instanceId: string,
+    options?: { modelId?: string; preferredModel?: ModelSelection },
+  ) => Promise<void>;
   onRefreshHarnesses?: () => Promise<void>;
   refreshingHarnesses?: boolean;
   onConfigureHarnesses?: (account?: string) => void;
@@ -128,20 +144,9 @@ function summarizeTitle(prompt: string): string {
   return firstLine.length > 28 ? `${firstLine.slice(0, 27)}…` : firstLine;
 }
 
-function unwrapUserContent(content: string): string {
-  try {
-    const parsed = JSON.parse(content);
-    if (parsed && parsed.kind === 'locallm-attachments-v1' && typeof parsed.text === 'string') {
-      return parsed.text;
-    }
-  } catch {
-    // Plain user message text.
-  }
-  return content;
-}
-
-function SideChatMessage({ message, active }: { message: Message; active: boolean }) {
+const SideChatMessage = memo(function SideChatMessage({ message, active }: { message: Message; active: boolean }) {
   const { copied, copyText } = useCopyFeedback();
+  const sidebar = useSidebarRouter();
 
   if (message.role === 'tool') {
     const record = toolRecord(message);
@@ -201,9 +206,14 @@ function SideChatMessage({ message, active }: { message: Message; active: boolea
     );
   }
 
-  const displayContent = message.role === 'user' ? unwrapUserContent(message.content) : message.content;
+  const { text: displayContent, attachments: attached } = useMemo(
+    () => (message.role === 'user' ? userMessageParts(message.content) : { text: message.content, attachments: [] }),
+    [message.role, message.content],
+  );
+  const attachedImages = useMemo(() => attached.filter(file => Boolean(file.imageUrl)), [attached]);
+  const attachedFiles = useMemo(() => attached.filter(file => !file.imageUrl), [attached]);
   const streaming = message.status === 'streaming';
-  if (streaming && !displayContent.trim() && !message.reasoning && !message.presentation && !message.metrics) {
+  if (streaming && !displayContent.trim() && !attachedImages.length && !attachedFiles.length && !message.reasoning && !message.presentation && !message.metrics) {
     return null;
   }
 
@@ -232,7 +242,60 @@ function SideChatMessage({ message, active }: { message: Message; active: boolea
         message={{ ...message, content: displayContent }}
         assistant={message.role === 'assistant'}
         streaming={streaming}
+        onOpenFile={sidebar?.openFile}
+        onOpenLink={sidebar?.openLink}
+        workspacePath={sidebar?.workspacePath}
       />
+      {attachedImages.length > 0 && (
+        <div className="markdown">
+          {attachedImages.map((file, index) => (
+            <details key={index} className="message-attachment">
+              <summary>{file.name}</summary>
+              <ImageLightbox src={file.imageUrl} alt={file.name} />
+            </details>
+          ))}
+        </div>
+      )}
+      {attachedFiles.length > 0 && (
+        <div className="message-attachment-list">
+          {attachedFiles.map((file, index) => {
+            const isPdf = Boolean(file.mediaUrl?.startsWith('data:application/pdf') || isPdfPath(file.name));
+            if (sidebar && (isPdf ? file.mediaUrl : file.content !== undefined)) {
+              return (
+                <button
+                  key={index}
+                  type="button"
+                  className="message-attachment-btn"
+                  aria-label={`Open ${file.name} in right sidebar`}
+                  title={`Open ${file.name} in right sidebar`}
+                  onClick={() => {
+                    if (isPdf && file.mediaUrl) {
+                      sidebar.openDocument({ kind: 'pdf', title: file.name, mediaUrl: file.mediaUrl, path: file.name });
+                    } else {
+                      sidebar.openDocument({
+                        kind: 'document',
+                        title: file.name,
+                        content: file.content ?? '',
+                        path: file.name,
+                        language: languageFromPath(file.name),
+                      });
+                    }
+                  }}
+                >
+                  <FileTypeIcon path={file.name} size={14} />
+                  <span>{file.name}</span>
+                </button>
+              );
+            }
+            return (
+              <details key={index} className="message-attachment">
+                <summary><FileTypeIcon path={file.name} size={14} /> <span>{file.name}</span></summary>
+                {isPdf ? <p className="muted">PDF attachment</p> : <CodeBlock code={file.content ?? ''} language={languageFromPath(file.name)} defaultWrap lineNumbers ariaLabel={file.name} />}
+              </details>
+            );
+          })}
+        </div>
+      )}
       {message.metrics && <ResponseMetrics message={message} />}
       {(message.status === 'interrupted' || message.status === 'error') && (
         <p className={`message-state message-state-${message.status}`} role="status">
@@ -241,16 +304,45 @@ function SideChatMessage({ message, active }: { message: Message; active: boolea
       )}
     </article>
   );
-}
+});
 
-export function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleChange, onCloseSelf, register }: Props) {
+export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleChange, onCloseSelf, register }: Props) {
+  const sidebar = useSidebarRouter();
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState('');
   const [quotes, setQuotes] = useState<QuotedSelection[]>([]);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [previewImage, setPreviewImage] = useState<{ attachmentId?: string; src: string; alt: string } | null>(null);
+  const activePreviewAttachment = previewImage?.attachmentId
+    ? attachments.find(item => item.id === previewImage.attachmentId)
+    : undefined;
+  const attachEditedImage = useCallback((item: EditedImageAttachInput) => {
+    if (attachments.length >= 8) {
+      setError('Attach up to 8 files per message.');
+      return false;
+    }
+    const created: Attachment = {
+      id: crypto.randomUUID(),
+      name: item.name,
+      size: item.size,
+      content: '',
+      imageUrl: item.imageUrl,
+      imageEdit: {
+        originalImageUrl: item.baseImageUrl,
+        originalSize: item.baseSize || item.size,
+        savedState: item.editState,
+        savedHistory: [{ imageUrl: item.baseImageUrl, size: item.baseSize || item.size }],
+      },
+    };
+    setError('');
+    setAttachments(curr => [...curr, created]);
+    return true;
+  }, [attachments.length]);
   const [readingFiles, setReadingFiles] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const shellRef = useRef<HTMLDivElement>(null);
+  const dragDepthRef = useRef(0);
   const [generating, setGenerating] = useState(false);
   const [promoting, setPromoting] = useState(false);
   const [error, setError] = useState('');
@@ -353,14 +445,18 @@ export function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleCha
     }
   }, []);
 
+  const registerRef = useRef(register);
+  registerRef.current = register;
+
   useEffect(() => {
-    if (!register) return;
-    register({
+    const fn = registerRef.current;
+    if (!fn) return;
+    fn({
       generating: () => generatingRef.current,
       cleanup: cleanupConversation,
     });
-    return () => register(null);
-  }, [register, cleanupConversation]);
+    return () => registerRef.current?.(null);
+  }, [cleanupConversation]);
 
   const scrollToLatest = useCallback(() => {
     const el = scrollRef.current;
@@ -380,10 +476,14 @@ export function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleCha
   const providers = context?.providers;
   const effectiveHarness: HarnessKind = modelOverride
     ? modelOverride.harness
-    : context?.activeHarness ?? 'locallm';
+    : context?.activeHarness ?? 'lmcode';
   useEffect(() => {
     const field = inputRef.current;
     if (!field) return;
+    if (!draft) {
+      field.style.height = '';
+      return;
+    }
     field.style.height = 'auto';
     field.style.height = `${field.scrollHeight}px`;
   }, [draft]);
@@ -398,7 +498,7 @@ export function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleCha
     ? modelOverride.modelSelection
     : context?.modelSelection ?? context?.preferredModel ?? { providerId: null, modelId: '' };
 
-  const usingExternal = effectiveHarness !== 'locallm';
+  const usingExternal = effectiveHarness !== 'lmcode';
   const activeAccount = externalHarnesses?.find(h => h.id === effectiveHarness);
   const resolvedExternalModel = usingExternal
     ? resolveModelInfo(externalHarnesses, effectiveHarness, effectiveHarnessModel)
@@ -444,7 +544,7 @@ export function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleCha
     ? activeAccount?.driver ?? effectiveHarness
     : effectiveModelSelection.providerId
       ? resolveApiProviderBrand(selectedApiProvider)
-      : 'locallm';
+      : 'lmcode';
   const activeModelBadge = usingExternal ? accountBadges.get(effectiveHarness) ?? null : null;
   const activeEffortCode = resolvedExternalModel?.supportedEfforts.length
     ? effectiveHarnessEffort || resolvedExternalModel.defaultEffort || ''
@@ -480,7 +580,7 @@ export function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleCha
 
   const handleSelectBuiltInModel = useCallback(async (selection: ModelSelection) => {
     const nextOverride: SideModelOverride = {
-      harness: 'locallm',
+      harness: 'lmcode',
       harnessModel: null,
       harnessEffort: null,
       modelSelection: selection,
@@ -491,7 +591,7 @@ export function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleCha
     if (id && nativeAvailable) {
       try {
         if (typeof api.setConversationHarness === 'function') {
-          await api.setConversationHarness(id, 'locallm', { model: '', reasoningEffort: '' });
+          await api.setConversationHarness(id, 'lmcode', { model: '', reasoningEffort: '' });
         }
         if (typeof api.saveConversationModel === 'function') {
           await api.saveConversationModel(id, selection);
@@ -520,6 +620,41 @@ export function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleCha
       if (mountedRef.current) setReadingFiles(false);
     }
   }, [attachments, draft, generating, promoting, readingFiles]);
+
+  const dropStateRef = useRef({ attachments, draft, generating, promoting, readingFiles });
+  dropStateRef.current = { attachments, draft, generating, promoting, readingFiles };
+
+  useEffect(() => {
+    const el = shellRef.current;
+    if (!el) return;
+    return registerDropTarget(el, ({ attachments: added, errors }) => {
+      if (!mountedRef.current) return;
+      const state = dropStateRef.current;
+      if (errors.length && !added.length) {
+        setError(errors.join(' '));
+        return;
+      }
+      if (state.readingFiles || state.generating || state.promoting) {
+        setError('Wait for the current action to finish before attaching files.');
+        return;
+      }
+      if (added.length) {
+        if (state.attachments.length + added.length > 8) {
+          setError('Attach up to 8 files per message.');
+          return;
+        }
+        try {
+          composeMessage(state.draft, [...state.attachments, ...added]);
+          setAttachments(curr => [...curr, ...added]);
+          setError(errors.join(' '));
+        } catch (e) {
+          setError(errorMessage(e));
+        }
+      } else if (errors.length) {
+        setError(errors.join(' '));
+      }
+    });
+  }, []);
 
   const cancel = useCallback(() => {
     const request = requestRef.current;
@@ -608,14 +743,14 @@ export function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleCha
     try {
       if (!id) {
         const agent = modelOverride
-          ? modelOverride.harness !== 'locallm'
+          ? modelOverride.harness !== 'lmcode'
             ? {
                 harness: modelOverride.harness,
                 model: modelOverride.harnessModel ?? undefined,
                 reasoningEffort: modelOverride.harnessEffort ?? undefined,
                 approvalMode: context?.activeHarnessApprovalMode ?? undefined,
               }
-            : { harness: 'locallm' }
+            : { harness: 'lmcode' }
           : context?.agentForNewChat?.();
         const conversation = await api.createConversation(context?.projectId ?? null, agent);
         id = conversation.id;
@@ -634,7 +769,7 @@ export function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleCha
           context?.onTaskMetaChanged?.(metaIndex);
         }
 
-        if (modelOverride && modelOverride.harness === 'locallm') {
+        if (modelOverride && modelOverride.harness === 'lmcode') {
           if (api.saveConversationModel) {
             await api.saveConversationModel(id, modelOverride.modelSelection);
           }
@@ -672,6 +807,34 @@ export function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleCha
       }
 
       request.backendStarted = true;
+      const pendingDeltas = new Map<string, { content: string; reasoning: string }>();
+      let deltaFrame: number | null = null;
+      const flushPendingDeltas = () => {
+        if (deltaFrame !== null) {
+          cancelAnimationFrame(deltaFrame);
+          deltaFrame = null;
+        }
+        if (pendingDeltas.size === 0 || !mountedRef.current) return;
+        const batch = Array.from(pendingDeltas.entries());
+        pendingDeltas.clear();
+        setMessages(current => {
+          let next = current;
+          let changed = false;
+          for (const [messageId, delta] of batch) {
+            const idx = next.findIndex(message => message.id === messageId);
+            if (idx >= 0) {
+              if (!changed) { next = next.slice(); changed = true; }
+              const message = next[idx];
+              next[idx] = { ...message, content: message.content + delta.content, reasoning: message.reasoning + delta.reasoning };
+            } else if (delta.content || delta.reasoning) {
+              if (!changed) { next = next.slice(); changed = true; }
+              next.push({ id: messageId, conversationId: activeId, role: 'assistant', content: delta.content, reasoning: delta.reasoning, status: 'streaming', createdAt: Date.now() });
+            }
+          }
+          return next;
+        });
+      };
+      try {
       await api.sendMessage(
         activeId,
         content,
@@ -686,6 +849,7 @@ export function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleCha
             return;
           }
           if (event.presentation) {
+            flushPendingDeltas();
             setMessages(current =>
               current.map(m =>
                 m.id === event.messageId
@@ -713,6 +877,7 @@ export function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleCha
             const toolMsgId = toolOperationId(stream.toolCallId, event.runId, event.stepId);
             streamedTools.add(toolMsgId);
             if (stream.type === 'started') {
+              flushPendingDeltas();
               setMessages(current => {
                 if (current.some(m => m.id === toolMsgId)) return current;
                 return [
@@ -750,6 +915,7 @@ export function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleCha
               return;
             }
             if (stream.type === 'finished') {
+              flushPendingDeltas();
               const output = toolOutput.read(activeId, toolMsgId);
               setMessages(current =>
                 current.map(m => {
@@ -774,31 +940,43 @@ export function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleCha
           }
 
           if (!event.messageId || (!event.replaceDraft && !event.content && !event.reasoning)) return;
-          setMessages(current => {
-            const existing = current.find(message => message.id === event.messageId);
-            if (existing) {
-              return current.map(message =>
-                message.id === event.messageId
-                  ? {
-                      ...message,
-                      content: event.replaceDraft ? event.content : message.content + event.content,
-                      reasoning: event.replaceDraft ? event.reasoning : message.reasoning + event.reasoning,
-                    }
-                  : message,
-              );
-            }
-            if (!event.content && !event.reasoning) return current;
-            return [
-              ...current,
-              { id: event.messageId, conversationId: activeId, role: 'assistant', content: event.content, reasoning: event.reasoning, status: 'streaming', createdAt: Date.now() },
-            ];
-          });
+          if (event.replaceDraft) {
+            pendingDeltas.delete(event.messageId);
+            flushPendingDeltas();
+            setMessages(current => {
+              const existing = current.find(message => message.id === event.messageId);
+              if (existing) {
+                return current.map(message =>
+                  message.id === event.messageId
+                    ? { ...message, content: event.content, reasoning: event.reasoning }
+                    : message,
+                );
+              }
+              if (!event.content && !event.reasoning) return current;
+              return [
+                ...current,
+                { id: event.messageId, conversationId: activeId, role: 'assistant', content: event.content, reasoning: event.reasoning, status: 'streaming', createdAt: Date.now() },
+              ];
+            });
+            return;
+          }
+          const entry = pendingDeltas.get(event.messageId);
+          if (entry) {
+            entry.content += event.content;
+            entry.reasoning += event.reasoning;
+          } else {
+            pendingDeltas.set(event.messageId, { content: event.content, reasoning: event.reasoning });
+          }
+          if (deltaFrame === null) deltaFrame = requestAnimationFrame(flushPendingDeltas);
         },
         context?.connectorIds ?? [],
         context?.connectorTools ?? [],
         false,
         context?.reasoningMode,
       );
+      } finally {
+        flushPendingDeltas();
+      }
     } catch (e) {
       if (createdNew && !request.backendStarted && id) {
         const orphanId = id;
@@ -846,7 +1024,45 @@ export function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleCha
   const hasReplyCue = last?.role === 'assistant' && last.status === 'streaming' && Boolean(last.content.trim() || last.reasoning);
 
   return (
-    <div className="sidechat-shell" data-tab-key={tabKey}>
+    <div
+      ref={shellRef}
+      className="sidechat-shell"
+      data-tab-key={tabKey}
+      data-drop-zone="sidechat"
+      onDragEnter={event => {
+        if (!isFileDrag(event.dataTransfer)) return;
+        event.preventDefault();
+        dragDepthRef.current += 1;
+        setDragging(true);
+      }}
+      onDragOver={event => {
+        if (!isFileDrag(event.dataTransfer)) return;
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+        setDragging(true);
+      }}
+      onDragLeave={event => {
+        if (event.relatedTarget && event.currentTarget.contains(event.relatedTarget as Node)) return;
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) setDragging(false);
+      }}
+      onDrop={event => {
+        if (!isFileDrag(event.dataTransfer)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        dragDepthRef.current = 0;
+        setDragging(false);
+        const dropped = extractDroppedFiles(event.dataTransfer);
+        if (dropped.length) void attachFiles(dropped);
+      }}
+    >
+      <div className={`drop-overlay${dragging ? '' : ' drop-overlay-native'}`} aria-live="polite">
+        <div className="drop-overlay-card">
+          <Upload size={18} aria-hidden="true" />
+          <strong>Drop files to attach</strong>
+          <span>Images, PDFs, MP4, or text</span>
+        </div>
+      </div>
       <header className="sidechat-header">
         <div className="sidechat-header-title" title={modelLabel}>
           <span className="sidechat-header-icon" aria-hidden="true">
@@ -903,8 +1119,10 @@ export function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleCha
           const el = scrollRef.current;
           if (!el) return;
           const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 96;
-          followRef.current = nearBottom;
-          setShowJumpToLatest(!nearBottom);
+          if (followRef.current !== nearBottom) {
+            followRef.current = nearBottom;
+            setShowJumpToLatest(!nearBottom);
+          }
         }}
       >
         {messages.length === 0 && !generating ? (
@@ -915,9 +1133,11 @@ export function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleCha
           </div>
         ) : (
           <div className="sidechat-messages">
+            <ImageLightboxAttachContext.Provider value={attachEditedImage}>
             {messages.map(message => (
               <SideChatMessage key={message.id} message={message} active={generating && !waiting && message === last} />
             ))}
+            </ImageLightboxAttachContext.Provider>
             {generating && !(modelActivity && (hasReplyCue || (last?.role === 'tool' && last.status === 'streaming'))) && (
               <div className="activity-live" role="status">
                 {modelActivity ? <ThinkingIndicator /> : <ActivityMarker active={!waiting} />}
@@ -966,21 +1186,7 @@ export function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleCha
         />
       )}
 
-      <div
-        className={`sidechat-composer${dragging ? ' composer-dragging' : ''}`}
-        onDragOver={event => {
-          event.preventDefault();
-          if (event.dataTransfer.types.includes('Files')) setDragging(true);
-        }}
-        onDragLeave={event => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false);
-        }}
-        onDrop={event => {
-          event.preventDefault();
-          setDragging(false);
-          void attachFiles(Array.from(event.dataTransfer.files));
-        }}
-      >
+      <div className={`sidechat-composer${dragging ? ' composer-dragging' : ''}`}>
         <input
           ref={fileInputRef}
           className="sidechat-file-input"
@@ -1012,6 +1218,7 @@ export function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleCha
               effortDisabled={generating || promoting || busy}
               preferredModel={context?.preferredModel}
               onSelectHarnessSelection={handleSelectHarnessSelection}
+              onSetDefaultProvider={context?.onSetDefaultProvider}
               onToggleFavorite={context?.onToggleFavoriteModel}
               onRefreshHarnesses={context?.onRefreshHarnesses}
               refreshingHarnesses={context?.refreshingHarnesses}
@@ -1051,8 +1258,58 @@ export function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleCha
           <div className="sidechat-attachments" aria-label="Attached files">
             {attachments.map(file => (
               <div className="sidechat-attachment-chip" key={file.id}>
-                <FileText size={13} aria-hidden="true" />
-                <span>{file.name}</span>
+                {file.imageUrl ? (
+                  <button
+                    type="button"
+                    className="sidechat-attachment-preview"
+                    aria-label={`Preview ${file.name}`}
+                    title={`Preview ${file.name}`}
+                    onClick={() => setPreviewImage({ attachmentId: file.id, src: file.imageUrl!, alt: file.name })}
+                  >
+                    <img src={file.imageUrl} alt="" width={18} height={18} className="sidechat-attachment-thumb" />
+                    <span>
+                      {file.name}
+                      {file.imageEdit && file.imageUrl !== file.imageEdit.originalImageUrl && (
+                        <span className="attachment-edited-note"> · Edited</span>
+                      )}
+                    </span>
+                  </button>
+                ) : sidebar && !file.mediaUrl?.startsWith('data:video/') ? (
+                  <button
+                    type="button"
+                    className="sidechat-attachment-preview"
+                    aria-label={`Open ${file.name} in right sidebar`}
+                    title={`Open ${file.name} in right sidebar`}
+                    onClick={() => {
+                      if (file.mediaUrl?.startsWith('data:application/pdf') || isPdfPath(file.name)) {
+                        sidebar.openDocument({
+                          kind: 'pdf',
+                          title: file.name,
+                          mediaUrl: file.mediaUrl,
+                          path: file.name,
+                          bytes: file.size,
+                        });
+                      } else {
+                        sidebar.openDocument({
+                          kind: 'document',
+                          title: file.name,
+                          content: file.content,
+                          path: file.name,
+                          language: languageFromPath(file.name),
+                          bytes: file.size,
+                        });
+                      }
+                    }}
+                  >
+                    <FileTypeIcon path={file.name} size={13} />
+                    <span>{file.name}</span>
+                  </button>
+                ) : (
+                  <>
+                    {file.mediaUrl?.startsWith('data:video/') ? <FileText size={13} aria-hidden="true" /> : <FileTypeIcon path={file.name} size={13} />}
+                    <span>{file.name}</span>
+                  </>
+                )}
                 <button
                   type="button"
                   className="icon-button"
@@ -1171,6 +1428,43 @@ export function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleCha
           </div>
         </div>
       </div>
+      <ImagePreviewDialog
+        open={Boolean(previewImage)}
+        src={activePreviewAttachment?.imageUrl ?? previewImage?.src}
+        alt={activePreviewAttachment?.name ?? previewImage?.alt}
+        editHistory={activePreviewAttachment?.imageEdit}
+        onSaveEdit={
+          activePreviewAttachment
+            ? payload => {
+                const targetId = activePreviewAttachment.id;
+                setAttachments(curr =>
+                  curr.map(item => {
+                    if (item.id !== targetId || !item.imageUrl) return item;
+                    const updated = applyImageEditSave(item.imageUrl, item.size, item.imageEdit, payload);
+                    return { ...item, ...updated };
+                  }),
+                );
+                setPreviewImage(prev => (prev?.attachmentId === targetId ? { ...prev, src: payload.imageUrl } : prev));
+              }
+            : undefined
+        }
+        onRestoreVersion={
+          activePreviewAttachment
+            ? target => {
+                const targetId = activePreviewAttachment.id;
+                setAttachments(curr =>
+                  curr.map(item => {
+                    if (item.id !== targetId) return item;
+                    const restored = restoreImageEditVersion(item.imageEdit, target);
+                    if (!restored) return item;
+                    return { ...item, ...restored };
+                  }),
+                );
+              }
+            : undefined
+        }
+        onClose={() => setPreviewImage(null)}
+      />
     </div>
   );
-}
+});

@@ -12,7 +12,7 @@ interface DeckProgressState {
 }
 
 function storageKey(conversationId: string | undefined, artifactId: string) {
-  return `locallm:kw:flashcards:${conversationId ?? 'global'}:${artifactId}`;
+  return `lmcode:kw:flashcards:${conversationId ?? 'global'}:${artifactId}`;
 }
 
 export interface FlashcardDeckProps {

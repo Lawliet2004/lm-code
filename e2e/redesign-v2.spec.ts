@@ -9,7 +9,7 @@ for (const theme of ['light', 'dark']) {
     test(`redesign v2 ${theme} ${width}px`, async ({ page }) => {
       test.setTimeout(240000);
       await page.addInitScript(value => {
-        localStorage.setItem('locallm-appearance', JSON.stringify({ theme: value, accent: 'forest', motion: 'reduced' }));
+        localStorage.setItem('lmcode-appearance', JSON.stringify({ theme: value, accent: 'forest', motion: 'reduced' }));
       }, theme);
       await page.route('**/src/lib/api.ts*', route => route.fulfill({ contentType: 'application/javascript', body: fixture }));
       await page.route(/.*@tauri-apps_api_window\.js.*/, route => route.fulfill({ contentType: 'application/javascript', body: 'export const getCurrentWindow=()=>({isMaximized:async()=>false,onResized:async()=>()=>{}})' }));

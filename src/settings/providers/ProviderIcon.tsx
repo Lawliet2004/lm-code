@@ -1,5 +1,6 @@
 import { useId } from 'react';
-import { Bot, Cloud, Cpu, Sparkles } from 'lucide-react';
+import { Bot, Cloud, Sparkles } from 'lucide-react';
+import { ChatMark } from '../../components/ChatMark';
 import type { ProviderDriverKind } from '../../lib/types';
 
 function renderBrandMark(driver: string, size: number, gradId: string) {
@@ -253,8 +254,8 @@ function renderBrandMark(driver: string, size: number, gradId: string) {
         </svg>
       );
 
-    case 'locallm':
-      return <Cpu size={size} aria-hidden="true" className="ph-driver-icon ph-driver-local" />;
+    case 'lmcode':
+      return <ChatMark size={size} className="ph-driver-icon ph-driver-local" />;
 
     case 'api':
       return <Cloud size={size} aria-hidden="true" className="ph-driver-icon ph-driver-api" />;

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { createParser } from '@openuidev/react-lang';
-import { locallmLibrary } from './library';
+import { lmCodeLibrary } from './library';
 import { GENUI_ROOT, genuiComponents } from './catalog';
 
-const parser = createParser(locallmLibrary.toJSONSchema(), GENUI_ROOT);
+const parser = createParser(lmCodeLibrary.toJSONSchema(), GENUI_ROOT);
 
 function parse(program: string) {
   const result = parser.parse(program);
@@ -11,18 +11,18 @@ function parse(program: string) {
   return { result, fatal };
 }
 
-describe('locallmLibrary', () => {
+describe('lmCodeLibrary', () => {
   it('registers every catalog component under the Response root', () => {
-    expect(locallmLibrary.root).toBe(GENUI_ROOT);
+    expect(lmCodeLibrary.root).toBe(GENUI_ROOT);
     for (const component of genuiComponents) {
-      expect(locallmLibrary.components[component.name], component.name).toBeDefined();
+      expect(lmCodeLibrary.components[component.name], component.name).toBeDefined();
     }
     const names = genuiComponents.map(component => component.name);
     expect(new Set(names).size).toBe(names.length);
   });
 
   it('generates model instructions covering every component', () => {
-    const prompt = locallmLibrary.prompt();
+    const prompt = lmCodeLibrary.prompt();
     expect(prompt).toContain('Component Signatures');
     for (const component of genuiComponents) {
       expect(prompt).toContain(component.name);
@@ -66,7 +66,7 @@ describe('OpenUI Lang programs parse against the library', () => {
   });
 
   it('tolerates a truncated streaming program', () => {
-    const streaming = createParser(locallmLibrary.toJSONSchema(), GENUI_ROOT);
+    const streaming = createParser(lmCodeLibrary.toJSONSchema(), GENUI_ROOT);
     const result = streaming.parse('root = Response([summary\nsummary = Markdown("Partial');
     expect(result.meta.incomplete).toBe(true);
     expect(result.root).not.toBeNull();

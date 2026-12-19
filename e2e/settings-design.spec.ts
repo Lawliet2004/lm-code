@@ -55,7 +55,7 @@ test('settings search, appearance, and navigation preserve the conversation draf
   expect(errors).toEqual([]);
 });
 
-test('all settings destinations work and the rail always returns to chat', async ({ page }) => {
+test('settings destinations and sidebar shortcuts return to chat', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto('/');
@@ -77,9 +77,10 @@ test('all settings destinations work and the rail always returns to chat', async
     await expect(page.getByRole('heading', { name: heading, exact: true }).first()).toBeVisible();
   }
   await expect(page.getByRole('radio', { name: 'Ask for approval' })).toBeDisabled();
-  await page.getByRole('button', { name: 'Tools & permissions', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Tools', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Conversations', exact: true }).click();
+  await page.getByRole('button', { name: 'Close settings', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Issues', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Settings: Issues', exact: true })).toHaveAttribute('aria-current', 'page');
+  await page.getByRole('button', { name: 'Close settings', exact: true }).click();
   await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeVisible();
   await page.keyboard.press('Control+k');
   await expect(page.getByRole('searchbox', { name: 'Search conversations', exact: true })).toBeFocused();
@@ -116,20 +117,24 @@ test('small windows keep settings controls inside the canvas and restore the cha
   await page.setViewportSize({ width: 320, height: 840 });
   await page.goto('/');
   await expect(page.locator('.sidebar')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Toggle sidebar' }).click();
   await page.getByRole('button', { name: 'Open settings', exact: true }).click();
   await page.getByRole('button', { name: 'Close settings', exact: true }).click();
   await expect(page.locator('.sidebar')).toHaveCount(0);
   await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeVisible();
   for (const width of [320, 390, 768]) {
     await page.setViewportSize({ width, height: 840 });
-    for (const name of ['Connected agents', 'Execution', 'Connectors', 'Skills', 'Tools']) {
+    for (const name of ['Open settings', 'Pull requests', 'Issues', 'Usage limits']) {
+      if (!(await page.locator('.sidebar').isVisible())) {
+        await page.getByRole('button', { name: 'Toggle sidebar' }).click();
+      }
       await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name, exact: true }).click();
       expect(await page.locator('.settings-page').evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+      await page.getByRole('button', { name: 'Close settings', exact: true }).click();
     }
   }
-  // The Edit menu uses the same search action as Ctrl+K, even from settings.
-  await page.getByText('Edit', { exact: true }).click();
-  await page.getByRole('button', { name: /Search tasks/ }).click();
+  // Ctrl+K opens sidebar search after closing settings.
+  await page.keyboard.press('Control+k');
   await expect(page.getByRole('searchbox', { name: 'Search conversations', exact: true })).toBeFocused();
   expect(errors).toEqual([]);
 });

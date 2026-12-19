@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 test('advanced profiles persist through the app save path and fit desktop and narrow settings', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.addInitScript(() => localStorage.setItem('locallm-appearance', JSON.stringify({ theme: 'system' })));
+  await page.addInitScript(() => localStorage.setItem('lmcode-appearance', JSON.stringify({ theme: 'system' })));
   // A local persistence fixture verifies the real App getPreset/setPreset
   // binding. Native SQLite reopen and preset assembly have Rust coverage.
   await page.route('**/src/lib/api.ts*', route => route.fulfill({
@@ -34,7 +34,8 @@ test('advanced profiles persist through the app save path and fit desktop and na
   async function openTools() {
     await page.getByRole('button', { name: 'Preset fixture', exact: true }).click();
     await expect(page.getByText('Profile selection fixture', { exact: true })).toBeVisible();
-    await page.getByRole('button', { name: 'Tools', exact: true }).click();
+    await page.getByRole('button', { name: 'Open settings', exact: true }).click();
+    await page.getByRole('button', { name: 'Settings: Tools', exact: true }).click();
     await expect(page.getByRole('radiogroup', { name: 'Tool preset' })).toBeVisible();
   }
   await page.goto('/');

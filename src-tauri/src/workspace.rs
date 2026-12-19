@@ -13,7 +13,7 @@ use std::{
 };
 
 #[path = "workspace_documents.rs"]
-mod documents;
+pub(crate) mod documents;
 #[path = "workspace_notebook.rs"]
 mod notebook;
 #[path = "workspace_patch.rs"]
@@ -347,6 +347,15 @@ fn default_lines() -> usize {
 struct PathRequest {
     path: String,
 }
+pub(crate) enum MentionTarget {
+    Directory,
+    File {
+        bytes: Vec<u8>,
+        total_len: u64,
+        truncated: bool,
+    },
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SearchRequest {
@@ -835,6 +844,54 @@ impl Workspace {
             return Err("Development input exceeds the byte limit.".into());
         }
         Ok(Some(bytes))
+    }
+
+    /// Read a bounded, no-follow preview of an `@`-mentioned workspace file or
+    /// confirm that the mention points to a directory inside the workspace.
+    pub(crate) fn read_mention_target(
+        &self,
+        path: &str,
+        max_bytes: usize,
+    ) -> Result<Option<MentionTarget>, String> {
+        let _guard = self
+            .transaction_lock
+            .read()
+            .map_err(|_| "Workspace transaction lock unavailable.")?;
+        patch::ensure_clear(&self.directory)?;
+        valid_path(path, false)?;
+        let (parent, leaf) = parent_no_links(&self.directory, path)
+            .map_err(|error| error.to_string())?;
+        let meta = match parent.symlink_metadata(&leaf) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        if meta.file_type().is_symlink() {
+            return Ok(None);
+        }
+        if meta.is_dir() {
+            return Ok(Some(MentionTarget::Directory));
+        }
+        let file = match open_file_no_links(&self.directory, path, OpenOptions::new().read(true)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        patch::file_identity::single_link_identity(&file)?;
+        let total_len = meta.len();
+        let mut bytes = Vec::new();
+        file.take(max_bytes as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        let truncated = bytes.len() > max_bytes || total_len > max_bytes as u64;
+        if bytes.len() > max_bytes {
+            bytes.truncate(max_bytes);
+        }
+        Ok(Some(MentionTarget::File {
+            bytes,
+            total_len,
+            truncated,
+        }))
     }
     pub fn output_artifact(&self, path: &str) -> Result<(Vec<u8>, &'static str), String> {
         let _guard = self
@@ -1660,7 +1717,7 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("secret.txt"), "outside fixture").unwrap();
         let link = root.path().join("escape");
-        let output=std::process::Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command","New-Item -ItemType Junction -Path $env:LOCALLM_TEST_LINK -Target $env:LOCALLM_TEST_TARGET -ErrorAction Stop | Out-Null"]).env("LOCALLM_TEST_LINK",&link).env("LOCALLM_TEST_TARGET",outside.path()).creation_flags(0x08000000).output().unwrap();
+        let output=std::process::Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command","New-Item -ItemType Junction -Path $env:LMCODE_TEST_LINK -Target $env:LMCODE_TEST_TARGET -ErrorAction Stop | Out-Null"]).env("LMCODE_TEST_LINK",&link).env("LMCODE_TEST_TARGET",outside.path()).creation_flags(0x08000000).output().unwrap();
         assert!(
             output.status.success(),
             "Junction fixture failed: {}",
@@ -1944,7 +2001,7 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("hidden.txt"), "outside fixture").unwrap();
         let link = root.path().join("escape");
-        let output=std::process::Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command","New-Item -ItemType Junction -Path $env:LOCALLM_TEST_LINK -Target $env:LOCALLM_TEST_TARGET -ErrorAction Stop | Out-Null"]).env("LOCALLM_TEST_LINK",&link).env("LOCALLM_TEST_TARGET",outside.path()).creation_flags(0x08000000).output().unwrap();
+        let output=std::process::Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command","New-Item -ItemType Junction -Path $env:LMCODE_TEST_LINK -Target $env:LMCODE_TEST_TARGET -ErrorAction Stop | Out-Null"]).env("LMCODE_TEST_LINK",&link).env("LMCODE_TEST_TARGET",outside.path()).creation_flags(0x08000000).output().unwrap();
         assert!(
             output.status.success(),
             "Junction fixture failed: {}",

@@ -81,7 +81,8 @@ test('paused checkpoint is scoped to its conversation', async ({ page }) => {
 
 test('folder picker updates task scope used by next send', async ({ page }) => {
   await setup(page);
-  await page.getByRole('button', { name: 'Tools', exact: true }).click();
+  await page.getByRole('button', { name: 'Open settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Settings: Tools', exact: true }).click();
   await page.getByRole('button', { name: /Choose folder|Change folder/ }).click();
   await page.getByRole('button', { name: 'Back to chat' }).click();
   await expect(page.getByLabel('Task project', { exact: true })).toHaveValue('picked');

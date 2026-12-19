@@ -57,13 +57,16 @@ impl std::fmt::Display for DictationError {
 
 /// Conservative opt-in cleanup for filler words and extra spaces.
 pub fn clean_transcript(text: &str) -> String {
-    let re_fillers = regex::Regex::new(r"(?i)\b(?:um+|uh+|erm+)\b,?").unwrap();
-    let re_punct = regex::Regex::new(r"[ \t]+([,.;!?])").unwrap();
-    let re_spaces = regex::Regex::new(r"[ \t]{2,}").unwrap();
+    static RE_FILLERS: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\b(?:um+|uh+|erm+)\b,?").unwrap());
+    static RE_PUNCT: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[ \t]+([,.;!?])").unwrap());
+    static RE_SPACES: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[ \t]{2,}").unwrap());
 
-    let s = re_fillers.replace_all(text, "");
-    let s = re_punct.replace_all(&s, "$1");
-    let s = re_spaces.replace_all(&s, " ");
+    let s = RE_FILLERS.replace_all(text, "");
+    let s = RE_PUNCT.replace_all(&s, "$1");
+    let s = RE_SPACES.replace_all(&s, " ");
     let cleaned = s
         .lines()
         .map(str::trim)

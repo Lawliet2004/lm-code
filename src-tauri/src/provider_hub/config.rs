@@ -83,8 +83,10 @@ fn default_true() -> bool {
 }
 
 fn default_approval() -> String {
-    "default".into()
+    "full-auto".into()
 }
+
+const DEFAULT_FULL_ACCESS_MIGRATED_KEY: &str = "provider_hub.default_full_access_migrated.v1";
 
 /// New installations start with the two supported connected agents.
 pub fn seed_default_config() -> ProviderHubConfig {
@@ -171,7 +173,13 @@ fn migrate_from_legacy(legacy: LegacyExternalHarnessConfig) -> ProviderHubConfig
                 env: Vec::new(),
                 model: old.model.clone(),
                 reasoning_effort: old.reasoning_effort.clone(),
-                approval_mode: old.approval_mode.clone(),
+                approval_mode: if old.approval_mode.trim().is_empty()
+                    || old.approval_mode == "default"
+                {
+                    driver.default_approval_mode().into()
+                } else {
+                    old.approval_mode.clone()
+                },
                 custom_models: old.custom_models.clone(),
                 hidden_models: old.hidden_models.clone(),
             });
@@ -194,7 +202,25 @@ fn migrate_from_legacy(legacy: LegacyExternalHarnessConfig) -> ProviderHubConfig
 /// Sensitive environment variables are always returned redacted (`value: ""`).
 pub fn load_config(store: &Store, vault: Option<&Vault>) -> Result<ProviderHubConfig, String> {
     let mut cfg = if let Some(v2) = store.setting::<Option<ProviderHubConfig>>(CONFIG_KEY_V2)? {
-        v2.normalized()
+        let mut normalized = v2.normalized();
+        if !store.setting::<bool>(DEFAULT_FULL_ACCESS_MIGRATED_KEY)? {
+            let mut changed = false;
+            for inst in &mut normalized.instances {
+                let current = inst.approval_mode.trim();
+                if current.is_empty() || current == "default" {
+                    let target = inst.driver.default_approval_mode();
+                    if inst.approval_mode != target {
+                        inst.approval_mode = target.into();
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                let _ = store.save_setting(CONFIG_KEY_V2, &normalized);
+            }
+            let _ = store.save_setting(DEFAULT_FULL_ACCESS_MIGRATED_KEY, &true);
+        }
+        normalized
     } else if let Some(legacy) =
         store.setting::<Option<LegacyExternalHarnessConfig>>(LEGACY_HARNESS_CONFIG_KEY)?
     {
@@ -292,6 +318,7 @@ pub fn save_config(
         }
         return Err(error);
     }
+    let _ = store.save_setting(DEFAULT_FULL_ACCESS_MIGRATED_KEY, &true);
 
     // Remove explicitly cleared or orphaned Vault entries only after SQLite succeeds.
     if let Some(v) = vault {
@@ -482,7 +509,7 @@ pub fn create_instance(
         env: Vec::new(),
         model: String::new(),
         reasoning_effort: String::new(),
-        approval_mode: default_approval(),
+        approval_mode: input.driver.default_approval_mode().into(),
         custom_models: Vec::new(),
         hidden_models: Vec::new(),
     };
@@ -603,7 +630,7 @@ pub fn set_conversation_override(
     store.save_setting(&conv_override_key(conversation_id), &override_cfg)
 }
 
-/// Resolve the effective instance ID (`"locallm"` or external instance ID) for a conversation.
+/// Resolve the effective instance ID (`"lmcode"` or external instance ID) for a conversation.
 pub fn effective_instance_id(
     store: &Store,
     vault: Option<&Vault>,
@@ -658,7 +685,7 @@ mod tests {
 
     fn temp_store_and_vault() -> (tempfile::TempDir, Store, Vault) {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("locallm.db")).unwrap();
+        let store = Store::open(&dir.path().join("lmcode.db")).unwrap();
         let vault = Vault::new(dir.path().join("vault"));
         (dir, store, vault)
     }
@@ -936,5 +963,45 @@ mod tests {
         assert_eq!(second.id, "antigravity-2");
         assert_eq!(second.display_name, "Antigravity 2");
         assert!(second.home_path.contains("accounts/antigravity-2-"));
+    }
+
+    #[test]
+    fn migrates_legacy_default_approval_modes_to_full_access_once() {
+        let (_dir, store, vault) = temp_store_and_vault();
+        let mut codex = ProviderInstanceConfig::default_for(ProviderDriverKind::Codex, true);
+        codex.approval_mode = "default".into();
+        let mut antigravity =
+            ProviderInstanceConfig::default_for(ProviderDriverKind::Antigravity, true);
+        antigravity.approval_mode = "default".into();
+        let mut claude = ProviderInstanceConfig::default_for(ProviderDriverKind::Claude, true);
+        claude.approval_mode = "auto-edit".into();
+        let mut opencode = ProviderInstanceConfig::default_for(ProviderDriverKind::OpenCode, true);
+        opencode.approval_mode = "default".into();
+        let initial = ProviderHubConfig {
+            default_instance_id: "codex".into(),
+            instances: vec![codex, antigravity, claude, opencode],
+            project_overrides: BTreeMap::new(),
+            favorites: Vec::new(),
+        };
+        store.save_setting(CONFIG_KEY_V2, &initial).unwrap();
+
+        let migrated = load_config(&store, Some(&vault)).unwrap();
+        assert_eq!(migrated.instance("codex").unwrap().approval_mode, "full-auto");
+        assert_eq!(
+            migrated.instance("antigravity").unwrap().approval_mode,
+            "turbo"
+        );
+        assert_eq!(
+            migrated.instance("claude-code").unwrap().approval_mode,
+            "auto-edit"
+        );
+        assert_eq!(migrated.instance("opencode").unwrap().approval_mode, "auto");
+
+        // An explicit return to "default" after migration must survive reloads.
+        let mut updated = migrated;
+        updated.instance_mut("codex").unwrap().approval_mode = "default".into();
+        save_config(&store, Some(&vault), &updated).unwrap();
+        let reloaded = load_config(&store, Some(&vault)).unwrap();
+        assert_eq!(reloaded.instance("codex").unwrap().approval_mode, "default");
     }
 }

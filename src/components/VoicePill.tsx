@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Check, X } from 'lucide-react';
 import { api } from '../lib/api';
+import { prefersReducedMotion } from '../lib/appearance';
 import type {
   VoiceAction,
   VoiceAgentPhase,
@@ -92,10 +93,9 @@ export function PillVisual({
   liveLevelRef.current = audioLevel;
 
   useEffect(() => {
-    const reduced =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    // Use the shared motion helper so both OS reduced motion and in-app
+    // data-motion="reduced" stop live waveforms consistently.
+    const reduced = prefersReducedMotion();
 
     let rafId = 0;
 
@@ -132,6 +132,7 @@ export function PillVisual({
 
       if (pill.waveform === 'bars' && barsRef.current) {
         const nodes = barsRef.current.children;
+        const invMaxH = 1 / maxH;
         for (let i = 0; i < nodes.length; i += 1) {
           const el = nodes[i] as HTMLElement;
           const w = BAR_WEIGHTS[i] ?? 0.5;
@@ -147,7 +148,8 @@ export function PillVisual({
             opacity = 0.55 + 0.45 * wave;
           }
           st.barHeights[i] += (h - st.barHeights[i]) * (reduced ? 1 : 0.35);
-          el.style.height = `${st.barHeights[i].toFixed(1)}px`;
+          const scaleY = clamp(st.barHeights[i] * invMaxH, 0.12, 1);
+          el.style.transform = `scaleY(${scaleY.toFixed(3)})`;
           el.style.opacity = opacity.toFixed(2);
         }
       } else if (pill.waveform === 'dots' && dotsRef.current) {

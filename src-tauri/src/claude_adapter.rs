@@ -243,7 +243,7 @@ pub fn to_messages_request(
         }
         if role == "assistant" {
             if let Some(content) = message
-                .get("locallm_claude_content")
+                .get("lmcode_claude_content")
                 .and_then(Value::as_array)
             {
                 messages.push(json!({"role":"assistant","content":content}));
@@ -358,7 +358,7 @@ pub fn to_messages_request(
     // Adaptive thinking applies dynamically to Claude Opus/Sonnet 4.6+ and 5.x+
     // families rather than a hardcoded static model list.
     if supports_adaptive_thinking(model_id) {
-        let effort = match internal["locallm_reasoning_mode"].as_str() {
+        let effort = match internal["lmcode_reasoning_mode"].as_str() {
             Some("quick") => Some("low"),
             Some("auto") => Some("medium"),
             Some("think") => Some("high"),
@@ -418,6 +418,12 @@ pub fn normalize_sse_event(data: &str) -> Result<Option<Value>, String> {
     }
     let value: Value =
         serde_json::from_str(data).map_err(|error| format!("Invalid Claude stream: {error}"))?;
+    normalize_sse_value(&value)
+}
+
+/// Normalize an already-parsed Claude Messages SSE event payload without
+/// re-serializing or re-parsing JSON on every streamed chunk.
+pub fn normalize_sse_value(value: &Value) -> Result<Option<Value>, String> {
     if let Some(error) = value.get("error") {
         return Err(format!("Claude error: {error}"));
     }
@@ -667,7 +673,7 @@ mod reasoning_tests {
     use super::*;
     #[test]
     fn adaptive_thinking_is_model_specific_and_removes_incompatible_sampling() {
-        let payload = json!({"messages":[], "max_tokens":2048, "temperature":0.5, "locallm_reasoning_mode":"quick"});
+        let payload = json!({"messages":[], "max_tokens":2048, "temperature":0.5, "lmcode_reasoning_mode":"quick"});
         let modern = to_messages_request(&payload, "claude-sonnet-4-6", None);
         assert_eq!(modern["thinking"]["type"], "adaptive");
         assert_eq!(modern["output_config"]["effort"], "low");
@@ -708,7 +714,7 @@ mod reasoning_tests {
             ],
             "cache_prompt": true,
             "temperature": 0.4,
-            "locallm_reasoning_mode": "auto"
+            "lmcode_reasoning_mode": "auto"
         });
         let req = to_messages_request(&payload, "claude-opus-4-7", Some(8192));
         assert_eq!(req["thinking"]["type"], "adaptive");

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { generateSystemPrompt } from '@openuidev/lang-core';
-import { locallmLibrary } from './library';
+import { lmCodeLibrary } from './library';
 import * as specification from './specification';
 
 const profiles = ['full', 'core', 'data', 'coding', 'education', 'chart', 'code'] as const;
@@ -17,8 +17,8 @@ describe('generated library artifacts', () => {
     expect(prompt).toBe(generateSystemPrompt({ library: spec, promptOptions: options }).trim());
   });
   it('keeps React renderer schemas equal to the React-free CLI entry', () => {
-    expect(locallmLibrary.toJSONSchema()).toEqual(specification.fullLibrary.toJSONSchema());
-    expect(locallmLibrary.toSpec()).toEqual(specification.fullLibrary.toSpec());
+    expect(lmCodeLibrary.toJSONSchema()).toEqual(specification.fullLibrary.toJSONSchema());
+    expect(lmCodeLibrary.toSpec()).toEqual(specification.fullLibrary.toSpec());
   });
   it('ships exactly the generated full prompt to Rust', () => {
     expect(readFileSync('src-tauri/src/genui_prompt.txt', 'utf8'))

@@ -1,7 +1,7 @@
 use crate::store::Message;
 use serde_json::{json, Value};
 
-const NATIVE_MESSAGE: &str = "locallm-native-message-v1";
+const NATIVE_MESSAGE: &str = "lmcode-native-message-v1";
 /// Anchor a native tool round before parallel reads can run. Reuse this row
 /// when consuming or cancelling the first member, so replay has one result per
 /// call and preserves the model's original opaque context even after a crash.
@@ -28,8 +28,8 @@ pub fn saved_native_message(message: &Value) -> Option<Value> {
                 .iter()
                 .any(|call| call.get("extra_content").is_some_and(|v| !v.is_null()))
         });
-    if message.get("locallm_responses_output").is_some()
-        || message.get("locallm_claude_content").is_some()
+    if message.get("lmcode_responses_output").is_some()
+        || message.get("lmcode_claude_content").is_some()
         || message.get("reasoning_content").is_some()
         || message.get("reasoning").is_some()
         || message.get("extra_content").is_some_and(|v| !v.is_null())
@@ -45,7 +45,7 @@ pub fn assistant_from_saved(content: &Value) -> Result<Value, String> {
         let message = &content["message"];
         if message["role"] != "assistant"
             || !message.is_object()
-            || content.to_string().len() > 2 * crate::tool_spec::MAX_ROUND_ARGUMENT_BYTES
+            || crate::artifacts::serialized_len(content) > 2 * crate::tool_spec::MAX_ROUND_ARGUMENT_BYTES
         {
             return Err("Saved native assistant context is invalid or oversized.".into());
         }
@@ -542,7 +542,7 @@ mod native_history_tests {
     use super::*;
     fn native_round() -> Value {
         json!({"role":"assistant","content":"Working","tool_calls":[{"id":"call-1","type":"function","function":{"name":"tool_invoke","arguments":"{\"name\":\"echo\",\"arguments\":{\"input\":\"hello\"}}"}},{"id":"call-2","type":"function","function":{"name":"echo","arguments":"{}"}}],
-        "locallm_responses_output":[{"type":"reasoning","id":"rs-1","summary":[],"encrypted_content":"encrypted-context"},
+        "lmcode_responses_output":[{"type":"reasoning","id":"rs-1","summary":[],"encrypted_content":"encrypted-context"},
         {"type":"function_call","id":"fc-1","call_id":"call-1","name":"tool_invoke","arguments":"{\"name\":\"echo\",\"arguments\":{\"input\":\"hello\"}}"},
         {"type":"function_call","id":"fc-2","call_id":"call-2","name":"echo","arguments":"{}"}]})
     }
@@ -579,7 +579,7 @@ mod native_history_tests {
         store
             .update_message(&tool.id, &audit.to_string(), "", "complete")
             .unwrap();
-        let final_message = json!({"role":"assistant","content":"Final","tool_calls":[],"locallm_responses_output":[{"type":"message","id":"msg-final","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Final","annotations":[]}]}]});
+        let final_message = json!({"role":"assistant","content":"Final","tool_calls":[],"lmcode_responses_output":[{"type":"message","id":"msg-final","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Final","annotations":[]}]}]});
         store
             .save_model_content(&answer.id, &saved_native_message(&final_message).unwrap())
             .unwrap();
@@ -614,7 +614,7 @@ mod native_history_tests {
         )
         .unwrap();
         assert!(forked.iter().any(
-            |message| message["locallm_responses_output"] == native["locallm_responses_output"]
+            |message| message["lmcode_responses_output"] == native["lmcode_responses_output"]
         ));
         store
             .update_message(
@@ -676,7 +676,7 @@ mod native_history_tests {
             .append_message(&conversation, "user", "Run the plan", "complete")
             .unwrap();
         let native = json!({"role":"assistant","content":"Running","tool_calls":[{"id":"call-1","type":"function","function":{"name":"ptc_run","arguments":"{\"plan\":{}}"}}],
-            "locallm_responses_output":[{"type":"reasoning","id":"rs-5","summary":[],"encrypted_content":"ptc-reasoning"},{"type":"function_call","id":"fc-1","call_id":"call-1","name":"ptc_run","arguments":"{\"plan\":{}}"}]});
+            "lmcode_responses_output":[{"type":"reasoning","id":"rs-5","summary":[],"encrypted_content":"ptc-reasoning"},{"type":"function_call","id":"fc-1","call_id":"call-1","name":"ptc_run","arguments":"{\"plan\":{}}"}]});
         let model_audit = json!({"request":{"connector":"Harness","name":"ptc_run","arguments":{"plan":{}},"callId":"call-1","stepId":"step-2","decision":"allowed","assistantContent":"Running"},"result":{"summary":"ok"}});
         let row = store
             .append_message(&conversation, "tool", &model_audit.to_string(), "complete")
@@ -699,7 +699,7 @@ mod native_history_tests {
         // Native replay cannot cover the mixed group; canonical replay keeps
         // every audited call and result instead of failing the conversation.
         assert_eq!(replay[1]["tool_calls"].as_array().unwrap().len(), 3);
-        assert!(replay[1]["locallm_responses_output"].is_null());
+        assert!(replay[1]["lmcode_responses_output"].is_null());
         for (index, id) in [(2, "call-1"), (3, "plan-a-1"), (4, "plan-a-2")] {
             assert_eq!(replay[index]["tool_call_id"], id);
         }
@@ -724,7 +724,7 @@ mod native_history_tests {
         let native = json!({"role":"assistant","content":"Wrapping up","tool_calls":[
             {"id":"call-f","type":"function","function":{"name":"finish","arguments":"{\"answer\":\"All done\"}"}},
             {"id":"call-x","type":"function","function":{"name":"shell_command","arguments":"{\"cmd\":\"rm -rf x\"}"}}],
-            "locallm_responses_output":[
+            "lmcode_responses_output":[
                 {"type":"reasoning","id":"rs-9","summary":[],"encrypted_content":"finish-reasoning"},
                 {"type":"function_call","id":"fc-f","call_id":"call-f","name":"finish","arguments":"{\"answer\":\"All done\"}"},
                 {"type":"function_call","id":"fc-x","call_id":"call-x","name":"shell_command","arguments":"{\"cmd\":\"rm -rf x\"}"}]});
@@ -735,7 +735,7 @@ mod native_history_tests {
         let answer = store
             .append_message(&conversation, "assistant", "All done", "complete")
             .unwrap();
-        let reasoning_only = json!({"role":"assistant","content":"All done","tool_calls":[],"locallm_responses_output":[
+        let reasoning_only = json!({"role":"assistant","content":"All done","tool_calls":[],"lmcode_responses_output":[
             {"type":"reasoning","id":"rs-10","summary":[],"encrypted_content":"final-reasoning"},
             {"type":"message","id":"msg-1","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"All done","annotations":[]}]}]});
         store

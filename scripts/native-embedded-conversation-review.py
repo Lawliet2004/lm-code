@@ -21,7 +21,7 @@ gi.require_version('Atspi', '2.0')
 from gi.repository import Atspi
 from PIL import Image
 
-if os.environ.get('LOCALLM_EMBEDDED_REVIEW') != '1':
+if os.environ.get('LMCODE_EMBEDDED_REVIEW') != '1':
     raise SystemExit('Use the isolated embedded-review launcher.')
 binary = Path(sys.argv[1]).resolve()
 output = Path(sys.argv[2]).resolve()
@@ -32,7 +32,7 @@ output.mkdir(parents=True, exist_ok=True)
 workspace = output / 'workspace'
 workspace.mkdir(exist_ok=True)
 log = (output / 'native-app.log').open('a')
-approval_fixture = os.environ.get('LOCALLM_REVIEW_APPROVAL') == '1'
+approval_fixture = os.environ.get('LMCODE_REVIEW_APPROVAL') == '1'
 server = None
 if approval_fixture:
     class FixtureProvider(http.server.BaseHTTPRequestHandler):
@@ -74,7 +74,7 @@ def database_ready(database):
         with sqlite3.connect(f'file:{database}?mode=ro', uri=True, timeout=.2) as db:
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             required = {'conversations', 'messages', 'settings', 'session_events'}
-            if os.environ.get('LOCALLM_REVIEW_PENDING') == '1' or approval_fixture: required.add('pending_turns')
+            if os.environ.get('LMCODE_REVIEW_PENDING') == '1' or approval_fixture: required.add('pending_turns')
             return required.issubset(tables)
     except sqlite3.Error:
         return False
@@ -171,7 +171,7 @@ def capture(window, name):
 
 app = start()
 try:
-    database = data / 'app.locallm.desktop' / 'locallm.sqlite'
+    database = data / 'app.lmcode.desktop' / 'lm-code.sqlite'
     wait_for(lambda: database_ready(database) and window_for(app.pid), 'initialized native window')
     stop(app)
     now = int(time.time() * 1000)
@@ -193,7 +193,7 @@ try:
             ('review-read', {'request': {'name': 'read_file', 'arguments': {'path': 'src/App.tsx'}, 'decision': 'allowed'}, 'result': {'content': 'export function App() {}', 'path': 'src/App.tsx'}}),
             ('review-edit', {'request': {'name': 'edit_file', 'arguments': {'path': 'src/App.tsx'}, 'decision': 'allowed'}, 'result': {'diff': '--- a/src/App.tsx\n+++ b/src/App.tsx\n@@ -1 +1 @@\n-old\n+new\n'}}),
         ]
-        if os.environ.get('LOCALLM_REVIEW_RICH') == '1':
+        if os.environ.get('LMCODE_REVIEW_RICH') == '1':
             tools.extend([
                 ('review-command', {'request': {'connector': 'Harness', 'name': 'shell_run', 'arguments': {'command': 'npm test', 'cwd': str(workspace)}, 'decision': 'allowed'}, 'result': {'exitCode': 0, 'stdout': '✓ Header.test.tsx (8 tests)\n✓ Navigation.test.tsx (12 tests)\n\n20 tests passed', 'durationMs': 842}}),
                 ('review-web', {'request': {'connector': 'Harness', 'name': 'search', 'arguments': {'query': ['accessible responsive navigation']}, 'decision': 'allowed'}, 'result': {'answer': 'Keep navigation usable with keyboard and narrow windows.', 'sources': {'S1': {'url': 'https://developer.mozilla.org/en-US/docs/Web/Accessibility', 'title': 'Accessibility on the web', 'snippet': 'Semantic elements and keyboard access support a usable navigation experience.'}}}}),
@@ -201,10 +201,10 @@ try:
         rows = [('review-user', 'user', 'Improve the project header and explain what changed.', '')]
         rows.extend((ident, 'tool', json.dumps(record), '') for ident, record in tools)
         rows.append(('review-answer', 'assistant', 'I will inspect the header.Updated the header layout and kept the existing navigation.\n\nThe revised spacing works at narrow widths.\n\n```tsx\nexport function Header() { return <header>Project</header>; }\n```', 'Inspect the existing header.Decide how to preserve navigation.'))
-        if os.environ.get('LOCALLM_REVIEW_RICH') == '1':
+        if os.environ.get('LMCODE_REVIEW_RICH') == '1':
             message_id, role, content, reasoning = rows[-1]
             rows[-1] = (message_id, role, content + '\n\nKeyboard access follows the documented guidance. [S1]', reasoning)
-        history_count = int(os.environ.get('LOCALLM_REVIEW_HISTORY', '0'))
+        history_count = int(os.environ.get('LMCODE_REVIEW_HISTORY', '0'))
         for index in range(history_count):
             timestamp = now - (history_count - index) * 1000
             archived = [('user', f'Earlier request {index + 1}'), ('assistant', 'A completed earlier response.\n\n' + 'Context retained for the next task. ' * 16)]
@@ -225,7 +225,7 @@ try:
             ('model_response', {'content': 'Updated the header layout and kept the existing navigation.', 'final': True}, None),
         ]
         run_id = None
-        if os.environ.get('LOCALLM_REVIEW_TYPED') == '1':
+        if os.environ.get('LMCODE_REVIEW_TYPED') == '1':
             run_id = 'native-typed-review-run'
             db.execute('INSERT INTO runs(id,conversation_id,status,created_at,updated_at) VALUES(?,?,?,?,?)', (run_id, ident, 'completed', now, now + 100))
             first = [
@@ -241,7 +241,7 @@ try:
             # Omit legacy reasoning rows so the visible durations demonstrate
             # typed replay rather than the older fallback path.
             draft = []
-            if os.environ.get('LOCALLM_REVIEW_DRAFT') == '1':
+            if os.environ.get('LMCODE_REVIEW_DRAFT') == '1':
                 draft = [
                     ('item.started', {'item': {'id': 'draft-1', 'runId': run_id, 'round': 0, 'kind': 'tool', 'status': 'running', 'startedAt': now + 10, 'payload': {'phase': 'preparing', 'name': 'workspace_edit_file', 'arguments': {'path': 'src/App.tsx'}}}}, None),
                     ('item.completed', {'itemId': 'draft-1', 'status': 'interrupted', 'endedAt': now + 20}, None),
@@ -250,15 +250,15 @@ try:
         for seq, (kind, payload, call_id) in enumerate(journal, 1):
             db.execute('INSERT INTO session_events(id,conversation_id,run_id,seq,tool_call_id,event_type,payload,created_at) VALUES(?,?,?,?,?,?,?,?)',
                        (f'review-event-{seq}', ident, run_id, seq, call_id, kind, json.dumps(payload), now + seq))
-        if os.environ.get('LOCALLM_REVIEW_PENDING') == '1' or approval_fixture:
+        if os.environ.get('LMCODE_REVIEW_PENDING') == '1' or approval_fixture:
             db.execute('INSERT INTO pending_turns(conversation_id,id,content,created_at) VALUES(?,?,?,?)',
                        (ident, 'native-pending-review', 'Create a fixture file for approval review.' if approval_fixture else 'Please check the remaining navigation states.', now + 20))
     app = start()
     window = wait_for(lambda: window_for(app.pid), 'fixture native window')
     wait_for(lambda: app_accessible(app.pid), 'application accessibility tree')
-    width = int(os.environ.get('LOCALLM_REVIEW_WIDTH', '1280'))
-    height = int(os.environ.get('LOCALLM_REVIEW_HEIGHT', '840'))
-    if os.environ.get('LOCALLM_REVIEW_THEME') == 'dark':
+    width = int(os.environ.get('LMCODE_REVIEW_WIDTH', '1280'))
+    height = int(os.environ.get('LMCODE_REVIEW_HEIGHT', '840'))
+    if os.environ.get('LMCODE_REVIEW_THEME') == 'dark':
         click(app, 'Use dark theme')
     click(app, 'LM Code home')
     capture(window, 'home')
@@ -283,7 +283,7 @@ try:
     expanded = state_set.contains(Atspi.StateType.EXPANDED)
     if not expanded: raise RuntimeError('Reasoning disclosure did not expand.')
     states = [str(state) for state in state_set.get_states()]
-    (output / 'interaction.json').write_text(json.dumps({'historyTurns': int(os.environ.get('LOCALLM_REVIEW_HISTORY', '0')), 'openedConversationMsIncludingFixedWaitAndAccessibility': round(opened_ms, 1), 'reasoningActionAndStateReadMs': round((time.monotonic() - action_at) * 1000, 1), 'reasoningExpanded': expanded, 'reasoningStatesAfterExpansion': states, 'frameTimingMeasured': False}, indent=2))
+    (output / 'interaction.json').write_text(json.dumps({'historyTurns': int(os.environ.get('LMCODE_REVIEW_HISTORY', '0')), 'openedConversationMsIncludingFixedWaitAndAccessibility': round(opened_ms, 1), 'reasoningActionAndStateReadMs': round((time.monotonic() - action_at) * 1000, 1), 'reasoningExpanded': expanded, 'reasoningStatesAfterExpansion': states, 'frameTimingMeasured': False}, indent=2))
     capture(window, 'reasoning-expanded')
     action.do_action(0)
     time.sleep(.2)
@@ -302,7 +302,7 @@ try:
         time.sleep(1)
         capture(window, 'approval-denied')
     capture(window, 'conversation-bottom')
-    if os.environ.get('LOCALLM_REVIEW_PENDING') == '1':
+    if os.environ.get('LMCODE_REVIEW_PENDING') == '1':
         node = find_node(app, 'Saved unsent request')
         component = node.get_component_iface()
         if not component or not component.scroll_to(Atspi.ScrollType.TOP_EDGE):
@@ -321,7 +321,7 @@ try:
         raise RuntimeError('Could not scroll to the fixture answer.')
     time.sleep(1)
     capture(window, 'conversation-answer')
-    if os.environ.get('LOCALLM_REVIEW_RICH') == '1':
+    if os.environ.get('LMCODE_REVIEW_RICH') == '1':
         root = app_accessible(app.pid)
         for node in walk(root):
             try:
@@ -336,7 +336,7 @@ try:
         time.sleep(1)
         # Accessibility names are captured only from this isolated fixture.
         (output / 'accessible-names.txt').write_text('\n'.join(node.get_name() for node in walk(app_accessible(app.pid)) if node.get_name()))
-    if os.environ.get('LOCALLM_REVIEW_RICH') == '1':
+    if os.environ.get('LMCODE_REVIEW_RICH') == '1':
         node = find_node(app, 'File changes')
         node.get_component_iface().scroll_to(Atspi.ScrollType.TOP_EDGE)
         time.sleep(1); click(app, 'View changes'); capture(window, 'file-review')

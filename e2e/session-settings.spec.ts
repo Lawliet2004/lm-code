@@ -51,7 +51,8 @@ test('permission choice survives a new chat and page restart', async ({ page }) 
   await page.getByRole('button', { name: 'Close settings', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Permission mode: Full access', exact: true })).toBeVisible();
   await page.screenshot({ path: 'test-results/session-settings.png' });
-  await page.getByRole('button', { name: 'Connectors', exact: true }).click();
+  await page.getByRole('button', { name: 'Open settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Settings: Connectors', exact: true }).click();
   await page.locator('.catalog-item summary').filter({ hasText: 'Deepwiki' }).click();
   await expect(page.getByRole('alert')).toContainText('Could not reconnect: Service unavailable.');
   await expect(page.getByRole('button', { name: 'Disconnect', exact: true })).toBeEnabled();

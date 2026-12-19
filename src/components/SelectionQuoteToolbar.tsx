@@ -17,7 +17,7 @@ interface SelectionState {
   anchorBottom: number;
 }
 
-const EXCLUDED_SELECTOR = 'input, textarea, [contenteditable="true"], [contenteditable=""], .message-edit-form, .message-actions';
+const EXCLUDED_SELECTOR = 'input, textarea, [contenteditable="true"], [contenteditable=""], .message-edit-form, .message-actions, .message-user-meta';
 
 function elementForNode(node: Node | null): Element | null {
   if (!node) return null;

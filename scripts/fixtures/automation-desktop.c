@@ -11,7 +11,7 @@ int main(void) {
   int screen = DefaultScreen(display);
   Window window = XCreateSimpleWindow(display, RootWindow(display, screen),
     0, 0, 800, 600, 0, 0, 0x285478);
-  XStoreName(display, window, "LocalLM isolated desktop fixture");
+  XStoreName(display, window, "LM Code isolated desktop fixture");
   XSelectInput(display, window, ExposureMask | KeyPressMask | ButtonPressMask);
   XMapWindow(display, window);
   XSync(display, False);
@@ -38,7 +38,7 @@ int main(void) {
     }
     if (event.type == ButtonPress) printf("button %u %d %d\n", event.xbutton.button, event.xbutton.x, event.xbutton.y);
     XClearWindow(display, window);
-    XDrawString(display, window, gc, 30, 40, "LocalLM desktop automation test", 30);
+    XDrawString(display, window, gc, 30, 40, "LM Code desktop automation test", 30);
     XDrawString(display, window, gc, 30, 80, typed, strlen(typed));
     XFlush(display);
   }

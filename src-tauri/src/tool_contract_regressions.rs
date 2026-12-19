@@ -7,7 +7,7 @@ use serde_json::json;
 #[test]
 fn unsupported_envelope_versions_are_explicit_failures() {
     let result = envelope::normalize(
-        json!({"schemaVersion":"locallm.tool-envelope/999","status":"success","data":{"answer":1},"error":null,"artifacts":[],"metadata":{}}),
+        json!({"schemaVersion":"lmcode.tool-envelope/999","status":"success","data":{"answer":1},"error":null,"artifacts":[],"metadata":{}}),
         Family::Mcp,
     );
     assert!(
@@ -93,8 +93,8 @@ fn actual_successful_patch_recovery_is_a_successful_tool_call() {
     let id = "a".repeat(32);
     let before = "original";
     std::fs::write(root.path().join("a.txt"), before).unwrap();
-    std::fs::write(root.path().join(format!(".locallm-txn-{id}-0-old")), before).unwrap();
-    let journal = root.path().join(".locallm-transactions");
+    std::fs::write(root.path().join(format!(".lmcode-txn-{id}-0-old")), before).unwrap();
+    let journal = root.path().join(".lmcode-transactions");
     std::fs::create_dir(&journal).unwrap();
     let manifest = json!({"version":1,"id":id,"state":"prepared","entries":[{"path":"a.txt","before":format!("{:x}",Sha256::digest(before.as_bytes())),"after":format!("{:x}",Sha256::digest(b"replacement"))}]});
     std::fs::write(

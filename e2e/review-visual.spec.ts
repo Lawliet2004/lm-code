@@ -11,7 +11,7 @@ async function setup(page: Page, theme: string) {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(theme => {
-    localStorage.setItem('locallm-appearance', JSON.stringify({ theme, motion: 'reduced' }));
+    localStorage.setItem('lmcode-appearance', JSON.stringify({ theme, motion: 'reduced' }));
   }, theme);
   await page.route('**/src/lib/api.ts*', route => route.fulfill({ contentType: 'application/javascript', body: readFileSync('e2e/fixtures/audit-api.js', 'utf8') + '\n' + readFileSync('e2e/fixtures/review-api.js', 'utf8') }));
   await page.route(/.*@tauri-apps_api_window\.js.*/, route => route.fulfill({ contentType: 'application/javascript', body: 'export const getCurrentWindow=()=>({isMaximized:async()=>false,onResized:async()=>()=>{}})' }));

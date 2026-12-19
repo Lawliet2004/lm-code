@@ -7,11 +7,20 @@ const mocks = vi.hoisted(() => ({
   browserHide: vi.fn(() => Promise.resolve()),
   browserClose: vi.fn(() => Promise.resolve()),
   browserNavigate: vi.fn(() => Promise.resolve()),
-  browserUrl: vi.fn(() => Promise.resolve({ url: 'about:blank' })),
-  browserReload: vi.fn(),
-  browserGoBack: vi.fn(),
-  browserGoForward: vi.fn(),
-  openUrl: vi.fn(),
+  browserUrl: vi.fn<() => Promise<{ url: string | null; title?: string | null; favicon?: string | null; loading?: boolean }>>(() => Promise.resolve({ url: 'about:blank' })),
+  listeners: [] as ((event: { payload: { label: string; url?: string | null; title?: string | null; favicon?: string | null; loading?: boolean } }) => void)[],
+  browserReload: vi.fn(() => Promise.resolve()),
+  browserGoBack: vi.fn(() => Promise.resolve()),
+  browserGoForward: vi.fn(() => Promise.resolve()),
+  browserHardReload: vi.fn(() => Promise.resolve()),
+  browserOpenDevtools: vi.fn(() => Promise.resolve()),
+  browserFind: vi.fn(() => Promise.resolve()),
+  browserSetZoom: vi.fn((_label: string, zoom: number) => Promise.resolve(zoom)),
+  browserClearCookies: vi.fn(() => Promise.resolve()),
+  browserClearCache: vi.fn(() => Promise.resolve()),
+  browserOpenWindow: vi.fn(() => Promise.resolve()),
+  browserScreenshot: vi.fn(() => Promise.resolve({ dataUrl: 'data:image/png;base64,iVBORw0KGgo=' })),
+  openUrl: vi.fn(() => Promise.resolve()),
 }));
 
 vi.mock('../lib/api', () => ({
@@ -26,10 +35,23 @@ vi.mock('../lib/api', () => ({
     browserReload: mocks.browserReload,
     browserGoBack: mocks.browserGoBack,
     browserGoForward: mocks.browserGoForward,
+    browserHardReload: mocks.browserHardReload,
+    browserOpenDevtools: mocks.browserOpenDevtools,
+    browserFind: mocks.browserFind,
+    browserSetZoom: mocks.browserSetZoom,
+    browserClearCookies: mocks.browserClearCookies,
+    browserClearCache: mocks.browserClearCache,
+    browserOpenWindow: mocks.browserOpenWindow,
+    browserScreenshot: mocks.browserScreenshot,
   },
 }));
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: mocks.openUrl }));
-vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: vi.fn((_name: string, handler: (event: { payload: { label: string; url?: string | null; title?: string | null; favicon?: string | null; loading?: boolean } }) => void) => {
+    mocks.listeners.push(handler);
+    return Promise.resolve(() => { mocks.listeners = mocks.listeners.filter(item => item !== handler); });
+  }),
+}));
 
 // jsdom lacks ResizeObserver, and checkVisibility (called from the panel's
 // MutationObserver callback) is a no-op stub.
@@ -57,10 +79,20 @@ describe('resolveAddress', () => {
     expect(resolveAddress('[::1]:3000')).toEqual({ url: 'http://[::1]:3000' });
   });
 
-  it('rejects non-http(s) schemes like the backend does', () => {
-    for (const bad of ['javascript:alert(1)', 'file:///c/', 'data:text/plain,hi', 'mailto:a@b.c', 'ftp://example.com']) {
-      expect(resolveAddress(bad)).toEqual({ error: 'Only HTTP and HTTPS addresses can be opened.' });
+  it('rejects non-http(s)/file schemes like the backend does', () => {
+    for (const bad of ['javascript:alert(1)', 'data:text/plain,hi', 'mailto:a@b.c', 'ftp://example.com']) {
+      expect(resolveAddress(bad)).toEqual({ error: 'Only HTTP, HTTPS, and local file addresses can be opened.' });
     }
+  });
+
+  it('accepts local file URLs and rejects remote hosts or directories', () => {
+    expect(resolveAddress('file:///home/papan/Downloads/snake.html')).toEqual({ url: 'file:///home/papan/Downloads/snake.html' });
+    expect(resolveAddress('file://localhost/home/papan/Downloads/snake.html')).toEqual({ url: 'file:///home/papan/Downloads/snake.html' });
+    expect(resolveAddress('file:///home/papan/Downloads/my game.html')).toEqual({ url: 'file:///home/papan/Downloads/my%20game.html' });
+    expect(resolveAddress('file:///C:/Users/me/page.html')).toEqual({ url: 'file:///C:/Users/me/page.html' });
+    expect(resolveAddress('file://evil.com/snake.html')).toEqual({ error: 'Only local file addresses can be opened.' });
+    expect(resolveAddress('file:///c/')).toEqual({ error: 'Choose a local file to preview in the browser.' });
+    expect(resolveAddress('file:///')).toEqual({ error: 'Choose a local file to preview in the browser.' });
   });
 
   it('searches DuckDuckGo for free text and single words', () => {
@@ -81,6 +113,7 @@ describe('BrowserPanel', () => {
   let rect: DOMRect;
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.listeners.length = 0;
     rect = new DOMRect(100, 150, 800, 500);
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => rect);
     vi.spyOn(HTMLElement.prototype, 'checkVisibility').mockReturnValue(true);
@@ -109,8 +142,18 @@ describe('BrowserPanel', () => {
     const onError = vi.fn();
     render(<BrowserPanel tabId="t1" onError={onError} />);
     await typeAndSubmit('javascript:alert(1)');
-    expect(onError).toHaveBeenCalledWith('Only HTTP and HTTPS addresses can be opened.');
+    expect(onError).toHaveBeenCalledWith('Only HTTP, HTTPS, and local file addresses can be opened.');
     expect(mocks.browserNavigate).not.toHaveBeenCalled();
+  });
+
+  it('navigates local file URLs and disables system browser launch for them', async () => {
+    const onError = vi.fn();
+    render(<BrowserPanel tabId="local-file" onError={onError} />);
+    await typeAndSubmit('file:///home/papan/Downloads/snake.html');
+    expect(onError).not.toHaveBeenCalled();
+    expect(mocks.browserNavigate).toHaveBeenCalledWith('local-file', 'file:///home/papan/Downloads/snake.html');
+    fireEvent.click(document.querySelector<HTMLElement>('summary[aria-label="More browser actions"]')!);
+    expect(screen.getByRole('menuitem', { name: /Open in system browser/ })).toBeDisabled();
   });
   it('waits for the native surface before navigating', async () => {
     let show!: () => void;
@@ -194,5 +237,122 @@ describe('BrowserPanel', () => {
     expect(mocks.browserHide).toHaveBeenCalledWith('old-tab');
     expect(mocks.browserHide.mock.invocationCallOrder[0]).toBeLessThan(mocks.browserShow.mock.invocationCallOrder[1]);
     expect(mocks.browserNavigate).not.toHaveBeenCalled();
+  });
+
+  it('shows empty state, screenshot attach, device toolbar, overflow menu actions, and find bar', async () => {
+    const onAttachImage = vi.fn();
+    const onFloat = vi.fn();
+    render(<BrowserPanel tabId="menu-test" onError={() => {}} onAttachImage={onAttachImage} onFloat={onFloat} />);
+    expect(screen.getByRole('heading', { name: 'No preview yet' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Go' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Float preview over chat' }));
+    expect(onFloat).toHaveBeenCalledTimes(1);
+
+    await typeAndSubmit('https://example.com');
+    fireEvent.click(screen.getByRole('button', { name: 'Capture screenshot' }));
+    await waitFor(() => expect(onAttachImage).toHaveBeenCalledWith({
+      name: 'browser-screenshot.png',
+      dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    }));
+
+    // Open overflow menu (⋮) and verify T3-style controls work.
+    const openMenu = () => fireEvent.click(document.querySelector<HTMLElement>('summary[aria-label="More browser actions"]')!);
+    openMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: /Hard reload/ }));
+    expect(mocks.browserHardReload).toHaveBeenCalledWith('menu-test');
+
+    openMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: /Open DevTools/ }));
+    expect(mocks.browserOpenDevtools).toHaveBeenCalledWith('menu-test');
+
+    openMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: /Open separate preview window/ }));
+    expect(mocks.browserOpenWindow).toHaveBeenCalledWith('menu-test', 'https://example.com');
+
+    openMenu();
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in page' }));
+    await waitFor(() => expect(mocks.browserSetZoom).toHaveBeenCalledWith('menu-test', 1.1));
+
+    fireEvent.click(screen.getByRole('menuitem', { name: /Clear cookies/ }));
+    expect(mocks.browserClearCookies).toHaveBeenCalledWith('menu-test');
+
+    openMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: /Clear cache/ }));
+    expect(mocks.browserClearCache).toHaveBeenCalledWith('menu-test');
+
+    // Device viewport toolbar constrains browser host width.
+    openMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: /Show device toolbar/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Mobile 390/ }));
+    expect(document.querySelector('.browser-host')).toHaveStyle({ maxWidth: '390px' });
+
+    // Find bar sends query to backend and clears on close.
+    openMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: /Find on page/ }));
+    const findInput = screen.getByLabelText('Find on page');
+    fireEvent.change(findInput, { target: { value: 'hello' } });
+    expect(mocks.browserFind).toHaveBeenCalledWith('menu-test', 'hello', 'next');
+    fireEvent.click(screen.getByRole('button', { name: 'Close find bar' }));
+    expect(mocks.browserFind).toHaveBeenCalledWith('menu-test', '', 'clear');
+  });
+
+  it('opens annotation mode with Select, Region, Draw, Erase tools and exits on Escape', async () => {
+    render(<BrowserPanel tabId="annotate-test" onError={() => {}} onAttachImage={() => {}} />);
+    await typeAndSubmit('https://example.com');
+    fireEvent.click(screen.getByRole('button', { name: 'Annotate preview' }));
+    const toolbar = await screen.findByRole('toolbar', { name: 'Annotation tools' });
+    expect(toolbar).toBeInTheDocument();
+    for (const label of ['Select', 'Region', 'Draw', 'Erase']) {
+      expect(toolbar).toHaveTextContent(label);
+    }
+    await waitFor(() => expect(mocks.browserHide).toHaveBeenCalledWith('annotate-test'));
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('toolbar', { name: 'Annotation tools' })).not.toBeInTheDocument();
+  });
+
+  it('auto-navigates to initialUrl after creating a new native browser surface', async () => {
+    mocks.browserUrl.mockResolvedValueOnce({ url: null });
+    render(<BrowserPanel tabId="pr-tab" initialUrl="https://github.com/org/repo/pull/42" linkKind="pr" onError={() => {}} />);
+    await waitFor(() => expect(mocks.browserShow).toHaveBeenCalledWith('pr-tab', 100, 150, 800, 500));
+    await waitFor(() => expect(mocks.browserNavigate).toHaveBeenCalledWith('pr-tab', 'https://github.com/org/repo/pull/42'));
+  });
+
+  it('syncs title, favicon, and loading metadata without overwriting a focused address input', async () => {
+    const onStateChange = vi.fn();
+    mocks.browserUrl.mockResolvedValueOnce({
+      url: 'https://chatgpt.com/',
+      title: 'ChatGPT',
+      favicon: 'data:image/png;base64,iVBORw0KGgo=',
+      loading: false,
+    });
+    render(<BrowserPanel tabId="meta-tab" initialUrl="https://chatgpt.com/" onStateChange={onStateChange} onError={() => {}} />);
+    await waitFor(() => expect(onStateChange).toHaveBeenCalledWith({
+      url: 'https://chatgpt.com/',
+      title: 'ChatGPT',
+      favicon: 'data:image/png;base64,iVBORw0KGgo=',
+      loading: false,
+    }));
+    const input = screen.getByLabelText('Address');
+    input.focus();
+    fireEvent.change(input, { target: { value: 'github.com' } });
+    await act(async () => {
+      mocks.listeners[0]?.({
+        payload: {
+          label: 'inspector-browser-meta-tab',
+          url: 'https://chatgpt.com/c/123',
+          title: 'ChatGPT — Thread',
+          favicon: 'data:image/png;base64,iVBORw0KGgo=',
+          loading: false,
+        },
+      });
+    });
+    expect(input).toHaveValue('github.com');
+    expect(onStateChange).toHaveBeenLastCalledWith({
+      url: 'https://chatgpt.com/c/123',
+      title: 'ChatGPT — Thread',
+      favicon: 'data:image/png;base64,iVBORw0KGgo=',
+      loading: false,
+    });
   });
 });

@@ -12,7 +12,7 @@ const revisions = {
 const catalog = JSON.parse(readFileSync('src/lib/catalog.json', 'utf8')).skills;
 const trees = new Map();
 for (const [repo, revision] of Object.entries(revisions)) {
-  const response = await fetch(`https://api.github.com/repos/${repo}/git/trees/${revision}?recursive=1`, { headers: { 'User-Agent': 'LocalLM-skill-lock' } });
+  const response = await fetch(`https://api.github.com/repos/${repo}/git/trees/${revision}?recursive=1`, { headers: { 'User-Agent': 'LM Code-skill-lock' } });
   if (!response.ok) throw new Error(`${repo}: HTTP ${response.status}`);
   const tree = await response.json();
   if (tree.truncated) throw new Error(`Incomplete tree for ${repo}`);

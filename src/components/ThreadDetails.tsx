@@ -24,6 +24,12 @@ import {
   X,
 } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
+import { notifyGitBranchChanged } from '../lib/gitEvents';
+import {
+  PROJECT_SCRIPTS_CHANGED_EVENT,
+  loadProjectActions,
+  saveProjectActions,
+} from '../lib/projectSettings';
 import { editorShortcutLabel, useDetectedEditors } from '../lib/editors';
 import type { DetectedEditor, GitReview, SnapshotView, StagedRevertView, SubagentRun } from '../lib/types';
 import { diffCounts } from './DiffView';
@@ -33,33 +39,15 @@ export interface ProjectScript {
   id: string;
   name: string;
   command: string;
+  shortcut?: string;
 }
 
-const SCRIPTS_STORAGE_KEY = 'locallm.projectScripts.v1';
-
 function loadScripts(workspacePath: string): ProjectScript[] {
-  if (!workspacePath) return [];
-  try {
-    const raw = window.localStorage.getItem(SCRIPTS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as Record<string, ProjectScript[]>;
-    const list = parsed[workspacePath];
-    return Array.isArray(list) ? list : [];
-  } catch {
-    return [];
-  }
+  return loadProjectActions(workspacePath);
 }
 
 function saveScripts(workspacePath: string, scripts: ProjectScript[]) {
-  if (!workspacePath) return;
-  try {
-    const raw = window.localStorage.getItem(SCRIPTS_STORAGE_KEY);
-    const parsed = raw ? (JSON.parse(raw) as Record<string, ProjectScript[]>) : {};
-    parsed[workspacePath] = scripts;
-    window.localStorage.setItem(SCRIPTS_STORAGE_KEY, JSON.stringify(parsed));
-  } catch {
-    // Ignore storage quota or private-mode errors.
-  }
+  saveProjectActions(workspacePath, scripts);
 }
 
 function workspaceDisplayName(workspacePath: string, projectName?: string): string {
@@ -82,7 +70,6 @@ export interface ThreadDetailsProps {
   onChooseWorkspace: () => void;
   onOpenReview: () => void;
   onOpenEditor: () => void;
-  onOpenTerminal: () => void;
   onRunScript?: (command: string) => void;
 }
 
@@ -99,7 +86,6 @@ export function ThreadDetails({
   onChooseWorkspace,
   onOpenReview,
   onOpenEditor,
-  onOpenTerminal,
   onRunScript,
 }: ThreadDetailsProps) {
   const [git, setGit] = useState<GitReview | null>(null);
@@ -127,6 +113,7 @@ export function ThreadDetails({
   const displayName = workspaceDisplayName(workspacePath, projectName);
   const totals = useMemo(() => diffCounts(git?.diff ?? ''), [git?.diff]);
   const hasWorkspace = Boolean(workspacePath);
+  const canSwitchBranch = !conversationId;
   const {
     editors: detectedEditors,
     primaryEditor,
@@ -143,6 +130,23 @@ export function ThreadDetails({
   }, [workspacePath]);
 
   useEffect(() => {
+    const sync = (event: Event) => {
+      const detail = (event as CustomEvent<{ workspacePath?: string }>).detail;
+      if (!detail?.workspacePath || detail.workspacePath === workspacePath) {
+        setScripts(loadScripts(workspacePath));
+      }
+    };
+    window.addEventListener(PROJECT_SCRIPTS_CHANGED_EVENT, sync);
+    return () => window.removeEventListener(PROJECT_SCRIPTS_CHANGED_EVENT, sync);
+  }, [workspacePath]);
+
+  useEffect(() => {
+    if (conversationId) {
+      setOpenMenu(current => (current === 'branches' ? null : current));
+    }
+  }, [conversationId]);
+
+  useEffect(() => {
     if (!open) {
       setOpenMenu(null);
       setAddingScript(false);
@@ -152,11 +156,15 @@ export function ThreadDetails({
       const target = event.target as Node | null;
       if (!target) return;
       if (panelRef.current?.contains(target) || toggleRef.current?.contains(target)) return;
+      // A docked card stays available while working in the conversation.
+      if (target instanceof Element && target.closest('.chat-shell') && panelRef.current &&
+          getComputedStyle(panelRef.current).getPropertyValue('--details-docked').trim() === '1') return;
       onClose();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.stopPropagation();
+        toggleRef.current?.focus();
         onClose();
       }
     };
@@ -321,11 +329,18 @@ export function ThreadDetails({
     }
   }
 
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+  }, []);
+
   async function copyText(id: string, value: string) {
     try {
       await navigator.clipboard.writeText(value);
       setCopiedId(id);
-      window.setTimeout(() => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
         setCopiedId(current => (current === id ? null : current));
       }, 1500);
     } catch {
@@ -334,7 +349,7 @@ export function ThreadDetails({
   }
 
   async function switchBranch(branch: string) {
-    if (!hasWorkspace || !nativeAvailable || loading || busy) return;
+    if (conversationId || !hasWorkspace || !nativeAvailable || loading || busy) return;
     const issuedRoot = workspacePath;
     setLoading(true);
     setError('');
@@ -343,6 +358,7 @@ export function ThreadDetails({
       if (rootRef.current === issuedRoot) {
         setGit(result);
         setOpenMenu(null);
+        notifyGitBranchChanged();
       }
     } catch (err) {
       if (rootRef.current === issuedRoot) setError(errorMessage(err));
@@ -358,7 +374,10 @@ export function ThreadDetails({
     setError('');
     try {
       const result = await api.workspaceGitAction(issuedRoot, { action: 'init' });
-      if (rootRef.current === issuedRoot) setGit(result);
+      if (rootRef.current === issuedRoot) {
+        setGit(result);
+        notifyGitBranchChanged();
+      }
     } catch (err) {
       if (rootRef.current === issuedRoot) setError(errorMessage(err));
     } finally {
@@ -414,11 +433,13 @@ export function ThreadDetails({
     </button>
   );
 
-  const panel = open ? (
+  const panel = (
     <div
       ref={panelRef}
       id="thread-details-panel"
       className="thread-details-popover"
+      inert={!open}
+      aria-hidden={!open}
       role="region"
       aria-label="Thread details"
     >
@@ -525,18 +546,6 @@ export function ThreadDetails({
             >
               <FileCode2 size={14} aria-hidden="true" />
               <span className="thread-details-submenu-label">Built-in Editor</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setOpenMenu(null);
-                onClose();
-                onOpenTerminal();
-              }}
-            >
-              <Terminal size={14} aria-hidden="true" />
-              <span className="thread-details-submenu-label">Open in Terminal</span>
             </button>
             <button
               type="button"
@@ -665,49 +674,63 @@ export function ThreadDetails({
           </button>
         ) : git ? (
           <>
-            <div className="thread-details-split-row">
-              <button
-                type="button"
-                className="thread-details-row-btn"
-                aria-expanded={openMenu === 'branches'}
-                disabled={loading || busy}
-                onClick={() => setOpenMenu(current => (current === 'branches' ? null : 'branches'))}
-              >
-                <GitBranch size={15} className="thread-details-icon" aria-hidden="true" />
-                <span className="thread-details-label">{git.branch || 'Detached HEAD'}</span>
-              </button>
-              <button
-                type="button"
-                className="thread-details-chevron-btn"
-                aria-label="Switch branch"
-                aria-expanded={openMenu === 'branches'}
-                disabled={loading || busy}
-                onClick={() => setOpenMenu(current => (current === 'branches' ? null : 'branches'))}
-              >
-                <ChevronDown size={14} aria-hidden="true" />
-              </button>
-            </div>
+            {canSwitchBranch ? (
+              <>
+                <div className="thread-details-split-row">
+                  <button
+                    type="button"
+                    className="thread-details-row-btn"
+                    aria-expanded={openMenu === 'branches'}
+                    disabled={loading || busy}
+                    onClick={() => setOpenMenu(current => (current === 'branches' ? null : 'branches'))}
+                  >
+                    <GitBranch size={15} className="thread-details-icon" aria-hidden="true" />
+                    <span className="thread-details-label">{git.branch || 'Detached HEAD'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="thread-details-chevron-btn"
+                    aria-label="Switch branch"
+                    aria-expanded={openMenu === 'branches'}
+                    disabled={loading || busy}
+                    onClick={() => setOpenMenu(current => (current === 'branches' ? null : 'branches'))}
+                  >
+                    <ChevronDown size={14} aria-hidden="true" />
+                  </button>
+                </div>
 
-            {openMenu === 'branches' && (
-              <div className="thread-details-submenu" role="menu" aria-label="Git branches">
-                {git.branches.length === 0 ? (
-                  <p className="thread-details-empty">No local branches yet.</p>
-                ) : (
-                  git.branches.map(branch => (
-                    <button
-                      key={branch}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={branch === git.branch}
-                      disabled={loading || busy || branch === git.branch}
-                      onClick={() => void switchBranch(branch)}
-                    >
-                      <GitBranch size={13} aria-hidden="true" />
-                      <span>{branch}</span>
-                      {branch === git.branch && <Check size={13} className="thread-details-check" aria-hidden="true" />}
-                    </button>
-                  ))
+                {openMenu === 'branches' && (
+                  <div className="thread-details-submenu" role="menu" aria-label="Git branches">
+                    {git.branches.length === 0 ? (
+                      <p className="thread-details-empty">No local branches yet.</p>
+                    ) : (
+                      git.branches.map(branch => (
+                        <button
+                          key={branch}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={branch === git.branch}
+                          disabled={loading || busy || branch === git.branch}
+                          onClick={() => void switchBranch(branch)}
+                        >
+                          <GitBranch size={13} aria-hidden="true" />
+                          <span>{branch}</span>
+                          {branch === git.branch && <Check size={13} className="thread-details-check" aria-hidden="true" />}
+                        </button>
+                      ))
+                    )}
+                  </div>
                 )}
+              </>
+            ) : (
+              <div
+                className="thread-details-row thread-details-branch-row"
+                title={`Branch: ${git.branch || 'Detached HEAD'} (locked after conversation starts)`}
+              >
+                <div className="thread-details-row-main">
+                  <GitBranch size={15} className="thread-details-icon" aria-hidden="true" />
+                  <span className="thread-details-label">{git.branch || 'Detached HEAD'}</span>
+                </div>
               </div>
             )}
 
@@ -891,7 +914,7 @@ export function ThreadDetails({
         )}
       </div>
     </div>
-  ) : null;
+  );
 
   return (
     <>

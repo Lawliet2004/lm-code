@@ -65,7 +65,7 @@ test('bundled weather reports unresolved locations without a forecast request', 
   assert.match(output.stderr, /HTTP_CALLS=1/);
 });
 test('bundled weather persists a bounded fresh report across worker restarts', () => {
-  const directory = mkdtempSync(resolve(tmpdir(), 'locallm-weather-'));
+  const directory = mkdtempSync(resolve(tmpdir(), 'lmcode-weather-'));
   try {
     const request = { location: 'Ranaghat', temperatureUnit: 'fahrenheit', weatherCachePath: resolve(directory, 'weather.sqlite') };
     const first = worker(request), second = worker(request);

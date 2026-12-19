@@ -57,7 +57,7 @@ pub fn clean(root: &Path, runtime: bool) -> Result<usize, String> {
                 if metadata.is_dir() && !metadata.file_type().is_symlink() {
                     let model = directory.open_dir(&name).map_err(|e| e.to_string())?;
                     for file in entries(&model)? {
-                        if (owned(&file, ".locallm-download-", ".part") || partial(&file))
+                        if (owned(&file, ".lmcode-download-", ".part") || partial(&file))
                             && regular(&model, &file)
                         {
                             model.remove_file(&file).map_err(|e| e.to_string())?;
@@ -66,7 +66,7 @@ pub fn clean(root: &Path, runtime: bool) -> Result<usize, String> {
                     }
                 }
             }
-            if (owned(&name, ".locallm-download-", ".part") || partial(&name))
+            if (owned(&name, ".lmcode-download-", ".part") || partial(&name))
                 && regular(&directory, &name)
             {
                 directory
@@ -93,10 +93,10 @@ mod tests {
         std::fs::write(outside.path().join("llama-server.exe"), b"preserved").unwrap();
         let staging = temp
             .path()
-            .join(format!(".locallm-runtime-{}", "c".repeat(32)));
+            .join(format!(".lmcode-runtime-{}", "c".repeat(32)));
         std::fs::create_dir(&staging).unwrap();
-        let output = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", "New-Item -ItemType Junction -Path $env:LOCALLM_RECOVERY_LINK -Target $env:LOCALLM_RECOVERY_TARGET -ErrorAction Stop | Out-Null"])
-            .env("LOCALLM_RECOVERY_LINK", staging.join("bundle")).env("LOCALLM_RECOVERY_TARGET", outside.path()).creation_flags(0x08000000).output().unwrap();
+        let output = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", "New-Item -ItemType Junction -Path $env:LMCODE_RECOVERY_LINK -Target $env:LMCODE_RECOVERY_TARGET -ErrorAction Stop | Out-Null"])
+            .env("LMCODE_RECOVERY_LINK", staging.join("bundle")).env("LMCODE_RECOVERY_TARGET", outside.path()).creation_flags(0x08000000).output().unwrap();
         assert!(output.status.success());
         assert!(clean(temp.path(), true).is_err());
         assert_eq!(
@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn removes_only_recognized_partial_layouts() {
         let temp = tempfile::tempdir().unwrap();
-        let partial = format!(".locallm-download-{}.part", "a".repeat(32));
+        let partial = format!(".lmcode-download-{}.part", "a".repeat(32));
         std::fs::write(temp.path().join(&partial), b"partial").unwrap();
         std::fs::write(temp.path().join("model.gguf"), b"keep").unwrap();
         assert_eq!(clean(temp.path(), false).unwrap(), 1);

@@ -1,4 +1,15 @@
-export interface Attachment { id: string; name: string; size: number; content: string; imageUrl?: string; mediaUrl?: string }
+import type { DroppedPathItem } from './api';
+import type { ImageEditHistory } from './imageEditor';
+
+export interface Attachment {
+  id: string;
+  name: string;
+  size: number;
+  content: string;
+  imageUrl?: string;
+  mediaUrl?: string;
+  imageEdit?: ImageEditHistory;
+}
 export const attachmentAccept = '.png,.jpg,.jpeg,.webp,.pdf,.mp4,.txt,.md,.csv,.tsv,.json,.jsonl,.yaml,.yml,.xml,.html,.css,.js,.jsx,.ts,.tsx,.py,.rs,.go,.java,.c,.cpp,.h,.sql,.sh,.ps1,.toml,.ini,.log';
 const mediaTypes = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf', 'video/mp4'];
 const imageExtensions = new Set(['.png', '.jpg', '.jpeg', '.webp']);
@@ -51,6 +62,47 @@ export function extractClipboardFiles(data: DataTransfer | null | undefined): Fi
     }
   }
   return [];
+}
+
+export function isFileDrag(data: DataTransfer | null | undefined): boolean {
+  if (!data) return false;
+  if (Array.from(data.types ?? []).includes('Files')) return true;
+  if ((data.files?.length ?? 0) > 0) return true;
+  return Array.from(data.items ?? []).some(item => item.kind === 'file');
+}
+
+export function extractDroppedFiles(data: DataTransfer | null | undefined): File[] {
+  return extractClipboardFiles(data);
+}
+
+export function droppedItemToAttachment(item: DroppedPathItem): Attachment | null {
+  if (item.kind === 'image') {
+    return {
+      id: crypto.randomUUID(),
+      name: item.name,
+      size: item.size,
+      content: '',
+      imageUrl: item.imageUrl,
+    };
+  }
+  if (item.kind === 'media') {
+    return {
+      id: crypto.randomUUID(),
+      name: item.name,
+      size: item.size,
+      content: '',
+      mediaUrl: item.mediaUrl,
+    };
+  }
+  if (item.kind === 'text') {
+    return {
+      id: crypto.randomUUID(),
+      name: item.name,
+      size: item.size,
+      content: item.content,
+    };
+  }
+  return null;
 }
 
 export function hasClipboardImageUri(data: DataTransfer | null | undefined): boolean {
@@ -111,8 +163,8 @@ export function userMessageParts(content: string) {
   if (content.startsWith('{')) {
     try {
       const data = JSON.parse(content);
-      if (data.kind === 'locallm-attachments-v1' && typeof data.text === 'string' && Array.isArray(data.attachments)) {
-        return { text: data.text as string, attachments: data.attachments as Pick<Attachment, 'name' | 'imageUrl' | 'content'>[] };
+      if (data.kind === 'lmcode-attachments-v1' && typeof data.text === 'string' && Array.isArray(data.attachments)) {
+        return { text: data.text as string, attachments: data.attachments as Pick<Attachment, 'name' | 'imageUrl' | 'mediaUrl' | 'content'>[] };
       }
     } catch { /* Ordinary user text. */ }
   }
@@ -139,7 +191,7 @@ export function promptPreviewText(content: string) {
 export function composeMessage(draft: string, attachments: Attachment[]): string {
   if (!attachments.length) return draft;
   if (attachments.some(a => a.imageUrl || a.mediaUrl)) {
-    const message = JSON.stringify({ kind: 'locallm-attachments-v1', text: draft.trim() || 'Review the attached files.', attachments: attachments.map(({ name, content, imageUrl, mediaUrl }) => ({ name, content, imageUrl, mediaUrl })) });
+    const message = JSON.stringify({ kind: 'lmcode-attachments-v1', text: draft.trim() || 'Review the attached files.', attachments: attachments.map(({ name, content, imageUrl, mediaUrl }) => ({ name, content, imageUrl, mediaUrl })) });
     if (new TextEncoder().encode(message).length > 16 * 1024 * 1024) throw new Error('Encoded attachments must fit within 16 MiB. Remove a file or choose a smaller one.');
     return message;
   }

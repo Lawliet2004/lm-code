@@ -4,6 +4,8 @@ import * as C from './richCatalog';
 import type { Props } from './componentTypes';
 import { ResearchContext, AuthoritativeDataContext, AuthoritativeCodeContext, useEvidence } from './grounding';
 import { safeSourceUrl } from '../lib/sources';
+import { classifyExternalLink, isPlainPrimaryClick } from '../lib/sidebarLinks';
+import { useSidebarRouter } from '../lib/sidebarContext';
 import { scatterCoordinate } from "./authoritativeData";
 import { FilePreview } from "./Coding";
 import { Chart } from './Chart';
@@ -20,10 +22,16 @@ export function FunctionPlot({props:p}: Props<typeof C.FunctionPlot.props>) {
 }
 export function EvidenceView({props:p}: Props<typeof C.EvidenceView.props>) {
   const links = useEvidence(), host = useContext(ResearchContext);
+  const sidebar = useSidebarRouter();
   return <section aria-label="Collected evidence and claim audit"><h3>Collected evidence</h3><ul>{p.citationIds.map(id=>{
     const url = safeSourceUrl(links[id]);
+    const classified = url ? classifyExternalLink(url.href) : null;
     const source = host.sources.find(source=>source.ids.includes(id) && source.url === links[id]);
-    return <li key={id}>{url ? <><a href={url.href} target="_blank" rel="noopener noreferrer">[{id}] {source?.title ?? url.hostname}</a>{source?.date && <time>{source.date}</time>}{source?.snippet && <p>{source.snippet}</p>}</> : <span>Unavailable evidence [{id}]</span>}</li>;
+    return <li key={id}>{url ? <><a href={url.href} target="_blank" rel="noopener noreferrer" onClick={sidebar && classified ? event => {
+      if (!isPlainPrimaryClick(event)) return;
+      event.preventDefault();
+      sidebar.openLink(classified.url, { title: classified.title, linkKind: classified.kind });
+    } : undefined}>[{id}] {source?.title ?? url.hostname}</a>{source?.date && <time>{source.date}</time>}{source?.snippet && <p>{source.snippet}</p>}</> : <span>Unavailable evidence [{id}]</span>}</li>;
   })}</ul><h4>Claim audit</h4>{host.claims.length ? <table className="genui-table"><thead><tr><th>Claim</th><th>Lexical result</th><th>Evidence IDs</th></tr></thead><tbody>{host.claims.map((claim,i)=><tr key={i}><td>{claim.claim}</td><td>{claim.verdict}</td><td>{claim.citations.filter(id=>!!links[id]).join(', ') || 'None'}</td></tr>)}</tbody></table> : <p>No host claim audit is available for this answer.</p>}<p className="genui-muted">Collected metadata and deterministic lexical matching; not independent verification.</p></section>;
 }
 export function SeriesChart({props:p}: Props<typeof C.SeriesChart.props>) {

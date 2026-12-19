@@ -50,9 +50,49 @@ export interface MemoryFact {
 }
 
 export const nativeAvailable = isTauri();
-export interface TerminalEvent { type: 'output' | 'exit'; data?: string; code?: number; seq?: number }
+export interface TerminalEvent {
+  type: 'output' | 'exit' | 'meta';
+  data?: string;
+  code?: number;
+  seq?: number;
+  cwd?: string | null;
+  home?: string | null;
+  title?: string | null;
+  processName?: string | null;
+}
 export interface ClipboardImage { name: string; mimeType: string; base64: string; size: number }
+export type DroppedPathItem =
+  | { kind: 'directory'; path: string; name: string }
+  | { kind: 'image'; path: string; name: string; size: number; mimeType: string; imageUrl: string }
+  | { kind: 'media'; path: string; name: string; size: number; mimeType: string; mediaUrl: string }
+  | { kind: 'text'; path: string; name: string; size: number; content: string }
+  | { kind: 'error'; path: string; name: string; message: string };
 export interface EditorDocument { content: string; sha256: string }
+export interface MediaDocument { mimeType: string; base64: string; sizeBytes: number; sha256: string; totalPages?: number; encrypted?: boolean }
+export interface PreviewTextRun { text: string; bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean; code?: boolean }
+export type PreviewDocBlock =
+  | { kind: 'heading'; level: number; text: string; runs?: PreviewTextRun[] }
+  | { kind: 'paragraph'; text: string; runs?: PreviewTextRun[]; listLevel?: number; listOrdered?: boolean }
+  | { kind: 'table'; rows: string[][] };
+export interface PreviewSpreadsheetSheet { name: string; rows: string[][]; totalRows: number; totalCols: number; truncated: boolean }
+export type PreviewSlideBlock =
+  | { kind: 'paragraph'; text: string; level: number; bullet: boolean }
+  | { kind: 'table'; rows: string[][] };
+export interface PreviewPresentationSlide { number: number; title: string; blocks: PreviewSlideBlock[]; notes?: string }
+export interface PreviewArchiveEntry { name: string; size: number; compressedSize: number; isDir: boolean }
+export interface PreviewHexRow { offset: string; hex: string; ascii: string }
+export type FilePreviewPayload =
+  | { kind: 'text'; content: string; sha256?: string; sizeBytes: number; encoding: string; lineEnding: string; editable: boolean; truncated: boolean; mimeType: string; detectedFormat: string }
+  | { kind: 'image'; mimeType: string; base64: string; sizeBytes: number; sha256?: string; width?: number; height?: number; detectedFormat: string }
+  | { kind: 'pdf'; mimeType: string; base64: string; sizeBytes: number; sha256?: string; totalPages?: number; encrypted?: boolean; detectedFormat: string }
+  | { kind: 'spreadsheet'; detectedFormat: string; mimeType: string; sizeBytes: number; sha256?: string; sheets: PreviewSpreadsheetSheet[]; truncated: boolean; note?: string; convertedFrom?: string }
+  | { kind: 'word'; detectedFormat: string; mimeType: string; sizeBytes: number; sha256?: string; title?: string; author?: string; modified?: string; blocks: PreviewDocBlock[]; plainText: string; truncated: boolean; note?: string; convertedFrom?: string }
+  | { kind: 'presentation'; detectedFormat: string; mimeType: string; sizeBytes: number; sha256?: string; width?: number; height?: number; slides: PreviewPresentationSlide[]; truncated: boolean; note?: string; convertedFrom?: string }
+  | { kind: 'media'; mediaKind: 'audio' | 'video'; mimeType: string; base64: string; sizeBytes: number; sha256?: string; detectedFormat: string }
+  | { kind: 'archive'; detectedFormat: string; mimeType: string; sizeBytes: number; sha256?: string; entryCount: number; truncated: boolean; entries: PreviewArchiveEntry[] }
+  | { kind: 'binary'; detectedFormat: string; mimeType: string; sizeBytes: number; sha256?: string; hexPreview: PreviewHexRow[]; previewBytes: number; note: string };
+export interface PdfTextPage { page: number; chars?: number; text?: string; error?: string }
+export interface PdfTextResult { pages: PdfTextPage[]; totalPages: number; returnedPages: [number, number]; truncated: boolean; extraction: string }
 export type EditorMutation =
   | { kind: 'createFile' | 'createDirectory'; path: string }
   | { kind: 'rename'; path: string; name: string }
@@ -96,6 +136,7 @@ export const api = {
   automationDiagnostics: (config: import('./types').AutomationConfig) => invoke<{ browser: { available: boolean; message: string }; computer: Record<string, unknown> }>('automation_diagnostics', { config }),
   resetAutomation: () => invoke<void>('reset_automation'),
   workspaceIndex: () => invoke<WorkspaceIndex>('workspace_index'),
+  projectBranches: (projectIds: string[]) => invoke<Record<string, string>>('project_branches', { projectIds }),
   projectRepositories: () => invoke<Record<string, string>>('project_repositories'),
   saveProject: (project: Project) => invoke<WorkspaceIndex>('save_project', { project }),
   removeProject: (id: string) => invoke<WorkspaceIndex>('remove_project', { id }),
@@ -105,12 +146,24 @@ export const api = {
   workspaceGit: (branch?: string, root?: string) => invoke<import('./types').GitReview>('workspace_git', { branch, root }),
   workspaceGitAction: <T = import('./types').GitReview>(root: string, request: import('./types').GitAction) => invoke<T>('workspace_git_action', { root, request }),
   editorRead: (root: string, path: string) => invoke<EditorDocument>('editor_read', { root, path }),
+  editorReadMedia: (root: string, path: string) => invoke<MediaDocument>('editor_read_media', { root, path }),
+  editorReadPdfText: (root: string, path: string, page?: number, count?: number) => invoke<PdfTextResult>('editor_read_pdf_text', { root, path, page, count }),
+  editorPreviewFile: (root: string, path: string, allowConverter?: boolean) => invoke<FilePreviewPayload>('editor_preview_file', { root, path, allowConverter }),
   editorSave: (root: string, path: string, content: string, expectedSha256: string) => invoke<EditorDocument>('editor_save', { root, path, content, expectedSha256 }),
   editorMutate: (root: string, mutation: EditorMutation) => invoke<string>('editor_mutate', { root, mutation }),
-  terminalOpen: (cols: number, rows: number, root?: string) => invoke<{ id: string }>('terminal_open', { cols, rows, root }),
+  registerHtmlPreview: (html: string) => invoke<{ id: string; url: string }>('register_html_preview', { html }),
+  releaseHtmlPreview: (id: string) => invoke<void>('release_html_preview', { id }),
+  terminalOpen: (cols: number, rows: number, root?: string) => invoke<{ id: string; cwd?: string | null; home?: string | null }>('terminal_open', { cols, rows, root }),
   terminalAttach: (id: string, onEvent: (event: TerminalEvent) => void) => {
     const channel = new Channel<TerminalEvent>(); channel.onmessage = onEvent;
-    return invoke<{ id: string; exited: boolean }>('terminal_attach', { id, channel });
+    return invoke<{
+      id: string;
+      exited: boolean;
+      cwd?: string | null;
+      home?: string | null;
+      title?: string | null;
+      processName?: string | null;
+    }>('terminal_attach', { id, channel });
   },
   terminalAck: (id: string, seq: number) => invoke<void>('terminal_ack', { id, seq }),
   terminalInput: (id: string, data: string) => invoke<void>('terminal_input', { id, data }),
@@ -123,7 +176,20 @@ export const api = {
   browserReload: (label: string) => invoke<void>('browser_reload', { label }),
   browserGoBack: (label: string) => invoke<void>('browser_go_back', { label }),
   browserGoForward: (label: string) => invoke<void>('browser_go_forward', { label }),
-  browserUrl: (label: string) => invoke<{ url: string | null }>('browser_url', { label }),
+  browserUrl: (label: string) => invoke<{
+    url: string | null;
+    title?: string | null;
+    favicon?: string | null;
+    loading?: boolean;
+  }>('browser_url', { label }),
+  browserHardReload: (label: string) => invoke<void>('browser_hard_reload', { label }),
+  browserOpenDevtools: (label: string) => invoke<void>('browser_open_devtools', { label }),
+  browserFind: (label: string, query: string, direction: 'next' | 'prev' | 'clear') => invoke<void>('browser_find', { label, query, direction }),
+  browserSetZoom: (label: string, zoom: number) => invoke<number>('browser_set_zoom', { label, zoom }),
+  browserClearCookies: (label: string) => invoke<void>('browser_clear_cookies', { label }),
+  browserClearCache: (label: string) => invoke<void>('browser_clear_cache', { label }),
+  browserOpenWindow: (label: string, url: string) => invoke<void>('browser_open_window', { label, url }),
+  browserScreenshot: (label: string) => invoke<{ dataUrl: string }>('browser_screenshot', { label }),
   saveProvider: (draft: ProviderDraft) => invoke<ProviderConnection>('save_provider', { draft }),
   deleteProvider: (id: string) => invoke<void>('delete_provider', { id }),
   deleteProviderApiKey: (id: string) => invoke<void>('delete_provider_api_key', { id }),
@@ -173,6 +239,7 @@ export const api = {
   savePreferredModel: (selection: ModelSelection) => invoke<void>('save_preferred_model', { selection }),
   saveConversationModel: (id: string, selection: ModelSelection) => invoke<void>('save_conversation_model', { id, selection }),
   exportConversation: (id: string, path: string) => invoke<void>('export_conversation', { id, path }),
+  usageHistory: (since: number) => invoke<import('./usage').UsageRow[]>('usage_history', { since }),
   messages: async (id: string) => {
     const [messages, presentations] = await Promise.all([
       invoke<Message[]>('get_messages', { id }),
@@ -221,7 +288,7 @@ export const api = {
   teachFact: (scope: string, fact: string) => invoke<MemoryFact>('teach_fact_cmd', { scope, fact }),
   forgetFact: (id: string) => invoke<boolean>('forget_fact', { id }),
   onSessionActivity: (conversationId: string, onActivity: (seq: number) => void) =>
-    listen<{ conversationId: string; seq: number }>('locallm://session-activity', event => {
+    listen<{ conversationId: string; seq: number }>('lmcode://session-activity', event => {
       if (event.payload.conversationId === conversationId && Number.isSafeInteger(event.payload.seq)) onActivity(event.payload.seq);
     }),
   getSessionEvents: (conversationId: string, fromSeq?: number | null, limit?: number | null, page?: { beforeSeq?: number; latest?: boolean }) =>
@@ -330,10 +397,11 @@ export const api = {
   logoutProviderInstance: (instanceId: string) =>
     invoke<import('./types').ProviderInstanceStatus>('logout_provider_instance', { instanceId }),
   onProviderAuth: (onState: (state: import('./types').ProviderAuthFlowState) => void) =>
-    listen<import('./types').ProviderAuthFlowState>('locallm://provider-auth', event => {
+    listen<import('./types').ProviderAuthFlowState>('lmcode://provider-auth', event => {
       onState(event.payload);
     }),
   readClipboardImage: () => invoke<ClipboardImage | null>('read_clipboard_image'),
+  readDroppedPaths: (paths: string[]) => invoke<DroppedPathItem[]>('read_dropped_paths', { paths }),
   voiceAgentGetConfig: () => invoke<import('./types').VoiceAgentConfig>('voice_agent_get_config'),
   voiceAgentSaveConfig: (config: import('./types').VoiceAgentConfig) =>
     invoke<import('./types').VoiceAgentConfig>('voice_agent_save_config', { config }),
@@ -353,23 +421,23 @@ export const api = {
   voiceAgentPillAction: (action: 'cancel' | 'stop') =>
     invoke<void>('voice_agent_pill_action', { action }),
   onVoiceState: (onState: (state: import('./types').VoiceStateSnapshot) => void) =>
-    listen<import('./types').VoiceStateSnapshot>('locallm://voice-agent-state', event => {
+    listen<import('./types').VoiceStateSnapshot>('lmcode://voice-agent-state', event => {
       onState(event.payload);
     }),
   onVoiceAuth: (onAuth: (status: import('./types').VoiceAgentAuthStatus) => void) =>
-    listen<import('./types').VoiceAgentAuthStatus>('locallm://voice-agent-auth', event => {
+    listen<import('./types').VoiceAgentAuthStatus>('lmcode://voice-agent-auth', event => {
       onAuth(event.payload);
     }),
   onVoiceAgentUpdated: (onUpdate: (update: import('./types').VoiceAgentUpdateEvent) => void) =>
-    listen<import('./types').VoiceAgentUpdateEvent>('locallm://voice-agent-updated', event => {
+    listen<import('./types').VoiceAgentUpdateEvent>('lmcode://voice-agent-updated', event => {
       onUpdate(event.payload);
     }),
   onOpenConversation: (onOpen: (conversationId: string) => void) =>
-    listen<{ conversationId: string }>('locallm://open-conversation', event => {
+    listen<{ conversationId: string }>('lmcode://open-conversation', event => {
       if (event.payload?.conversationId) onOpen(event.payload.conversationId);
     }),
   onOpenSettings: (onOpen: (page: string) => void) =>
-    listen<{ page: string }>('locallm://open-settings', event => {
+    listen<{ page: string }>('lmcode://open-settings', event => {
       if (event.payload?.page) onOpen(event.payload.page);
     }),
 };

@@ -857,7 +857,7 @@ mod tests {
     fn a_nonsense_program_is_not_available() {
         assert!(!program_available(""));
         assert!(!program_available(
-            "locallm-definitely-not-a-real-program-9f2c"
+            "lmcode-definitely-not-a-real-program-9f2c"
         ));
     }
 

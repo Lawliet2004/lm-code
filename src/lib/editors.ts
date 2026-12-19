@@ -2,8 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, nativeAvailable } from './api';
 import type { DetectedEditor } from './types';
 
-export const PREFERRED_EDITOR_STORAGE_KEY = 'locallm.preferredEditor.v1';
-const PREFERRED_EDITOR_EVENT = 'locallm-preferred-editor-change';
+export const PREFERRED_EDITOR_STORAGE_KEY = 'lmcode.preferredEditor.v1';
+const PREFERRED_EDITOR_EVENT = 'lmcode-preferred-editor-change';
 
 export function editorShortcutLabel(): string {
   if (typeof navigator !== 'undefined') {

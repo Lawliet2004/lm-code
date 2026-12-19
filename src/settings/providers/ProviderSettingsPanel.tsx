@@ -221,7 +221,7 @@ export function ProviderSettingsPanel({
       const targetInstance = snapshot.config.instances.find(i => i.id === instanceId);
       const resolvedLabel =
         label ??
-        (instanceId === 'locallm'
+        (instanceId === 'lmcode'
           ? 'LM Code'
           : targetInstance?.displayName.trim() ||
             formatDriverLabel(targetInstance?.driver ?? instanceId));
@@ -238,9 +238,9 @@ export function ProviderSettingsPanel({
           enabled: s.instanceId === instanceId ? true : s.enabled,
         })),
       };
-      applySnapshot(nextSnap, instanceId === 'locallm' ? undefined : instanceId);
+      applySnapshot(nextSnap, instanceId === 'lmcode' ? undefined : instanceId);
       setNotice(`Default provider set to ${resolvedLabel}.`);
-      if (instanceId !== 'locallm' && (!prevStatus?.enabled || prevStatus.models.length === 0)) {
+      if (instanceId !== 'lmcode' && (!prevStatus?.enabled || prevStatus.models.length === 0)) {
         void refreshSingleInstance(instanceId);
       }
     } catch (e) {
@@ -438,7 +438,7 @@ export function ProviderSettingsPanel({
   const selectedDriver = selectedInstance
     ? drivers.find(d => d.kind === selectedInstance.driver)
     : undefined;
-  const isNativeDefault = !config || config.defaultInstanceId === 'locallm';
+  const isNativeDefault = !config || config.defaultInstanceId === 'lmcode';
 
   return (
     <div className="settings-page ph-page">
@@ -584,7 +584,7 @@ export function ProviderSettingsPanel({
               </span>
               <span className="preference-desc">
                 {isNativeDefault
-                  ? `Currently active as the default chat and voice provider (${resolveDefaultProviderSummary({ config: { defaultInstanceId: 'locallm', instances: [], projectOverrides: {}, favorites: [] }, providers, preferredModel, runtimeModelPath }).modelLabel}).`
+                  ? `Currently active as the default chat and voice provider (${resolveDefaultProviderSummary({ config: { defaultInstanceId: 'lmcode', instances: [], projectOverrides: {}, favorites: [] }, providers, preferredModel, runtimeModelPath }).modelLabel}).`
                   : 'Use your local llama.cpp GGUF models or direct API keys as default.'}
               </span>
             </div>
@@ -598,7 +598,7 @@ export function ProviderSettingsPanel({
                   type="button"
                   className="secondary t3-compact-btn"
                   disabled={saving}
-                  onClick={() => void handleSetDefault('locallm', 'LM Code Native')}
+                  onClick={() => void handleSetDefault('lmcode', 'LM Code Native')}
                 >
                   Use built-in tools
                 </button>

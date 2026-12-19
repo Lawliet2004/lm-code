@@ -1,8 +1,8 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 
-export const ZOOM_STORAGE_KEY = 'locallm-zoom';
-export const ZOOM_CHANGE_EVENT = 'locallm-zoom-change';
+export const ZOOM_STORAGE_KEY = 'lmcode-zoom';
+export const ZOOM_CHANGE_EVENT = 'lmcode-zoom-change';
 export const DEFAULT_ZOOM = 1;
 
 /** Preset zoom levels matching Chromium's standard page zoom steps. */

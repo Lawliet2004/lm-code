@@ -20,7 +20,7 @@ describe('host-bound numeric facts',()=>{
   expect(codeSamples(source)).toEqual([{language:'python',code:'print("<script>never execute</script>")\n',path:'lru.py'}]);
   expect(codeSamples('```python\npartial')).toEqual([]);
   expect(codeSamples('This is not code from b.py:\n```python\nprint(1)\n```')[0].path).toBeUndefined();
-  const record:PresentationRecord={messageId:'code',format:'openui',formatVersion:1,libraryVersion:'locallm.openui/2',sourceText:source,uiProgram:'root = Response([SourceCode(0,"lru.py")])',interactiveState:{},generationStatus:'complete'};
+  const record:PresentationRecord={messageId:'code',format:'openui',formatVersion:1,libraryVersion:'lmcode.openui/2',sourceText:source,uiProgram:'root = Response([SourceCode(0,"lru.py")])',interactiveState:{},generationStatus:'complete'};
   render(<VisualAnswer record={record} conversationId="c"/>);
   expect(screen.getByRole('button',{name:'Copy code block'})).toBeInTheDocument();
   expect(document.querySelector('script')).toBeNull();
@@ -31,7 +31,7 @@ describe('host-bound numeric facts',()=>{
   expect(validateChartGrounding('root = Response([SourceCode(0,"invented.py")])',source)).toBe(false);
  });
  it('renders facts through the official renderer without model numeric transcription',()=>{
-  const record:PresentationRecord={messageId:'m',format:'openui',formatVersion:1,libraryVersion:'locallm.openui/2',sourceText:answer,uiProgram:'root = Response([SourceChart("chart",0,"bar")])',interactiveState:{},generationStatus:'complete'};
+  const record:PresentationRecord={messageId:'m',format:'openui',formatVersion:1,libraryVersion:'lmcode.openui/2',sourceText:answer,uiProgram:'root = Response([SourceChart("chart",0,"bar")])',interactiveState:{},generationStatus:'complete'};
   render(<VisualAnswer record={record} conversationId="c"/>);
   expect(screen.getAllByRole('cell').map(cell=>cell.textContent)).toEqual(['10','15','25']);
   expect(screen.getByRole('img',{name:'bar chart: Units Sold'})).toBeInTheDocument();

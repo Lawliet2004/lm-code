@@ -3,7 +3,7 @@
 // Mermaid labels with parentheses/colons, minor field aliases) WITHOUT ever
 // inventing factual data or executing generated code.
 
-import { ARTIFACT_LIMITS } from './schema';
+import { ARTIFACT_LIMITS } from './limits';
 
 export function slugify(text: string, fallback = 'artifact'): string {
   const cleaned = text
@@ -193,7 +193,7 @@ export function repairMermaidSource(raw: string): {
 } {
   const original = raw.trim();
   let src = original
-    .replace(/^```(?:mermaid|locallm-diagram)?\s*\n?/i, '')
+    .replace(/^```(?:mermaid|lmcode-diagram)?\s*\n?/i, '')
     .replace(/\n?```\s*$/, '')
     .replace(/\r\n/g, '\n')
     .trim();

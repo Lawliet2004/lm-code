@@ -1,4 +1,4 @@
-# LocalLM
+# LM Code
 
 ## Objective
 Ship a polished Windows desktop agent harness using Rust, TypeScript, React and Tauri 2. MiniCPM5-2B Q6_K runs locally using the RTX 2050. Preserve the complete requested scope: ordinary chat, all TrueForge connector and skill presets, execution, runtime tuning, and an installable release.

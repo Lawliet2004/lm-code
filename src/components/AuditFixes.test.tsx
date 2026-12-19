@@ -123,8 +123,8 @@ describe('audit remediation regressions', () => {
     await waitFor(() => expect(apiMocks.commitRevert).toHaveBeenCalledWith('stage-1'));
   });
 
-  it('documents accurate keyboard shortcuts and clears locallm-git-settings in maintenance', async () => {
-    window.localStorage.setItem('locallm-git-settings', JSON.stringify({ diffLayout: 'split' }));
+  it('documents accurate keyboard shortcuts and clears lmcode-git-settings in maintenance', async () => {
+    window.localStorage.setItem('lmcode-git-settings', JSON.stringify({ diffLayout: 'split' }));
     render(
       <>
         <KeybindingsSettings />
@@ -138,7 +138,7 @@ describe('audit remediation regressions', () => {
     expect(screen.getByText('Ctrl / ⌘ + Shift + P')).toBeInTheDocument();
     expect(screen.getByText('Alt + Shift + V')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Clear cache' }));
-    expect(window.localStorage.getItem('locallm-git-settings')).toBeNull();
+    expect(window.localStorage.getItem('lmcode-git-settings')).toBeNull();
   });
 
   it('allows deleting broken plugins and preserves quoted command arguments with spaces', async () => {
@@ -216,7 +216,7 @@ describe('audit remediation regressions', () => {
 
   it('runs saved project scripts directly in the integrated terminal from ThreadDetails', async () => {
     window.localStorage.setItem(
-      'locallm.projectScripts.v1',
+      'lmcode.projectScripts.v1',
       JSON.stringify({ '/repo': [{ id: 's1', name: 'Test suite', command: 'npm test' }] }),
     );
     const onRunScript = vi.fn();
@@ -233,7 +233,6 @@ describe('audit remediation regressions', () => {
         onChooseWorkspace={vi.fn()}
         onOpenReview={vi.fn()}
         onOpenEditor={vi.fn()}
-        onOpenTerminal={vi.fn()}
         onRunScript={onRunScript}
       />,
     );

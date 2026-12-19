@@ -1,35 +1,30 @@
-//! Cache-stable prompt layout for llama.cpp `cache_prompt`.
+//! Cache-stable minimal system prompt layout for direct API models.
 //!
-//! Frozen system + frozen tool schemas + prior history must be byte-identical
-//! across turns. Strict chat templates (AREX and similar) allow only one
-//! system message, and only as the first message, and they require a user
-//! turn. Volatile injections (memory, plan, unavailable tools, AREX research
-//! guidance, system clock) therefore ride on the current user draft so they
-//! miss only the suffix.
+//! Frozen system + sorted tool schemas + prior history must stay byte-identical
+//! across rounds to maximize provider prompt caching (Anthropic, OpenAI,
+//! DeepSeek, and compatible endpoints). Volatile context (memory, plan,
+//! system clock, workspace status) rides on the current user draft.
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-pub const RESPONSE_STYLE: &str = "For completed work, lead with the concrete result. Use short paragraphs and bold only key outcomes. Briefly state what changed and report only checks actually performed and their outcomes. Mention remaining work or failures clearly. Do not invent file edits, tests, timing, or successful execution: rely on recorded tool results. Keep intermediate updates concise and put the final user-facing summary after tool work is complete. Follow the user's requested format when it differs.";
+pub const RESPONSE_STYLE: &str = "Lead with the result in short paragraphs. State what changed, only checks actually run and their outcomes, and any failures or remaining work. Never fabricate edits, tests, or sources.";
 
-pub const CONTINUE_INSTRUCTION: &str = "Continue the interrupted response without repeating earlier text. The user request is unchanged and any offered tools remain available. If the task requires saved files, create or update them with workspace tools rather than pasting the program in chat. Keep writes small and build incrementally. Finish naturally when the task is complete; do not ask the user to say go again.";
+pub const CONTINUE_INSTRUCTION: &str = "Continue from where output stopped without repeating text. Use workspace tools to save files incrementally and finish naturally when done.";
 
-pub const WORKSPACE_GUIDANCE: &str = "When asked to create or update a file, perform the workspace tool calls in this turn. A promise or code pasted in chat does not save a file. Prefer small complete writes followed by patches; read back the result and perform relevant checks before claiming success. If workspace_open_preview is offered, it can open a saved HTML project in a visible browser using Workspace and Local execution; Browser/Computer automation is separate. Do not ask for another go or confirmation when the user already requested the work and tool policy permits it.";
+pub const WORKSPACE_GUIDANCE: &str = "Save requested files via workspace tools in this turn; do not just paste code. Batch reads, make surgical edits (parent dirs auto-create), and verify before claiming done.";
 
 /// Frozen into the cache-stable system prefix whenever workspace editing tools
-/// are offered. Concise engineering discipline for deep software engineering,
-/// web/UI craft, 3D modeling, and multi-hour autonomous runs.
-pub const ENGINEERING_GUIDANCE: &str = "Engineering workflow: inspect structure cheaply first (workspace_outline, workspace_glob_files, workspace_search_content), then batch related reads in one call (workspace_read_files). Prefer surgical edits (workspace_edit_file, workspace_multi_edit, workspace_apply_patch) over whole-file rewrites; create nested files directly (missing parent directories are created automatically) and omit expected_sha256 for files already read or written in this session. Diagnose root causes and preserve existing interfaces, invariants, and security boundaries before changing code. For websites and UIs, deliver cohesive typography, hierarchy, color contrast, responsive layout, clean state handling, and real working interactions with zero placeholder stubs, and inspect rendered output visually when preview/image tools are offered. For 3D modeling, CAD, shaders, and Three.js/WebGL scenes, use explicit physical units, consistent coordinate axes and winding order, clean manifold topology, accurate normals/UVs/PBR materials, balanced lighting and camera framing, and verify exported geometry (bounds, triangle counts, watertightness, renders) before finishing. For long multi-hour tasks, track milestones (todo_add/todo_update or goal_update), delegate independent subtasks via subagent when available, run build/typecheck/tests on the final source, and report only verified results.";
+/// are offered. Compact engineering discipline tuned for frontier API models.
+pub const ENGINEERING_GUIDANCE: &str = "Inspect structure first, batch independent reads (workspace_read_files), and prefer targeted edits over full rewrites. Fix root causes while preserving interfaces and invariants. Build complete, cohesive UIs (no stubs) and inspect rendered output when tools allow. For 3D modeling, use explicit units, clean topology, PBR materials, and verify geometry and renders. Track milestones on long runs and verify the final source.";
 
-const VERIFICATION_GUIDANCE: &str = "For multi-step work, identify the acceptance checks early, batch independent reads, then make and verify the change. Run each required check separately and collect its terminal result on the current source. An active process, a clipped result, and an uncertain write need different follow-up. Use the returned handle or artifact cursor to inspect the result. Review uncertain writes before attempting them again. When a prerequisite is blocked, finish independent work and report the pending gate and recorded evidence.";
+const VERIFICATION_GUIDANCE: &str = "Run required checks on the final source and collect terminal results via returned handles or artifact cursors. Inspect uncertain writes before retrying.";
 
-/// Frozen when `local_run_code` is in the tool catalog. Short on purpose: small
-/// local models need a nudge to actually call the tool instead of guessing.
-pub const CODE_EXECUTION_GUIDANCE: &str = "When the question needs exact arithmetic, dates, conversions, parsing, or data work, call local_run_code with Python. Do not compute by hand and do not guess. Write plain Python — no markdown fences. The last expression, last assignment, or printed output is the answer; locallm_result(value) is optional. math, json, datetime, decimal, fractions, statistics, and re are already available.";
+/// Frozen when `local_run_code` is in the tool catalog.
+pub const CODE_EXECUTION_GUIDANCE: &str = "Use local_run_code (plain Python, no fences) for exact arithmetic, dates, conversions, or data parsing. math, json, datetime, decimal, fractions, statistics, and re are preloaded.";
 
-/// Tool schemas describe the API; small local models also need an explicit
-/// instruction to retrieve facts that are absent from their training data.
-pub const WEB_RESEARCH_GUIDANCE: &str = "Use the offered web search tool to look up current, recent, or unfamiliar facts, including benchmark scores and product specifications. Public information can be retrieved even when it is absent from your training data. Do not claim you lack internet access or current information without first attempting the available web tools. After retrieval, answer the user's request from the evidence; you can create comparison tables yourself. Do not invent scores. If output is excerpted, use artifact_read or read the returned document IDs before declaring data unavailable. Respect explicit requests not to browse.";
+/// Frozen when web search is offered in the tool catalog.
+pub const WEB_RESEARCH_GUIDANCE: &str = "Use web search for current or unfamiliar facts unless told not to browse. Answer from retrieved evidence with citations; read truncated artifacts before saying data is missing.";
 
 /// Model instructions for generative UI, generated by
 /// `scripts/build-genui-prompt.mjs` from `src/genui/catalog.ts`. Frozen into
@@ -40,7 +35,7 @@ pub const GENUI_GUIDANCE: &str = include_str!("genui_prompt.txt");
 /// Injection kinds that ride on the current user draft. Anything pushed into
 /// `TurnPlan.injections` under a kind absent from this list is logged as a
 /// context_injection but silently never reaches the model.
-pub const VOLATILE_KINDS: [&str; 14] = [
+pub const VOLATILE_KINDS: [&str; 16] = [
     "model_capabilities",
     "project_documents",
     "unavailable_tools",
@@ -55,6 +50,8 @@ pub const VOLATILE_KINDS: [&str; 14] = [
     "workspace_context",
     "goal_file",
     "knowledge_intent",
+    "workflow_command",
+    "mentioned_files",
 ];
 
 /// Called after availability, offline policy and model compatibility filtering.
@@ -272,9 +269,9 @@ pub fn selection_hash(
     hasher.update(serde_json::to_vec(tools_value).unwrap_or_default());
     hasher.update(active_skills.join("\0").as_bytes());
     hasher.update([u8::from(system_time), u8::from(tool_schemas_suppressed)]);
-    // Bump when model-visible tool schemas/descriptions change so existing
-    // conversations pick up the new contracts and batch workspace tools.
-    hasher.update(b"code-repl-v2-harness-upgrade-v1");
+    // Bump when model-visible system guidance or tool schemas change so
+    // existing conversations pick up the new contracts.
+    hasher.update(b"api-constant-loop-v1");
     format!("{:x}", hasher.finalize())
 }
 
@@ -559,6 +556,28 @@ mod tests {
             .unwrap()
             .ends_with("build it"));
         assert!(strict_template_ok(&with).is_ok());
+    }
+
+    #[test]
+    fn base_system_guidance_stays_minimal_for_api_models() {
+        let frozen = frozen_system_for_tools(
+            "",
+            "",
+            None,
+            &[
+                "workspace_create_file",
+                "workspace_edit_file",
+                "verification_run",
+                "local_run_code",
+                "web_search",
+            ],
+            false,
+        );
+        assert!(
+            frozen.len() <= 1_500,
+            "base guidance grew too large ({} bytes): {frozen}",
+            frozen.len()
+        );
     }
 
     #[test]

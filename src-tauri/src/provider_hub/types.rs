@@ -32,7 +32,7 @@ pub const MAX_FAVORITES: usize = 64;
 )]
 pub enum ProviderDriverKind {
     #[default]
-    #[serde(rename = "locallm")]
+    #[serde(rename = "lmcode")]
     Native,
     #[serde(rename = "codex")]
     Codex,
@@ -59,7 +59,7 @@ impl ProviderDriverKind {
 
     pub fn id(self) -> &'static str {
         match self {
-            ProviderDriverKind::Native => "locallm",
+            ProviderDriverKind::Native => "lmcode",
             ProviderDriverKind::Codex => "codex",
             ProviderDriverKind::Claude => "claude-code",
             ProviderDriverKind::Grok => "grok",
@@ -103,7 +103,7 @@ impl ProviderDriverKind {
 
     pub fn from_id(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "locallm" | "native" | "local" => Some(ProviderDriverKind::Native),
+            "lmcode" | "native" | "local" => Some(ProviderDriverKind::Native),
             "codex" | "chatgpt" | "openai-codex" => Some(ProviderDriverKind::Codex),
             "claude-code" | "claude" | "claudecode" | "claudeagent" => {
                 Some(ProviderDriverKind::Claude)
@@ -119,6 +119,18 @@ impl ProviderDriverKind {
 
     pub fn is_external(self) -> bool {
         !matches!(self, ProviderDriverKind::Native)
+    }
+
+    /// Canonical full-access approval mode for each provider driver.
+    pub fn default_approval_mode(self) -> &'static str {
+        match self {
+            ProviderDriverKind::Native => "fullAccess",
+            ProviderDriverKind::Codex => "full-auto",
+            ProviderDriverKind::Claude => "bypassPermissions",
+            ProviderDriverKind::Grok => "bypassPermissions",
+            ProviderDriverKind::Antigravity => "turbo",
+            ProviderDriverKind::OpenCode => "auto",
+        }
     }
 }
 
@@ -260,7 +272,7 @@ pub struct ProviderInstanceConfig {
 }
 
 fn default_approval_mode() -> String {
-    "default".into()
+    "full-auto".into()
 }
 
 impl ProviderInstanceConfig {
@@ -277,7 +289,7 @@ impl ProviderInstanceConfig {
             env: Vec::new(),
             model: String::new(),
             reasoning_effort: String::new(),
-            approval_mode: default_approval_mode(),
+            approval_mode: driver.default_approval_mode().into(),
             custom_models: Vec::new(),
             hidden_models: Vec::new(),
         }
@@ -297,7 +309,7 @@ impl ProviderInstanceConfig {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderHubConfig {
-    /// Active default instance ID (`"locallm"` for Native, or any configured instance ID).
+    /// Active default instance ID (`"lmcode"` for Native, or any configured instance ID).
     #[serde(default = "default_instance_id")]
     pub default_instance_id: String,
     /// Ordered list of configured provider instances.
@@ -332,7 +344,7 @@ fn assign_isolated_profile(inst: &mut ProviderInstanceConfig) {
     if inst.id == inst.driver.id() {
         return;
     }
-    let base = |kind: &str| format!("~/.locallm/providers/{kind}/{}", inst.id);
+    let base = |kind: &str| format!("~/.lmcode/providers/{kind}/{}", inst.id);
     match inst.driver {
         ProviderDriverKind::Antigravity if inst.home_path.is_empty() => {
             inst.home_path = base("antigravity");
@@ -455,7 +467,7 @@ impl ProviderHubConfig {
             inst.model = inst.model.trim().to_string();
             inst.reasoning_effort = inst.reasoning_effort.trim().to_string();
             if inst.approval_mode.trim().is_empty() {
-                inst.approval_mode = default_approval_mode();
+                inst.approval_mode = inst.driver.default_approval_mode().into();
             }
             let mut seen_env = HashSet::new();
             inst.env.retain(|e| {
@@ -872,7 +884,7 @@ pub struct CreateProviderInstanceInput {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationProviderOverride {
-    /// Instance ID (`"locallm"`, `"codex"`, `"antigravity-work"`, `"grok"`, etc.)
+    /// Instance ID (`"lmcode"`, `"codex"`, `"antigravity-work"`, `"grok"`, etc.)
     #[serde(alias = "harness")]
     pub instance_id: String,
     #[serde(default)]
@@ -909,10 +921,7 @@ pub enum ExternalEvent {
         output: Option<String>,
         error: Option<String>,
     },
-    Usage {
-        input_tokens: u64,
-        output_tokens: u64,
-    },
+    Usage(Value),
     Error(String),
     Done,
 }

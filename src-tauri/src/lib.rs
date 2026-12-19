@@ -20,7 +20,9 @@ mod context;
 pub mod continuation;
 mod development_tools;
 mod document_index;
+mod drop_intake;
 mod editor;
+mod file_preview;
 pub mod error;
 mod edit_match;
 mod execution;
@@ -35,6 +37,7 @@ mod git_tools;
 pub mod harness;
 mod history;
 mod hooks;
+mod html_preview;
 mod http_client;
 mod instructions;
 mod inference;
@@ -285,7 +288,7 @@ fn crash_log_path() -> Option<std::path::PathBuf> {
         let base = std::env::var_os("LOCALAPPDATA")?;
         return Some(
             std::path::PathBuf::from(base)
-                .join("app.locallm.desktop")
+                .join("app.lmcode.desktop")
                 .join("panic.log"),
         );
     }
@@ -308,7 +311,7 @@ fn crash_log_path() -> Option<std::path::PathBuf> {
                 std::env::var_os("HOME")
                     .map(|home| std::path::PathBuf::from(home).join(".local").join("state"))
             })?;
-        return Some(base.join("locallm").join("panic.log"));
+        return Some(base.join("lmcode").join("panic.log"));
     }
     #[allow(unreachable_code)]
     None
@@ -353,6 +356,13 @@ pub fn run() {
         }
     }));
     tauri::Builder::default()
+        .manage(html_preview::HtmlPreviewStore::default())
+        .manage(inspector_browser::BrowserNavState::default())
+        .register_uri_scheme_protocol(html_preview::SCHEME, |ctx, request| {
+            ctx.app_handle()
+                .state::<html_preview::HtmlPreviewStore>()
+                .handle_request(request.method(), request.uri())
+        })
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
@@ -400,7 +410,7 @@ pub fn run() {
             let data = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data)?;
             let store =
-                store::Store::open(&data.join("locallm.sqlite")).map_err(std::io::Error::other)?;
+                store::Store::open(&data.join("lm-code.sqlite")).map_err(std::io::Error::other)?;
             let vault = std::sync::Arc::new(vault::Vault::new(data.join("credentials")));
             app.manage(AppState {
                 automation: std::sync::Arc::new(automation::Manager::default()),
@@ -431,7 +441,7 @@ pub fn run() {
                 provider_auth: provider_hub::auth::ProviderAuthManager::new(),
                 tray_ready: std::sync::atomic::AtomicBool::new(false),
                 quitting: std::sync::atomic::AtomicBool::new(false),
-                db_path: data.join("locallm.sqlite"),
+                db_path: data.join("lm-code.sqlite"),
                 data_dir: data.clone(),
             });
             match tray::setup_tray(app.handle()) {
@@ -495,6 +505,7 @@ pub fn run() {
             automation::install_browser_engine,
             commands::bootstrap,
             clipboard_image::read_clipboard_image,
+            drop_intake::read_dropped_paths,
             execution::get_execution_config,
             process_tools::get_owned_process,
             process_tools::stop_owned_process,
@@ -533,6 +544,7 @@ pub fn run() {
             commands::fork_conversation,
             commands::rename_conversation,
             commands::delete_conversation,
+            commands::usage_history,
             commands::get_messages,
             export::export_conversation,
             commands::get_conversation_tools,
@@ -578,6 +590,7 @@ pub fn run() {
             memory::teach_fact_cmd,
             memory::forget_fact,
             workspace_ui::workspace_index,
+            workspace_ui::project_branches,
             workspace_ui::project_repositories,
             workspace_ui::save_project,
             workspace_ui::remove_project,
@@ -587,8 +600,13 @@ pub fn run() {
             workspace_ui::workspace_git,
             workspace_ui::workspace_git_action,
             editor::editor_read,
+            editor::editor_read_media,
+            editor::editor_read_pdf_text,
             editor::editor_save,
             editor::editor_mutate,
+            file_preview::editor_preview_file,
+            html_preview::register_html_preview,
+            html_preview::release_html_preview,
             terminal_ui::terminal_open,
             terminal_ui::terminal_attach,
             terminal_ui::terminal_ack,
@@ -603,6 +621,14 @@ pub fn run() {
             inspector_browser::browser_go_back,
             inspector_browser::browser_go_forward,
             inspector_browser::browser_url,
+            inspector_browser::browser_hard_reload,
+            inspector_browser::browser_open_devtools,
+            inspector_browser::browser_find,
+            inspector_browser::browser_set_zoom,
+            inspector_browser::browser_clear_cookies,
+            inspector_browser::browser_clear_cache,
+            inspector_browser::browser_open_window,
+            inspector_browser::browser_screenshot,
             web_search::web_search_health,
             web_search::get_web_search_config,
             web_search::clear_web_cache,

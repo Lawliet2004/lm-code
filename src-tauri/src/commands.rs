@@ -396,7 +396,7 @@ mod conversation_delete_tests {
             &store,
             &source.id,
             Some(crate::provider_hub::types::ConversationProviderOverride {
-                instance_id: "locallm".into(),
+                instance_id: "lmcode".into(),
                 model: None,
                 reasoning_effort: Some("high".into()),
                 approval_mode: None,
@@ -428,7 +428,7 @@ mod conversation_delete_tests {
         assert_eq!(copied[0].content, u1.content);
         assert_eq!(copied[1].content, a1.content);
         let inherited_override = crate::provider_hub::config::conversation_override(&store, &forked.conversation.id).unwrap();
-        assert_eq!(inherited_override.as_ref().map(|o| o.instance_id.as_str()), Some("locallm"));
+        assert_eq!(inherited_override.as_ref().map(|o| o.instance_id.as_str()), Some("lmcode"));
         assert_eq!(inherited_override.as_ref().and_then(|o| o.reasoning_effort.as_deref()), Some("high"));
     }
 
@@ -470,6 +470,11 @@ mod conversation_delete_tests {
         assert_eq!(state.database().unwrap().latest_run(&live).unwrap().unwrap().status, RunState::Cancelled);
     }
 }
+#[tauri::command]
+pub fn usage_history(state: State<'_, AppState>, since: i64) -> Result<Vec<serde_json::Value>, String> {
+    state.database()?.usage_history(since)
+}
+
 #[tauri::command]
 pub fn get_messages(state: State<'_, AppState>, id: String) -> Result<Vec<Message>, String> {
     reconcile_orphaned_turn(&state, &id)?;

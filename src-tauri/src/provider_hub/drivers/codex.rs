@@ -337,6 +337,28 @@ pub(crate) async fn initialize(rpc: &mut Rpc) -> Result<(), String> {
     Ok(())
 }
 
+// Thread totals include previous turns. Only charge the last request,
+// ignoring repeated snapshots of the same cumulative total.
+fn request_usage(
+    tokens: &Value,
+    last_total: &mut Option<u64>,
+) -> Option<crate::inference::InferenceUsage> {
+    let total = tokens["total"]["totalTokens"].as_u64();
+    if total.is_some() && *last_total == total {
+        return None;
+    }
+    let last = &tokens["last"];
+    let mut usage = crate::inference::InferenceUsage::default();
+    usage.input_tokens = last["inputTokens"].as_u64();
+    usage.cached_tokens = last["cachedInputTokens"].as_u64();
+    usage.output_tokens = last["outputTokens"].as_u64();
+    if !usage.reported() {
+        return None;
+    }
+    *last_total = total;
+    Some(usage)
+}
+
 async fn run_codex_app_server_turn(
     ctx: NativeTurnContext<'_>,
 ) -> Result<ProtocolTurnResult, String> {
@@ -373,6 +395,7 @@ async fn run_codex_app_server_turn(
         "approvalPolicy":approval,"approvalsReviewer":"user"
     })).await?;
     let mut turn_id = None;
+    let mut last_total = None;
     let mut current_message = None;
     loop {
         if turn.result.cancelled || *turn.ctx.cancellation.borrow() {
@@ -525,6 +548,14 @@ async fn run_codex_app_server_turn(
                     (params["itemId"].as_str(), params["delta"].as_str())
                 {
                     turn.output(call, text, false);
+                }
+            }
+            "thread/tokenUsage/updated" => {
+                if matches!((turn_id.as_deref(), params["turnId"].as_str()), (Some(a), Some(b)) if a != b) {
+                    continue;
+                }
+                if let Some(usage) = request_usage(&params["tokenUsage"], &mut last_total) {
+                    turn.result.usage.push(usage);
                 }
             }
             "turn/completed" => {
@@ -850,6 +881,23 @@ impl ProviderDriver for CodexDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_usage_excludes_prior_turns_and_repeated_updates() {
+        let mut total = None;
+        let mut tokens = json!({
+            "total": {"totalTokens": 12000},
+            "last": {"inputTokens": 100, "cachedInputTokens": 70,
+                     "outputTokens": 15, "reasoningOutputTokens": 5}
+        });
+        let usage = request_usage(&tokens, &mut total).unwrap();
+        assert_eq!(usage.input_tokens, Some(100));
+        assert_eq!(usage.cached_tokens, Some(70));
+        assert_eq!(usage.output_tokens, Some(15));
+        assert!(request_usage(&tokens, &mut total).is_none());
+        tokens["total"]["totalTokens"] = json!(12115);
+        assert!(request_usage(&tokens, &mut total).is_some());
+    }
 
     #[test]
     fn compares_numeric_cli_versions_and_ignores_invalid_versions() {

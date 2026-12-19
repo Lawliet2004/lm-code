@@ -381,6 +381,27 @@ pub fn workspace_index(state: tauri::State<'_, crate::AppState>) -> Result<Works
     index(&*state.database()?)
 }
 
+/// Read each requested registered checkout once, without loading status or diffs.
+#[tauri::command]
+pub async fn project_branches(
+    state: tauri::State<'_, crate::AppState>,
+    project_ids: std::collections::HashSet<String>,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    let projects = index(&*state.database()?)?.projects;
+    let mut branches = std::collections::HashMap::new();
+    for project in projects {
+        if project.path.is_empty() || !project_ids.contains(&project.id) {
+            continue;
+        }
+        if let Ok(output) = git(&project.path, &["branch", "--show-current"]).await {
+            let branch = output.trim();
+            let label = if branch.is_empty() { "Detached HEAD" } else { branch };
+            branches.insert(project.id, label.to_owned());
+        }
+    }
+    Ok(branches)
+}
+
 /// Resolve only registered folders, without loading diffs or changing branches.
 #[tauri::command]
 pub async fn project_repositories(
@@ -695,6 +716,7 @@ pub fn workspace_inspect(
     let store = state.database()?;
     let saved = store.workspace_path()?;
     let index = index(&store)?;
+    drop(store);
     let (id, bound, revision) =
         resolve_search_root(&index, &saved, workspace_id.as_deref(), root.as_deref())?;
     let value = crate::workspace::Workspace::open(&bound)?.call(
@@ -718,6 +740,7 @@ pub fn workspace_search(
     let store = state.database()?;
     let saved = store.workspace_path()?;
     let index = index(&store)?;
+    drop(store);
     let (id, bound, revision) =
         resolve_search_root(&index, &saved, workspace_id.as_deref(), root.as_deref())?;
     let value =
@@ -889,6 +912,50 @@ pub enum GitAction {
     },
     WorktreePrune,
     GhPullRequests,
+    GhIssues {
+        #[serde(default)]
+        state: Option<String>,
+    },
+    GhIssueDetail {
+        number: u64,
+    },
+    GhIssueMeta,
+    GhIssueComment {
+        number: u64,
+        body: String,
+    },
+    GhIssueCreate {
+        title: String,
+        #[serde(default)]
+        body: String,
+        #[serde(default)]
+        labels: Vec<String>,
+    },
+    GhIssueState {
+        number: u64,
+        state: String,
+    },
+    GhIssueLabels {
+        number: u64,
+        #[serde(default)]
+        add: Vec<String>,
+        #[serde(default)]
+        remove: Vec<String>,
+    },
+    GhIssueAssignees {
+        number: u64,
+        #[serde(default)]
+        add: Vec<String>,
+        #[serde(default)]
+        remove: Vec<String>,
+    },
+    GhIssueReaction {
+        #[serde(rename = "subjectId")]
+        subject_id: String,
+        content: String,
+        #[serde(default)]
+        remove: bool,
+    },
     Init,
 }
 
@@ -932,8 +999,17 @@ fn gh_available() -> bool {
 }
 
 async fn run_gh(root: &str, args: &[&str]) -> Result<String, String> {
+    run_gh_with_options(root, args, None, 200_000).await
+}
+
+async fn run_gh_with_options(
+    root: &str,
+    args: &[&str],
+    stdin_bytes: Option<&[u8]>,
+    max_chars: usize,
+) -> Result<String, String> {
     use std::process::Stdio;
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     if !gh_available() {
         return Err("GitHub CLI (gh) is not installed or not on PATH.".into());
     }
@@ -942,7 +1018,11 @@ async fn run_gh(root: &str, args: &[&str]) -> Result<String, String> {
         .args(args)
         .env("GH_PROMPT_DISABLED", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
+        .stdin(if stdin_bytes.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -951,6 +1031,15 @@ async fn run_gh(root: &str, args: &[&str]) -> Result<String, String> {
     let operation = async {
         let mut child =
             crate::execution::managed_spawn(cmd).map_err(|e| format!("Cannot run gh: {e}"))?;
+        if let Some(bytes) = stdin_bytes {
+            let mut stdin = child.stdin().take().ok_or("Cannot write to gh stdin.")?;
+            stdin
+                .write_all(bytes)
+                .await
+                .map_err(|e| format!("Cannot write to gh stdin: {e}"))?;
+            let _ = stdin.shutdown().await;
+            drop(stdin);
+        }
         let mut stdout = child.stdout().take().ok_or("Cannot read gh output.")?;
         let mut stderr = child.stderr().take().ok_or("Cannot read gh errors.")?;
         let mut out = Vec::new();
@@ -967,12 +1056,295 @@ async fn run_gh(root: &str, args: &[&str]) -> Result<String, String> {
         }
         Ok(String::from_utf8_lossy(&out)
             .chars()
-            .take(200_000)
+            .take(max_chars)
             .collect())
     };
-    tokio::time::timeout(std::time::Duration::from_secs(15), operation)
+    tokio::time::timeout(std::time::Duration::from_secs(20), operation)
         .await
         .map_err(|_| "GitHub CLI timed out.")?
+}
+
+fn validate_issue_state_filter(state: Option<&str>) -> Result<&'static str, String> {
+    match state.unwrap_or("open").trim().to_ascii_lowercase().as_str() {
+        "" | "open" => Ok("open"),
+        "closed" => Ok("closed"),
+        "all" => Ok("all"),
+        _ => Err("Invalid issue state filter.".into()),
+    }
+}
+
+fn validate_issue_number(number: u64) -> Result<String, String> {
+    if number == 0 {
+        return Err("Invalid issue number.".into());
+    }
+    Ok(number.to_string())
+}
+
+fn validate_label_name(label: &str) -> Result<String, String> {
+    let trimmed = label.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 100
+        || trimmed.starts_with('-')
+        || trimmed.contains('\0')
+        || trimmed.contains('\n')
+        || trimmed.contains('\r')
+    {
+        return Err("Invalid label name.".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_github_login(login: &str) -> Result<String, String> {
+    let trimmed = login.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 40
+        || trimmed.starts_with('-')
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Err("Invalid GitHub username.".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_reaction_content(content: &str) -> Result<&'static str, String> {
+    match content.trim().to_ascii_uppercase().as_str() {
+        "THUMBS_UP" => Ok("THUMBS_UP"),
+        "THUMBS_DOWN" => Ok("THUMBS_DOWN"),
+        "LAUGH" => Ok("LAUGH"),
+        "HOORAY" => Ok("HOORAY"),
+        "CONFUSED" => Ok("CONFUSED"),
+        "HEART" => Ok("HEART"),
+        "ROCKET" => Ok("ROCKET"),
+        "EYES" => Ok("EYES"),
+        _ => Err("Unsupported reaction.".into()),
+    }
+}
+
+fn validate_graphql_id(id: &str) -> Result<String, String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '='))
+    {
+        return Err("Invalid GitHub object id.".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn parse_repo_host(url: &str) -> String {
+    let trimmed = url.trim();
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let host = without_scheme
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim();
+    if host.is_empty() {
+        "github.com".to_string()
+    } else {
+        host.to_string()
+    }
+}
+
+async fn run_gh_graphql(root: &str, query: &str, variables: Value) -> Result<Value, String> {
+    let payload = serde_json::to_vec(&json!({
+        "query": query,
+        "variables": variables,
+    }))
+    .map_err(|e| format!("Could not encode GraphQL query: {e}"))?;
+    let output =
+        run_gh_with_options(root, &["api", "graphql", "--input", "-"], Some(&payload), 1_000_000)
+            .await?;
+    let parsed: Value = serde_json::from_str(&output)
+        .map_err(|e| format!("Could not parse GitHub GraphQL output: {e}"))?;
+    if let Some(errors) = parsed.get("errors").and_then(|e| e.as_array()) {
+        if parsed.get("data").is_none_or(Value::is_null) {
+            let msg = errors
+                .iter()
+                .filter_map(|e| e.get("message").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("; ");
+            if !msg.is_empty() {
+                return Err(msg);
+            }
+        }
+    }
+    Ok(parsed)
+}
+
+async fn gh_repo_info(root: &str) -> Result<(String, String, String, String), String> {
+    let output = run_gh(root, &["repo", "view", "--json", "nameWithOwner,url"]).await?;
+    let parsed: Value = serde_json::from_str(&output)
+        .map_err(|e| format!("Could not parse GitHub repository info: {e}"))?;
+    let nwo = parsed
+        .get("nameWithOwner")
+        .and_then(Value::as_str)
+        .ok_or("Missing repository name.")?
+        .to_string();
+    let url = parsed
+        .get("url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let (owner, name) = nwo
+        .split_once('/')
+        .ok_or("Invalid repository identifier.")?;
+    Ok((owner.to_string(), name.to_string(), nwo, url))
+}
+
+fn normalize_graphql_issue_node(node: &Value, repo_name: &str) -> Value {
+    let labels = node
+        .pointer("/labels/nodes")
+        .and_then(Value::as_array)
+        .map(|arr| arr.clone())
+        .unwrap_or_default();
+    let assignees = node
+        .pointer("/assignees/nodes")
+        .and_then(Value::as_array)
+        .map(|arr| arr.clone())
+        .unwrap_or_default();
+    let comments_count = node
+        .pointer("/comments/totalCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    json!({
+        "id": node.get("id").cloned().unwrap_or(Value::Null),
+        "number": node.get("number").cloned().unwrap_or(Value::Null),
+        "title": node.get("title").cloned().unwrap_or(Value::Null),
+        "state": node.get("state").cloned().unwrap_or(Value::Null),
+        "stateReason": node.get("stateReason").cloned().unwrap_or(Value::Null),
+        "url": node.get("url").cloned().unwrap_or(Value::Null),
+        "createdAt": node.get("createdAt").cloned().unwrap_or(Value::Null),
+        "updatedAt": node.get("updatedAt").cloned().unwrap_or(Value::Null),
+        "closedAt": node.get("closedAt").cloned().unwrap_or(Value::Null),
+        "author": node.get("author").cloned().unwrap_or(Value::Null),
+        "assignees": assignees,
+        "labels": labels,
+        "commentsCount": comments_count,
+        "repo": repo_name,
+    })
+}
+
+fn normalize_graphql_reactions(groups: Option<&Value>) -> Vec<Value> {
+    groups
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|g| {
+                    let count = g.pointer("/reactors/totalCount").and_then(Value::as_u64).unwrap_or(0);
+                    let viewer_has = g.get("viewerHasReacted").and_then(Value::as_bool).unwrap_or(false);
+                    if count == 0 && !viewer_has {
+                        return None;
+                    }
+                    Some(json!({
+                        "content": g.get("content").cloned().unwrap_or(Value::Null),
+                        "count": count,
+                        "viewerHasReacted": viewer_has,
+                    }))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn normalize_graphql_timeline_item(node: &Value) -> Option<Value> {
+    let kind = node.get("__typename").and_then(Value::as_str)?;
+    let actor = node.get("actor").cloned().unwrap_or(Value::Null);
+    let created_at = node.get("createdAt").cloned().unwrap_or(Value::Null);
+    match kind {
+        "LabeledEvent" => Some(json!({
+            "kind": "labeled",
+            "actor": actor,
+            "createdAt": created_at,
+            "label": node.get("label").cloned().unwrap_or(Value::Null),
+        })),
+        "UnlabeledEvent" => Some(json!({
+            "kind": "unlabeled",
+            "actor": actor,
+            "createdAt": created_at,
+            "label": node.get("label").cloned().unwrap_or(Value::Null),
+        })),
+        "AssignedEvent" => Some(json!({
+            "kind": "assigned",
+            "actor": actor,
+            "createdAt": created_at,
+            "assignee": node.get("assignee").cloned().unwrap_or(Value::Null),
+        })),
+        "UnassignedEvent" => Some(json!({
+            "kind": "unassigned",
+            "actor": actor,
+            "createdAt": created_at,
+            "assignee": node.get("assignee").cloned().unwrap_or(Value::Null),
+        })),
+        "ClosedEvent" => Some(json!({
+            "kind": "closed",
+            "actor": actor,
+            "createdAt": created_at,
+            "stateReason": node.get("stateReason").cloned().unwrap_or(Value::Null),
+        })),
+        "ReopenedEvent" => Some(json!({
+            "kind": "reopened",
+            "actor": actor,
+            "createdAt": created_at,
+        })),
+        "RenamedTitleEvent" => Some(json!({
+            "kind": "renamed",
+            "actor": actor,
+            "createdAt": created_at,
+            "previousTitle": node.get("previousTitle").cloned().unwrap_or(Value::Null),
+            "currentTitle": node.get("currentTitle").cloned().unwrap_or(Value::Null),
+        })),
+        "MilestonedEvent" => Some(json!({
+            "kind": "milestoned",
+            "actor": actor,
+            "createdAt": created_at,
+            "milestone": node.get("milestoneTitle").cloned().unwrap_or(Value::Null),
+        })),
+        "DemilestonedEvent" => Some(json!({
+            "kind": "demilestoned",
+            "actor": actor,
+            "createdAt": created_at,
+            "milestone": node.get("milestoneTitle").cloned().unwrap_or(Value::Null),
+        })),
+        "CrossReferencedEvent" => {
+            let source = node.get("source")?;
+            let repo_name = source.pointer("/repository/nameWithOwner").and_then(Value::as_str).unwrap_or("");
+            Some(json!({
+                "kind": "crossReferenced",
+                "actor": actor,
+                "createdAt": created_at,
+                "refRepo": repo_name,
+                "refNumber": source.get("number").cloned().unwrap_or(Value::Null),
+                "refTitle": source.get("title").cloned().unwrap_or(Value::Null),
+                "refUrl": source.get("url").cloned().unwrap_or(Value::Null),
+                "refType": source.get("__typename").cloned().unwrap_or(Value::Null),
+            }))
+        }
+        "ReferencedEvent" => {
+            let commit_msg = node.pointer("/commit/messageHeadline").and_then(Value::as_str).unwrap_or("");
+            let commit_oid = node.pointer("/commit/abbreviatedOid").and_then(Value::as_str).unwrap_or("");
+            let commit_url = node.pointer("/commit/url").and_then(Value::as_str).unwrap_or("");
+            Some(json!({
+                "kind": "referenced",
+                "actor": actor,
+                "createdAt": created_at,
+                "refTitle": commit_msg,
+                "refNumber": commit_oid,
+                "refUrl": commit_url,
+            }))
+        }
+        _ => None,
+    }
 }
 
 fn parse_worktrees(output: &str) -> Vec<Value> {
@@ -1373,6 +1745,424 @@ pub(crate) async fn perform_git_action(root: &str, request: GitAction) -> Result
         GitAction::WorktreePrune => {
             git(root, &["worktree", "prune"]).await?;
         }
+        GitAction::GhIssues { state } => {
+            let filter = validate_issue_state_filter(state.as_deref())?;
+            if let Ok((owner, name, nwo, repo_url)) = gh_repo_info(root).await {
+                let states = match filter {
+                    "open" => json!(["OPEN"]),
+                    "closed" => json!(["CLOSED"]),
+                    _ => json!(["OPEN", "CLOSED"]),
+                };
+                let query = r#"
+query($owner: String!, $name: String!, $states: [IssueState!], $limit: Int!) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner
+    url
+    issues(first: $limit, states: $states, orderBy: { field: UPDATED_AT, direction: DESC }) {
+      nodes {
+        id
+        number
+        title
+        state
+        stateReason
+        url
+        createdAt
+        updatedAt
+        closedAt
+        author { login avatarUrl }
+        assignees(first: 5) { nodes { login avatarUrl } }
+        labels(first: 20) { nodes { name color description } }
+        comments { totalCount }
+      }
+    }
+  }
+}"#;
+                if let Ok(parsed) = run_gh_graphql(
+                    root,
+                    query,
+                    json!({ "owner": owner, "name": name, "states": states, "limit": 100 }),
+                )
+                .await
+                {
+                    let nodes = parsed
+                        .pointer("/data/repository/issues/nodes")
+                        .and_then(Value::as_array);
+                    if let Some(arr) = nodes {
+                        let issues: Vec<Value> = arr
+                            .iter()
+                            .filter(|n| !n.is_null())
+                            .map(|n| normalize_graphql_issue_node(n, &nwo))
+                            .collect();
+                        let host = parse_repo_host(&repo_url);
+                        return Ok(json!({
+                            "issues": issues,
+                            "repo": { "nameWithOwner": nwo, "url": repo_url, "host": host },
+                        }));
+                    }
+                }
+            }
+            let output = run_gh(
+                root,
+                &[
+                    "issue",
+                    "list",
+                    "--state",
+                    filter,
+                    "--limit",
+                    "100",
+                    "--json",
+                    "number,title,state,url,author,labels,assignees,updatedAt,createdAt",
+                ],
+            )
+            .await?;
+            let issues: Value = serde_json::from_str(&output)
+                .map_err(|e| format!("Could not parse GitHub CLI output: {e}"))?;
+            return Ok(json!({ "issues": issues }));
+        }
+        GitAction::GhIssueDetail { number } => {
+            let _ = validate_issue_number(number)?;
+            let (owner, name, nwo, repo_url) = gh_repo_info(root).await?;
+            let query = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      id
+      number
+      title
+      state
+      stateReason
+      url
+      body
+      createdAt
+      updatedAt
+      closedAt
+      author { login avatarUrl }
+      assignees(first: 10) { nodes { login avatarUrl } }
+      labels(first: 30) { nodes { name color description } }
+      reactionGroups { content viewerHasReacted reactors { totalCount } }
+      comments(first: 100) {
+        totalCount
+        nodes {
+          id
+          author { login avatarUrl }
+          body
+          createdAt
+          updatedAt
+          url
+          reactionGroups { content viewerHasReacted reactors { totalCount } }
+        }
+      }
+      timelineItems(
+        first: 100,
+        itemTypes: [
+          LABELED_EVENT,
+          UNLABELED_EVENT,
+          ASSIGNED_EVENT,
+          UNASSIGNED_EVENT,
+          CLOSED_EVENT,
+          REOPENED_EVENT,
+          RENAMED_TITLE_EVENT,
+          MILESTONED_EVENT,
+          DEMILESTONED_EVENT,
+          CROSS_REFERENCED_EVENT,
+          REFERENCED_EVENT
+        ]
+      ) {
+        nodes {
+          __typename
+          ... on LabeledEvent { createdAt actor { login avatarUrl } label { name color } }
+          ... on UnlabeledEvent { createdAt actor { login avatarUrl } label { name color } }
+          ... on AssignedEvent {
+            createdAt
+            actor { login avatarUrl }
+            assignee { ... on User { login avatarUrl } }
+          }
+          ... on UnassignedEvent {
+            createdAt
+            actor { login avatarUrl }
+            assignee { ... on User { login avatarUrl } }
+          }
+          ... on ClosedEvent { createdAt actor { login avatarUrl } stateReason }
+          ... on ReopenedEvent { createdAt actor { login avatarUrl } }
+          ... on RenamedTitleEvent { createdAt actor { login avatarUrl } previousTitle currentTitle }
+          ... on MilestonedEvent { createdAt actor { login avatarUrl } milestoneTitle }
+          ... on DemilestonedEvent { createdAt actor { login avatarUrl } milestoneTitle }
+          ... on CrossReferencedEvent {
+            createdAt
+            actor { login avatarUrl }
+            source {
+              __typename
+              ... on Issue { number title url repository { nameWithOwner } }
+              ... on PullRequest { number title url repository { nameWithOwner } }
+            }
+          }
+          ... on ReferencedEvent {
+            createdAt
+            actor { login avatarUrl }
+            commit { messageHeadline abbreviatedOid url }
+          }
+        }
+      }
+    }
+  }
+}"#;
+            let parsed = run_gh_graphql(
+                root,
+                query,
+                json!({ "owner": owner, "name": name, "number": number }),
+            )
+            .await?;
+            let node = parsed
+                .pointer("/data/repository/issue")
+                .filter(|v| !v.is_null())
+                .ok_or("Issue not found.")?;
+            let labels = node
+                .pointer("/labels/nodes")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let assignees = node
+                .pointer("/assignees/nodes")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let comments_total = node
+                .pointer("/comments/totalCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let comments: Vec<Value> = node
+                .pointer("/comments/nodes")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|c| !c.is_null())
+                        .map(|c| {
+                            json!({
+                                "id": c.get("id").cloned().unwrap_or(Value::Null),
+                                "author": c.get("author").cloned().unwrap_or(Value::Null),
+                                "body": c.get("body").cloned().unwrap_or(Value::String(String::new())),
+                                "createdAt": c.get("createdAt").cloned().unwrap_or(Value::Null),
+                                "updatedAt": c.get("updatedAt").cloned().unwrap_or(Value::Null),
+                                "url": c.get("url").cloned().unwrap_or(Value::Null),
+                                "reactions": normalize_graphql_reactions(c.get("reactionGroups")),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let events: Vec<Value> = node
+                .pointer("/timelineItems/nodes")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(normalize_graphql_timeline_item).collect())
+                .unwrap_or_default();
+            return Ok(json!({
+                "issue": {
+                    "id": node.get("id").cloned().unwrap_or(Value::Null),
+                    "number": node.get("number").cloned().unwrap_or(Value::Null),
+                    "title": node.get("title").cloned().unwrap_or(Value::Null),
+                    "state": node.get("state").cloned().unwrap_or(Value::Null),
+                    "stateReason": node.get("stateReason").cloned().unwrap_or(Value::Null),
+                    "url": node.get("url").cloned().unwrap_or(Value::Null),
+                    "body": node.get("body").cloned().unwrap_or(Value::String(String::new())),
+                    "createdAt": node.get("createdAt").cloned().unwrap_or(Value::Null),
+                    "updatedAt": node.get("updatedAt").cloned().unwrap_or(Value::Null),
+                    "closedAt": node.get("closedAt").cloned().unwrap_or(Value::Null),
+                    "author": node.get("author").cloned().unwrap_or(Value::Null),
+                    "assignees": assignees,
+                    "labels": labels,
+                    "commentsCount": comments_total,
+                    "reactions": normalize_graphql_reactions(node.get("reactionGroups")),
+                    "comments": comments,
+                    "events": events,
+                    "repo": nwo,
+                    "repoUrl": repo_url,
+                }
+            }));
+        }
+        GitAction::GhIssueMeta => {
+            let (owner, name, nwo, repo_url) = gh_repo_info(root).await?;
+            let query = r#"
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    labels(first: 100, orderBy: { field: NAME, direction: ASC }) {
+      nodes { name color description }
+    }
+    assignableUsers(first: 50) {
+      nodes { login avatarUrl }
+    }
+  }
+}"#;
+            let parsed =
+                run_gh_graphql(root, query, json!({ "owner": owner, "name": name })).await?;
+            let labels = parsed
+                .pointer("/data/repository/labels/nodes")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let assignees = parsed
+                .pointer("/data/repository/assignableUsers/nodes")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            return Ok(json!({
+                "labels": labels,
+                "assignableUsers": assignees,
+                "repo": { "nameWithOwner": nwo, "url": repo_url, "host": parse_repo_host(&repo_url) },
+            }));
+        }
+        GitAction::GhIssueComment { number, body } => {
+            let num = validate_issue_number(number)?;
+            if body.trim().is_empty() {
+                return Err("Comment body cannot be empty.".into());
+            }
+            if body.len() > 65_536 {
+                return Err("Comment body is too long.".into());
+            }
+            run_gh_with_options(
+                root,
+                &["issue", "comment", &num, "--body-file", "-"],
+                Some(body.as_bytes()),
+                20_000,
+            )
+            .await?;
+            return Ok(json!({ "ok": true }));
+        }
+        GitAction::GhIssueCreate {
+            title,
+            body,
+            labels,
+        } => {
+            let trimmed_title = title.trim();
+            if trimmed_title.is_empty() || trimmed_title.len() > 256 || trimmed_title.contains('\0') {
+                return Err("Issue title is required.".into());
+            }
+            if body.len() > 65_536 {
+                return Err("Issue body is too long.".into());
+            }
+            let valid_labels: Vec<String> = labels
+                .iter()
+                .map(|l| validate_label_name(l))
+                .collect::<Result<_, _>>()?;
+            let mut args: Vec<String> = vec![
+                "issue".into(),
+                "create".into(),
+                "--title".into(),
+                trimmed_title.into(),
+                "--body-file".into(),
+                "-".into(),
+            ];
+            for label in valid_labels {
+                args.push("--label".into());
+                args.push(label);
+            }
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let output = run_gh_with_options(root, &refs, Some(body.as_bytes()), 20_000).await?;
+            return Ok(json!({ "ok": true, "url": output.trim() }));
+        }
+        GitAction::GhIssueState { number, state } => {
+            let num = validate_issue_number(number)?;
+            match state.trim().to_ascii_lowercase().as_str() {
+                "open" => {
+                    run_gh(root, &["issue", "reopen", &num]).await?;
+                }
+                "closed" | "completed" => {
+                    run_gh(root, &["issue", "close", &num, "--reason", "completed"]).await?;
+                }
+                "not_planned" | "not-planned" => {
+                    run_gh(root, &["issue", "close", &num, "--reason", "not planned"]).await?;
+                }
+                _ => return Err("Invalid target issue state.".into()),
+            }
+            return Ok(json!({ "ok": true }));
+        }
+        GitAction::GhIssueLabels {
+            number,
+            add,
+            remove,
+        } => {
+            let num = validate_issue_number(number)?;
+            let valid_add: Vec<String> = add
+                .iter()
+                .map(|l| validate_label_name(l))
+                .collect::<Result<_, _>>()?;
+            let valid_remove: Vec<String> = remove
+                .iter()
+                .map(|l| validate_label_name(l))
+                .collect::<Result<_, _>>()?;
+            if valid_add.is_empty() && valid_remove.is_empty() {
+                return Ok(json!({ "ok": true }));
+            }
+            let mut args: Vec<String> = vec!["issue".into(), "edit".into(), num];
+            for label in valid_add {
+                args.push("--add-label".into());
+                args.push(label);
+            }
+            for label in valid_remove {
+                args.push("--remove-label".into());
+                args.push(label);
+            }
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            run_gh(root, &refs).await?;
+            return Ok(json!({ "ok": true }));
+        }
+        GitAction::GhIssueAssignees {
+            number,
+            add,
+            remove,
+        } => {
+            let num = validate_issue_number(number)?;
+            let valid_add: Vec<String> = add
+                .iter()
+                .map(|l| validate_github_login(l))
+                .collect::<Result<_, _>>()?;
+            let valid_remove: Vec<String> = remove
+                .iter()
+                .map(|l| validate_github_login(l))
+                .collect::<Result<_, _>>()?;
+            if valid_add.is_empty() && valid_remove.is_empty() {
+                return Ok(json!({ "ok": true }));
+            }
+            let mut args: Vec<String> = vec!["issue".into(), "edit".into(), num];
+            for login in valid_add {
+                args.push("--add-assignee".into());
+                args.push(login);
+            }
+            for login in valid_remove {
+                args.push("--remove-assignee".into());
+                args.push(login);
+            }
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            run_gh(root, &refs).await?;
+            return Ok(json!({ "ok": true }));
+        }
+        GitAction::GhIssueReaction {
+            subject_id,
+            content,
+            remove,
+        } => {
+            let valid_id = validate_graphql_id(&subject_id)?;
+            let valid_content = validate_reaction_content(&content)?;
+            let query = if remove {
+                r#"mutation($subjectId: ID!, $content: ReactionContent!) {
+  removeReaction(input: { subjectId: $subjectId, content: $content }) {
+    subject { id }
+  }
+}"#
+            } else {
+                r#"mutation($subjectId: ID!, $content: ReactionContent!) {
+  addReaction(input: { subjectId: $subjectId, content: $content }) {
+    subject { id }
+  }
+}"#
+            };
+            run_gh_graphql(
+                root,
+                query,
+                json!({ "subjectId": valid_id, "content": valid_content }),
+            )
+            .await?;
+            return Ok(json!({ "ok": true }));
+        }
         GitAction::GhPullRequests => {
             let output = run_gh(
                 root,
@@ -1380,9 +2170,9 @@ pub(crate) async fn perform_git_action(root: &str, request: GitAction) -> Result
                     "pr",
                     "list",
                     "--limit",
-                    "20",
+                    "100",
                     "--json",
-                    "number,title,state,url,headRefName,author",
+                    "number,title,state,url,headRefName,author,labels,updatedAt,createdAt,additions,deletions,isDraft",
                 ],
             )
             .await?;

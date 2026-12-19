@@ -16,14 +16,19 @@ import { cpp } from '@codemirror/lang-cpp';
 
 function language(path: string) {
   const ext = path.split('.').pop()?.toLowerCase();
-  if (['js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx'].includes(ext ?? '')) return javascript({ typescript: ext === 'ts' || ext === 'tsx', jsx: ext === 'jsx' || ext === 'tsx' });
-  if (ext === 'json') return json();
-  if (ext === 'py') return python();
+  if (['js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts'].includes(ext ?? '')) {
+    return javascript({
+      typescript: ext === 'ts' || ext === 'tsx' || ext === 'mts' || ext === 'cts',
+      jsx: ext === 'jsx' || ext === 'tsx',
+    });
+  }
+  if (['json', 'jsonc', 'json5'].includes(ext ?? '')) return json();
+  if (['py', 'pyi', 'pyw'].includes(ext ?? '')) return python();
   if (ext === 'rs') return rust();
-  if (ext === 'html' || ext === 'htm') return html();
-  if (ext === 'css') return css();
-  if (ext === 'md' || ext === 'mdx') return markdown();
-  if (['c', 'h', 'cpp', 'hpp', 'cc'].includes(ext ?? '')) return cpp();
+  if (['html', 'htm', 'xhtml', 'svg'].includes(ext ?? '')) return html();
+  if (['css', 'scss', 'sass', 'less'].includes(ext ?? '')) return css();
+  if (['md', 'mdx', 'markdown', 'mkd', 'mkdn', 'mdown', 'mdwn', 'rmd'].includes(ext ?? '')) return markdown();
+  if (['c', 'h', 'cpp', 'hpp', 'cc', 'cxx', 'hh'].includes(ext ?? '')) return cpp();
   return [];
 }
 

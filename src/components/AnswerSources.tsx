@@ -1,5 +1,7 @@
 import { toolRecord } from '../lib/toolActivity';
 import { safeSourceUrl, sourceIdentity } from '../lib/sources';
+import { classifyExternalLink, isPlainPrimaryClick } from '../lib/sidebarLinks';
+import { useSidebarRouter } from '../lib/sidebarContext';
 import { ExternalLink } from 'lucide-react';
 import { api } from '../lib/api';
 import { useEffect, useMemo, useState } from 'react';
@@ -118,15 +120,32 @@ export function AnswerSources({ messages, events = [], evidence }: { messages: M
 }
 
 export function SourceList({ sources }: { sources: AnswerSource[] }) {
+  const sidebar = useSidebarRouter();
   return <ol className="web-source-list">
-    {sources.map((source, index) => <li key={source.url} className="web-source">
-      <span className="web-source-index" aria-hidden="true">{index + 1}</span>
-      <span className="web-source-main">
-        <a className="web-source-link" href={source.url} target="_blank" rel="noreferrer" title={source.url}>{source.title || hostOf(source.url)}</a>
-        <small className="web-source-domain" title={source.ids.length ? `Citation ${source.ids.join(', ')}` : undefined}>{hostOf(source.url)}{source.date && ` · ${source.date}`}</small>
-        {source.snippet && <span className="answer-source-snippet">{source.snippet}</span>}
-      </span>
-      <ExternalLink size={13} className="web-source-open" aria-hidden="true" />
-    </li>)}
+    {sources.map((source, index) => {
+      const classified = classifyExternalLink(source.url);
+      return <li key={source.url} className="web-source">
+        <span className="web-source-index" aria-hidden="true">{index + 1}</span>
+        <span className="web-source-main">
+          <a
+            className="web-source-link"
+            href={source.url}
+            target="_blank"
+            rel="noreferrer"
+            title={source.url}
+            onClick={sidebar && classified ? event => {
+              if (!isPlainPrimaryClick(event)) return;
+              event.preventDefault();
+              sidebar.openLink(classified.url, { title: classified.title, linkKind: classified.kind });
+            } : undefined}
+          >
+            {source.title || hostOf(source.url)}
+          </a>
+          <small className="web-source-domain" title={source.ids.length ? `Citation ${source.ids.join(', ')}` : undefined}>{hostOf(source.url)}{source.date && ` · ${source.date}`}</small>
+          {source.snippet && <span className="answer-source-snippet">{source.snippet}</span>}
+        </span>
+        <ExternalLink size={13} className="web-source-open" aria-hidden="true" />
+      </li>;
+    })}
   </ol>;
 }

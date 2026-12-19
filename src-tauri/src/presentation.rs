@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 use tauri::{ipc::Channel, State};
 
-pub const LIBRARY_VERSION: &str = "locallm.openui/2";
+pub const LIBRARY_VERSION: &str = "lmcode.openui/2";
 pub(crate) const MAX_PROGRAM: usize = 65_536;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -370,7 +370,7 @@ async fn generate_with_limits(
         // formatter turns request Quick without changing the saved preference.
         input["chat_template_kwargs"] = json!({"enable_thinking":false});
         input["cache_prompt"] = json!(false);
-        input["locallm_reasoning_mode"] = json!("quick");
+        input["lmcode_reasoning_mode"] = json!("quick");
         if state.database()?.runtime_config()?.inference_slots >= 2 {
             input["id_slot"] = json!(1);
         }

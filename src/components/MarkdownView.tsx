@@ -1,5 +1,5 @@
-import { createContext, useContext, Fragment, Children, isValidElement, lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { PanelRight, X } from 'lucide-react';
+import { createContext, useContext, Fragment, Children, isValidElement, lazy, memo, Suspense, useMemo, useRef, type ReactNode } from 'react';
+import { PanelRight } from 'lucide-react';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import type { PluggableList } from 'unified';
 import remarkGfm from 'remark-gfm';
@@ -10,9 +10,12 @@ import { citationPlugin } from '../lib/sources';
 import { MarkdownBlockBuffer } from '../lib/markdownBlocks';
 import { mathMarkdown } from '../lib/mathMarkdown';
 import { parseFileHref, parseInlineFileMention, resolveKnownFile } from '../lib/fileLinks';
+import { classifyExternalLink, isPlainPrimaryClick } from '../lib/sidebarLinks';
+import { useSidebarRouter, type SidebarOpenLinkOptions } from '../lib/sidebarContext';
 import { CodeBlock } from './CodeBlock';
 import { FileTypeIcon } from './FileTypeIcon';
-import { isKnowledgeFence } from '../knowledge/artifacts/parser';
+import { ImageLightbox } from './ImageLightbox';
+import { isKnowledgeFence } from '../knowledge/artifacts/fence';
 
 // The OpenUI runtime (~300 kB) only downloads when a message actually
 // contains an ```openui block; until then the plain code block shows.
@@ -21,41 +24,19 @@ const GenUiBlock = lazy(() => import('./GenUiBlock').then(module => ({ default: 
 // quizzes, flashcards, simulations, templates) lazy-load only when rendered.
 const KnowledgeArtifactBlock = lazy(() => import('../knowledge/components/KnowledgeArtifactBlock'));
 
-function ImageLightbox({ src, alt }: { src?: string; alt?: string }) {
-  const [isOpen, setIsOpen] = useState(false);
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    if (isOpen) dialog.current?.showModal?.();
-    else dialog.current?.close?.();
-  }, [isOpen]);
-  if (!src) return <span className="image-reference">Image: {alt || 'image'}</span>;
-  return (
-    <>
-      <button type="button" className="image-preview-wrapper" onClick={() => setIsOpen(true)} aria-label={`Enlarge ${alt || 'image'}`} title="Enlarge image">
-        <img src={src} alt={alt || 'Image preview'} className="image-preview-thumb" />
-      </button>
-      <dialog ref={dialog} className="image-lightbox-overlay" aria-label={alt || 'Image preview'} onCancel={() => setIsOpen(false)} onClose={() => setIsOpen(false)} onClick={e => { if (e.target === e.currentTarget) setIsOpen(false); }}>
-          <div className="image-lightbox-modal" onClick={e => e.stopPropagation()}>
-            <img src={src} alt={alt || 'Enlarged image'} className="lightbox-img" />
-            <button
-              type="button"
-              className="lightbox-close-btn"
-              onClick={() => setIsOpen(false)}
-              aria-label="Close preview"
-            >
-              <X size={18} />
-            </button>
-          </div>
-      </dialog>
-    </>
-  );
-}
-
-const MarkdownCode = memo(function MarkdownCode({ code, language, streaming, onOpenCanvas }: {
-  code: string; language: string; streaming: boolean; onOpenCanvas?: (code: string, language: string) => void;
+const MarkdownCode = memo(function MarkdownCode({ code, language, streaming, onOpenCanvas, onOpenSidebar }: {
+  code: string;
+  language: string;
+  streaming: boolean;
+  onOpenCanvas?: (code: string, language: string) => void;
+  onOpenSidebar?: (code: string, language: string) => void;
 }) {
-  return <CodeBlock code={code} language={language} streaming={streaming} actions={onOpenCanvas ?
-    <button type="button" className="code-block-copy-btn" onClick={() => onOpenCanvas(code, language)} aria-label="Open in canvas" title="Open in canvas"><PanelRight size={12} /><span>Canvas</span></button> : undefined} />;
+  const action = onOpenCanvas
+    ? <button type="button" className="code-block-copy-btn" onClick={() => onOpenCanvas(code, language)} aria-label="Open in canvas" title="Open in right sidebar"><PanelRight size={12} /><span>Canvas</span></button>
+    : onOpenSidebar
+      ? <button type="button" className="code-block-copy-btn" onClick={() => onOpenSidebar(code, language)} aria-label="Open in sidebar" title="Open in right sidebar"><PanelRight size={12} /><span>Sidebar</span></button>
+      : undefined;
+  return <CodeBlock code={code} language={language} streaming={streaming} actions={action} />;
 });
 
 export interface MarkdownViewProps {
@@ -70,6 +51,10 @@ export interface MarkdownViewProps {
   onOpenCanvas?: (code: string, language: string) => void;
   /** Open a workspace file in the right-side inspector/editor panel. */
   onOpenFile?: (path: string, line?: number) => void;
+  /** Open an external http(s) link, PR, or issue in the right-side browser panel. */
+  onOpenLink?: (url: string, options?: SidebarOpenLinkOptions) => void;
+  /** Open a code block directly in the right sidebar. */
+  onOpenCodeSidebar?: (code: string, language: string) => void;
   /** Active workspace root used to resolve absolute file:// links to relative paths. */
   workspacePath?: string;
   /** Known workspace-relative files from tool calls in the conversation/turn. */
@@ -102,11 +87,11 @@ function markdownUrlTransform(url: string): string {
 const EMPTY_HEADING_MAP = new Map<string, string>();
 
 function extractHeadingTitles(markdown: string): Map<string, string> {
-  if (!markdown.includes('```mermaid') && !markdown.includes('```locallm-')) {
+  if (!markdown.includes('```mermaid') && !markdown.includes('```lmcode-')) {
     return EMPTY_HEADING_MAP;
   }
   const map = new Map<string, string>();
-  const re = /(?:^|\n)#{1,4}\s+([^\n#]+)\n+(?:[^\n]*\n){0,1}```(?:mermaid|locallm-\S+)\n([\s\S]*?)```/g;
+  const re = /(?:^|\n)#{1,4}\s+([^\n#]+)\n+(?:[^\n]*\n){0,1}```(?:mermaid|lmcode-\S+)\n([\s\S]*?)```/g;
   let match: RegExpExecArray | null;
   while ((match = re.exec(markdown)) !== null) {
     const heading = match[1].trim().replace(/[*_`]+/g, '');
@@ -119,10 +104,14 @@ function extractHeadingTitles(markdown: string): Map<string, string> {
 }
 const MARKDOWN_COMPONENTS: Components = {
   a: function Link({ children, href }) {
-    const { allowedLinkUrls, onOpenFile, workspacePath, knownFiles } = useContext(MarkdownContext);
+    const { allowedLinkUrls, onOpenFile, onOpenLink, workspacePath, knownFiles } = useContext(MarkdownContext);
+    const sidebar = useSidebarRouter();
+    const effectiveOpenFile = onOpenFile ?? sidebar?.openFile;
+    const effectiveWorkspace = workspacePath ?? sidebar?.workspacePath;
+    const effectiveOpenLink = onOpenLink ?? sidebar?.openLink;
     if (!href) return <span>{children}</span>;
-    if (onOpenFile && !allowedLinkUrls) {
-      const parsed = parseFileHref(href, workspacePath);
+    if (effectiveOpenFile && !allowedLinkUrls) {
+      const parsed = parseFileHref(href, effectiveWorkspace);
       if (parsed) {
         const resolved = resolveKnownFile(parsed.path, knownFiles);
         const title = parsed.line
@@ -136,7 +125,7 @@ const MARKDOWN_COMPONENTS: Components = {
               type="button"
               className="file-ref-link"
               title={`Open ${title}`}
-              onClick={() => onOpenFile(resolved, parsed.line)}
+              onClick={() => effectiveOpenFile(resolved, parsed.line)}
             >
               <FileTypeIcon path={resolved} size={14} className="file-ref-icon" />
               <span className="file-ref-name">{children}</span>
@@ -148,16 +137,33 @@ const MARKDOWN_COMPONENTS: Components = {
     if (/^file:\/\//i.test(href) || (allowedLinkUrls && !allowedLinkUrls.includes(href))) {
       return <span>{children}</span>;
     }
+    const classified = classifyExternalLink(href);
     return (
       <InsideLinkContext.Provider value={true}>
-        <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
+        <a
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={effectiveOpenLink && classified ? event => {
+            if (!isPlainPrimaryClick(event)) return;
+            event.preventDefault();
+            effectiveOpenLink(classified.url, { title: classified.title, linkKind: classified.kind });
+          } : undefined}
+        >
+          {children}
+        </a>
       </InsideLinkContext.Provider>
     );
   },
   img: function Image({ src, alt }) { const { allowImages } = useContext(MarkdownContext); return allowImages ? <ImageLightbox src={src} alt={alt} /> : <span>{alt || 'Image reference'}</span>; },
   table: ({ children }) => <div className="markdown-table-scroll" role="region" aria-label="Table" tabIndex={0}><table>{children}</table></div>,
   pre: function Fence({ children }) {
-    const { assistant, allowKnowledgeArtifacts, suppressOpenUi, streaming, getHeadingTitle, onSendPrompt, onOpenCanvas, conversationId, messageId } = useContext(MarkdownContext);
+    const { assistant, allowKnowledgeArtifacts, suppressOpenUi, streaming, getHeadingTitle, onSendPrompt, onOpenCanvas, onOpenCodeSidebar, conversationId, messageId } = useContext(MarkdownContext);
+    const sidebar = useSidebarRouter();
+    const openCodeSidebar = onOpenCodeSidebar ?? (sidebar ? (snippet: string, lang: string) => {
+      const label = lang ? `${lang} snippet` : 'Code snippet';
+      sidebar.openDocument({ kind: 'document', title: label, content: snippet, language: lang || null });
+    } : undefined);
     const child = Children.toArray(children)[0];
     if (isValidElement<{ className?: string; children?: ReactNode }>(child)) {
       const language = /language-(\S+)/.exec(child.props.className || '')?.[1] ?? '';
@@ -185,15 +191,18 @@ const MARKDOWN_COMPONENTS: Components = {
           </Suspense>
         );
       }
-      return <MarkdownCode code={code} language={language} streaming={Boolean(streaming)} onOpenCanvas={assistant && !streaming ? onOpenCanvas : undefined} />;
+      return <MarkdownCode code={code} language={language} streaming={Boolean(streaming)} onOpenCanvas={assistant && !streaming ? onOpenCanvas : undefined} onOpenSidebar={!streaming && (!assistant || !onOpenCanvas) ? openCodeSidebar : undefined} />;
     }
     return <pre>{children}</pre>;
   },
   code: function InlineCode({ className, children, ...rest }) {
     const { assistant, onOpenFile, workspacePath, knownFiles, allowedLinkUrls } = useContext(MarkdownContext);
+    const sidebar = useSidebarRouter();
+    const effectiveOpenFile = onOpenFile ?? sidebar?.openFile;
+    const effectiveWorkspace = workspacePath ?? sidebar?.workspacePath;
     const insideLink = useContext(InsideLinkContext);
-    if (!insideLink && !className && assistant && onOpenFile && !allowedLinkUrls && typeof children === 'string') {
-      const match = parseInlineFileMention(children, knownFiles, workspacePath);
+    if (!insideLink && !className && assistant && effectiveOpenFile && !allowedLinkUrls && typeof children === 'string') {
+      const match = parseInlineFileMention(children, knownFiles, effectiveWorkspace);
       if (match) {
         const title = match.line
           ? match.endLine
@@ -205,7 +214,7 @@ const MARKDOWN_COMPONENTS: Components = {
             type="button"
             className="file-ref-link"
             title={`Open ${title}`}
-            onClick={() => onOpenFile(match.path, match.line)}
+            onClick={() => effectiveOpenFile(match.path, match.line)}
           >
             <FileTypeIcon path={match.path} size={14} className="file-ref-icon" />
             <span className="file-ref-name">{match.display}</span>
@@ -234,9 +243,10 @@ const MarkdownBlockView = memo(function MarkdownBlockView({ content, context, pl
 });
 const KATEX_PLUGINS: PluggableList = [[rehypeKatex, { trust: false, strict: 'ignore', throwOnError: false, maxSize: 20, maxExpand: 1000 }]];
 
-export const MarkdownView = memo(function MarkdownView({ content, assistant = false, allowKnowledgeArtifacts, suppressOpenUi = false, streaming = false, sourceLinks = '{}', onSendPrompt, onOpenCanvas, onOpenFile, workspacePath, knownFiles, allowedLinkUrls, allowImages = true, conversationId, messageId }: MarkdownViewProps) {
-  const buffer = useRef(new MarkdownBlockBuffer());
-  const blocks = useMemo(() => buffer.current.update(content), [content]);
+export const MarkdownView = memo(function MarkdownView({ content, assistant = false, allowKnowledgeArtifacts, suppressOpenUi = false, streaming = false, sourceLinks = '{}', onSendPrompt, onOpenCanvas, onOpenFile, onOpenLink, onOpenCodeSidebar, workspacePath, knownFiles, allowedLinkUrls, allowImages = true, conversationId, messageId }: MarkdownViewProps) {
+  const buffer = useRef<MarkdownBlockBuffer | null>(null);
+  if (!buffer.current) buffer.current = new MarkdownBlockBuffer();
+  const blocks = useMemo(() => buffer.current!.update(content), [content]);
   const plugins = useMemo<PluggableList>(() => {
     let links: Record<string, string> = {};
     try {
@@ -250,7 +260,7 @@ export const MarkdownView = memo(function MarkdownView({ content, assistant = fa
   const headingTitlesRef = useRef<Map<string, string>>(new Map());
   headingTitlesRef.current = useMemo(() => extractHeadingTitles(content), [content]);
   const getHeadingTitle = useMemo(() => (code: string) => headingTitlesRef.current.get(code), []);
-  const stableContext = useMemo(() => ({ assistant, allowKnowledgeArtifacts, suppressOpenUi, streaming: false, getHeadingTitle, onSendPrompt, onOpenCanvas, onOpenFile, workspacePath, knownFiles, allowedLinkUrls, allowImages, conversationId, messageId }), [assistant, allowKnowledgeArtifacts, suppressOpenUi, getHeadingTitle, onSendPrompt, onOpenCanvas, onOpenFile, workspacePath, knownFiles, allowedLinkUrls, allowImages, conversationId, messageId]);
+  const stableContext = useMemo(() => ({ assistant, allowKnowledgeArtifacts, suppressOpenUi, streaming: false, getHeadingTitle, onSendPrompt, onOpenCanvas, onOpenFile, onOpenLink, onOpenCodeSidebar, workspacePath, knownFiles, allowedLinkUrls, allowImages, conversationId, messageId }), [assistant, allowKnowledgeArtifacts, suppressOpenUi, getHeadingTitle, onSendPrompt, onOpenCanvas, onOpenFile, onOpenLink, onOpenCodeSidebar, workspacePath, knownFiles, allowedLinkUrls, allowImages, conversationId, messageId]);
   const liveContext = useMemo(() => ({ ...stableContext, streaming }), [stableContext, streaming]);
   return <div className="markdown">
     {blocks.map((block, index) => <Fragment key={block.offset}>{index > 0 ? '\n' : null}<MarkdownBlockView content={block.content} context={block.stable ? stableContext : liveContext} plugins={plugins} /></Fragment>)}

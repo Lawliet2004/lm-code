@@ -3,7 +3,7 @@
 import hashlib, json, sqlite3, time
 from pathlib import Path
 root = Path('.local/qa/review-2026-10-17-native').resolve()
-db = root / 'data/app.locallm.desktop/locallm.sqlite'
+db = root / 'data/app.lmcode.desktop/lm-code.sqlite'
 if not db.is_file(): raise SystemExit('Run isolated native smoke first.')
 workspace = root / 'workspace'; workspace.mkdir(exist_ok=True)
 content = 'Name,Latency\nAlpha,12\nBeta,18\n'

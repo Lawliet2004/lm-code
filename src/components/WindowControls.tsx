@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { nativeAvailable, errorMessage } from '../lib/api';
 
-export function WindowControls({ onError, leading }: { onError: (message: string) => void; leading?: ReactNode }) {
+export function WindowControls({ onError, leading, showDragRegion = true }: { onError: (message: string) => void; leading?: ReactNode; showDragRegion?: boolean }) {
   const [maximized, setMaximized] = useState(false);
   useEffect(() => {
     if (!nativeAvailable) return;
@@ -19,7 +19,7 @@ export function WindowControls({ onError, leading }: { onError: (message: string
     try { await getCurrentWindow()[action](); } catch (error) { onError(errorMessage(error)); }
   }
   return <>
-    <div className="titlebar-drag-region" data-tauri-drag-region aria-hidden="true" onDoubleClick={() => { if (nativeAvailable) void act('toggleMaximize'); }} />
+    {showDragRegion && <div className="titlebar-drag-region" data-tauri-drag-region aria-hidden="true" onDoubleClick={() => { if (nativeAvailable) void act('toggleMaximize'); }} />}
     {leading}
     <div className="window-controls">
       <button aria-label="Minimize window" title="Minimize" disabled={!nativeAvailable} onClick={() => void act('minimize')}><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M1 6.5h10" /></svg></button>

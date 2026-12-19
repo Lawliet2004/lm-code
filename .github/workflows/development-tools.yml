@@ -40,12 +40,12 @@ jobs:
         run: |
           import os, shutil, subprocess, sys
           with open(os.environ['GITHUB_ENV'], 'a') as out:
-            out.write('LOCALLM_DEBUGPY_PYTHON=' + sys.executable + '\n')
-            out.write('LOCALLM_RUST_ANALYZER=' + shutil.which('rust-analyzer') + '\n')
-            out.write('LOCALLM_TYPESCRIPT_LANGUAGE_SERVER=' + shutil.which('node') + '\n')
+            out.write('LMCODE_DEBUGPY_PYTHON=' + sys.executable + '\n')
+            out.write('LMCODE_RUST_ANALYZER=' + shutil.which('rust-analyzer') + '\n')
+            out.write('LMCODE_TYPESCRIPT_LANGUAGE_SERVER=' + shutil.which('node') + '\n')
             npm = 'npm.cmd' if os.name == 'nt' else 'npm'
             root = subprocess.check_output([npm, 'root', '--global'], text=True).strip()
-            out.write('LOCALLM_TYPESCRIPT_LANGUAGE_SERVER_SCRIPT=' + os.path.join(root, 'typescript-language-server', 'lib', 'cli.mjs') + '\n')
+            out.write('LMCODE_TYPESCRIPT_LANGUAGE_SERVER_SCRIPT=' + os.path.join(root, 'typescript-language-server', 'lib', 'cli.mjs') + '\n')
       # Required missing dependencies intentionally fail strict acceptance.
       # The always-upload step preserves blockers and logs for all platforms.
       - name: Deterministic and required native acceptance

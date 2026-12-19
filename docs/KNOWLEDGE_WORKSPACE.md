@@ -25,7 +25,7 @@ plain text. There is no separate work mode or template gallery.
 The shared Markdown renderer recognizes assistant fences in chat and Canvas.
 Mermaid diagrams, `lm-flow` graphs, `lm-chart` data charts, `lm-quiz` quizzes,
 `lm-flashcards` decks and `lm-sketch` boards use their existing native renderers.
-Older `locallm-*` blocks, including documents and simulations, remain readable.
+Older `lmcode-*` blocks, including documents and simulations, remain readable.
 
 The `lm-visual` fence contains synchronous JavaScript for one frame. The first
 comment names the drawing. For example, this graph uses an adjustable amplitude

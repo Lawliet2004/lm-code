@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { composeMessage, extractClipboardFiles, hasClipboardImageUri, readAttachment } from './attachments';
+import { composeMessage, droppedItemToAttachment, extractClipboardFiles, hasClipboardImageUri, isFileDrag, readAttachment } from './attachments';
 
 it('includes the actual file contents as quoted reference data in the message', async () => {
   const file = new File(['name,value\nalpha,42'], 'results.csv', { type: 'text/csv' });
@@ -57,4 +57,41 @@ it('assigns a default name to unnamed pasted images and extracts html/uri clipbo
   expect(hasClipboardImageUri({
     getData: (type: string) => (type === 'text/uri-list' ? 'file:///tmp/notes.txt' : ''),
   } as DataTransfer)).toBe(false);
+});
+
+it('detects file drags and converts native dropped items into attachments', () => {
+  expect(isFileDrag({ types: ['Files'], files: [] as unknown as FileList, items: [] as unknown as DataTransferItemList } as unknown as DataTransfer)).toBe(true);
+  expect(isFileDrag({ types: ['text/plain'], files: [] as unknown as FileList, items: [] as unknown as DataTransferItemList } as unknown as DataTransfer)).toBe(false);
+
+  expect(droppedItemToAttachment({ kind: 'directory', path: '/tmp/app', name: 'app' })).toBeNull();
+  expect(droppedItemToAttachment({ kind: 'error', path: '/tmp/bad', name: 'bad', message: 'nope' })).toBeNull();
+
+  const image = droppedItemToAttachment({
+    kind: 'image',
+    path: '/tmp/shot.png',
+    name: 'shot.png',
+    size: 12,
+    mimeType: 'image/png',
+    imageUrl: 'data:image/png;base64,AAAA',
+  });
+  expect(image?.imageUrl).toBe('data:image/png;base64,AAAA');
+
+  const pdf = droppedItemToAttachment({
+    kind: 'media',
+    path: '/tmp/doc.pdf',
+    name: 'doc.pdf',
+    size: 20,
+    mimeType: 'application/pdf',
+    mediaUrl: 'data:application/pdf;base64,JVBERi0x',
+  });
+  expect(pdf?.mediaUrl).toBe('data:application/pdf;base64,JVBERi0x');
+
+  const text = droppedItemToAttachment({
+    kind: 'text',
+    path: '/tmp/notes.md',
+    name: 'notes.md',
+    size: 5,
+    content: 'hello',
+  });
+  expect(text?.content).toBe('hello');
 });

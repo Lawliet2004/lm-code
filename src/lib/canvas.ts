@@ -2,7 +2,7 @@
 // assistant messages. Blocks sharing a title are iterations of one artifact:
 // later occurrences supersede earlier ones and form its version history.
 import type { Message } from './types';
-import { isKnowledgeFence, visualTitle } from '../knowledge/artifacts/parser';
+import { isKnowledgeFence, visualTitle } from '../knowledge/artifacts/fence';
 import { repairJsonPayload } from '../knowledge/artifacts/repair';
 
 export type CanvasKind = 'openui' | 'knowledge' | 'html' | 'code';
@@ -37,7 +37,7 @@ function knowledgeTitleAndKey(language: string, code: string, headingTitle: stri
     const title = visualTitle(code, headingTitle);
     return { title, groupKey: `knowledge:lm-visual:${title.toLowerCase()}` };
   }
-  if (language !== 'mermaid' && language !== 'locallm-diagram') {
+  if (language !== 'mermaid' && language !== 'lmcode-diagram') {
     try {
       const { text } = repairJsonPayload(code);
       const parsed = JSON.parse(text) as { id?: unknown; title?: unknown };
@@ -48,7 +48,7 @@ function knowledgeTitleAndKey(language: string, code: string, headingTitle: stri
       /* Fall back to heading title while streaming or malformed. */
     }
   }
-  const title = headingTitle || (language === 'mermaid' || language === 'locallm-diagram' ? 'Diagram' : language);
+  const title = headingTitle || (language === 'mermaid' || language === 'lmcode-diagram' ? 'Diagram' : language);
   return { title, groupKey: `knowledge:${language}:${title.toLowerCase()}` };
 }
 

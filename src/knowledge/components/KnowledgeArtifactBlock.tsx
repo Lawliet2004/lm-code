@@ -131,7 +131,7 @@ export function KnowledgeArtifactBlock({
       });
     } else {
       try {
-        const key = 'locallm:kw:saved-artifacts';
+        const key = 'lmcode:kw:saved-artifacts';
         const existing = JSON.parse(localStorage.getItem(key) ?? '[]') as unknown[];
         const nextEntry = {
           id: `${activeArtifact.kind}:${activeArtifact.id}:${Date.now()}`,

@@ -90,6 +90,32 @@ pub async fn probe_instance(
     if probe.enabled {
         drivers::codex::select_cli(&mut probe).await;
     }
+    if probe.enabled && state.provider_auth.is_active(&instance.id) {
+        let resolved = process::resolve_binary(instance.driver.default_binary(), &probe.binary_path);
+        return ProviderInstanceStatus {
+            verification: None,
+            instance_id: instance.id.clone(),
+            driver: instance.driver,
+            display_name: instance.effective_display_name().to_string(),
+            enabled: instance.enabled,
+            is_default: config.default_instance_id == instance.id,
+            installed: resolved.is_some(),
+            resolved_path: resolved.map(|p| p.to_string_lossy().into_owned()),
+            version: None,
+            protocol: descriptor.protocol_label,
+            safety_note: descriptor.safety_note,
+            auth: ProviderAuthStatus {
+                status: "unknown".into(),
+                hint: "Sign-in in progress…".into(),
+                ..Default::default()
+            },
+            models: Vec::new(),
+            supported_modes: Vec::new(),
+            checked_at,
+            error: None,
+            connected: false,
+        };
+    }
     let mut probed = driver.probe(&probe, &resolved_env, probe_cwd).await;
     if probe.enabled && !probed.installed {
         probed.auth = ProviderAuthStatus {

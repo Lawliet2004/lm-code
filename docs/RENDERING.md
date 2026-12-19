@@ -1,6 +1,6 @@
 # Conversation rendering
 
-How LocalLM renders model output, tool activity, terminal output, code and
+How LM Code renders model output, tool activity, terminal output, code and
 file changes. Rendering stays in the frontend, with optional Rust journal
 notifications supplying lightweight invalidation. Provider and harness boundaries
 stay unchanged, and live events and persisted history share the same components.
@@ -203,7 +203,7 @@ mounting until first inspection, then retain state across closing and reopening.
 
 ## Journal delivery
 
-Rust may emit `locallm://session-activity` after a journal append succeeds.
+Rust may emit `lmcode://session-activity` after a journal append succeeds.
 Its payload contains only `conversationId` and the committed `seq` cursor,
 without duplicating model/tool payloads. `api.onSessionActivity` filters by
 conversation and triggers the existing cursor loader; the journal remains the
@@ -284,7 +284,7 @@ without a corresponding supported operation. The compact summary uses shared
 diff foreground tokens in both themes.
 
 Verification: focused conversation tests, the frontend suite, TypeScript and a
-production build. Computer-use inventory exposed no native LocalLM window;
+production build. Computer-use inventory exposed no native LM Code window;
 localhost browser preview remains excluded by repository instructions. Exact
 pixel matching and native runtime appearance are therefore unverified.
 

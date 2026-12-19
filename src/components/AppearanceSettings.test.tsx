@@ -112,6 +112,40 @@ it('supports selecting the Onyx black app color option', () => {
   expect(JSON.parse(localStorage.getItem(APPEARANCE_STORAGE_KEY)!)).toMatchObject({ accent: 'onyx' });
 });
 
+it('applies gloss presets and custom percentages live, including after a reload and reset', () => {
+  const first = render(<Settings />);
+  const root = document.documentElement;
+  const section = within(screen.getByRole('region', { name: 'Glossiness' }));
+  const slider = section.getByRole('slider', { name: 'Gloss intensity' });
+  const level = () => root.style.getPropertyValue('--gloss-level');
+  expect(slider).toHaveValue('0');
+  for (const [name, amount] of [['Satin', 25], ['Glossy', 50], ['Glass', 100], ['Paper', 0]] as const) {
+    const preset = section.getByRole('button', { name });
+    fireEvent.click(preset);
+    expect(preset).toHaveAttribute('aria-pressed', 'true');
+    expect(slider).toHaveValue(String(amount));
+    expect(section.getByText(`${amount}%`)).toBeInTheDocument();
+    expect(level()).toBe(String(amount / 100));
+    expect(root.hasAttribute('data-glass')).toBe(amount > 50);
+  }
+  fireEvent.change(slider, { target: { value: '73' } });
+  expect(section.queryByRole('button', { pressed: true })).toBeNull();
+  expect(slider).toHaveAttribute('aria-valuetext', '73% (Custom)');
+  expect(root).toHaveAttribute('data-finish', 'glossy');
+  expect(level()).toBe('0.73');
+  fireEvent.click(screen.getByRole('button', { name: 'Use dark appearance' }));
+  first.unmount();
+  render(<Settings />);
+  expect(screen.getByRole('slider', { name: 'Gloss intensity' })).toHaveValue('73');
+  expect(level()).toBe('0.73');
+  fireEvent.click(screen.getByRole('button', { name: 'Reset appearance' }));
+  expect(level()).toBe('0');
+  expect(root).toHaveAttribute('data-finish', 'paper');
+  fireEvent.click(screen.getByRole('button', { name: 'Undo reset' }));
+  expect(level()).toBe('0.73');
+  expect(JSON.parse(localStorage.getItem(APPEARANCE_STORAGE_KEY)!)).toMatchObject({ glossiness: 73, theme: 'dark' });
+});
+
 it('saves a glossy workspace with independent code styling and can undo a full reset', () => {
   const first = render(<Settings />);
   const root = document.documentElement;

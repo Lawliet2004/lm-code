@@ -20,7 +20,8 @@
   gap: 16px;
   width: fit-content;
 }
-.chat-mark { width: 18px; height: 18px; color: var(--accent); flex: none; }
+.chat-mark { display: block; width: 18px; height: 18px; object-fit: contain; flex: none; }
+:root[data-theme=dark] .chat-mark { filter: invert(1); }
 .welcome .chat-mark { width: 42px; height: 42px; }
 .desktop-app .chat-home .welcome h1 {
   font: 400 clamp(26px, 4.5cqi, 40px)/1.2 'IBM Plex Serif', serif;
@@ -52,6 +53,7 @@
   max-width: 100%;
   max-height: min(380px, 55vh);
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .desktop-app .chat-layout textarea { caret-color: var(--accent); }
 .desktop-app .chat-layout .composer-footer-bar {
@@ -193,6 +195,7 @@
   width: min(208px, 80cqi);
   max-height: min(42vh, 260px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 5px;
   background: var(--elevated);
   border: 1px solid var(--border);

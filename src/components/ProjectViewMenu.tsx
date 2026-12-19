@@ -9,7 +9,7 @@ const choices = {
   'Sort By': ['Recently Used', 'Last Updated', 'Title', 'Manual Order'],
   'Running Indicator': ['Match Chat', 'Orbit', 'Spinner', 'Four Dots', 'Off'],
   Filters: ['All', 'Unread', 'Pinned', 'Working', 'Input needed'],
-  Subtitle: ['None', 'Project', 'Model', 'Status'],
+  Subtitle: ['None', 'Model', 'Status'],
   Decorations: ['Time and pins', 'Time', 'Pins', 'None'],
 } as const;
 type Field = keyof typeof choices;
@@ -29,8 +29,8 @@ const defaults: ProjectView = {
   autoPin: false,
   order: [],
 };
-const key = 'locallm-project-view-v2';
-const legacyKey = 'locallm-project-view-v1';
+const key = 'lmcode-project-view-v2';
+const legacyKey = 'lmcode-project-view-v1';
 
 function parseStoredView(raw: string | null, isLegacy = false): ProjectView | null {
   if (!raw) return null;
@@ -98,25 +98,47 @@ export function ProjectViewMenu({ view, change, markRead }: Props) {
   useLayoutEffect(() => {
     if (!open) return;
     const root = panel.current!;
-    const place = () => {
+    let frame: number | null = null;
+    const runPlace = () => {
       const rect = trigger.current!.getBoundingClientRect();
-      const left = Math.max(8, Math.min(rect.left - 4, innerWidth - root.offsetWidth - 8));
-      root.style.left = left + 'px';
-      root.style.top = Math.max(8, Math.min(rect.bottom + 3, innerHeight - root.offsetHeight - 8)) + 'px';
+      const rootW = root.offsetWidth;
+      const rootH = root.offsetHeight;
+      const left = Math.max(8, Math.min(rect.left - 4, innerWidth - rootW - 8));
+      const top = Math.max(8, Math.min(rect.bottom + 3, innerHeight - rootH - 8));
       const sub = flyout.current;
-      if (!sub || !anchor.current) return;
-      const right = left + root.offsetWidth - 1;
-      const x = right + sub.offsetWidth <= innerWidth - 8 ? right :
-        left >= sub.offsetWidth + 8 ? left - sub.offsetWidth + 1 : innerWidth - sub.offsetWidth - 8;
-      sub.style.left = Math.max(8, x) + 'px';
-      sub.style.top = Math.max(8, Math.min(anchor.current.getBoundingClientRect().top - 5, innerHeight - sub.offsetHeight - 8)) + 'px';
+      let subLeft = 0;
+      let subTop = 0;
+      if (sub && anchor.current) {
+        const subW = sub.offsetWidth;
+        const subH = sub.offsetHeight;
+        const anchorTop = anchor.current.getBoundingClientRect().top;
+        const right = left + rootW - 1;
+        const x = right + subW <= innerWidth - 8 ? right :
+          left >= subW + 8 ? left - subW + 1 : innerWidth - subW - 8;
+        subLeft = Math.max(8, x);
+        subTop = Math.max(8, Math.min(anchorTop - 5, innerHeight - subH - 8));
+      }
+      root.style.left = left + 'px';
+      root.style.top = top + 'px';
+      if (sub && anchor.current) {
+        sub.style.left = subLeft + 'px';
+        sub.style.top = subTop + 'px';
+      }
     };
-    place();
+    const place = () => {
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        runPlace();
+      });
+    };
+    runPlace();
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(place) : null;
     observer?.observe(root);
     window.addEventListener('resize', place);
-    root.addEventListener('scroll', place);
+    root.addEventListener('scroll', place, { passive: true });
     return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
       observer?.disconnect();
       window.removeEventListener('resize', place);
       root.removeEventListener('scroll', place);

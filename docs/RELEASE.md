@@ -7,10 +7,10 @@ Current development build, 2026-09-09. This is not a production release: the rem
 - Source application commit: `57e0806` (`Harden native chat smoke for reruns`).
 - Command: `npm run tauri build` (includes `tsc && vite build`, release Rust build, NSIS bundling; completed in about 7m14s on the development machine).
 - Target: Windows x64, NSIS, current-user installation.
-- Installer: `src-tauri/target/release/bundle/nsis/LocalLM_0.1.0_x64-setup.exe`.
+- Installer: `src-tauri/target/release/bundle/nsis/LM Code_0.1.0_x64-setup.exe`.
 - Installer size: 3,678,128 bytes; mtime 2026-09-09T19:52:24+05:30.
 - Installer SHA-256: `61E72A40B7352A0A517AAACD7A790E3BE7B5EF86B566BF40F9745251FAE52E16`.
-- Application: `src-tauri/target/release/locallm.exe`, 10,988,544 bytes.
+- Application: `src-tauri/target/release/lmcode.exe`, 10,988,544 bytes.
 - Application SHA-256: `2C16210CFC1E16323387DE19A6351F46A36DBFC3E753D32862B4115D2BC32D7F`.
 - Authenticode status: `NotSigned`.
 - Frontend bundle at build time: `dist/assets/index-nNk_mJM7.js` (436.15 kB, 130.95 kB gzip), `dist/assets/index-DjvFRbD0.css` (19.45 kB), `dist/index.html` (0.52 kB).
@@ -24,7 +24,7 @@ The installer includes the application and bundled frontend. It does not include
 - Source application commit: `8e36be7`.
 - Command: `npm run tauri build`.
 - Target: Windows x64, NSIS, current-user installation.
-- Installer: `src-tauri/target/release/bundle/nsis/LocalLM_0.1.0_x64-setup.exe`.
+- Installer: `src-tauri/target/release/bundle/nsis/LM Code_0.1.0_x64-setup.exe`.
 - Installer size: 3,412,952 bytes.
 - SHA-256: `88533c3db295fcd7797b0b1e842ed33744e3d9dfb5ff7261b2b8c4d682ea67cb`.
 - Application size: 10,120,704 bytes.
@@ -35,7 +35,7 @@ The installer includes the application and bundled frontend. It does not include
 
 ## Verified on the development machine (current build, 2026-09-09)
 
-`scripts/installer-smoke.ps1` installs silently into `.local/installer-smoke`, launches the installed application, runs `scripts/release-smoke.mjs`, closes it, and uninstalls it. It refuses an existing current-user LocalLM registration or an occupied test directory. Run it only with LocalLM closed and the pinned runtime/model configured in the existing profile.
+`scripts/installer-smoke.ps1` installs silently into `.local/installer-smoke`, launches the installed application, runs `scripts/release-smoke.mjs`, closes it, and uninstalls it. It refuses an existing current-user LM Code registration or an occupied test directory. Run it only with LM Code closed and the pinned runtime/model configured in the existing profile.
 
 The installed app served the bundled frontend at `http://tauri.localhost/`, loaded the real local model, answered `17 + 25` with `42`, and saved two messages with a completed assistant response. No JavaScript errors were observed during that flow. Generation preferences were restored and the temporary conversation was deleted. A screenshot was inspected for visual correctness. This run used the current 2026-09-09 installer (`installer-smoke.json`, `release-smoke.json`, `installed-release.png` under ignored `test-results/`).
 
@@ -49,7 +49,7 @@ Clean-profile onboarding, machines without WebView2/runtime/model, upgrade/rollb
 
 ## Third-party notices (2026-09-09)
 
-- npm production dependencies: 110 packages, all MIT/Apache-2.0/ISC (`docs/THIRD-PARTY-NOTICES.npm.csv`, generated with `license-checker --production`; the single `UNLICENSED` row is the `locallm` workspace itself). `npm audit --omit=dev` reports zero vulnerabilities across 250 total packages.
+- npm production dependencies: 110 packages, all MIT/Apache-2.0/ISC (`docs/THIRD-PARTY-NOTICES.npm.csv`, generated with `license-checker --production`; the single `UNLICENSED` row is the `lmcode` workspace itself). `npm audit --omit=dev` reports zero vulnerabilities across 250 total packages.
 - Rust dependencies: full normal-dependency `cargo tree` inventory in `docs/THIRD-PARTY-NOTICES.cargo.txt` (557 locked crates). `cargo audit` reports no known vulnerabilities; it lists unmaintained-crate warnings (for example `proc-macro-error`, `unic-*`) that are transitive build dependencies, not audited application code.
 - TrueForge catalog/skill presets: MIT, see `catalog/TRUEFORGE-LICENSE` and `catalog/PROVENANCE.md` (upstream `truefoundry/trueforge` commit `e956915`).
 - Skill packages: per-package license files are pinned inside `catalog/skills.lock.json` and installed verbatim.

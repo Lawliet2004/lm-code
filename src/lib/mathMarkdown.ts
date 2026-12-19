@@ -123,8 +123,10 @@ function findMatchingEnvEnd(
  * remark-math $$ delimiters outside protected Markdown ranges (code, links,
  * images, definitions, and HTML tags) while keeping currency literal. */
 export function mathMarkdown(source: string): string {
+  const firstDollar = source.indexOf('$');
+  const hasPairedDollar = firstDollar !== -1 && source.indexOf('$', firstDollar + 1) !== -1;
   if (
-    !source.includes('$') &&
+    !hasPairedDollar &&
     !source.includes('\\(') &&
     !source.includes('\\[') &&
     !source.includes('\\begin{')

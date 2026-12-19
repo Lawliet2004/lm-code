@@ -107,3 +107,27 @@ it('stops background discovery after bounded retries and resumes on return', asy
   expect(result.current.error).toBe('');
   expect(result.current.snapshot?.statuses[0].connected).toBe(true);
 });
+
+it('queues follow-up refresh instead of overlapping an in-flight snapshot check', async () => {
+  let resolveFirst!: (snap: ProviderHubSnapshot) => void;
+  let resolveSecond!: (snap: ProviderHubSnapshot) => void;
+  discover
+    .mockReturnValueOnce(new Promise(resolve => { resolveFirst = resolve; }))
+    .mockReturnValueOnce(new Promise(resolve => { resolveSecond = resolve; }));
+
+  const { result } = renderHook(() => useProviderHub());
+  await act(async () => {});
+  expect(discover).toHaveBeenCalledTimes(1);
+
+  act(() => result.current.setSnapshot(directory()));
+  await act(async () => {});
+  expect(discover).toHaveBeenCalledTimes(1);
+
+  await act(async () => resolveFirst(directory(connected)));
+  expect(discover).toHaveBeenCalledTimes(2);
+  expect(result.current.loading).toBe(true);
+
+  await act(async () => resolveSecond(directory(connected)));
+  expect(result.current.loading).toBe(false);
+  expect(result.current.snapshot?.statuses[0].connected).toBe(true);
+});

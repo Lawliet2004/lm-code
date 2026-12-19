@@ -5,7 +5,7 @@ const browser=await chromium.connectOverCDP('http://127.0.0.1:9223');
 const page=browser.contexts()[0].pages().find(page=>page.url().includes('1420'));
 page.setDefaultTimeout(15000);
 async function invoke(command,args={}){return page.evaluate(async({command,args})=>{const {invoke}=await import('/node_modules/@tauri-apps/api/core.js');return invoke(command,args);},{command,args});}
-const originalNew=await page.evaluate(()=>localStorage.getItem('locallm-draft:new'));
+const originalNew=await page.evaluate(()=>localStorage.getItem('lmcode-draft:new'));
 const chats=[];const suffix=randomUUID().slice(0,8);
 try{
  for(const name of ['A','B']){const chat=await invoke('create_conversation');chats.push(chat);await invoke('rename_conversation',{id:chat.id,title:`Draft ${name} ${suffix}`});}
@@ -21,6 +21,6 @@ try{
  const report={testedAt:new Date().toISOString(),isolatedDrafts:true,reload:true,pageNavigation:true,newChatDraft:true};writeFileSync('test-results/drafts-smoke.json',JSON.stringify(report,null,2));console.log(JSON.stringify(report));
 }finally{
  for(const chat of chats)await invoke('delete_conversation',{id:chat.id});
- await page.evaluate(({ids,originalNew})=>{for(const id of ids)localStorage.removeItem('locallm-draft:'+id);if(originalNew===null)localStorage.removeItem('locallm-draft:new');else localStorage.setItem('locallm-draft:new',originalNew);},{ids:chats.map(chat=>chat.id),originalNew});
+ await page.evaluate(({ids,originalNew})=>{for(const id of ids)localStorage.removeItem('lmcode-draft:'+id);if(originalNew===null)localStorage.removeItem('lmcode-draft:new');else localStorage.setItem('lmcode-draft:new',originalNew);},{ids:chats.map(chat=>chat.id),originalNew});
  await page.reload();await browser.close();
 }

@@ -1,3 +1,4 @@
+import { REGISTRY_LINKABLE_EXTENSIONS, REGISTRY_PATH_EXTENSIONS } from './fileRegistry';
 import { changedFiles, toolRecord } from './toolActivity';
 import type { Message, SessionEvent } from './types';
 
@@ -11,32 +12,19 @@ export interface InlineFileMention extends ParsedFileRef {
   display: string;
 }
 
+// Exclude ambiguous words/method names from bare inline mention auto-linking.
+const AMBIGUOUS_BARE_EXTENSIONS = new Set([
+  'log', 'text', 'out', 'me', 'in', 'so', 'st', 'pro', 'cr', 'sc', 'pm', 'll', 'sv', 'fs',
+]);
+
 const UNAMBIGUOUS_EXTENSIONS = new Set([
-  'tsx', 'ts', 'mts', 'cts',
-  'jsx', 'js', 'mjs', 'cjs',
-  'html', 'htm',
-  'css', 'scss', 'sass', 'less',
-  'json', 'jsonc', 'json5',
-  'md', 'mdx',
-  'rs',
-  'py', 'pyi', 'pyw',
-  'go',
-  'java', 'kt', 'kts', 'gradle',
-  'cpp', 'hpp', 'cc', 'cxx', 'cs',
-  'rb', 'php', 'swift',
-  'vue', 'svelte', 'astro',
-  'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf',
-  'xml', 'svg', 'plist', 'xaml', 'csproj',
-  'sql', 'sqlite',
-  'sh', 'bash', 'zsh', 'fish', 'ps1', 'bat', 'cmd',
-  'graphql', 'gql', 'prisma', 'proto', 'tf', 'dockerfile',
-  'lock', 'txt', 'csv', 'tsv', 'wasm',
-  'env', 'gitignore', 'editorconfig', 'npmrc', 'prettierrc', 'eslintrc',
+  ...REGISTRY_LINKABLE_EXTENSIONS.filter(ext => !AMBIGUOUS_BARE_EXTENSIONS.has(ext)),
+  'gitignore', 'editorconfig', 'npmrc', 'prettierrc', 'eslintrc',
 ]);
 
 const PATH_ALLOWED_EXTENSIONS = new Set([
   ...UNAMBIGUOUS_EXTENSIONS,
-  'c', 'h', 'r', 'd', 'log', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'pdf',
+  ...REGISTRY_PATH_EXTENSIONS,
 ]);
 
 const KNOWN_EXTENSIONLESS_FILES = new Set([

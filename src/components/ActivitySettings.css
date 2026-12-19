@@ -1,0 +1,49 @@
+.activity-page { min-width: 0; font-variant-numeric: tabular-nums; }
+.activity-page :is(p, small, .activity-meta) { color: var(--secondary); font-size: 13px; }
+.activity-page h2 { font-size: 15px; margin: 28px 0 14px; }
+.activity-page :is(select, input[type=number], button, .activity-search) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--elevated);
+  color: var(--text); min-height: 34px; padding: 6px 10px; font: inherit; font-size: 13px;
+}
+.activity-page button:hover, .activity-item:hover { background: var(--hover); }
+.activity-page select { max-width: min(200px, 100%); }
+.activity-toolbar, .usage-legend, .usage-between, .usage-totals, .usage-limit { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.activity-toolbar { margin-bottom: 22px; }
+.activity-search { flex: 1 1 200px; color: var(--secondary); }
+.activity-search input { flex: 1; width: 0; padding: 0; border: none; background: transparent; color: inherit; }
+.activity-item { display: grid; grid-template-columns: auto minmax(0,1fr) auto auto; gap: 12px; align-items: center; color: var(--text); text-decoration: none; padding: 14px 8px; border-radius: 9px; overflow-wrap: anywhere; }
+.activity-item > svg:first-child { color: var(--accent); }
+.activity-item > small { text-align: right; line-height: 1.6; }
+.activity-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
+.activity-meta span { background: var(--accent-soft); color: var(--accent); padding: 2px 5px; border-radius: 4px; font-size: 11px; }
+.activity-switch { display: flex; flex-wrap: wrap; gap: 2px; background: var(--hover); border-radius: 9px; padding: 3px; }
+.activity-switch button { background: transparent; color: var(--secondary); border: none; min-height: 28px; padding: 4px 9px; }
+.activity-switch button[aria-pressed=true] { color: var(--text); background: var(--elevated); box-shadow: var(--shadow-sm); }
+.usage-overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), 1fr)); gap: 22px; margin: 32px 0; }
+.usage-overview strong { font-size: 32px; letter-spacing: -.03em; overflow-wrap: anywhere; }
+.usage-between, .usage-totals { justify-content: space-between; }
+.usage-chart { display: flex; gap: 2px; height: 132px; margin: 14px 0 6px; border-bottom: 1px solid var(--border); background: repeating-linear-gradient(to top, transparent 0 32px, var(--border) 32px 33px); }
+.usage-chart div { flex: 1; display: flex; align-items: flex-end; justify-content: center; }
+.usage-chart span { width: 85%; max-width: 48px; background: var(--accent); border-radius: 4px 4px 0 0; opacity: .78; }
+.usage-chart div:hover span { opacity: 1; }
+.usage-totals, .usage-legend, .usage-prices, .usage-limit label { color: var(--secondary); font-size: 13px; }
+.usage-totals b { display: block; color: var(--text); font-size: 18px; margin-top: 6px; }
+.usage-stack { height: 10px; display: flex; border-radius: 5px; overflow: hidden; background: var(--hover); margin-bottom: 10px; }
+.usage-legend i { display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 2px; }
+.activity-page [data-kind=input] { background: var(--secondary); }
+.activity-page [data-kind=cached] { background: var(--accent); }
+.activity-page [data-kind=output] { background: var(--text); }
+.activity-page [data-kind=writes] { background: var(--warn); }
+.activity-page .usage-warning, .activity-page [role=alert] { color: var(--warn); overflow-wrap: anywhere; }
+.usage-edit, .usage-limit { margin-top: 16px; }
+.usage-limit label { flex: 1; display: flex; align-items: center; gap: 12px; }
+.usage-limit input { width: 130px; }
+.usage-limit progress { accent-color: var(--accent); }
+.usage-prices { display: grid; grid-template-columns: repeat(auto-fit,minmax(114px,1fr)); gap: 12px; border: 1px solid var(--border); padding: 14px; border-radius: 10px; margin-bottom: 12px; min-width: 0; }
+.usage-prices legend { overflow-wrap: anywhere; color: var(--text); }
+.usage-prices input { width: 100%; margin-top: 6px; }
+.activity-page table { width: 100%; font-size: 13px; border-collapse: collapse; }
+.activity-page :is(td, th) { text-align: right; padding: 13px 6px; border-bottom: 1px solid var(--border); }
+.activity-page :is(td, th):first-child { text-align: left; overflow-wrap: anywhere; }
+.activity-page th { color: var(--secondary); font-weight: 500; }

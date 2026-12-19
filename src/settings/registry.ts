@@ -5,9 +5,11 @@ import {
   Blocks,
   BookOpen,
   Bot,
+  CalendarClock,
   FileCode2,
   FolderGit2,
   GitBranch,
+  GitPullRequest, CircleDot, ChartNoAxesCombined,
   Globe,
   GraduationCap,
   Info,
@@ -16,6 +18,7 @@ import {
   LayoutPanelLeft,
   Lock,
   MessageSquare,
+  MessageSquareText,
   Mic,
   Palette,
   Plug,
@@ -36,7 +39,6 @@ export interface SettingsNavItem {
   group: SettingsGroupName;
   keywords: string;
   icon: ComponentType<{ size?: number }>;
-  dock?: boolean;
 }
 
 export const SETTINGS_GROUPS = [
@@ -49,7 +51,7 @@ export const SETTINGS_GROUPS = [
 
 export type SettingsGroupName = (typeof SETTINGS_GROUPS)[number];
 
-/** Single source of truth for all LM Code settings pages, navigation groups, search keywords, and dock links. */
+/** Single source of truth for all LM Code settings pages, navigation groups, and search keywords. */
 export const SETTINGS_REGISTRY: SettingsNavItem[] = [
   {
     page: 'general',
@@ -62,14 +64,14 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
     page: 'appearance',
     label: 'Appearance',
     group: 'General',
-    keywords: 'theme light dark system accent app color wallpaper background image palette hex contrast syntax font text code highlighting size density spacing width animations speed motion display readability paper glossy finish tint thinking ribbon loader pulse italic comments bold keywords file changes diff tool activity',
+    keywords: 'theme light dark system accent app color wallpaper background image palette hex contrast syntax font text code highlighting size density spacing width animations speed motion display readability paper satin glossy glass glossiness intensity shine blur transparency surface finish tint thinking ribbon loader pulse italic comments bold keywords file changes diff tool activity',
     icon: Palette,
   },
   {
     page: 'inference',
     label: 'Chat',
     group: 'General',
-    keywords: 'chat sampling temperature top p tokens response system prompt reasoning presentation inference',
+    keywords: 'chat composer rich text markdown send shortcut enter slash menu skills follow-up steer queue activity tool calls zen screen reader announcements window title sampling temperature top p tokens response system prompt reasoning presentation inference',
     icon: MessageSquare,
   },
   {
@@ -78,7 +80,6 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
     group: 'General',
     keywords: 'study learning quiz flashcard data flow graph saved visuals diagrams plots simulations charts flashcards quizzes research progress',
     icon: GraduationCap,
-    dock: true,
   },
   {
     page: 'keybindings',
@@ -97,10 +98,20 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
   {
     page: 'harnesses',
     label: 'Connected agents',
-    dock: true,
     group: 'Agents',
     keywords: 'connected agents connections providers api keys external harnesses claude code codex chatgpt grok antigravity opencode connector authorize oauth profiles accounts',
     icon: Bot,
+  },
+  {
+    page: 'threads',
+    label: 'Threads',
+    group: 'Agents',
+    keywords: 'threads conversations new projects add project clone ghq model permissions workspace usage limits resume snooze auto-settle merged inactive pull request pr text generation title instructions response streaming',
+    icon: MessageSquareText,
+  },
+  {
+    page: 'usage', label: 'Usage limits', group: 'Agents', icon: ChartNoAxesCombined,
+    keywords: 'cost tokens spending budget cache model prices quotas',
   },
   {
     page: 'api-providers',
@@ -131,11 +142,24 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
     icon: Search,
   },
   {
+    page: 'scheduled-tasks',
+    label: 'Scheduled tasks',
+    group: 'Agents',
+    keywords: 'scheduled tasks cron interval timer automation webhook recurring background prompt schedule',
+    icon: CalendarClock,
+  },
+  {
     page: 'projects',
     label: 'Projects',
     group: 'Code',
     keywords: 'projects workspaces folders roots repository default branch instructions',
     icon: LayoutPanelLeft,
+  },
+  {
+    page: 'issues', label: 'Issues', group: 'Code', icon: CircleDot, keywords: 'github bugs tickets',
+  },
+  {
+    page: 'pull-requests', label: 'Pull requests', group: 'Code', icon: GitPullRequest, keywords: 'github prs review',
   },
   {
     page: 'git',
@@ -157,7 +181,6 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
     group: 'Code',
     keywords: 'terminal python node powershell interpreters web search',
     icon: Terminal,
-    dock: true,
   },
   {
     page: 'bash',
@@ -186,7 +209,6 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
     group: 'Connections',
     keywords: 'mcp servers integrations accounts',
     icon: Plug,
-    dock: true,
   },
   {
     page: 'skills',
@@ -194,7 +216,6 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
     group: 'Connections',
     keywords: 'instructions workflows packages',
     icon: BookOpen,
-    dock: true,
   },
   {
     page: 'plugins',
@@ -253,14 +274,6 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
     icon: Archive,
   },
 ];
-
-export const DOCK_PAGES: Page[] = SETTINGS_REGISTRY.filter(item => item.dock).map(
-  item => item.page,
-);
-
-export const SETTINGS_ONLY_PAGES: Page[] = SETTINGS_REGISTRY.filter(
-  item => !item.dock && item.page !== 'tools',
-).map(item => item.page);
 
 export function getSettingsNavItem(page: Page): SettingsNavItem | undefined {
   return SETTINGS_REGISTRY.find(item => item.page === page);

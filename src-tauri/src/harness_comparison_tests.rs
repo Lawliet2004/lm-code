@@ -78,9 +78,9 @@ async fn comparison_allowlist_reaches_the_frozen_model_catalog() {
 }
 
 #[tokio::test]
-#[ignore = "Requires LOCALLM_COMPARISON_CONFIG, an owned fixture workspace and a real loopback model. No provider account."]
+#[ignore = "Requires LMCODE_COMPARISON_CONFIG, an owned fixture workspace and a real loopback model. No provider account."]
 async fn registered_local_model_comparison() {
-    let config_path = std::env::var("LOCALLM_COMPARISON_CONFIG").expect("explicit fixture configuration");
+    let config_path = std::env::var("LMCODE_COMPARISON_CONFIG").expect("explicit fixture configuration");
     let config: Value = serde_json::from_slice(&std::fs::read(config_path).unwrap()).unwrap();
     let workspace = std::path::Path::new(config["workspace"].as_str().unwrap()).canonicalize().unwrap();
     let url = reqwest::Url::parse(config["baseUrl"].as_str().unwrap()).unwrap();
@@ -135,7 +135,7 @@ async fn registered_local_model_comparison() {
             "errorCode":result["error"]["code"],"failed":crate::tool_envelope::failed(result)})
     }).collect();
     let result = json!({
-        "schemaVersion":"locallm.harness-comparison-result/2", "harness":"LM Code",
+        "schemaVersion":"lmcode.harness-comparison-result/2", "harness":"LM Code",
         "elapsedMs":started.elapsed().as_secs_f64()*1000.0, "error":error,
         "messages":messages, "modelHistory":history, "allowedTools":WORKSPACE_ALIASES, "toolAudits":tool_audits,
         "recognizedCalls":events.iter().filter(|event|event.event_type=="tool_call").count(),

@@ -34,7 +34,7 @@ test('home controls fit small windows and theme previews preserve the draft', as
   await expect(page.getByRole('button', { name: 'Use dark appearance' })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('combobox', { name: 'Theme', exact: true })).toHaveValue('dark');
   await page.screenshot({ path: '.impeccable/review/settings-dark.png', animations: 'disabled' });
-  await page.getByRole('button', { name: 'Conversations', exact: true }).click();
+  await page.getByRole('button', { name: 'Close settings', exact: true }).click();
   await expect(message).toHaveValue(draft);
   await page.screenshot({ path: '.impeccable/review/home-dark.png', animations: 'disabled' });
   await page.getByRole('button', { name: 'Open settings', exact: true }).click();

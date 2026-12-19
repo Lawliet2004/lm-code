@@ -436,7 +436,7 @@ pub async fn get_valid_dictation_token(
 }
 
 /// Launch official `codex login` into `<data_dir>/voice-codex` and watch for
-/// `auth.json` to appear/update. Emits `locallm://voice-agent-auth` on completion.
+/// `auth.json` to appear/update. Emits `lmcode://voice-agent-auth` on completion.
 pub async fn start_codex_login(
     app: AppHandle,
     in_progress: Arc<std::sync::atomic::AtomicBool>,
@@ -530,7 +530,7 @@ pub async fn start_codex_login(
             }
         }
         let status = super::current_auth_status(&app);
-        let _ = app.emit("locallm://voice-agent-auth", status);
+        let _ = app.emit("lmcode://voice-agent-auth", status);
     });
 
     Ok("Browser opened for ChatGPT sign-in. LM Code will connect automatically once finished.".into())

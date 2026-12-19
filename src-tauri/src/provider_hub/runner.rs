@@ -57,6 +57,7 @@ fn looks_like_stale_session_error(message: &str) -> bool {
 }
 
 struct SubprocessRunResult {
+    usage: Vec<crate::inference::InferenceUsage>,
     answer: String,
     reasoning: String,
     session_id: Option<String>,
@@ -82,6 +83,7 @@ async fn execute_cli_attempt(
 ) -> Result<SubprocessRunResult, String> {
     if *cancellation.borrow() {
         return Ok(SubprocessRunResult {
+            usage: Vec::new(),
             answer: String::new(),
             reasoning: String::new(),
             session_id: initial_session,
@@ -153,6 +155,7 @@ async fn execute_cli_attempt(
 
     let mut reader = BufReader::new(stdout);
     let mut line_buf = Vec::new();
+    let mut usage = Vec::new();
     let mut answer = String::new();
     let mut reasoning = String::new();
     let mut fallback_plain = String::new();
@@ -161,6 +164,8 @@ async fn execute_cli_attempt(
     let mut cancelled = false;
     let mut saw_text_deltas = false;
     let mut active_tools: HashSet<String> = HashSet::new();
+    let mut last_checkpoint = Instant::now();
+    let checkpoint_interval = Duration::from_millis(500);
 
     loop {
         if *cancellation.borrow() {
@@ -227,13 +232,16 @@ async fn execute_cli_attempt(
                                 None,
                                 None,
                             ));
-                            if let Ok(store) = state.database() {
-                                let _ = store.update_message(
-                                    assistant_id,
-                                    &answer,
-                                    &reasoning,
-                                    "streaming",
-                                );
+                            if last_checkpoint.elapsed() >= checkpoint_interval {
+                                if let Ok(store) = state.database() {
+                                    let _ = store.update_message(
+                                        assistant_id,
+                                        &answer,
+                                        &reasoning,
+                                        "streaming",
+                                    );
+                                }
+                                last_checkpoint = Instant::now();
                             }
                         }
                         ExternalEvent::TextSnapshot(snapshot_text) => {
@@ -258,13 +266,16 @@ async fn execute_cli_attempt(
                                 None,
                                 None,
                             ));
-                            if let Ok(store) = state.database() {
-                                let _ = store.update_message(
-                                    assistant_id,
-                                    &answer,
-                                    &reasoning,
-                                    "streaming",
-                                );
+                            if last_checkpoint.elapsed() >= checkpoint_interval {
+                                if let Ok(store) = state.database() {
+                                    let _ = store.update_message(
+                                        assistant_id,
+                                        &answer,
+                                        &reasoning,
+                                        "streaming",
+                                    );
+                                }
+                                last_checkpoint = Instant::now();
                             }
                         }
                         ExternalEvent::TextFinal(final_text) => {
@@ -290,6 +301,7 @@ async fn execute_cli_attempt(
                                         "streaming",
                                     );
                                 }
+                                last_checkpoint = Instant::now();
                             }
                         }
                         ExternalEvent::ReasoningDelta(chunk) => {
@@ -437,7 +449,14 @@ async fn execute_cli_attempt(
                             });
                             let _ = channel.send(fin_ev);
                         }
-                        ExternalEvent::Usage { .. } | ExternalEvent::Done => {}
+                        ExternalEvent::Usage(raw) => {
+                            let mut counters = crate::inference::InferenceUsage::default();
+                            counters.observe(&json!({"usage": raw}));
+                            if counters.reported() {
+                                usage = vec![counters];
+                            }
+                        }
+                        ExternalEvent::Done => {}
                         ExternalEvent::Error(msg) => {
                             last_error = Some(msg);
                         }
@@ -496,6 +515,7 @@ async fn execute_cli_attempt(
     };
 
     Ok(SubprocessRunResult {
+        usage,
         answer,
         reasoning,
         session_id: captured_session,
@@ -538,7 +558,20 @@ pub async fn run_provider_turn(
                     .into(),
             );
         }
-        let hint = crate::knowledge::inline_guidance(&store, conversation_id, content);
+        let capability_policy = crate::capabilities::ToolPolicy::resolve(&store);
+        let mut hints = Vec::new();
+        if let Some(workflow) = crate::knowledge::workflow_guidance(content) {
+            hints.push(workflow);
+        }
+        if capability_policy.denial("workspace_files").is_none() {
+            if let Some(mentions) = crate::knowledge::mentioned_files_guidance(&store, &ws, content) {
+                hints.push(mentions);
+            }
+        }
+        if let Some(visual) = crate::knowledge::inline_guidance(&store, conversation_id, content) {
+            hints.push(visual);
+        }
+        let hint = (!hints.is_empty()).then(|| hints.join("\n\n"));
         (config, conv_override, session, ws, hint)
     };
     let prompt = crate::knowledge::provider_prompt(content, inline_hint.as_deref());
@@ -741,6 +774,7 @@ pub async fn run_provider_turn(
     let legacy_cli = native_result.is_none();
     let mut attempt = match native_result {
         Some(Ok(res)) => SubprocessRunResult {
+            usage: res.usage,
             answer: res.answer,
             reasoning: res.reasoning,
             session_id: res.session_id,
@@ -749,6 +783,7 @@ pub async fn run_provider_turn(
             error: res.error,
         },
         Some(Err(_)) if *cancellation.borrow() => SubprocessRunResult {
+            usage: Vec::new(),
             answer: String::new(),
             reasoning: String::new(),
             session_id: resume_session_id.clone(),
@@ -829,6 +864,22 @@ pub async fn run_provider_turn(
             {
                 attempt = retry_res;
             }
+        }
+    }
+
+    if !attempt.usage.is_empty() {
+        let metrics = crate::inference::ResponseMetrics {
+            model: model_label,
+            total_ms: started.elapsed().as_secs_f64() * 1000.0,
+            rounds: attempt.usage.into_iter().map(|usage| crate::inference::InferenceRound {
+                usage,
+                complete: !attempt.cancelled && attempt.error.is_none(),
+                ..Default::default()
+            }).collect(),
+            ..Default::default()
+        };
+        if let Err(error) = state.database().and_then(|db| db.save_message_metrics(&assistant.id, &metrics)) {
+            eprintln!("Failed saving external usage: {error}");
         }
     }
 

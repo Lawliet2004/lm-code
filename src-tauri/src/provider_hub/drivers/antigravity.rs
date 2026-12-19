@@ -21,19 +21,186 @@ use crate::provider_hub::{
     },
 };
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex},
     time::Duration,
 };
-use tokio::process::Command;
+use tokio::{process::Command, sync::watch};
 
 pub struct AntigravityDriver;
 
 const AUTH_ENV: &[&str] = &["GEMINI_API_KEY", "AGY_ADC_AUTH"];
+const AGY_ACP_FORCE_FILE_STORAGE: &str = "AGY_ACP_FORCE_FILE_STORAGE";
+const AGY_CLI_FORCE_FILE_TOKEN_STORAGE: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
 /// Antigravity ACP cold start can include a Google OAuth token refresh over slow links;
-/// killing the process at 15s cancels the refresh mid-flight and can look like a sign-out.
-const ANTIGRAVITY_PROBE_TIMEOUT: Duration = Duration::from_secs(45);
+/// killing the process too early cancels the refresh mid-flight and can look like a sign-out.
+/// Keep this above `Rpc::call`'s 45s timeout so session close does not race the outer deadline.
+const ANTIGRAVITY_PROBE_TIMEOUT: Duration = Duration::from_secs(60);
+const ANTIGRAVITY_SESSION_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_PROBE_LOG_BYTES: u64 = 512 * 1024;
+
+#[derive(Default)]
+struct ProfileInner {
+    active_turns: usize,
+    generation: u64,
+    next_probe_id: u64,
+    cached_probe: Option<(u64, String, DriverProbeOutput)>,
+    in_flight: Option<(u64, u64, String, watch::Receiver<Option<DriverProbeOutput>>)>,
+}
+
+#[derive(Default)]
+struct ProfileState {
+    request_lock: Arc<tokio::sync::Mutex<()>>,
+    inner: Mutex<ProfileInner>,
+}
+
+static PROFILE_COORDINATOR: LazyLock<Mutex<HashMap<PathBuf, Arc<ProfileState>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn profile_key(profile_dir: Option<&Path>) -> PathBuf {
+    let raw = profile_dir
+        .map(Path::to_path_buf)
+        .or_else(|| user_home_dir().map(|home| home.join(".gemini")))
+        .unwrap_or_else(|| PathBuf::from(".gemini"));
+    std::fs::canonicalize(&raw).unwrap_or(raw)
+}
+
+fn profile_state(profile_dir: Option<&Path>) -> Arc<ProfileState> {
+    let key = profile_key(profile_dir);
+    let mut map = PROFILE_COORDINATOR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    Arc::clone(map.entry(key).or_default())
+}
+
+fn probe_fingerprint(
+    executable: &Path,
+    profile_dir: Option<&Path>,
+    env: &[(String, String)],
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(executable.to_string_lossy().as_bytes());
+    hasher.update(b"\0");
+    if let Some(dir) = profile_dir {
+        hasher.update(dir.to_string_lossy().as_bytes());
+    }
+    hasher.update(b"\0");
+    let mut sorted: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    sorted.sort_unstable();
+    for (k, v) in sorted {
+        hasher.update(k.as_bytes());
+        hasher.update(b"=");
+        hasher.update(v.as_bytes());
+        hasher.update(b"\0");
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+pub(crate) fn profile_dir_from_args(args: &[String]) -> Option<PathBuf> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--gemini-dir" || arg == "--gemini_dir" {
+            return iter
+                .next()
+                .map(|value| value.trim())
+                .filter(|value| !value.is_empty())
+                .map(expand_tilde);
+        }
+        if let Some(value) = arg
+            .strip_prefix("--gemini-dir=")
+            .or_else(|| arg.strip_prefix("--gemini_dir="))
+        {
+            let trimmed = value.trim();
+            return (!trimmed.is_empty()).then(|| expand_tilde(trimmed));
+        }
+    }
+    None
+}
+
+/// Marks an Antigravity profile as actively running a live session so background
+/// probes do not launch competing `agy acp --stdio` processes against it.
+pub(crate) struct SessionGuard {
+    state: Arc<ProfileState>,
+}
+
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        let mut inner = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.active_turns = inner.active_turns.saturating_sub(1);
+    }
+}
+
+pub(crate) fn enter_session(profile_dir: Option<&Path>) -> SessionGuard {
+    let state = profile_state(profile_dir);
+    {
+        let mut inner = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.active_turns += 1;
+    }
+    SessionGuard { state }
+}
+
+/// Invalidates cached probe results for `profile_dir` and bumps its generation
+/// so an older in-flight probe cannot repopulate cache after login/logout.
+pub(crate) fn invalidate_profile(profile_dir: Option<&Path>) {
+    let state = profile_state(profile_dir);
+    let mut inner = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+    inner.generation += 1;
+    inner.cached_probe = None;
+}
+
+struct InFlightProbeGuard {
+    state: Arc<ProfileState>,
+    probe_id: u64,
+    tx: Option<watch::Sender<Option<DriverProbeOutput>>>,
+}
+
+impl InFlightProbeGuard {
+    fn finish(mut self, output: DriverProbeOutput) {
+        {
+            let mut inner = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.in_flight.as_ref().is_some_and(|(_, id, _, _)| *id == self.probe_id) {
+                inner.in_flight = None;
+            }
+        }
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Some(output));
+        }
+    }
+}
+
+impl Drop for InFlightProbeGuard {
+    fn drop(&mut self) {
+        if self.tx.is_some() {
+            let mut inner = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.in_flight.as_ref().is_some_and(|(_, id, _, _)| *id == self.probe_id) {
+                inner.in_flight = None;
+            }
+        }
+    }
+}
+
+fn busy_probe_output(base: DriverProbeOutput) -> DriverProbeOutput {
+    let mut out = base;
+    out.auth = ProviderAuthStatus {
+        status: "unknown".into(),
+        hint: "Antigravity is busy with an active session.".into(),
+        ..Default::default()
+    };
+    out.error = Some(
+        "Antigravity is busy with an active session and temporarily unavailable for checks. Models will refresh when it finishes."
+            .into(),
+    );
+    out
+}
 
 fn resolved_profile_dir(instance: &ProviderInstanceConfig) -> Option<PathBuf> {
     let trimmed = instance.home_path.trim();
@@ -103,18 +270,22 @@ fn antigravity_profile_env(
                 "XDG_DATA_HOME",
                 dir.join("xdg-data").to_string_lossy().into_owned(),
             ),
-            ("AGY_ACP_FORCE_FILE_STORAGE", "1".into()),
+            (AGY_ACP_FORCE_FILE_STORAGE, "1".into()),
+            (AGY_CLI_FORCE_FILE_TOKEN_STORAGE, "1".into()),
             ("DBUS_SESSION_BUS_ADDRESS", "disabled:".into()),
         ] {
             env.retain(|(name, _)| name != key);
             env.push((key.into(), value));
         }
-    } else if default_keyring_unavailable()
-        && !env.iter().any(|(name, _)| name == "AGY_ACP_FORCE_FILE_STORAGE")
-    {
+    } else if default_keyring_unavailable() {
         // Avoid hourly keyring-vs-file flip-flops on Linux hosts where the OS keyring
         // has already timed out, without disabling standard D-Bus access for `~/.gemini`.
-        env.push(("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into()));
+        // Set both legacy and v1.5.16+ env var names so every `agy` version agrees.
+        for key in [AGY_ACP_FORCE_FILE_STORAGE, AGY_CLI_FORCE_FILE_TOKEN_STORAGE] {
+            if !env.iter().any(|(name, _)| name == key) {
+                env.push((key.into(), "1".into()));
+            }
+        }
     }
     (profile, env, isolated)
 }
@@ -272,30 +443,169 @@ fn verification_challenge(log: &str) -> Option<AccountVerification> {
 }
 
 fn read_probe_log(path: &Path) -> Option<String> {
-    use std::io::Read;
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len > MAX_PROBE_LOG_BYTES {
+        file.seek(SeekFrom::End(-(MAX_PROBE_LOG_BYTES as i64))).ok()?;
+    }
     let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(512 * 1024)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    file.take(MAX_PROBE_LOG_BYTES).read_to_end(&mut bytes).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum AuthFailureKind {
+    Permanent,
+    Transient(&'static str),
+}
+
+fn has_permanent_auth_marker(lower: &str) -> bool {
+    [
+        "invalid_grant",
+        "token has been expired or revoked",
+        "token has been revoked",
+        "token revoked",
+        "unauthorized_client",
+        "invalid_client",
+        "account has been deleted",
+        "access_denied",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
+fn has_network_transport_marker(lower: &str) -> bool {
+    [
+        "context canceled",
+        "context deadline exceeded",
+        "dial tcp",
+        "server misbehaving",
+        "no such host",
+        "temporary failure in name resolution",
+        "i/o timeout",
+        "tls handshake",
+        "connection reset",
+        "connection refused",
+        "broken pipe",
+        "unexpected eof",
+        "eof",
+        "network is unreachable",
+        "network unreachable",
+        "proxyconnect",
+        "bad gateway",
+        "service unavailable",
+        "gateway timeout",
+        "too many requests",
+        "status 429",
+        "status 500",
+        "status 502",
+        "status 503",
+        "status 504",
+        "http 429",
+        "http 500",
+        "http 502",
+        "http 503",
+        "http 504",
+        "http2",
+        "goaway",
+        "stream error",
+        "resource_exhausted",
+        "deadline_exceeded",
+        "unavailable",
+        "timed out",
+        "timeout",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
+fn has_storage_contention_marker(lower: &str) -> bool {
+    let direct = [
+        "keyring timeout",
+        "keyring unavailable",
+        "keyring error",
+        "failed to access keyring",
+        "keyring is locked",
+        "collection is locked",
+        "secret service error",
+        "secret service unavailable",
+        "secret service timeout",
+        "resource temporarily unavailable",
+        "lock timeout",
+        "timed out waiting for lock",
+        "database is locked",
+        "could not acquire lock",
+        "failed to acquire lock",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker));
+    if direct {
+        return true;
+    }
+    let failed = lower.contains("error")
+        || lower.contains("timeout")
+        || lower.contains("timed out")
+        || lower.contains("failed")
+        || lower.contains("locked")
+        || lower.contains("closed")
+        || lower.contains("disconnected")
+        || lower.contains("unavailable");
+    failed
+        && (lower.contains("org.freedesktop.secrets")
+            || lower.contains("dbus")
+            || lower.contains("secret service")
+            || lower.contains("keyring"))
+}
+
+/// Distinguish transient OAuth refresh, network, HTTP, keyring, or file-lock failures
+/// from genuine revoked credentials so LM Code does not mark a signed-in account signed out.
+fn classify_auth_failure(err: &str, probe_log: &str, stderr: &str) -> AuthFailureKind {
+    let err_lower = err.to_ascii_lowercase();
+    let log_lower = probe_log.to_ascii_lowercase();
+    let stderr_lower = stderr.to_ascii_lowercase();
+    if has_permanent_auth_marker(&err_lower)
+        || has_permanent_auth_marker(&log_lower)
+        || has_permanent_auth_marker(&stderr_lower)
+    {
+        return AuthFailureKind::Permanent;
+    }
+    for text in [&log_lower, &stderr_lower, &err_lower] {
+        if text.contains("token refresh failed due to network error")
+            || text.contains("token validation failed due to network error")
+            || ((text.contains("token refresh failed")
+                || text.contains("token validation failed")
+                || text.contains("failed to refresh")
+                || text.contains("could not refresh")
+                || text.contains("failed to validate"))
+                && has_network_transport_marker(text))
+        {
+            return AuthFailureKind::Transient(
+                "Antigravity could not refresh your Google session over the network. Retry when your connection stabilizes.",
+            );
+        }
+        if has_storage_contention_marker(text) {
+            return AuthFailureKind::Transient(
+                "Antigravity credential storage is temporarily unavailable or busy. Retry in a moment.",
+            );
+        }
+    }
+    if has_network_transport_marker(&err_lower) {
+        return AuthFailureKind::Transient(
+            "Antigravity could not refresh your Google session over the network. Retry when your connection stabilizes.",
+        );
+    }
+    AuthFailureKind::Permanent
 }
 
 /// Detect when `agy` failed an OAuth token refresh due to a transient network/cancellation
 /// error rather than a revoked or missing login, so LM Code does not mark the account signed out.
+#[cfg(test)]
 fn is_transient_refresh_log(log: &str) -> bool {
-    let lower = log.to_ascii_lowercase();
-    lower.contains("token refresh failed due to network error")
-        || lower.contains("token validation failed due to network error")
-        || (lower.contains("token refresh failed")
-            && (lower.contains("context canceled")
-                || lower.contains("context deadline exceeded")
-                || lower.contains("dial tcp")
-                || lower.contains("server misbehaving")
-                || lower.contains("no such host")
-                || lower.contains("i/o timeout")
-                || lower.contains("tls handshake timeout")))
+    matches!(
+        classify_auth_failure("Authentication required", log, ""),
+        AuthFailureKind::Transient(_)
+    )
 }
 
 /// Probe and sign-out share exactly the same profile and ACP initialization.
@@ -323,7 +633,7 @@ async fn account_request(
     if let Some(path) = &log {
         cmd.arg("--log-file").arg(path);
     }
-    let mut rpc = Rpc::spawn(cmd, "Antigravity")?;
+    let mut rpc = Rpc::spawn_with_stderr(cmd, "Antigravity")?;
     let run = async {
         let init = rpc.call("initialize", json!({
             "protocolVersion": 1,
@@ -343,7 +653,7 @@ async fn account_request(
                 .is_some()
             {
                 let _ = tokio::time::timeout(
-                    Duration::from_millis(500),
+                    ANTIGRAVITY_SESSION_CLOSE_TIMEOUT,
                     rpc.call("session/close", json!({"sessionId":id})),
                 )
                 .await;
@@ -356,23 +666,26 @@ async fn account_request(
     };
     let result = tokio::time::timeout(ANTIGRAVITY_PROBE_TIMEOUT, run).await;
     rpc.stop().await;
+    let stderr = rpc.take_stderr().await;
     let probe_log = log.as_deref().and_then(read_probe_log);
     let (version, session) = match result {
         Err(_) => return Err("Antigravity account request timed out.".to_string()),
         Ok(Err(err)) => {
-            if err.to_ascii_lowercase().contains("authentication required")
-                && probe_log.as_deref().is_some_and(is_transient_refresh_log)
-            {
-                return Err(
-                    "Antigravity could not refresh your Google session over the network. Retry when your connection stabilizes."
-                        .to_string(),
-                );
+            if err.to_ascii_lowercase().contains("authentication required") {
+                if let AuthFailureKind::Transient(message) =
+                    classify_auth_failure(&err, probe_log.as_deref().unwrap_or(""), &stderr)
+                {
+                    return Err(message.to_string());
+                }
             }
             return Err(account_error(err));
         }
         Ok(Ok(pair)) => pair,
     };
-    let verification = probe_log.as_deref().and_then(verification_challenge);
+    let verification = probe_log
+        .as_deref()
+        .and_then(verification_challenge)
+        .or_else(|| verification_challenge(&stderr));
     Ok((version, session, verification))
 }
 
@@ -390,175 +703,194 @@ async fn run_antigravity_acp_turn(
     ctx: NativeTurnContext<'_>,
 ) -> Result<ProtocolTurnResult, String> {
     let prompt = input(&ctx)?;
-    let mut rpc = Rpc::launch(&ctx)?;
-    let info=rpc.call("initialize",json!({
-        "protocolVersion":1,
-        "clientInfo":{"name":"lm-code","title":"LM Code","version":env!("CARGO_PKG_VERSION")},
-        "clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}
-    })).await?;
-    let mut params = json!({"cwd":ctx.cwd,"mcpServers":[]});
-    let setup = if let Some(saved) = ctx.resume_session_id {
-        params["sessionId"] = json!(saved);
-        let resume = if info
-            .pointer("/agentCapabilities/sessionCapabilities/resume")
-            .is_some()
-        {
-            "session/resume"
-        } else {
-            "session/load"
-        };
-        rpc.call(resume, params).await.map_err(|err| {
-            format!("{err} Start a new chat or clear this account’s saved session to start fresh.")
-        })?
-    } else {
-        rpc.call("session/new", params).await?
+    let profile_dir = profile_dir_from_args(&ctx.invocation.args);
+    let _session_guard = enter_session(profile_dir.as_deref());
+    let state = profile_state(profile_dir.as_deref());
+    let mut cancel = ctx.cancellation.clone();
+    let startup_guard = tokio::select! {
+        biased;
+        _ = cancel.changed() => {
+            return Err("Generation cancelled.".into());
+        }
+        guard = state.request_lock.lock() => guard,
     };
-    let id = non_empty_str(setup.get("sessionId"))
-        .or_else(|| ctx.resume_session_id.map(str::to_owned))
-        .ok_or("Antigravity did not return a session ID.")?;
-    let config = |name: &str| {
-        setup["configOptions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|entry| entry["category"] == name || entry["id"] == name)
-    };
-    if let Some(model) = ctx.model {
-        let (models, _) = parse_acp_session_setup(&setup);
-        require_model(model, &models, &ctx.instance.hidden_models)?;
+    if *ctx.cancellation.borrow() {
+        return Err("Generation cancelled.".into());
     }
-    let mode = acp_mode(ctx.approval_mode);
-    for (name, value) in [
-        ("mode", Some(mode)),
-        ("model", ctx.model),
-        ("thought_level", ctx.effort),
-    ] {
-        let Some(value) = value else {
-            continue;
+    let mut rpc = Rpc::launch(&ctx)?;
+    let result = async {
+        let info = rpc.call("initialize", json!({
+            "protocolVersion": 1,
+            "clientInfo": {"name":"lm-code", "title":"LM Code", "version":env!("CARGO_PKG_VERSION")},
+            "clientCapabilities": {"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}
+        })).await?;
+        let mut params = json!({"cwd":ctx.cwd,"mcpServers":[]});
+        let setup = if let Some(saved) = ctx.resume_session_id {
+            params["sessionId"] = json!(saved);
+            let resume = if info
+                .pointer("/agentCapabilities/sessionCapabilities/resume")
+                .is_some()
+            {
+                "session/resume"
+            } else {
+                "session/load"
+            };
+            rpc.call(resume, params).await.map_err(|err| {
+                format!("{err} Start a new chat or clear this account’s saved session to start fresh.")
+            })?
+        } else {
+            rpc.call("session/new", params).await?
         };
-        if let Some(option) = config(name) {
-            if option["currentValue"] != value {
+        drop(startup_guard);
+        let id = non_empty_str(setup.get("sessionId"))
+            .or_else(|| ctx.resume_session_id.map(str::to_owned))
+            .ok_or("Antigravity did not return a session ID.")?;
+        let config = |name: &str| {
+            setup["configOptions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|entry| entry["category"] == name || entry["id"] == name)
+        };
+        if let Some(model) = ctx.model {
+            let (models, _) = parse_acp_session_setup(&setup);
+            require_model(model, &models, &ctx.instance.hidden_models)?;
+        }
+        let mode = acp_mode(ctx.approval_mode);
+        for (name, value) in [
+            ("mode", Some(mode)),
+            ("model", ctx.model),
+            ("thought_level", ctx.effort),
+        ] {
+            let Some(value) = value else {
+                continue;
+            };
+            if let Some(option) = config(name) {
+                if option["currentValue"] != value {
+                    rpc.call(
+                        "session/set_config_option",
+                        json!({"sessionId":id,"configId":option["id"],"value":value}),
+                    )
+                    .await?;
+                }
+            } else if name == "model" {
+                rpc.call("session/set_model", json!({"sessionId":id,"modelId":value}))
+                    .await?;
+            } else if name == "mode" {
+                if setup
+                    .pointer("/modes/currentModeId")
+                    .and_then(Value::as_str)
+                    != Some(value)
+                {
+                    rpc.call("session/set_mode", json!({"sessionId":id,"modeId":value}))
+                        .await?;
+                }
+            } else {
                 rpc.call(
                     "session/set_config_option",
-                    json!({"sessionId":id,"configId":option["id"],"value":value}),
+                    json!({"sessionId":id,"configId":name,"value":value}),
                 )
                 .await?;
             }
-        } else if name == "model" {
-            rpc.call("session/set_model", json!({"sessionId":id,"modelId":value}))
-                .await?;
-        } else if name == "mode" {
-            if setup
-                .pointer("/modes/currentModeId")
-                .and_then(Value::as_str)
-                != Some(value)
-            {
-                rpc.call("session/set_mode", json!({"sessionId":id,"modeId":value}))
-                    .await?;
-            }
-        } else {
-            rpc.call(
-                "session/set_config_option",
-                json!({"sessionId":id,"configId":name,"value":value}),
-            )
+        }
+        let mut turn = Turn::new(ctx, id.clone())?;
+        let prompt_id = rpc
+            .request("session/prompt", json!({"sessionId":id,"prompt":prompt}))
             .await?;
-        }
-    }
-    let mut turn = Turn::new(ctx, id.clone())?;
-    let prompt_id = rpc
-        .request("session/prompt", json!({"sessionId":id,"prompt":prompt}))
-        .await?;
-    loop {
-        if turn.result.cancelled || *turn.ctx.cancellation.borrow() {
-            turn.result.cancelled = true;
-            let _ = rpc
-                .send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":id}}))
-                .await;
-            break;
-        }
-        let msg = tokio::select! {
-            biased;
-            _=turn.ctx.cancellation.changed()=>{turn.result.cancelled=true;continue;},
-            result=rpc.next()=>match result{
-                Ok(msg)=>msg,
-                Err(e)=>{turn.result.error=Some(e);break;}
+        loop {
+            if turn.result.cancelled || *turn.ctx.cancellation.borrow() {
+                turn.result.cancelled = true;
+                let _ = rpc
+                    .send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":id}}))
+                    .await;
+                break;
             }
-        };
-        if msg.get("method").is_none() && msg["id"] == prompt_id {
-            if msg.get("error").is_some() {
-                turn.result.error = Some(account_error(
-                    non_empty_str(msg.pointer("/error/message"))
-                        .unwrap_or_else(|| "Antigravity prompt failed.".into()),
-                ));
-            } else {
-                match msg.pointer("/result/stopReason").and_then(Value::as_str) {
-                    Some("end_turn") => {}
-                    Some("cancelled") => turn.result.cancelled = true,
-                    reason => {
-                        turn.result.error = Some(format!(
-                            "Antigravity stopped: {}",
-                            reason.unwrap_or("missing stop reason")
-                        ))
+            let msg = tokio::select! {
+                biased;
+                _=turn.ctx.cancellation.changed()=>{turn.result.cancelled=true;continue;},
+                result=rpc.next()=>match result{
+                    Ok(msg)=>msg,
+                    Err(e)=>{turn.result.error=Some(e);break;}
+                }
+            };
+            if msg.get("method").is_none() && msg["id"] == prompt_id {
+                if msg.get("error").is_some() {
+                    turn.result.error = Some(account_error(
+                        non_empty_str(msg.pointer("/error/message"))
+                            .unwrap_or_else(|| "Antigravity prompt failed.".into()),
+                    ));
+                } else {
+                    match msg.pointer("/result/stopReason").and_then(Value::as_str) {
+                        Some("end_turn") => {}
+                        Some("cancelled") => turn.result.cancelled = true,
+                        reason => {
+                            turn.result.error = Some(format!(
+                                "Antigravity stopped: {}",
+                                reason.unwrap_or("missing stop reason")
+                            ))
+                        }
                     }
                 }
+                break;
             }
-            break;
-        }
-        let params = &msg["params"];
-        if params["sessionId"]
-            .as_str()
-            .is_some_and(|session| session != id)
-        {
-            if let Some(key) = msg.get("id") {
-                rpc.unsupported(key).await?;
-            }
-            continue;
-        }
-        if let Some(key) = msg.get("id") {
-            if msg["method"] != "session/request_permission" {
-                rpc.unsupported(key).await?;
+            let params = &msg["params"];
+            if params["sessionId"]
+                .as_str()
+                .is_some_and(|session| session != id)
+            {
+                if let Some(key) = msg.get("id") {
+                    rpc.unsupported(key).await?;
+                }
                 continue;
             }
-            let tool = &params["toolCall"];
-            let name = tool["title"].as_str().unwrap_or("Antigravity tool");
-            let call = tool["toolCallId"].as_str().unwrap_or("approval");
-            let option = |kind: &str| {
-                params["options"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|o| o["kind"] == kind)
-                    .and_then(|o| o["optionId"].as_str())
-            };
-            let allow_once = option("allow_once");
-            let choice = if allow_once.is_some() && turn.approve(call, name, tool).await? {
-                allow_once
-            } else {
-                option("reject_once")
-            };
-            if allow_once.is_none() {
-                turn.deny(call, name, tool);
-            }
-            let outcome = match choice {
-                Some(option_id) => json!({"outcome":"selected","optionId":option_id}),
-                None => json!({"outcome":"cancelled"}),
-            };
-            rpc.send(json!({"jsonrpc":"2.0","id":key,"result":{"outcome":outcome}}))
-                .await?;
-        } else if msg["method"] == "session/update" {
-            let update = &params["update"];
-            match update["sessionUpdate"].as_str() {
-                Some("agent_message_chunk" | "agent_thought_chunk") => turn.delta(
-                    update["content"]["text"].as_str().unwrap_or_default(),
-                    update["sessionUpdate"] == "agent_thought_chunk",
-                ),
-                Some("tool_call" | "tool_call_update") => acp_tool(&mut turn, update),
-                _ => {}
+            if let Some(key) = msg.get("id") {
+                if msg["method"] != "session/request_permission" {
+                    rpc.unsupported(key).await?;
+                    continue;
+                }
+                let tool = &params["toolCall"];
+                let name = tool["title"].as_str().unwrap_or("Antigravity tool");
+                let call = tool["toolCallId"].as_str().unwrap_or("approval");
+                let option = |kind: &str| {
+                    params["options"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|o| o["kind"] == kind)
+                        .and_then(|o| o["optionId"].as_str())
+                };
+                let allow_once = option("allow_once");
+                let choice = if allow_once.is_some() && turn.approve(call, name, tool).await? {
+                    allow_once
+                } else {
+                    option("reject_once")
+                };
+                if allow_once.is_none() {
+                    turn.deny(call, name, tool);
+                }
+                let outcome = match choice {
+                    Some(option_id) => json!({"outcome":"selected","optionId":option_id}),
+                    None => json!({"outcome":"cancelled"}),
+                };
+                rpc.send(json!({"jsonrpc":"2.0","id":key,"result":{"outcome":outcome}}))
+                    .await?;
+            } else if msg["method"] == "session/update" {
+                let update = &params["update"];
+                match update["sessionUpdate"].as_str() {
+                    Some("agent_message_chunk" | "agent_thought_chunk") => turn.delta(
+                        update["content"]["text"].as_str().unwrap_or_default(),
+                        update["sessionUpdate"] == "agent_thought_chunk",
+                    ),
+                    Some("tool_call" | "tool_call_update") => acp_tool(&mut turn, update),
+                    _ => {}
+                }
             }
         }
+        Ok(turn.complete())
     }
+    .await;
     rpc.stop().await;
-    Ok(turn.complete())
+    result
 }
 
 fn acp_tool(turn: &mut Turn<'_>, update: &Value) {
@@ -759,6 +1091,78 @@ impl ProviderDriver for AntigravityDriver {
                 out.error = Some(error);
                 return out;
             }
+            let state = profile_state(profile_dir.as_deref());
+            let fingerprint = probe_fingerprint(&bin, profile_dir.as_deref(), &effective_env);
+            let mut generation = 0u64;
+            let mut leader_guard = None;
+            for _ in 0..3 {
+                let maybe_wait = {
+                    let mut inner = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    generation = inner.generation;
+                    if inner.active_turns > 0 {
+                        if let Some((cached_gen, cached_fp, cached)) = &inner.cached_probe {
+                            if *cached_gen == generation
+                                && *cached_fp == fingerprint
+                                && cached.auth.is_authenticated()
+                                && cached.verification.is_none()
+                            {
+                                return cached.clone();
+                            }
+                        }
+                        return busy_probe_output(out);
+                    }
+                    if let Some((flight_gen, _, flight_fp, rx)) = &inner.in_flight {
+                        if *flight_gen == generation && *flight_fp == fingerprint {
+                            Some(rx.clone())
+                        } else {
+                            None
+                        }
+                    } else {
+                        inner.next_probe_id += 1;
+                        let probe_id = inner.next_probe_id;
+                        let (tx, rx) = watch::channel(None);
+                        inner.in_flight = Some((generation, probe_id, fingerprint.clone(), rx));
+                        leader_guard = Some(InFlightProbeGuard {
+                            state: Arc::clone(&state),
+                            probe_id,
+                            tx: Some(tx),
+                        });
+                        None
+                    }
+                };
+                if let Some(mut rx) = maybe_wait {
+                    if let Ok(guard) = rx.wait_for(|value| value.is_some()).await {
+                        if let Some(shared) = guard.as_ref() {
+                            return shared.clone();
+                        }
+                    }
+                    continue;
+                }
+                break;
+            }
+            let Some(leader) = leader_guard else {
+                return busy_probe_output(out);
+            };
+            let _request_guard = state.request_lock.lock().await;
+            {
+                let inner = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if inner.active_turns > 0 {
+                    let result = inner
+                        .cached_probe
+                        .as_ref()
+                        .filter(|(cached_gen, cached_fp, cached)| {
+                            *cached_gen == inner.generation
+                                && *cached_fp == fingerprint
+                                && cached.auth.is_authenticated()
+                                && cached.verification.is_none()
+                        })
+                        .map(|(_, _, cached)| cached.clone())
+                        .unwrap_or_else(|| busy_probe_output(out));
+                    drop(inner);
+                    leader.finish(result.clone());
+                    return result;
+                }
+            }
             match account_request(
                 &bin,
                 profile_dir.as_deref(),
@@ -784,6 +1188,12 @@ impl ProviderDriver for AntigravityDriver {
                         out.verification = verification;
                         out.auth.hint = "Google verification required".into();
                         out.error = Some("This account is signed in. Complete Google verification before using models, then retry.".into());
+                        let mut inner = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        if inner.generation == generation {
+                            inner.cached_probe = None;
+                        }
+                        drop(inner);
+                        leader.finish(out.clone());
                         return out;
                     }
                     let (models, _modes) = parse_acp_session_setup(&session);
@@ -792,10 +1202,15 @@ impl ProviderDriver for AntigravityDriver {
                 Err(error) if error.to_lowercase().contains("authentication required") => {
                     out.auth.status = "unauthenticated".into();
                     out.auth.hint = "Sign in with Google to connect Antigravity.".into();
+                    let mut inner = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if inner.generation == generation {
+                        inner.cached_probe = None;
+                    }
                 }
                 Err(error) => {
                     out.auth.hint = error.clone();
                     out.error = Some(error);
+                    leader.finish(out.clone());
                     return out;
                 }
             }
@@ -807,6 +1222,13 @@ impl ProviderDriver for AntigravityDriver {
                 }
             }
 
+            if out.auth.is_authenticated() && out.verification.is_none() {
+                let mut inner = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if inner.generation == generation {
+                    inner.cached_probe = Some((generation, fingerprint, out.clone()));
+                }
+            }
+            leader.finish(out.clone());
             out
         })
     }
@@ -870,6 +1292,7 @@ impl ProviderDriver for AntigravityDriver {
         let executable = resolve_binary(Some("agy"), &instance.binary_path)
             .ok_or_else(|| "Antigravity CLI (`agy`) was not found on PATH.".to_string())?;
         let (profile_dir, effective_env, _) = antigravity_profile_env(instance, resolved_env);
+        invalidate_profile(profile_dir.as_deref());
         let mut args = vec!["acp".to_string()];
         if let Some(dir) = profile_dir.as_deref() {
             args.push("--gemini-dir".into());
@@ -902,6 +1325,9 @@ impl ProviderDriver for AntigravityDriver {
             let executable = resolve_binary(Some("agy"), &instance.binary_path)
                 .ok_or_else(|| "Antigravity CLI (`agy`) was not found on PATH.".to_string())?;
             let (profile_dir, effective_env, _) = antigravity_profile_env(instance, resolved_env);
+            invalidate_profile(profile_dir.as_deref());
+            let state = profile_state(profile_dir.as_deref());
+            let _request_guard = state.request_lock.lock().await;
             account_request(&executable, profile_dir.as_deref(), &effective_env, None).await?;
             Ok("Signed out of Antigravity.".into())
         }))
@@ -931,9 +1357,32 @@ mod tests {
         assert!(is_transient_refresh_log(
             r#"W1204 21:36:03 browser.go:258] token refresh failed: context canceled"#
         ));
+        assert!(is_transient_refresh_log(
+            r#"W1215 11:14:58 browser.go:403] token refresh failed: read tcp: connection reset by peer"#
+        ));
+        assert!(is_transient_refresh_log(
+            r#"W1215 11:14:58 browser.go:403] token refresh failed: http 503 service unavailable"#
+        ));
+        assert!(is_transient_refresh_log(
+            r#"W1215 11:14:58 keyring.go:88] org.freedesktop.secrets: keyring is locked"#
+        ));
         assert!(!is_transient_refresh_log(
             r#"W1215 11:14:58 browser.go:403] token refresh failed: oauth2: "invalid_grant""#
         ));
+        assert!(!is_transient_refresh_log(
+            r#"W1215 11:14:58 browser.go:400] token refresh failed: i/o timeout
+W1215 11:14:59 browser.go:403] token refresh failed: oauth2: "invalid_grant""#
+        ));
+        assert!(!is_transient_refresh_log("using system keyring"));
+    }
+
+    #[test]
+    fn profile_dir_from_args_handles_split_and_equals_forms() {
+        let split = vec!["acp".into(), "--stdio".into(), "--gemini-dir".into(), "/tmp/p1".into()];
+        assert_eq!(profile_dir_from_args(&split), Some(PathBuf::from("/tmp/p1")));
+        let equals = vec!["acp".into(), "--gemini_dir=/tmp/p2".into()];
+        assert_eq!(profile_dir_from_args(&equals), Some(PathBuf::from("/tmp/p2")));
+        assert_eq!(profile_dir_from_args(&["acp".into(), "--stdio".into()]), None);
     }
 
     #[test]
@@ -1020,6 +1469,18 @@ mod tests {
                 .iter()
                 .any(|(k, v)| k == "DBUS_SESSION_BUS_ADDRESS" && v == "disabled:"),
             "isolated Antigravity profile must disable shared D-Bus keyring access"
+        );
+        assert!(
+            cmd.env_vars
+                .iter()
+                .any(|(k, v)| k == AGY_ACP_FORCE_FILE_STORAGE && v == "1"),
+            "isolated Antigravity profile must set AGY_ACP_FORCE_FILE_STORAGE=1"
+        );
+        assert!(
+            cmd.env_vars
+                .iter()
+                .any(|(k, v)| k == AGY_CLI_FORCE_FILE_TOKEN_STORAGE && v == "1"),
+            "isolated Antigravity profile must set AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 for agy 1.5.16+"
         );
         assert!(
             cmd.env_vars.iter().any(|(k, v)| k == "XDG_CONFIG_HOME"
@@ -1154,6 +1615,138 @@ fi
             .error
             .as_deref()
             .is_some_and(|msg| msg.contains("over the network")));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn antigravity_probe_classifies_stderr_and_tail_log_transient_failures() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let fake_bin = temp.path().join("agy-stderr-err");
+        std::fs::write(
+            &fake_bin,
+            r#"#!/bin/sh
+if [ "$1" = "acp" ] && [ "$2" = "--stdio" ]; then
+  if [ "$STDERR_CASE" = "1" ]; then
+    echo 'org.freedesktop.secrets: keyring is locked' >&2
+  elif [ "$5" = "--log-file" ]; then
+    dd if=/dev/zero bs=1024 count=540 2>/dev/null | tr '\0' 'a' > "$6"
+    printf '\nW1215 11:14:58 browser.go:403] token refresh failed: connection reset by peer\n' >> "$6"
+  fi
+  while IFS= read -r line; do
+    case "$line" in
+      *'"method":"initialize"'*)
+        echo '{"jsonrpc":"2.0","id":1,"result":{"agentInfo":{"version":"1.5.31"}}}'
+        ;;
+      *'"method":"session/new"'*)
+        echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}'
+        ;;
+    esac
+  done
+fi
+"#,
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&fake_bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_bin, perms).unwrap();
+
+        let profile_dir = temp.path().join("isolated-stderr");
+        let driver = AntigravityDriver;
+        let mut inst = ProviderInstanceConfig::default_for(ProviderDriverKind::Antigravity, true);
+        inst.id = "antigravity-3".into();
+        inst.binary_path = fake_bin.to_string_lossy().into_owned();
+        inst.home_path = profile_dir.to_string_lossy().into_owned();
+
+        let stderr_probed = driver
+            .probe(&inst, &[("STDERR_CASE".into(), "1".into())], temp.path())
+            .await;
+        assert_ne!(stderr_probed.auth.status, "unauthenticated");
+        assert!(stderr_probed
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("temporarily unavailable")));
+
+        let tail_probed = driver.probe(&inst, &[], temp.path()).await;
+        assert_ne!(tail_probed.auth.status, "unauthenticated");
+        assert!(tail_probed
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("over the network")));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn concurrent_probes_coalesce_and_active_session_skips_competing_probe() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let fake_bin = temp.path().join("agy-counted");
+        let count_file = temp.path().join("spawn-count");
+        std::fs::write(
+            &fake_bin,
+            format!(
+                r#"#!/bin/sh
+echo x >> "{}"
+sleep 0.15
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{{"jsonrpc":"2.0","id":1,"result":{{"agentInfo":{{"version":"1.5.31"}}}}}}'
+      ;;
+    *'"method":"session/new"'*)
+      echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s1","configOptions":[{{"id":"model","currentValue":"gemini-4-neon","options":[{{"value":"gemini-4-neon","name":"Gemini 4 Neon"}}]}}],"models":{{"availableModels":[]}}}}}}'
+      ;;
+  esac
+done
+"#,
+                count_file.display()
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&fake_bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_bin, perms).unwrap();
+
+        let profile_dir = temp.path().join("isolated-coalesce");
+        let driver = AntigravityDriver;
+        let mut inst = ProviderInstanceConfig::default_for(ProviderDriverKind::Antigravity, true);
+        inst.id = "antigravity-3".into();
+        inst.binary_path = fake_bin.to_string_lossy().into_owned();
+        inst.home_path = profile_dir.to_string_lossy().into_owned();
+
+        let spawns = || {
+            std::fs::read_to_string(&count_file)
+                .map(|s| s.lines().count())
+                .unwrap_or(0)
+        };
+
+        let (a, b) = tokio::join!(
+            driver.probe(&inst, &[], temp.path()),
+            driver.probe(&inst, &[], temp.path())
+        );
+        assert!(a.auth.is_authenticated());
+        assert!(b.auth.is_authenticated());
+        assert_eq!(spawns(), 1, "concurrent probes must coalesce onto one process");
+
+        let guard = enter_session(Some(&profile_dir));
+        let cached = driver.probe(&inst, &[], temp.path()).await;
+        assert!(cached.auth.is_authenticated());
+        assert_eq!(cached.models.len(), 1);
+        assert_eq!(spawns(), 1, "active session must skip competing probe");
+
+        invalidate_profile(Some(&profile_dir));
+        let busy = driver.probe(&inst, &[], temp.path()).await;
+        assert_eq!(busy.auth.status, "unknown");
+        assert!(busy
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("temporarily unavailable")));
+        assert_eq!(spawns(), 1, "invalidated active session must stay busy, not spawn");
+
+        drop(guard);
+        let fresh = driver.probe(&inst, &[], temp.path()).await;
+        assert!(fresh.auth.is_authenticated());
+        assert_eq!(spawns(), 2, "idle profile after session end probes normally");
     }
 
     #[cfg(unix)]

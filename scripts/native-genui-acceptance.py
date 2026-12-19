@@ -7,13 +7,13 @@ from pathlib import Path
 import gi
 gi.require_version('Atspi','2.0')
 from gi.repository import Atspi
-if os.environ.get('LOCALLM_DESKTOP_TEST_ISOLATED')!='1':raise SystemExit('Isolated display required')
+if os.environ.get('LMCODE_DESKTOP_TEST_ISOLATED')!='1':raise SystemExit('Isolated display required')
 binary=Path(sys.argv[1]);output=Path(sys.argv[2]);output.mkdir(parents=True,exist_ok=True)
 provenance=json.loads((output/'run-provenance.json').read_text())
 with binary.open('rb') as built:
  digest=hashlib.file_digest(built,'sha256').hexdigest()
 if digest!=provenance['binarySha256']:raise SystemExit('Launched native binary does not match recorded build fingerprint')
-db=output/'data/app.locallm.desktop/locallm.sqlite'
+db=output/'data/app.lmcode.desktop/lm-code.sqlite'
 app=None
 
 def walk(node,depth=0):
@@ -83,7 +83,7 @@ def stop():
   except subprocess.TimeoutExpired:app.kill();app.wait()
   app=None
 try:
- if os.environ.get('LOCALLM_RESTORE_VISUAL_ONLY')=='1':
+ if os.environ.get('LMCODE_RESTORE_VISUAL_ONLY')=='1':
   with sqlite3.connect(db) as connection:
    title=connection.execute("SELECT title FROM conversations WHERE id='native-genui-model'").fetchone()[0]
    raw=connection.execute("SELECT p.record_json FROM message_presentations p JOIN messages m ON m.id=p.message_id WHERE m.conversation_id='native-genui-model' ORDER BY m.created_at DESC LIMIT 1").fetchone()[0]
@@ -110,7 +110,7 @@ try:
   answer='LEFT JOIN preserves unmatched left rows. Binary search halves a sorted range.'
   connection.execute('INSERT INTO messages(id,conversation_id,role,content,reasoning,status,created_at) VALUES(?,?,?,?,?,?,?)',(mid,cid,'assistant',answer,'','complete',now+1))
   program='root = Response([Quiz("joins", "SQL joins", [{question:"Keeps unmatched left rows?",options:["Inner","Left"],answer:1,explanation:"LEFT JOIN keeps all left rows."}]), InteractiveExample("search", "binary-search", [2,4,6,8,10], 8)])'
-  record={'messageId':mid,'format':'openui','formatVersion':1,'libraryVersion':'locallm.openui/2','sourceText':answer,'uiProgram':program,'interactiveState':{},'generationStatus':'complete','diagnostic':None}
+  record={'messageId':mid,'format':'openui','formatVersion':1,'libraryVersion':'lmcode.openui/2','sourceText':answer,'uiProgram':program,'interactiveState':{},'generationStatus':'complete','diagnostic':None}
   connection.execute('INSERT INTO message_presentations VALUES(?,?)',(mid,json.dumps(record)))
   for key,value in {'workspace_index_v1':{'projects':[{'id':'native-genui-project','name':'Native UI acceptance','path':str(workspace)}],'tasks':{cid:{'projectId':'native-genui-project','archived':False,'pinned':False}}},'workspace_path':str(workspace)}.items():connection.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',(key,json.dumps(value)))
  launch();click('Generative UI acceptance');find('Send message');click('Left');find('Score: 1 / 1');capture('native-generative-ui-quiz');click('Next step');find('Step 2 / 3');capture('native-generative-ui')
@@ -158,7 +158,7 @@ try:
    connection.execute('INSERT INTO conversations(id,title,updated_at) VALUES(?,?,?)',(fixture_id,title,int(time.time()*1000)))
    message_id=fixture_id+'-answer'
    connection.execute('INSERT INTO messages(id,conversation_id,role,content,reasoning,status,created_at) VALUES(?,?,?,?,?,?,?)',(message_id,fixture_id,'assistant',source,'','complete',int(time.time()*1000)))
-   fixture_record={'messageId':message_id,'format':'openui','formatVersion':1,'libraryVersion':'locallm.openui/2','sourceText':source,'uiProgram':program,'interactiveState':{},'generationStatus':status,'diagnostic':None}
+   fixture_record={'messageId':message_id,'format':'openui','formatVersion':1,'libraryVersion':'lmcode.openui/2','sourceText':source,'uiProgram':program,'interactiveState':{},'generationStatus':status,'diagnostic':None}
    connection.execute('INSERT INTO message_presentations VALUES(?,?)',(message_id,json.dumps(fixture_record)))
    index=json.loads(connection.execute("SELECT value FROM settings WHERE key='workspace_index_v1'").fetchone()[0]);index['tasks'][fixture_id]={'projectId':'native-genui-project','archived':False,'pinned':False};connection.execute("UPDATE settings SET value=? WHERE key='workspace_index_v1'",(json.dumps(index),))
  launch();click('Native bounded experiences');find('Nodes and connections');find('src/');find('Slope');find('Chart type',prefix=True);capture('native-generative-ui-rich')
@@ -175,9 +175,9 @@ try:
  results['expectedInterruptedFallback']=True
  capture('native-generative-ui-fallback')
 
- if os.environ.get('LOCALLM_MODEL_PREFS_DB'):
+ if os.environ.get('LMCODE_MODEL_PREFS_DB'):
   stop()
-  with sqlite3.connect(Path(os.environ['LOCALLM_MODEL_PREFS_DB']).resolve().as_uri()+'?mode=ro',uri=True) as original:
+  with sqlite3.connect(Path(os.environ['LMCODE_MODEL_PREFS_DB']).resolve().as_uri()+'?mode=ro',uri=True) as original:
    settings={key:json.loads(value) for key,value in original.execute("SELECT key,value FROM settings WHERE key IN ('preferences','runtime')")}
   settings['runtime']['contextLength']=min(settings['runtime']['contextLength'],8192)
   settings['runtime']['gpuLayers']=0;settings['runtime']['visionEnabled']=False
@@ -247,7 +247,7 @@ try:
    capture('native-generative-ui-actual-model-failed')
 
   (output/'acceptance.json').write_text(json.dumps(results,indent=2))
-  if os.environ.get('LOCALLM_NATIVE_TOOL_CASE')=='1':
+  if os.environ.get('LMCODE_NATIVE_TOOL_CASE')=='1':
    stop()
    actual_code='from collections import OrderedDict\n\nclass LRU:\n    def __init__(self, capacity):\n        self.capacity = capacity\n        self.cache = OrderedDict()\n\n    def get(self, key):\n        if key not in self.cache:\n            return None\n        self.cache.move_to_end(key)\n        return self.cache[key]\n'
    (workspace/'lru.py').write_text(actual_code)

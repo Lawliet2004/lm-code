@@ -66,12 +66,12 @@ const baseBootstrap = { conversations: [{ id: 'chat', title: 'Saved chat', updat
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.messages.mockResolvedValue([{ id: 'message', conversationId: 'chat', role: 'user', content: 'Export this message', reasoning: '', status: 'complete', createdAt: 0 }]);
-  localStorage.removeItem('locallm-appearance');
-  localStorage.removeItem('locallm-open-sessions');
-  localStorage.removeItem('locallm-zoom');
-  localStorage.removeItem('locallm-project-mru-v1');
-  localStorage.removeItem('locallm-project-view-v2');
-  localStorage.removeItem('locallm.preferredEditor.v1');
+  localStorage.removeItem('lmcode-appearance');
+  localStorage.removeItem('lmcode-open-sessions');
+  localStorage.removeItem('lmcode-zoom');
+  localStorage.removeItem('lmcode-project-mru-v1');
+  localStorage.removeItem('lmcode-project-view-v2');
+  localStorage.removeItem('lmcode.preferredEditor.v1');
   mocks.detectEditors.mockResolvedValue([]);
   mocks.openInEditor.mockResolvedValue(undefined);
   mocks.openWorkspacePath.mockResolvedValue(undefined);
@@ -107,13 +107,13 @@ beforeEach(() => {
   mocks.getProviderHubSnapshot.mockResolvedValue({
     checkedAt: 0,
     drivers: [],
-    config: { defaultInstanceId: 'locallm', instances: [], projectOverrides: {}, favorites: [] },
+    config: { defaultInstanceId: 'lmcode', instances: [], projectOverrides: {}, favorites: [] },
     statuses: [],
   });
   mocks.getConversationHarness.mockResolvedValue({
-    defaultHarness: 'locallm',
+    defaultHarness: 'lmcode',
     overrideHarness: null,
-    effectiveHarness: 'locallm',
+    effectiveHarness: 'lmcode',
     effectiveModel: null,
     effectiveReasoningEffort: null,
     effectiveApprovalMode: 'default',
@@ -122,9 +122,9 @@ beforeEach(() => {
     externalSessionId: null,
   });
   mocks.setConversationHarness.mockResolvedValue({
-    defaultHarness: 'locallm',
+    defaultHarness: 'lmcode',
     overrideHarness: null,
-    effectiveHarness: 'locallm',
+    effectiveHarness: 'lmcode',
     effectiveModel: null,
     effectiveReasoningEffort: null,
     effectiveApprovalMode: 'default',
@@ -225,45 +225,82 @@ describe('brand home navigation', () => {
   });
 });
 describe('workspace panel chrome', () => {
-  it('shares the full canvas height with chat and shows one set of panel actions', async () => {
+  it('shares the full canvas height with chat and integrates panel and window controls into column headers', async () => {
     await openChat();
     const message = screen.getByRole('textbox', { name: 'Message' });
     const conversation = message.closest('.workspace-conversation')!;
+    const conversationHeader = screen.getByLabelText('Conversation toolbar');
+    expect(document.querySelector('.app-menubar')).toBeNull();
     expect(conversation.querySelector('.workspace-header')).toBeNull();
     const toggle = screen.getByRole('button', { name: 'Toggle workspace panel' });
-    expect(screen.getByLabelText('Application toolbar')).toContainElement(toggle);
-    expect(conversation).not.toContainElement(toggle);
+    const detailsToggle = screen.getByRole('button', { name: 'Toggle thread details' });
+    expect(conversationHeader).toContainElement(detailsToggle);
+    expect(conversationHeader).toContainElement(toggle);
+    expect(conversationHeader).toContainElement(screen.getByRole('button', { name: 'Minimize window' }));
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     await userEvent.type(message, 'Keep my draft');
     await userEvent.click(toggle);
     const panel = screen.getByRole('complementary', { name: 'Workspace inspector' });
+    const panelHeader = panel.querySelector('.workspace-tabs') as HTMLElement;
     expect(conversation.parentElement).toHaveClass('workspace-split');
     expect(panel.parentElement?.parentElement).toBe(conversation.parentElement);
     expect(screen.queryByRole('button', { name: 'Review changes' })).not.toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: 'Expand panel' })).toHaveLength(1);
     expect(screen.queryByRole('button', { name: 'Toggle terminal' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Open terminal in panel' })).not.toBeInTheDocument();
-    expect(toggle).toBeVisible();
-    expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    await userEvent.click(toggle);
+    const panelToggle = within(panelHeader).getByRole('button', { name: 'Toggle workspace panel' });
+    expect(conversationHeader).toContainElement(detailsToggle);
+    expect(conversationHeader).not.toContainElement(panelToggle);
+    expect(panelHeader).toContainElement(panelToggle);
+    expect(panelHeader).toContainElement(screen.getByRole('button', { name: 'Minimize window' }));
+    expect(within(panelHeader).queryByRole('button', { name: 'Dock panel to right' })).not.toBeInTheDocument();
+    expect(within(panelHeader).queryByRole('button', { name: 'Close workspace panel' })).not.toBeInTheDocument();
+    expect(panelToggle).toBeVisible();
+    expect(panelToggle).toHaveAttribute('aria-expanded', 'true');
+    await userEvent.click(within(panelHeader).getByRole('button', { name: 'Dock panel to bottom' }));
+    expect(within(conversationHeader).getByRole('button', { name: 'Toggle workspace panel' })).toHaveAttribute('aria-expanded', 'true');
+    expect(conversationHeader).toContainElement(screen.getByRole('button', { name: 'Minimize window' }));
+    expect(within(panelHeader).getByRole('button', { name: 'Dock panel to right' })).toBeInTheDocument();
+    expect(within(panelHeader).getByRole('button', { name: 'Close workspace panel' })).toBeInTheDocument();
+    await userEvent.click(within(panelHeader).getByRole('button', { name: 'Dock panel to right' }));
+    expect(within(panelHeader).getByRole('button', { name: 'Toggle workspace panel' })).toHaveAttribute('aria-expanded', 'true');
+    await userEvent.click(within(panelHeader).getByRole('button', { name: 'Toggle workspace panel' }));
     expect(screen.queryByRole('complementary', { name: 'Workspace inspector' })).not.toBeInTheDocument();
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    await userEvent.click(toggle);
+    const closedToggle = within(conversationHeader).getByRole('button', { name: 'Toggle workspace panel' });
+    expect(closedToggle).toHaveAttribute('aria-expanded', 'false');
+    await userEvent.click(closedToggle);
     expect(screen.getByRole('complementary', { name: 'Workspace inspector' })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Close inspector' })).not.toBeInTheDocument();
-    await userEvent.click(toggle);
-    expect(toggle).toBeVisible();
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await userEvent.click(within(panelHeader).getByRole('button', { name: 'Toggle workspace panel' }));
+    const finalToggle = within(conversationHeader).getByRole('button', { name: 'Toggle workspace panel' });
+    expect(finalToggle).toBeVisible();
+    expect(finalToggle).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByRole('button', { name: 'Review changes' })).not.toBeInTheDocument();
     expect(message).toHaveValue('Keep my draft');
   });
 });
 describe('desktop conversation export', () => {
+  async function runPaletteCommand(label: string) {
+    const originalShow = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal');
+    const originalClose = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'close');
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: function(this: HTMLDialogElement) { this.open = true; } });
+    Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value: function(this: HTMLDialogElement) { this.open = false; } });
+    try {
+      fireEvent.keyDown(window, { key: 'P', ctrlKey: true, shiftKey: true });
+      const search = await screen.findByRole('combobox', { name: 'Search commands' });
+      fireEvent.change(search, { target: { value: label } });
+      await userEvent.click(await screen.findByRole('button', { name: new RegExp(label) }));
+    } finally {
+      if (originalShow) Object.defineProperty(HTMLDialogElement.prototype, 'showModal', originalShow);
+      else Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
+      if (originalClose) Object.defineProperty(HTMLDialogElement.prototype, 'close', originalClose);
+      else Reflect.deleteProperty(HTMLDialogElement.prototype, 'close');
+    }
+  }
   it('saves to the chosen native path and reports completion', async () => {
     mocks.save.mockResolvedValue('C:/exports/chat.json');
     await openChat();
-    await userEvent.click(screen.getByText('File', { selector: 'summary' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Save a copy…' }));
+    await runPaletteCommand('Save a copy…');
     expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({ filters: expect.arrayContaining([expect.objectContaining({ extensions: ['json'] })]) }));
     expect(mocks.exportConversation).toHaveBeenCalledWith('chat', 'C:/exports/chat.json');
     expect(await screen.findByRole('status')).toHaveTextContent('Saved conversation to C:/exports/chat.json');
@@ -271,8 +308,7 @@ describe('desktop conversation export', () => {
   it('does not write a file when the save dialog is cancelled', async () => {
     mocks.save.mockResolvedValue(null);
     await openChat();
-    await userEvent.click(screen.getByText('File', { selector: 'summary' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Save a copy…' }));
+    await runPaletteCommand('Save a copy…');
     expect(mocks.exportConversation).not.toHaveBeenCalled();
     expect(screen.queryByText(/Saved conversation to/)).not.toBeInTheDocument();
   });
@@ -280,8 +316,7 @@ describe('desktop conversation export', () => {
     mocks.save.mockResolvedValue('C:/exports/chat.md');
     mocks.exportConversation.mockRejectedValue(new Error('The disk is full.'));
     await openChat();
-    await userEvent.click(screen.getByText('File', { selector: 'summary' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Save a copy…' }));
+    await runPaletteCommand('Save a copy…');
     expect(await screen.findByRole('alert')).toHaveTextContent('The disk is full.');
     expect(screen.queryByText(/Saved conversation to/)).not.toBeInTheDocument();
   });
@@ -291,6 +326,8 @@ describe('conversation permission modes', () => {
     render(<App />);
     await screen.findByRole('button', { name: 'Saved chat' });
     const mode = screen.getByRole('combobox', { name: 'Permission mode' });
+    expect(mode).toHaveValue('fullAccess');
+    await userEvent.selectOptions(mode, 'ask');
     expect(mode).toHaveValue('ask');
     await userEvent.selectOptions(mode, 'fullAccess');
     expect(mode).toHaveValue('fullAccess');
@@ -421,28 +458,42 @@ describe('conversation permission modes', () => {
         approvalMode: 'turbo',
       }),
     );
+    await waitFor(() =>
+      expect(mocks.saveProviderHubConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          instances: expect.arrayContaining([
+            expect.objectContaining({ id: 'antigravity', approvalMode: 'turbo' }),
+          ]),
+        }),
+      ),
+    );
     expect(await screen.findByRole('button', { name: 'Permission mode: Turbo' })).toBeInTheDocument();
   });
 });
+
+async function openSettingsSection(section: string) {
+  await userEvent.click(screen.getByRole('button', { name: 'Open settings' }));
+  await userEvent.click(screen.getByRole('button', { name: `Settings: ${section}` }));
+}
 
 describe('remembered tool selection', () => {
   it.each([['minimal', /^Minimal/], ['creator', /^Creator/]] as const)('saves the advanced %s profile for a conversation and restores it after remount', async (id, name) => {
     const first = render(<App />);
     await userEvent.click(await screen.findByRole('button', { name: 'Saved chat' }));
     await screen.findByText('Export this message');
-    await userEvent.click(screen.getByRole('button', { name: 'Tools' }));
+    await openSettingsSection('Tools');
     await userEvent.click(await screen.findByRole('radio', { name }));
     expect(mocks.setPreset).toHaveBeenCalledExactlyOnceWith('chat', id);
     first.unmount();
     mocks.getPreset.mockResolvedValue({ id });
     await openChat();
-    await userEvent.click(screen.getByRole('button', { name: 'Tools' }));
+    await openSettingsSection('Tools');
     expect(await screen.findByRole('radio', { name })).toBeChecked();
   });
   it('restores non-workspace remembered selections for an unscoped new chat at startup', async () => {
     mocks.bootstrap.mockResolvedValue({ ...baseBootstrap, rememberedTools: { sources: ['__workspace'], tools: [{ connectorId: 'example', toolName: 'kept_tool' }] } });
     render(<App />);
-    await userEvent.click(screen.getByRole('button', { name: 'Tools' }));
+    await openSettingsSection('Tools');
     const workspace = await screen.findByRole('checkbox', { name: 'Workspace files' });
     await waitFor(() => expect(workspace).not.toBeChecked());
     expect(screen.getByText('Tools · 1 connector tool')).toBeInTheDocument();
@@ -450,11 +501,11 @@ describe('remembered tool selection', () => {
   });
   it('saves a change in a fresh chat immediately as the remembered selection', async () => {
     render(<App />);
-    await userEvent.click(screen.getByRole('button', { name: 'Tools' }));
+    await openSettingsSection('Tools');
     const workspace = await screen.findByRole('checkbox', { name: 'Workspace files' });
     await waitFor(() => expect(workspace).toBeEnabled());
     await userEvent.click(workspace);
-    await waitFor(() => expect(mocks.saveRememberedTools).toHaveBeenCalledWith({ sources: ['__workspace'], tools: [], accessMode: 'ask' }));
+    await waitFor(() => expect(mocks.saveRememberedTools).toHaveBeenCalledWith({ sources: ['__workspace'], tools: [], accessMode: 'fullAccess' }));
     expect(screen.getByText('Tools · 1 source')).toBeInTheDocument();
     // No conversation exists before the first message, so nothing is written per conversation.
     expect(mocks.saveConversationTools).not.toHaveBeenCalled();
@@ -462,7 +513,7 @@ describe('remembered tool selection', () => {
   it('reports a failed save without claiming the choice was applied', async () => {
     mocks.saveRememberedTools.mockRejectedValue(new Error('The disk is full.'));
     render(<App />);
-    await userEvent.click(screen.getByRole('button', { name: 'Tools' }));
+    await openSettingsSection('Tools');
     const workspace = await screen.findByRole('checkbox', { name: 'Workspace files' });
     await waitFor(() => expect(workspace).toBeEnabled());
     await userEvent.click(workspace);
@@ -473,11 +524,11 @@ describe('remembered tool selection', () => {
   it('a new conversation inherits the remembered selection without writing it again', async () => {
     mocks.bootstrap.mockResolvedValue({ ...baseBootstrap, rememberedTools: { sources: [], tools: [{ connectorId: 'example', toolName: 'kept_tool' }] } });
     render(<App />);
-    await userEvent.click(screen.getByRole('button', { name: 'Tools' }));
+    await openSettingsSection('Tools');
     await screen.findByText('Tools · 1 connector tool');
-    await userEvent.click(screen.getByRole('button', { name: 'Conversations' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Close settings' }));
     await userEvent.click(screen.getByRole('button', { name: /New conversation/ }));
-    await userEvent.click(screen.getByRole('button', { name: 'Tools' }));
+    await openSettingsSection('Tools');
     expect(await screen.findByText('Tools · 1 connector tool')).toBeInTheDocument();
     expect(mocks.saveRememberedTools).not.toHaveBeenCalled();
   });
@@ -485,13 +536,13 @@ describe('remembered tool selection', () => {
     mocks.bootstrap.mockResolvedValue({ ...baseBootstrap, rememberedTools: { sources: ['__workspace', '__execution'], tools: [] } });
     render(<App />);
     expect(await screen.findByRole('textbox', { name: 'Message' })).toBeVisible();
-    await userEvent.click(screen.getByRole('button', { name: 'Tools' }));
+    await openSettingsSection('Tools');
     expect(await screen.findByRole('checkbox', { name: 'Workspace files' })).not.toBeChecked();
     expect(screen.getByRole('checkbox', { name: 'Local code' })).not.toBeChecked();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Conversations' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Close settings' }));
     await userEvent.click(screen.getByRole('button', { name: /New conversation/ }));
-    await userEvent.click(screen.getByRole('button', { name: 'Tools' }));
+    await openSettingsSection('Tools');
     expect(await screen.findByRole('checkbox', { name: 'Workspace files' })).not.toBeChecked();
     expect(screen.getByRole('checkbox', { name: 'Local code' })).not.toBeChecked();
     expect(mocks.saveRememberedTools).not.toHaveBeenCalled();
@@ -504,20 +555,20 @@ describe('remembered tool selection', () => {
     mocks.bootstrap.mockResolvedValue({ ...baseBootstrap, rememberedTools: { sources: [], tools: [{ connectorId: 'example', toolName: 'kept_tool' }] } });
     mocks.conversationTools.mockResolvedValue({ sources: ['__workspace'], tools: [], accessMode: 'ask' });
     render(<App />);
-    await userEvent.click(screen.getByRole('button', { name: 'Tools' }));
+    await openSettingsSection('Tools');
     await screen.findByText('Tools · 1 connector tool');
-    await userEvent.click(screen.getByRole('button', { name: 'Conversations' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Close settings' }));
     await userEvent.click(screen.getByRole('button', { name: 'Saved chat' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Tools' }));
+    await openSettingsSection('Tools');
     const workspace = await screen.findByRole('checkbox', { name: 'Workspace files' });
     await waitFor(() => expect(workspace).toBeChecked());
     expect(screen.getByText('Tools · 1 source')).toBeInTheDocument();
     expect(mocks.saveRememberedTools).not.toHaveBeenCalled();
     // Opening another chat never changes the future-chat default; a scoped
     // new chat turns workspace files and execution on automatically.
-    await userEvent.click(screen.getByRole('button', { name: 'Conversations' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Close settings' }));
     await userEvent.click(screen.getByRole('button', { name: /New conversation/ }));
-    await userEvent.click(screen.getByRole('button', { name: 'Tools' }));
+    await openSettingsSection('Tools');
     expect(await screen.findByText('Tools · 2 sources · 1 connector tool')).toBeInTheDocument();
     expect(screen.getByRole('checkbox', { name: 'Workspace files' })).toBeChecked();
     expect(screen.getByRole('checkbox', { name: 'Local code' })).toBeChecked();
@@ -526,10 +577,10 @@ describe('remembered tool selection', () => {
   it('changing tools in a saved conversation updates it and the remembered selection', async () => {
     mocks.conversationTools.mockResolvedValue({ sources: ['__workspace'], tools: [], accessMode: 'ask' });
     render(<App />);
-    await userEvent.click(screen.getByRole('button', { name: 'Tools' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Conversations' }));
+    await openSettingsSection('Tools');
+    await userEvent.click(screen.getByRole('button', { name: 'Close settings' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Saved chat' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Tools' }));
+    await openSettingsSection('Tools');
     await screen.findByText('Tools · 1 source');
     await userEvent.click(screen.getByRole('checkbox', { name: 'Workspace files' }));
     await waitFor(() => expect(mocks.saveConversationTools).toHaveBeenCalledWith('chat', { sources: [], tools: [], accessMode: 'ask' }));
@@ -545,7 +596,7 @@ describe('tools navigation', () => {
     const input = screen.getByRole('textbox', { name: 'Message' });
     await userEvent.type(input, 'Keep my draft');
     expect(screen.queryByRole('checkbox', { name: 'Workspace files' })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Tools' }));
+    await openSettingsSection('Tools');
     expect(await screen.findByRole('heading', { name: 'Tools' })).toBeVisible();
     expect(screen.getByRole('checkbox', { name: 'Workspace files' })).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: 'Back to chat' }));
@@ -598,9 +649,7 @@ describe('project folders and scoping', () => {
     await userEvent.click(newChatInFolder);
 
     expect(mocks.setWorkspace).toHaveBeenCalledWith('C:/web-engine');
-    await userEvent.click(screen.getByText('Edit', { selector: 'summary' }));
-    const projectSelect = screen.getByRole('combobox', { name: 'Task project' });
-    expect(projectSelect).toHaveValue('proj-1');
+    expect(document.querySelector('.composer-meta-name')).toHaveTextContent('Web Engine');
   });
 
   it('deletes a folder from the project section and resets active project', async () => {
@@ -631,7 +680,7 @@ describe('project folders and scoping', () => {
       { id: 'first', title: 'First chat', updatedAt: 0 },
       { id: 'second', title: 'Second chat', updatedAt: 0 },
     ];
-    localStorage.setItem('locallm-open-sessions', JSON.stringify(['first', 'second']));
+    localStorage.setItem('lmcode-open-sessions', JSON.stringify(['first', 'second']));
     mocks.bootstrap.mockResolvedValue({ ...baseBootstrap, conversations, rememberedTools: { sources: [], tools: [] } });
     mocks.workspaceIndex.mockResolvedValue({
       projects: [{ id: 'proj-1', name: 'Web Engine', path: 'C:/web-engine' }],
@@ -675,6 +724,8 @@ describe('reference-style settings', () => {
     render(<App />);
     await screen.findByRole('button', { name: 'Saved chat' });
     await userEvent.click(screen.getByRole('button', { name: 'Open settings' }));
+    await userEvent.click(screen.getByRole('radio', { name: 'Auto-approve reads' }));
+    await waitFor(() => expect(mocks.saveRememberedTools).toHaveBeenLastCalledWith({ sources: [], tools: [], accessMode: 'autoApprove' }));
     await userEvent.click(screen.getByRole('radio', { name: 'Full access' }));
     await waitFor(() => expect(mocks.saveRememberedTools).toHaveBeenLastCalledWith({ sources: [], tools: [], accessMode: 'fullAccess' }));
     expect(screen.getByText(/Enabled tools run automatically unless their settings require approval/)).toBeVisible();
@@ -687,19 +738,19 @@ describe('reference-style settings', () => {
     render(<App />);
     await screen.findByRole('button', { name: 'Saved chat' });
     await userEvent.click(screen.getByRole('button', { name: 'Open settings' }));
-    await userEvent.click(screen.getByRole('radio', { name: 'Full access' }));
+    await userEvent.click(screen.getByRole('radio', { name: 'Ask for approval' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Your tool selection was not saved: Could not write settings.');
-    expect(screen.getByRole('radio', { name: 'Ask for approval' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Full access' })).toBeChecked();
   });
 
   it('persists appearance changes and restores the chosen theme on mount', async () => {
-    localStorage.setItem('locallm-theme', 'light');
+    localStorage.setItem('lmcode-theme', 'light');
     const app = render(<App />);
     await userEvent.click(screen.getByRole('button', { name: 'Open settings' }));
     await userEvent.click(screen.getByRole('button', { name: 'Settings: Appearance' }));
     await userEvent.click(screen.getByRole('button', { name: 'Use dark appearance' }));
     expect(document.documentElement).toHaveAttribute('data-theme', 'dark');
-    expect(localStorage.getItem('locallm-theme')).toBe('dark');
+    expect(localStorage.getItem('lmcode-theme')).toBe('dark');
     app.unmount();
     render(<App />);
     await userEvent.click(screen.getByRole('button', { name: 'Open settings' }));
@@ -1040,7 +1091,7 @@ describe('independent running conversations', () => {
 
   it('recovers the exact saved image-attachment payload', async () => {
     const f = fixture();
-    const content = JSON.stringify({ kind: 'locallm-attachments-v1', text: 'Review this', attachments: [{ name: 'screen.png', content: '', imageUrl: 'data:image/png;base64,AA==' }] });
+    const content = JSON.stringify({ kind: 'lmcode-attachments-v1', text: 'Review this', attachments: [{ name: 'screen.png', content: '', imageUrl: 'data:image/png;base64,AA==' }] });
     mocks.getPendingTurn.mockResolvedValue({ id: 'image-request', conversationId: 'one', content, createdAt: 1 });
     render(<App />);
     await userEvent.click(await screen.findByRole('button', { name: 'Research notes' }));
@@ -1171,7 +1222,7 @@ describe('independent running conversations', () => {
 
     fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Update footer code' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
-    await waitFor(() => expect(mocks.createConversation).toHaveBeenCalledWith('proj-a', { harness: 'locallm' }));
+    await waitFor(() => expect(mocks.createConversation).toHaveBeenCalledWith('proj-a', { harness: 'lmcode' }));
     await waitFor(() => expect(f.channels.has('created-in-folder')).toBe(true));
 
     await act(async () => {
@@ -1206,7 +1257,7 @@ describe('independent running conversations', () => {
 
     fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Edit styles' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
-    await waitFor(() => expect(mocks.createConversation).toHaveBeenCalledWith('proj-a', { harness: 'locallm' }));
+    await waitFor(() => expect(mocks.createConversation).toHaveBeenCalledWith('proj-a', { harness: 'lmcode' }));
     await waitFor(() => expect(f.channels.has('created-after-clear')).toBe(true));
     await act(async () => f.finish.get('created-after-clear')!());
   });
@@ -1226,8 +1277,7 @@ it('serializes workspace navigation and ignores a superseded project selection',
   expect(mocks.setWorkspace).toHaveBeenCalledTimes(1);
   await act(async () => releaseFirst());
   expect(await screen.findByText('Content for two')).toBeInTheDocument();
-  await userEvent.click(screen.getByText('Edit', { selector: 'summary' }));
-  expect(screen.getByRole('combobox', { name: 'Task project' })).toHaveValue('p-two');
+  expect(document.querySelector('.codex-folder-header.active-folder')).toHaveTextContent('Second project');
   expect(mocks.setWorkspace).toHaveBeenLastCalledWith('C:/second');
   expect(mocks.messages).not.toHaveBeenCalledWith('one');
   expect(screen.queryByText('Content for one')).not.toBeInTheDocument();
@@ -1274,7 +1324,7 @@ it('opens and reopens connected agents without relaunching provider checks or ho
   await screen.findByRole('textbox', { name: 'Message' });
   expect(screen.queryByLabelText('Agent accounts')).not.toBeInTheDocument();
   for (let visit = 0; visit < 2; visit++) {
-    await userEvent.click(screen.getByRole('button', { name: 'Connected agents' }));
+    await openSettingsSection('Connected agents');
     expect(screen.getByRole('heading', { name: 'Connected agents' })).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: 'Close settings' }));
   }
@@ -1439,11 +1489,45 @@ it('controls view zoom with Ctrl+Plus, Ctrl+Minus, Ctrl+0, Ctrl+Wheel, and the V
   fireEvent.keyDown(window, { key: '-', ctrlKey: true });
   expect(screen.queryByRole('button', { name: /Zoom .*, reset to 100%/ })).not.toBeInTheDocument();
 
-  await userEvent.click(screen.getByText('View', { selector: 'summary' }));
-  await userEvent.click(screen.getByRole('button', { name: /Zoom in/ }));
+  const originalShow = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal');
+  const originalClose = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'close');
+  Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: function(this: HTMLDialogElement) { this.open = true; } });
+  Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value: function(this: HTMLDialogElement) { this.open = false; } });
+  try {
+    fireEvent.keyDown(window, { key: 'P', ctrlKey: true, shiftKey: true });
+    const search = await screen.findByRole('combobox', { name: 'Search commands' });
+    fireEvent.change(search, { target: { value: 'Zoom in' } });
+    await userEvent.click(await screen.findByRole('button', { name: /Zoom in/ }));
+  } finally {
+    if (originalShow) Object.defineProperty(HTMLDialogElement.prototype, 'showModal', originalShow);
+    else Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
+    if (originalClose) Object.defineProperty(HTMLDialogElement.prototype, 'close', originalClose);
+    else Reflect.deleteProperty(HTMLDialogElement.prototype, 'close');
+  }
   const badge = screen.getByRole('button', { name: 'Zoom 110%, reset to 100%' });
   await userEvent.click(badge);
   expect(screen.queryByRole('button', { name: /Zoom .*, reset to 100%/ })).not.toBeInTheDocument();
+});
+
+it('omits File, Edit, View, and Help menus while integrating sidebar toggle, logo, and navigation controls into the column header', async () => {
+  await openChat();
+  expect(document.querySelector('.app-menubar')).toBeNull();
+  for (const label of ['File', 'Edit', 'View', 'Help']) {
+    expect(screen.queryByText(label, { selector: 'summary' })).not.toBeInTheDocument();
+  }
+  const sidebarHeader = document.querySelector('.sidebar-top-bar') as HTMLElement;
+  expect(sidebarHeader).not.toBeNull();
+  const orderedLabels = Array.from(sidebarHeader.querySelectorAll('button')).map(btn => btn.getAttribute('aria-label'));
+  expect(orderedLabels).toEqual(['Toggle sidebar', 'LM Code home', 'Back', 'Forward']);
+  const conversationHeader = screen.getByLabelText('Conversation toolbar');
+  expect(within(conversationHeader).getByRole('button', { name: 'Minimize window' })).toBeInTheDocument();
+  expect(conversationHeader.querySelector('.conversation-topbar-breadcrumb .chat-mark')).toBeNull();
+  expect(within(sidebarHeader).getByRole('button', { name: 'LM Code home' })).not.toHaveTextContent('LM Code');
+
+  await userEvent.click(within(sidebarHeader).getByRole('button', { name: 'Toggle sidebar' }));
+  expect(document.querySelector('.sidebar-top-bar')).toBeNull();
+  const collapsedLabels = Array.from(conversationHeader.querySelectorAll('.conversation-topbar-nav button')).map(btn => btn.getAttribute('aria-label'));
+  expect(collapsedLabels).toEqual(['Toggle sidebar', 'LM Code home', 'Back', 'Forward']);
 });
 
 it('does not render a Trajectory viewer for active conversations', async () => {
@@ -1794,7 +1878,7 @@ it('moves a bottom project folder to the top immediately when opening a chat and
 });
 
 it('opens the active workspace in the preferred detected editor on Ctrl+O', async () => {
-  localStorage.setItem('locallm.preferredEditor.v1', 'zed');
+  localStorage.setItem('lmcode.preferredEditor.v1', 'zed');
   mocks.detectEditors.mockResolvedValue([
     { id: 'vscode', name: 'VS Code', iconId: 'vscode' },
     { id: 'zed', name: 'Zed', iconId: 'zed' },

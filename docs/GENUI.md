@@ -75,7 +75,7 @@ root = Response([Heading("Supplied sales"), Chart("Sales", "bar", [{label:"Jan",
 ```
 
 Consult the generated profile specifications for exact property order, optional
-arguments and bounds. The runtime library identity is `locallm.openui/2`.
+arguments and bounds. The runtime library identity is `lmcode.openui/2`.
 Not every component belongs to every prompt profile.
 
 ## Dependencies and generated specifications

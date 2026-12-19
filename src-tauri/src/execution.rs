@@ -509,10 +509,10 @@ pub(crate) fn memory_limit(command: &mut tokio::process::Command, policy: &Execu
     let _ = (command, policy);
 }
 
-/// Name of the structured result channel. `locallm_result(...)` still wins.
+/// Name of the structured result channel. `lmcode_result(...)` still wins.
 /// If the process exits 0 with no marker, a last Python expression/assignment
 /// or non-empty stdout is used as the result so small models can `print(2+2)`.
-pub const RESULT_MARKER: &str = "__LOCALLM_RESULT_JSON__";
+pub const RESULT_MARKER: &str = "__LMCODE_RESULT_JSON__";
 /// Maximum serialized structured-result bytes (64 KiB). Larger payloads are
 /// spilled to artifacts instead of being silently truncated into "success".
 pub const MAX_RESULT_BYTES: usize = 65_536;
@@ -660,7 +660,7 @@ impl LocalExecution {
         }
         crate::connectors::AgentTool::execution(self, crate::connectors::ToolView {
             name: "run_code".into(),
-            description: "Execute approved source in the workspace with your account permissions (not OS-isolated). Python accepts source OR a relative script file, arguments and stdin; project imports and the configured virtual environment are supported. No dependencies are installed. Last Python expression or locallm_result(value) returns JSON. Other languages require code. Inspect generated files with workspace tools.".into(),
+            description: "Execute approved source in the workspace with your account permissions (not OS-isolated). Python accepts source OR a relative script file, arguments and stdin; project imports and the configured virtual environment are supported. No dependencies are installed. Last Python expression or lmcode_result(value) returns JSON. Other languages require code. Inspect generated files with workspace tools.".into(),
             input_schema: json!({"type":"object", "properties": {
                 "language":{"type":"string", "enum":languages, "description":"Defaults to Python when enabled; otherwise specify an offered language."},
                 "code":{"type":"string", "maxLength":32768, "description":"Source code, without markdown fences. Mutually exclusive with file."},
@@ -800,7 +800,7 @@ impl LocalExecution {
             ),
             Language::Powershell => (
                 &self.config.powershell_path,
-                vec!["-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), "[Console]::InputEncoding=[System.Text.UTF8Encoding]::new(); [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); $OutputEncoding=[Console]::OutputEncoding; $ErrorActionPreference='Stop'; function locallm_result($v){ $j = $v | ConvertTo-Json -Depth 20 -Compress; Write-Output '__LOCALLM_RESULT_JSON__' + $j }; $code=[Console]::In.ReadToEnd(); & ([scriptblock]::Create($code))".into()],
+                vec!["-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), "[Console]::InputEncoding=[System.Text.UTF8Encoding]::new(); [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); $OutputEncoding=[Console]::OutputEncoding; $ErrorActionPreference='Stop'; function lmcode_result($v){ $j = $v | ConvertTo-Json -Depth 20 -Compress; Write-Output '__LMCODE_RESULT_JSON__' + $j }; $code=[Console]::In.ReadToEnd(); & ([scriptblock]::Create($code))".into()],
                 String::new(),
             ),
         };
@@ -1048,15 +1048,15 @@ async fn read_output(
 }
 
 /// Python driver: reads user source from stdin and runs it as a notebook cell.
-/// Last expression / last simple assignment become locallm_result; print stays
+/// Last expression / last simple assignment become lmcode_result; print stays
 /// on stdout for the host fallback. math/json/datetime/decimal/fractions/
 /// statistics/re are preloaded. Never uses eval on unparsed text.
 fn python_repl_driver() -> &'static str {
     r#"import ast, collections, datetime, decimal, fractions, itertools, json, math, random, re, statistics, sys, io, os
 _emitted = {"n": 0}
-def locallm_result(value):
+def lmcode_result(value):
     _emitted["n"] += 1
-    print("__LOCALLM_RESULT_JSON__" + json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"), default=str), flush=True)
+    print("__LMCODE_RESULT_JSON__" + json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"), default=str), flush=True)
 def _strip(src):
     s = src.replace("\r\n", "\n").strip()
     if s.startswith("```"):
@@ -1079,7 +1079,7 @@ g = {
     "__name__": "__main__",
     "__builtins__": __builtins__,
     "__file__": filename,
-    "locallm_result": locallm_result,
+    "lmcode_result": lmcode_result,
     "math": math, "json": json, "datetime": datetime, "decimal": decimal,
     "fractions": fractions, "statistics": statistics, "re": re,
     "collections": collections, "itertools": itertools, "random": random,
@@ -1095,7 +1095,7 @@ if head:
 if isinstance(tail, ast.Expr):
     value = eval(compile(ast.Expression(tail.value), filename, "eval"), g, g)
     if _emitted["n"] == 0 and value is not None:
-        locallm_result(value)
+        lmcode_result(value)
 else:
     exec(compile(ast.Module(body=[tail], type_ignores=[]), filename, "exec"), g, g)
     if _emitted["n"] == 0:
@@ -1105,13 +1105,13 @@ else:
         elif isinstance(tail, ast.AnnAssign) and isinstance(tail.target, ast.Name) and tail.value is not None:
             name = tail.target.id
         if name is not None and name in g:
-            locallm_result(g[name])
+            lmcode_result(g[name])
 "#
 }
 
 /// JavaScript helper: strict JSON serialization, one value per marker line.
 fn result_prelude_javascript() -> &'static str {
-    r#"function locallm_result(value) { console.log("__LOCALLM_RESULT_JSON__" + JSON.stringify(value)); }
+    r#"function lmcode_result(value) { console.log("__LMCODE_RESULT_JSON__" + JSON.stringify(value)); }
 "#
 }
 
@@ -1291,7 +1291,7 @@ fn finish_execution_result(
                 Value::Null,
                 "missing",
                 Some(
-                    json!({"code": "missing-result", "message": "Execution produced no result. Print the answer or end with an expression, e.g. print(2+2) or locallm_result(value).", "retryable": true}),
+                    json!({"code": "missing-result", "message": "Execution produced no result. Print the answer or end with an expression, e.g. print(2+2) or lmcode_result(value).", "retryable": true}),
                 ),
             ),
         },
@@ -1516,7 +1516,7 @@ mod tests {
             .unwrap();
         assert!(status.success());
         std::fs::write(temp.path().join("helper.py"), "VALUE = 'héllo世界'\n").unwrap();
-        std::fs::write(temp.path().join("script.py"), "import helper, sys, os, json\nfrom pathlib import Path\nPath('result.csv').write_text('value\\n42\\n')\nlocallm_result({'value': helper.VALUE, 'args': sys.argv[1:], 'stdin': input(), 'env': os.environ['TEST_VALUE'], 'venv': sys.prefix, 'file': __file__})\n").unwrap();
+        std::fs::write(temp.path().join("script.py"), "import helper, sys, os, json\nfrom pathlib import Path\nPath('result.csv').write_text('value\\n42\\n')\nlmcode_result({'value': helper.VALUE, 'args': sys.argv[1:], 'stdin': input(), 'env': os.environ['TEST_VALUE'], 'venv': sys.prefix, 'file': __file__})\n").unwrap();
         let mut config = config;
         config.python_venv = venv.to_string_lossy().into_owned();
         config
@@ -1686,7 +1686,7 @@ mod tests {
         let mut config = ExecutionConfig::default();
         config.python.memory_limit_mib = Some(128);
         let execution = LocalExecution::new(config, temp.path().to_str().unwrap()).unwrap();
-        let result = execution.run(json!({"code":"import resource\nlocallm_result(resource.getrlimit(resource.RLIMIT_AS)[0])"})).await.unwrap();
+        let result = execution.run(json!({"code":"import resource\nlmcode_result(resource.getrlimit(resource.RLIMIT_AS)[0])"})).await.unwrap();
         assert_eq!(result["data"]["result"], 128 * 1024 * 1024);
         let result = execution
             .run(json!({"code":"data = bytearray(512 * 1024 * 1024)"}))
@@ -1728,15 +1728,15 @@ mod tests {
         for (language, code) in [
             (
                 "python",
-                "print('héllo'); locallm_result({'greeting': 'héllo'})",
+                "print('héllo'); lmcode_result({'greeting': 'héllo'})",
             ),
             (
                 "javascript",
-                "console.log('héllo'); locallm_result({greeting: 'héllo'});",
+                "console.log('héllo'); lmcode_result({greeting: 'héllo'});",
             ),
             (
                 "powershell",
-                "Write-Output 'héllo'; locallm_result(@{greeting='héllo'})",
+                "Write-Output 'héllo'; lmcode_result(@{greeting='héllo'})",
             ),
         ] {
             if language == "powershell" && execution.config.powershell_path.is_empty() {
@@ -1779,7 +1779,7 @@ mod tests {
             LocalExecution::new(ExecutionConfig::default(), temp.path().to_str().unwrap()).unwrap();
         // Nested values, booleans, Unicode, and None-as-null survive the channel.
         let result = execution
-            .run(json!({"language":"python","code":"print('log line that must not corrupt the result'); locallm_result({'nested': {'flag': True, 'missing': None, 'items': [1, 'héllo世界🌍', None]}})"}))
+            .run(json!({"language":"python","code":"print('log line that must not corrupt the result'); lmcode_result({'nested': {'flag': True, 'missing': None, 'items': [1, 'héllo世界🌍', None]}})"}))
             .await
             .unwrap();
         assert_eq!(result["status"], "success", "{result}");
@@ -1797,24 +1797,24 @@ mod tests {
         // A requested schema is enforced; wrong shapes fail explicitly.
         let schema = json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}});
         let ok = execution
-            .run(json!({"language":"python","code":"locallm_result({'answer': '42'})","result_schema":schema}))
+            .run(json!({"language":"python","code":"lmcode_result({'answer': '42'})","result_schema":schema}))
             .await
             .unwrap();
         assert_eq!(ok["status"], "success", "{ok}");
         let bad = execution
-            .run(json!({"language":"python","code":"locallm_result({'wrong': 1})","result_schema":schema}))
+            .run(json!({"language":"python","code":"lmcode_result({'wrong': 1})","result_schema":schema}))
             .await
             .unwrap();
         assert_eq!(bad["status"], "failure", "{bad}");
         assert_eq!(bad["error"]["code"], "schema-mismatch");
         // Invalid JSON, Python reprs, and missing results fail explicitly.
         let raw = execution
-            .run(json!({"language":"python","code":"print('__LOCALLM_RESULT_JSON__{not json')"}))
+            .run(json!({"language":"python","code":"print('__LMCODE_RESULT_JSON__{not json')"}))
             .await
             .unwrap();
         assert_eq!(raw["error"]["code"], "malformed-result", "{raw}");
         let repr = execution
-            .run(json!({"language":"python","code":"print('__LOCALLM_RESULT_JSON__' + repr({'a': None}))"}))
+            .run(json!({"language":"python","code":"print('__LMCODE_RESULT_JSON__' + repr({'a': None}))"}))
             .await
             .unwrap();
         assert_eq!(repr["error"]["code"], "malformed-result", "{repr}");
@@ -1834,7 +1834,7 @@ mod tests {
         assert_eq!(missing["error"]["code"], "missing-result", "{missing}");
         assert_eq!(missing["error"]["retryable"], true, "{missing}");
         let nan = execution
-            .run(json!({"language":"python","code":"locallm_result(float('nan'))"}))
+            .run(json!({"language":"python","code":"lmcode_result(float('nan'))"}))
             .await
             .unwrap();
         assert_eq!(nan["status"], "failure", "{nan}");
@@ -1901,15 +1901,15 @@ mod tests {
         // Full JSON Schema enforcement on the structured result channel.
         let schema = json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"integer","minimum":2}},"additionalProperties":false});
         let ok = execution
-            .run(json!({"code":"locallm_result({'answer': 7})","result_schema":schema}))
+            .run(json!({"code":"lmcode_result({'answer': 7})","result_schema":schema}))
             .await
             .unwrap();
         assert_eq!(ok["status"], "success", "{ok}");
         assert_eq!(ok["data"]["result"]["answer"], 7);
         for (label, code) in [
-            ("wrong type", "locallm_result({'answer': '7'})"),
-            ("below minimum", "locallm_result({'answer': 1})"),
-            ("extra key", "locallm_result({'answer': 7, 'extra': True})"),
+            ("wrong type", "lmcode_result({'answer': '7'})"),
+            ("below minimum", "lmcode_result({'answer': 1})"),
+            ("extra key", "lmcode_result({'answer': 7, 'extra': True})"),
         ] {
             let bad = execution
                 .run(json!({"code": code, "result_schema": schema}))
@@ -1925,26 +1925,26 @@ mod tests {
             parse_structured_results("log\n"),
             StructuredOutcome::Missing
         ));
-        match parse_structured_results("__LOCALLM_RESULT_JSON__{\"a\":1}\n") {
+        match parse_structured_results("__LMCODE_RESULT_JSON__{\"a\":1}\n") {
             StructuredOutcome::Value(value) => assert_eq!(value["a"], 1),
             other => panic!("unexpected {other:?}"),
         }
         // Windows console wrapping splits the marker payload across lines.
-        match parse_structured_results("__LOCALLM_RESULT_JSON__\n+\n{\"greeting\":\"hi\"}\n") {
+        match parse_structured_results("__LMCODE_RESULT_JSON__\n+\n{\"greeting\":\"hi\"}\n") {
             StructuredOutcome::Value(value) => assert_eq!(value["greeting"], "hi"),
             other => panic!("unexpected {other:?}"),
         }
         // Payload on the line after a bare marker also rejoins.
-        match parse_structured_results("__LOCALLM_RESULT_JSON__\n{\"b\":2}\n") {
+        match parse_structured_results("__LMCODE_RESULT_JSON__\n{\"b\":2}\n") {
             StructuredOutcome::Value(value) => assert_eq!(value["b"], 2),
             other => panic!("unexpected {other:?}"),
         }
         assert!(matches!(
-            parse_structured_results("__LOCALLM_RESULT_JSON__{not json}\n"),
+            parse_structured_results("__LMCODE_RESULT_JSON__{not json}\n"),
             StructuredOutcome::Malformed(_)
         ));
         assert!(matches!(
-            parse_structured_results("__LOCALLM_RESULT_JSON__{'a': None}\n"),
+            parse_structured_results("__LMCODE_RESULT_JSON__{'a': None}\n"),
             StructuredOutcome::Malformed(_)
         ));
     }
@@ -1960,7 +1960,7 @@ mod tests {
         assert_eq!(result["stdout"].as_str().unwrap().len(), 65536);
         assert_eq!(result["isError"], true);
         assert_eq!(result["status"], "failure");
-        let result=execution.run(json!({"language":"python","code":"import time; print('starting'); locallm_result('started-marker'); time.sleep(10)","timeout_seconds":1})).await.unwrap();
+        let result=execution.run(json!({"language":"python","code":"import time; print('starting'); lmcode_result('started-marker'); time.sleep(10)","timeout_seconds":1})).await.unwrap();
         assert_eq!(result["error"]["code"], "timeout", "{result}");
         assert_eq!(result["status"], "failure");
         // A timed-out side effect reports unknown outcome, not success.
@@ -2006,7 +2006,7 @@ mod tests {
         assert_eq!(fenced["status"], "success", "{fenced}");
         assert_eq!(fenced["data"]["result"], 3.0, "{fenced}");
         let explicit = execution
-            .run(json!({"language":"python","code":"print('log'); locallm_result({'answer': 7}); 99"}))
+            .run(json!({"language":"python","code":"print('log'); lmcode_result({'answer': 7}); 99"}))
             .await
             .unwrap();
         assert_eq!(explicit["status"], "success", "{explicit}");

@@ -57,6 +57,7 @@ pub struct DriverAuthCommand {
 /// Codex App Server JSON-RPC or Antigravity ACP JSON-RPC).
 #[derive(Clone, Debug)]
 pub struct ProtocolTurnResult {
+    pub usage: Vec<crate::inference::InferenceUsage>,
     pub answer: String,
     pub reasoning: String,
     pub session_id: Option<String>,

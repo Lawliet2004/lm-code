@@ -363,6 +363,27 @@ function describeDriverMode(driver: string, id: string): AgentModeOption {
   };
 }
 
+export function defaultApprovalModeForDriver(driver: string): string {
+  const effective =
+    driver === 'antigravity' || driver.startsWith('antigravity-') ? 'antigravity' : driver;
+  switch (effective) {
+    case 'lmcode':
+      return 'fullAccess';
+    case 'codex':
+      return 'full-auto';
+    case 'claude-code':
+    case 'claude':
+    case 'grok':
+      return 'bypassPermissions';
+    case 'antigravity':
+      return 'turbo';
+    case 'opencode':
+      return 'auto';
+    default:
+      return 'full-auto';
+  }
+}
+
 export function resolveEffectiveModeId(value: string | null | undefined, options: AgentModeOption[]): string {
   const clean = value?.trim();
   if (clean && options.some(opt => opt.id === clean)) {
@@ -404,7 +425,7 @@ export function getDriverModeOptions(
 }
 
 export function resolveAgentModeContext({
-  activeHarness = 'locallm',
+  activeHarness = 'lmcode',
   externalHarnesses,
   accessMode = 'ask',
   approvalMode,
@@ -416,13 +437,13 @@ export function resolveAgentModeContext({
   approvalMode?: string | null;
   selectedProvider?: ProviderConnection | null;
 }): AgentModeContext {
-  if (!activeHarness || activeHarness === 'locallm') {
+  if (!activeHarness || activeHarness === 'lmcode') {
     const providerLabel = selectedProvider?.name?.trim();
     const isRemoteApi = Boolean(selectedProvider);
     const activeId = NATIVE_ACCESS_OPTIONS.some(o => o.id === accessMode) ? accessMode : 'ask';
     return {
-      agentKind: isRemoteApi ? 'api' : 'locallm',
-      driver: 'locallm',
+      agentKind: isRemoteApi ? 'api' : 'lmcode',
+      driver: 'lmcode',
       title: providerLabel ? `${providerLabel} · Permissions` : 'Permission mode',
       subtitle: isRemoteApi
         ? `Tool approval policy for ${providerLabel}`

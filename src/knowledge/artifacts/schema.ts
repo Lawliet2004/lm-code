@@ -1,24 +1,11 @@
 // Versioned inline artifacts. Only the isolated QuickJS worker interprets visual source.
 
 import { z } from 'zod/v4';
+import { ARTIFACT_LIMITS } from './limits';
+
+export { ARTIFACT_LIMITS };
 
 export const ARTIFACT_SCHEMA_VERSION = 1;
-
-export const ARTIFACT_LIMITS = {
-  maxSourceChars: 262_144,
-  maxTitleChars: 240,
-  maxTextChars: 16_384,
-  maxShortChars: 600,
-  maxNodes: 64,
-  maxEdges: 128,
-  maxChartSeries: 12,
-  maxChartPoints: 500,
-  maxFlashcards: 60,
-  maxQuizQuestions: 40,
-  maxTemplateSections: 24,
-  maxTemplateFields: 40,
-  maxTemplateItems: 120,
-} as const;
 
 const safeId = z
   .string()

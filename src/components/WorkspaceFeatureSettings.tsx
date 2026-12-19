@@ -5,18 +5,17 @@ import {
   Check,
   ChevronRight,
   Copy,
-  FolderOpen,
   History,
-  Info,
   Keyboard,
   RefreshCw,
   RotateCcw,
   Trash2,
 } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
-import type { Bootstrap, Conversation, Project, SnapshotView, StagedRevertView, WorkspaceIndex } from '../lib/types';
+import type { Bootstrap, Conversation, SnapshotView, StagedRevertView, WorkspaceIndex } from '../lib/types';
 import type { ProviderHub } from '../hooks/useProviderHub';
 import type { Page } from './Sidebar';
+import { ChatMark } from './ChatMark';
 
 export function SnapshotsSettings({
   conversationId,
@@ -277,89 +276,6 @@ export function KeybindingsSettings() {
   );
 }
 
-export function ProjectsSettings({
-  projects,
-  activeProjectId,
-  activeProjectPath,
-  onChooseWorkspace,
-  onOpenGit,
-}: {
-  projects: Project[];
-  activeProjectId: string | null;
-  activeProjectPath?: string;
-  onChooseWorkspace: (path: string) => Promise<string>;
-  onOpenGit: () => void;
-}) {
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  async function selectProject(path: string) {
-    setBusy(true);
-    setError('');
-    try {
-      await onChooseWorkspace(path);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="settings-page">
-      <div className="page-heading">
-        <h1>Projects</h1>
-        <p>Manage local workspaces, active folder bindings, and repository shortcuts.</p>
-      </div>
-      <section className="preference-section" aria-labelledby="projects-list-heading">
-        <div className="preference-section-heading">
-          <h2 id="projects-list-heading">Configured workspaces ({projects.length})</h2>
-        </div>
-        <div className="preference-group">
-          {projects.length === 0 ? (
-            <div className="preference-row">
-              <div className="preference-copy">
-                <span className="preference-title">No projects added yet</span>
-                <span className="preference-desc">Add a project folder from the sidebar to scope files and Git tools.</span>
-              </div>
-            </div>
-          ) : (
-            projects.map(project => {
-              const isActive = project.id === activeProjectId || project.path === activeProjectPath;
-              return (
-                <div className="preference-row" key={project.id}>
-                  <div className="preference-copy">
-                    <span className="preference-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                      <FolderOpen size={14} /> {project.name} {isActive && <small>(active)</small>}
-                    </span>
-                    <span className="preference-desc">{project.path}</span>
-                  </div>
-                  <button
-                    type="button"
-                    className="secondary"
-                    disabled={busy || isActive}
-                    onClick={() => void selectProject(project.path)}
-                  >
-                    {isActive ? 'Active' : 'Use workspace'}
-                  </button>
-                </div>
-              );
-            })
-          )}
-          <button type="button" className="preference-row preference-nav" onClick={onOpenGit}>
-            <span className="preference-copy">
-              <span className="preference-title">Source control &amp; Git</span>
-              <span className="preference-desc">Inspect branches, remotes, and commits for the active project.</span>
-            </span>
-            <ChevronRight size={17} className="preference-nav-chevron" />
-          </button>
-        </div>
-      </section>
-      {error && <p className="error-banner" role="alert">{error}</p>}
-    </div>
-  );
-}
-
 export function MaintenanceSettings({
   onResetAppearance,
   onNavigate,
@@ -385,12 +301,12 @@ export function MaintenanceSettings({
 
   function clearLocalUiCache() {
     try {
-      localStorage.removeItem('locallm-git-settings');
-      localStorage.removeItem('locallm-git-prefs');
-      localStorage.removeItem('locallm-collapsed-folders');
-      localStorage.removeItem('locallm-project-view-v1');
-      localStorage.removeItem('locallm-project-view-v2');
-      localStorage.removeItem('locallm-project-mru-v1');
+      localStorage.removeItem('lmcode-git-settings');
+      localStorage.removeItem('lmcode-git-prefs');
+      localStorage.removeItem('lmcode-collapsed-folders');
+      localStorage.removeItem('lmcode-project-view-v1');
+      localStorage.removeItem('lmcode-project-view-v2');
+      localStorage.removeItem('lmcode-project-mru-v1');
       setNotice('Cleared local UI layout and Git preference cache.');
     } catch {
       setNotice('Local storage is unavailable in this environment.');
@@ -654,7 +570,7 @@ export function AboutSettings() {
           <div className="preference-row">
             <div className="preference-copy">
               <span className="preference-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Info size={14} /> LM Code
+                <ChatMark size={18} /> LM Code
               </span>
               <span className="preference-desc">
                 Runtime mode: {nativeAvailable ? 'Desktop (Tauri native backend)' : 'Browser preview'}

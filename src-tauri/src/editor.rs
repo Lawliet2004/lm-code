@@ -13,6 +13,8 @@ use std::{
 };
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
+const MAX_PDF_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 // Serialize editor mutations, including the hash check and atomic replacement.
 static MUTATIONS: Mutex<()> = Mutex::new(());
 
@@ -69,6 +71,93 @@ pub struct Document {
     sha256: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaDocument {
+    mime_type: String,
+    base64: String,
+    size_bytes: u64,
+    sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total_pages: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    encrypted: Option<bool>,
+}
+
+fn sniff_media_mime(bytes: &[u8]) -> Option<&'static str> {
+    crate::file_preview::sniff_media_mime(bytes)
+}
+
+pub(crate) struct ScopedFile {
+    pub bytes: Vec<u8>,
+    pub size_bytes: u64,
+    pub truncated: bool,
+    pub sha256: Option<String>,
+}
+
+/// Safely read a regular workspace file under the transaction lock without
+/// following symlinks. Files larger than `max_bytes` only read `sample_bytes`
+/// so opening huge logs, binaries, or videos stays instantaneous and bounded.
+pub(crate) fn read_scoped_file(
+    root: &str,
+    path: &str,
+    max_bytes: u64,
+    sample_bytes: u64,
+    max_hash_bytes: u64,
+) -> Result<ScopedFile, String> {
+    let editor = Editor::open(root)?;
+    let _transaction = editor
+        .transaction_lock
+        .read()
+        .map_err(|_| "Workspace transaction lock unavailable.")?;
+    crate::workspace::patch::ensure_clear(&editor.dir)?;
+    let (dir, name) = editor.parent(path)?;
+    let meta = dir
+        .symlink_metadata(&name)
+        .map_err(|e| format!("Cannot read file: {e}"))?;
+    if meta.is_symlink() || !meta.is_file() {
+        return Err("Preview supports regular files, not links or folders.".into());
+    }
+    let size_bytes = meta.len();
+    let file = dir.open(&name).map_err(|e| e.to_string())?;
+    if size_bytes > max_bytes {
+        let mut bytes = Vec::new();
+        file.take(sample_bytes)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        return Ok(ScopedFile {
+            bytes,
+            size_bytes,
+            truncated: true,
+            sha256: None,
+        });
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > max_bytes {
+        bytes.truncate(sample_bytes as usize);
+        return Ok(ScopedFile {
+            bytes,
+            size_bytes,
+            truncated: true,
+            sha256: None,
+        });
+    }
+    let sha256 = if bytes.len() as u64 <= max_hash_bytes {
+        Some(format!("{:x}", Sha256::digest(&bytes)))
+    } else {
+        None
+    };
+    Ok(ScopedFile {
+        bytes,
+        size_bytes,
+        truncated: false,
+        sha256,
+    })
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Mutation {
@@ -91,8 +180,8 @@ pub enum Mutation {
 
 pub fn validate_path(path: &str) -> Result<(), String> {
     if path.split('/').any(|part| {
-        part.eq_ignore_ascii_case(".locallm-transactions")
-            || part.to_lowercase().starts_with(".locallm-txn-")
+        part.eq_ignore_ascii_case(".lmcode-transactions")
+            || part.to_lowercase().starts_with(".lmcode-txn-")
     }) {
         return Err(
             "Internal transaction files must be managed through workspace recovery.".into(),
@@ -187,6 +276,85 @@ impl Editor {
         Ok(bytes)
     }
 
+    fn read_media_bytes(&self, path: &str, max_bytes: u64) -> Result<(Vec<u8>, &'static str), String> {
+        let _transaction = self
+            .transaction_lock
+            .read()
+            .map_err(|_| "Workspace transaction lock unavailable.")?;
+        crate::workspace::patch::ensure_clear(&self.dir)?;
+        let (dir, name) = self.parent(path)?;
+        let meta = dir
+            .symlink_metadata(&name)
+            .map_err(|e| format!("Cannot read file: {e}"))?;
+        if meta.is_symlink() || !meta.is_file() {
+            return Err("Preview supports regular files, not links or folders.".into());
+        }
+        if meta.len() > max_bytes {
+            return Err(format!(
+                "This file exceeds the {} MiB preview limit.",
+                max_bytes / 1024 / 1024
+            ));
+        }
+        let mut bytes = Vec::new();
+        dir.open(&name)
+            .map_err(|e| e.to_string())?
+            .take(max_bytes + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > max_bytes {
+            return Err(format!(
+                "This file grew beyond the {} MiB preview limit.",
+                max_bytes / 1024 / 1024
+            ));
+        }
+        let mime = sniff_media_mime(&bytes)
+            .ok_or_else(|| "Only PDF, PNG, JPEG, WebP, GIF, BMP, ICO, AVIF, HEIC, and TIFF files can be previewed as media.".to_string())?;
+        let type_cap = if mime == "application/pdf" {
+            MAX_PDF_BYTES
+        } else {
+            MAX_IMAGE_BYTES
+        };
+        if bytes.len() as u64 > type_cap {
+            return Err(format!(
+                "This file exceeds the {} MiB preview limit.",
+                type_cap / 1024 / 1024
+            ));
+        }
+        Ok((bytes, mime))
+    }
+
+    fn read_media(&self, path: &str) -> Result<MediaDocument, String> {
+        use base64::Engine;
+        let (bytes, mime) = self.read_media_bytes(path, MAX_PDF_BYTES)?;
+        let sha256 = format!("{:x}", Sha256::digest(&bytes));
+        let size_bytes = bytes.len() as u64;
+        let mut total_pages = None;
+        let mut encrypted = None;
+        if mime == "application/pdf" {
+            let mut meta = serde_json::Map::new();
+            if crate::workspace::documents::inspect_pdf(&bytes, &mut meta).is_ok() {
+                total_pages = meta.get("pages").and_then(|v| v.as_u64());
+                encrypted = meta.get("encrypted").and_then(|v| v.as_bool());
+            }
+        }
+        Ok(MediaDocument {
+            mime_type: mime.into(),
+            base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+            size_bytes,
+            sha256,
+            total_pages,
+            encrypted,
+        })
+    }
+
+    fn read_pdf_text(&self, path: &str, page: u32, count: u32) -> Result<serde_json::Value, String> {
+        let (bytes, mime) = self.read_media_bytes(path, MAX_PDF_BYTES)?;
+        if mime != "application/pdf" {
+            return Err("This file is not a valid PDF document.".into());
+        }
+        crate::workspace::documents::read_pdf(&bytes, page.max(1), count.clamp(1, 8))
+    }
+
     fn read(&self, path: &str) -> Result<Document, String> {
         let _transaction = self
             .transaction_lock
@@ -229,7 +397,7 @@ impl Editor {
         if permissions.readonly() {
             return Err("This file is read-only. Change its permissions before saving.".into());
         }
-        let temp = format!(".locallm-save-{}", uuid::Uuid::new_v4());
+        let temp = format!(".lmcode-save-{}", uuid::Uuid::new_v4());
         let result = (|| {
             let mut file = dir
                 .open_with(&temp, OpenOptions::new().write(true).create_new(true))
@@ -373,6 +541,34 @@ pub async fn editor_read(
 }
 
 #[tauri::command]
+pub async fn editor_read_media(
+    state: tauri::State<'_, crate::AppState>,
+    root: String,
+    path: String,
+) -> Result<MediaDocument, String> {
+    let root = bound_root(&state, &root)?;
+    tauri::async_runtime::spawn_blocking(move || Editor::open(&root)?.read_media(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn editor_read_pdf_text(
+    state: tauri::State<'_, crate::AppState>,
+    root: String,
+    path: String,
+    page: Option<u32>,
+    count: Option<u32>,
+) -> Result<serde_json::Value, String> {
+    let root = bound_root(&state, &root)?;
+    let start = page.unwrap_or(1);
+    let count = count.unwrap_or(4);
+    tauri::async_runtime::spawn_blocking(move || Editor::open(&root)?.read_pdf_text(&path, start, count))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub async fn editor_save(
     state: tauri::State<'_, crate::AppState>,
     root: String,
@@ -409,7 +605,7 @@ mod tests {
         std::fs::write(root.path().join("a.txt"), "before").unwrap();
         let editor = Editor::open(root.path().to_str().unwrap()).unwrap();
         let doc = editor.read("a.txt").unwrap();
-        let journal = root.path().join(".locallm-transactions");
+        let journal = root.path().join(".lmcode-transactions");
         std::fs::create_dir(&journal).unwrap();
         std::fs::write(
             journal.join(format!("{}.json", "a".repeat(32))),
@@ -433,7 +629,7 @@ mod tests {
             std::fs::read_to_string(root.path().join("a.txt")).unwrap(),
             "before"
         );
-        for path in [".locallm-transactions", "sub/.locallm-txn-forged-old"] {
+        for path in [".lmcode-transactions", "sub/.lmcode-txn-forged-old"] {
             assert!(validate_path(path).is_err());
         }
         assert!(
@@ -600,5 +796,74 @@ mod tests {
             std::fs::read_to_string(outside.path().join("secret")).unwrap(),
             "untouched"
         );
+    }
+
+    #[test]
+    fn media_reader_sniffs_magic_bytes_rejects_arbitrary_binary_and_extracts_pdf_text() {
+        let temp = tempfile::tempdir().unwrap();
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        std::fs::write(temp.path().join("photo.png"), png).unwrap();
+        std::fs::write(temp.path().join("fake.pdf"), b"not actually a pdf").unwrap();
+        std::fs::write(temp.path().join("note.txt"), b"hello").unwrap();
+
+        let editor = Editor::open(temp.path().to_str().unwrap()).unwrap();
+        let media = editor.read_media("photo.png").unwrap();
+        assert_eq!(media.mime_type, "image/png");
+        assert_eq!(media.size_bytes, png.len() as u64);
+        assert!(editor.read_media("fake.pdf").is_err());
+        assert!(editor.read_media("note.txt").is_err());
+        assert!(editor.read_pdf_text("photo.png", 1, 1).is_err());
+
+        // Minimal valid 1-page PDF with text layer.
+        use lopdf::dictionary;
+        let mut doc = lopdf::Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let resources_id = doc.add_object(dictionary! {
+            "Font" => dictionary! {
+                "F1" => font_id,
+            },
+        });
+        let content = lopdf::content::Content {
+            operations: vec![
+                lopdf::content::Operation::new("BT", vec![]),
+                lopdf::content::Operation::new("Tf", vec!["F1".into(), 12.into()]),
+                lopdf::content::Operation::new("Tj", vec![lopdf::Object::string_literal("Sidebar PDF")]),
+                lopdf::content::Operation::new("ET", vec![]),
+            ],
+        };
+        let content_id = doc.add_object(lopdf::Stream::new(dictionary! {}, content.encode().unwrap()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => content_id,
+            "Resources" => resources_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+        });
+        doc.objects.insert(pages_id, lopdf::Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }));
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let pdf_path = temp.path().join("sample.pdf");
+        doc.save(&pdf_path).unwrap();
+
+        let pdf_media = editor.read_media("sample.pdf").unwrap();
+        assert_eq!(pdf_media.mime_type, "application/pdf");
+        assert_eq!(pdf_media.total_pages, Some(1));
+        assert_eq!(pdf_media.encrypted, Some(false));
+
+        let extracted = editor.read_pdf_text("sample.pdf", 1, 2).unwrap();
+        assert_eq!(extracted["totalPages"], 1);
+        assert!(extracted["pages"][0]["text"].as_str().unwrap().contains("Sidebar PDF"));
     }
 }

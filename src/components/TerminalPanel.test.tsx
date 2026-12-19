@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   terminalInput: vi.fn(),
   terminalResize: vi.fn(),
   terminalAck: vi.fn(),
-  attachHandlers: new Map<string, (e: { type: string; data?: string; seq?: number }) => void>(),
+  attachHandlers: new Map<string, (e: { type: string; data?: string; seq?: number; cwd?: string | null; home?: string | null; title?: string | null; processName?: string | null }) => void>(),
   instances: [] as { write: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn>; options: Record<string, unknown> }[],
 }));
 
@@ -149,5 +149,43 @@ describe('TerminalPanel', () => {
     document.documentElement.style.removeProperty('--code-font-size');
     document.documentElement.style.removeProperty('--text');
     delete document.documentElement.dataset.motion;
+  });
+
+  it('renders only the terminal without the path or action toolbar', async () => {
+    const { container, queryByText, queryByRole } = render(<TerminalPanel tabKey="tab-clean" root="/home/papan/Desktop/Projects/lm-code" />);
+    await waitFor(() => expect(mocks.terminalAttach).toHaveBeenCalledTimes(1));
+    expect(container.querySelector('.terminal-toolbar')).toBeNull();
+    expect(queryByText('/home/papan/Desktop/Projects/lm-code')).toBeNull();
+    expect(queryByRole('button', { name: 'Clear terminal' })).toBeNull();
+    expect(queryByRole('button', { name: 'Restart terminal' })).toBeNull();
+    expect(container.querySelector('.terminal-host')).not.toBeNull();
+  });
+
+  it('reports live cwd, title, and process metadata on attach and meta events', async () => {
+    const onMetaChange = vi.fn();
+    mocks.terminalAttach.mockImplementationOnce((id: string, onEvent: (e: { type: string; cwd?: string | null; home?: string | null; title?: string | null; processName?: string | null }) => void) => {
+      mocks.attachHandlers.set(id, onEvent);
+      return Promise.resolve({ id, exited: false, cwd: '/home/papan/repo', home: '/home/papan', title: null, processName: null });
+    });
+    render(<TerminalPanel tabKey="tab-meta" root="/home/papan/repo" onMetaChange={onMetaChange} />);
+    await waitFor(() => expect(onMetaChange).toHaveBeenCalledWith({
+      cwd: '/home/papan/repo',
+      home: '/home/papan',
+      title: null,
+      processName: null,
+    }));
+    act(() => mocks.attachHandlers.get('pty-1')?.({
+      type: 'meta',
+      cwd: '/home/papan/repo/src',
+      home: '/home/papan',
+      title: 'cargo test',
+      processName: 'cargo',
+    }));
+    expect(onMetaChange).toHaveBeenLastCalledWith({
+      cwd: '/home/papan/repo/src',
+      home: '/home/papan',
+      title: 'cargo test',
+      processName: 'cargo',
+    });
   });
 });

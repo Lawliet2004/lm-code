@@ -424,6 +424,13 @@ impl Skills {
             .map_err(|_| "This file is binary and cannot be displayed as text.".into())
     }
     pub fn instructions(&self, ids: &[String]) -> Result<String, String> {
+        Ok(self.instructions_and_reader(ids, false)?.0)
+    }
+    pub fn instructions_and_reader(
+        &self,
+        ids: &[String],
+        include_reader: bool,
+    ) -> Result<(String, Option<crate::connectors::AgentTool>), String> {
         let mut context = String::new();
         for id in ids {
             context.push_str(&format!(
@@ -438,7 +445,12 @@ impl Skills {
         if context.len() > 65_536 {
             return Err("Selected skill instructions exceed 64 KiB. Activate fewer skills for this conversation.".into());
         }
-        Ok(context)
+        let reader = if include_reader && !ids.is_empty() {
+            Some(self.build_reader(ids))
+        } else {
+            None
+        };
+        Ok((context, reader))
     }
     pub fn reader(
         &self,
@@ -450,7 +462,10 @@ impl Skills {
         for id in active {
             self.read(id, "SKILL.md")?;
         }
-        Ok(Some(crate::connectors::AgentTool::skills(std::sync::Arc::new(SkillReader {
+        Ok(Some(self.build_reader(active)))
+    }
+    fn build_reader(&self, active: &[String]) -> crate::connectors::AgentTool {
+        crate::connectors::AgentTool::skills(std::sync::Arc::new(SkillReader {
             manager: self.clone(), active: active.to_vec(),
         }), crate::connectors::ToolView {
             name: "read_file".into(),
@@ -460,7 +475,7 @@ impl Skills {
                 "start_line":{"type":"integer","minimum":1,"default":1},
                 "line_count":{"type":"integer","minimum":1,"maximum":500,"default":200}
             },"required":["skill_id","path"],"additionalProperties":false}),
-        })))
+        })
     }
     pub async fn install(&self, id: &str) -> Result<(), String> {
         let skill = skill(id)?;
@@ -1147,9 +1162,9 @@ mod tests {
             .size;
         std::fs::write(outside.path().join("SKILL.md"), vec![b'x'; size]).unwrap();
         let output = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", "New-Item -ItemType Junction -Path $env:LOCALLM_TEST_LINK -Target $env:LOCALLM_TEST_TARGET -ErrorAction Stop | Out-Null"])
-            .env("LOCALLM_TEST_LINK", manager.directory(&item))
-            .env("LOCALLM_TEST_TARGET", outside.path())
+            .args(["-NoProfile", "-NonInteractive", "-Command", "New-Item -ItemType Junction -Path $env:LMCODE_TEST_LINK -Target $env:LMCODE_TEST_TARGET -ErrorAction Stop | Out-Null"])
+            .env("LMCODE_TEST_LINK", manager.directory(&item))
+            .env("LMCODE_TEST_TARGET", outside.path())
             .creation_flags(0x08000000).output().unwrap();
         assert!(
             output.status.success(),

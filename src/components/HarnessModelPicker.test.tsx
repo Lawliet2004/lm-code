@@ -1,8 +1,9 @@
+import { useState } from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { HarnessModelPicker } from './HarnessModelPicker';
-import type { ExternalHarnessConfig, HarnessDetectionStatus } from '../lib/types';
+import type { ExternalHarnessConfig, HarnessDetectionStatus, HarnessSelectionChange } from '../lib/types';
 
 async function chooseAccount(name: RegExp) {
   await userEvent.click(screen.getByRole('button', { name }));
@@ -367,6 +368,71 @@ describe('HarnessModelPicker', () => {
       model: 'gemini-4-neon',
       reasoningEffort: 'high',
     });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('keeps the picker open with thinking levels when selecting a model on another provider, and closes for models without efforts', async () => {
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+
+    function ControlledPicker() {
+      const [selection, setSelection] = useState<HarnessSelectionChange>({
+        harness: 'antigravity-work',
+        model: 'gemini-4-hydrogen',
+        reasoningEffort: 'high',
+      });
+      return (
+        <HarnessModelPicker
+          externalHarnesses={sampleHarnesses}
+          externalHarnessConfig={sampleConfig}
+          activeHarness={selection.harness}
+          activeHarnessModel={selection.model}
+          activeHarnessEffort={selection.reasoningEffort}
+          onSelectHarnessSelection={async next => {
+            onSelect(next);
+            setSelection(next);
+          }}
+          providers={[]}
+          downloadedModels={[]}
+          onConfigure={vi.fn()}
+          onClose={onClose}
+        />
+      );
+    }
+
+    render(<ControlledPicker />);
+
+    await chooseAccount(/^ChatGPT/);
+    expect(screen.queryByRole('listbox', { name: 'Thinking level' })).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: /^GPT-6-Luna/ }));
+    expect(onSelect).toHaveBeenLastCalledWith({
+      harness: 'codex',
+      model: 'gpt-6-luna',
+      reasoningEffort: 'medium',
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    const thinking = screen.getByRole('listbox', { name: 'Thinking level' });
+    expect(within(thinking).getByRole('option', { name: 'Medium' })).toHaveAttribute('aria-selected', 'true');
+
+    await userEvent.click(within(thinking).getByRole('option', { name: 'Low' }));
+    expect(onSelect).toHaveBeenLastCalledWith({
+      harness: 'codex',
+      model: 'gpt-6-luna',
+      reasoningEffort: 'low',
+    });
+    expect(within(thinking).getByRole('option', { name: 'Low' })).toHaveAttribute('aria-selected', 'true');
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Models without thinking levels still close immediately
+    await chooseAccount(/^Grok/);
+    await userEvent.click(screen.getByRole('button', { name: /^grok-4\.7/ }));
+    expect(onSelect).toHaveBeenLastCalledWith({
+      harness: 'grok',
+      model: 'grok-4.7',
+      reasoningEffort: '',
+    });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
@@ -482,7 +548,7 @@ it('shows the default provider badge and lets the user set any provider or model
   // Switch to built-in API providers & local models and set an API model as default
   await chooseAccount(/^OpenAI/);
   await userEvent.click(screen.getByRole('button', { name: 'Set gpt-4o as default' }));
-  expect(onSetDefaultProvider).toHaveBeenCalledWith('locallm', {
+  expect(onSetDefaultProvider).toHaveBeenCalledWith('lmcode', {
     preferredModel: { providerId: 'openai-api', modelId: 'gpt-4o' },
   });
 });

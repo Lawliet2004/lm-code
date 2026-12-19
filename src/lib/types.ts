@@ -297,6 +297,65 @@ export interface GitReview {
   ghAvailable?: boolean;
   files?: { path: string; status: string; previousPath?: string }[]; truncated?: boolean; stagedTree?: string | null;
 }
+export interface GitIssueActor { login: string; avatarUrl?: string | null }
+export interface GitIssueLabel { name: string; color?: string | null; description?: string | null }
+export interface GitIssueReaction { content: string; count: number; viewerHasReacted: boolean }
+export interface GitIssueComment {
+  id: string;
+  author?: GitIssueActor | null;
+  body: string;
+  createdAt: string;
+  updatedAt?: string;
+  url?: string;
+  reactions?: GitIssueReaction[];
+}
+export interface GitIssueTimelineEvent {
+  kind: string;
+  actor?: GitIssueActor | null;
+  createdAt: string;
+  label?: GitIssueLabel | null;
+  assignee?: GitIssueActor | null;
+  refRepo?: string;
+  refNumber?: number | string | null;
+  refTitle?: string | null;
+  refUrl?: string | null;
+  refType?: string | null;
+  previousTitle?: string | null;
+  currentTitle?: string | null;
+  milestone?: string | null;
+  stateReason?: string | null;
+}
+export interface GitIssueRepoInfo { nameWithOwner: string; url: string; host: string }
+export interface GitIssueSummary {
+  id?: string | null;
+  number: number;
+  title: string;
+  state?: string | null;
+  stateReason?: string | null;
+  url: string;
+  author?: GitIssueActor | null;
+  assignees?: GitIssueActor[];
+  labels: GitIssueLabel[];
+  commentsCount?: number;
+  createdAt: string;
+  updatedAt: string;
+  closedAt?: string | null;
+  repo?: string;
+  projectPath?: string;
+  projectName?: string;
+}
+export interface GitIssueDetail extends GitIssueSummary {
+  body: string;
+  reactions?: GitIssueReaction[];
+  comments: GitIssueComment[];
+  events: GitIssueTimelineEvent[];
+  repoUrl?: string;
+}
+export interface GitIssueMeta {
+  labels: GitIssueLabel[];
+  assignableUsers: GitIssueActor[];
+  repo?: GitIssueRepoInfo;
+}
 export type GitAction =
   | { action: 'stage' | 'unstage'; paths: string[] }
   | { action: 'stageAll' }
@@ -318,6 +377,15 @@ export type GitAction =
   | { action: 'worktreeRemove'; path: string; confirmed: boolean }
   | { action: 'worktreePrune' }
   | { action: 'ghPullRequests' }
+  | { action: 'ghIssues'; state?: 'open' | 'closed' | 'all' }
+  | { action: 'ghIssueDetail'; number: number }
+  | { action: 'ghIssueMeta' }
+  | { action: 'ghIssueComment'; number: number; body: string }
+  | { action: 'ghIssueCreate'; title: string; body?: string; labels?: string[] }
+  | { action: 'ghIssueState'; number: number; state: 'open' | 'closed' | 'not_planned' }
+  | { action: 'ghIssueLabels'; number: number; add?: string[]; remove?: string[] }
+  | { action: 'ghIssueAssignees'; number: number; add?: string[]; remove?: string[] }
+  | { action: 'ghIssueReaction'; subjectId: string; content: string; remove?: boolean }
   | { action: 'init' };
 export interface GitHistoryEntry { id: string; shortId: string; author: string; date: string; subject: string }
 export interface ExecutionConfig {
@@ -553,7 +621,7 @@ export interface CustomTemplateInput {
 }
 
 export type ProviderDriverKind =
-  | 'locallm'
+  | 'lmcode'
   | 'codex'
   | 'claude-code'
   | 'grok'

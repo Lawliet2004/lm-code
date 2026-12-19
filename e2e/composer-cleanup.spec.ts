@@ -6,7 +6,7 @@ test.use({ screenshot: 'off', reducedMotion: 'reduce' });
 async function setup(page: Page, theme = 'dark', stopped = false) {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.addInitScript(theme => localStorage.setItem('locallm-appearance', JSON.stringify({ theme, accent: 'amber', motion: 'reduced' })), theme);
+  await page.addInitScript(theme => localStorage.setItem('lmcode-appearance', JSON.stringify({ theme, accent: 'amber', motion: 'reduced' })), theme);
   const fixture = readFileSync('e2e/fixtures/audit-api.js', 'utf8') + '\n' + readFileSync('e2e/fixtures/review-api.js', 'utf8') + `
 api.localReasoningCapability=async()=>"enable_thinking";
 const originalBootstrap=api.bootstrap;

@@ -160,7 +160,7 @@ export function GeneralSettings({
               updateDefaultProvider(id, { modelId })
             }
             onSelectDefaultBuiltInModel={selection =>
-              updateDefaultProvider('locallm', { preferredModel: selection })
+              updateDefaultProvider('lmcode', { preferredModel: selection })
             }
             onOpenHarnesses={() => onPage('harnesses')}
             onOpenApiProviders={() => onPage('api-providers')}

@@ -10,7 +10,7 @@ it('reopens saved activities and continues in chat without switching modes', asy
   const sourceText = JSON.stringify({ title: 'Limits', id: 'limits', questions: [
     { id: 'q1', type: 'mcq', prompt: 'What is the limit of x as x approaches 1?', options: ['0','1'], answer: 1 },
   ] });
-  localStorage.setItem('locallm:kw:saved-artifacts', JSON.stringify([
+  localStorage.setItem('lmcode:kw:saved-artifacts', JSON.stringify([
     { id: 'saved', title: 'Limits', kind: 'quiz', sourceText, updatedAt: 1 },
   ]));
   render(<KnowledgeWorkspace onStartInChat={start} />);
@@ -20,7 +20,7 @@ it('reopens saved activities and continues in chat without switching modes', asy
   await user.click(screen.getByRole('button', { name: 'Check answers' }));
   await user.click(screen.getByRole('button', { name: 'Continue in chat' }));
   expect(start).toHaveBeenCalledWith(expect.stringContaining(sourceText));
-  expect(localStorage.getItem('locallm:work-mode')).toBeNull();
+  expect(localStorage.getItem('lmcode:work-mode')).toBeNull();
   await user.click(screen.getByRole('tab', { name: /Progress/ }));
   expect(await screen.findByText(/Avg score 100%/)).toBeVisible();
 });

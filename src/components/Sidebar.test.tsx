@@ -5,6 +5,7 @@ import { Sidebar } from './Sidebar';
 import type { WorkspaceIndex, Conversation } from '../lib/types';
 
 const mocks = vi.hoisted(() => ({
+  projectBranches: vi.fn(),
   projectRepositories: vi.fn(),
   removeProject: vi.fn(),
   saveProject: vi.fn(),
@@ -21,6 +22,7 @@ vi.mock('../lib/api', () => ({
   nativeAvailable: true,
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   api: {
+    projectBranches: mocks.projectBranches,
     projectRepositories: mocks.projectRepositories,
     removeProject: mocks.removeProject,
     saveProject: mocks.saveProject,
@@ -47,6 +49,7 @@ describe('Sidebar project folders and actions', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.projectBranches.mockResolvedValue({});
     localStorage.clear();
     mocks.confirm.mockResolvedValue(true);
     mocks.removeProject.mockImplementation(async (id: string) => ({
@@ -58,8 +61,48 @@ describe('Sidebar project folders and actions', () => {
     }));
   });
 
+  it('shows compact single-line rows when grouped by project and detailed folder/branch rows when grouped by none', async () => {
+    const user = userEvent.setup();
+    mocks.projectBranches.mockResolvedValueOnce({ 'alpha-proj': 'feature/sidebar' });
+    render(<Sidebar page="chat" onPage={vi.fn()} conversations={sampleConversations} activeId="chat-1"
+      onSelect={vi.fn()} onNew={vi.fn()} busy={false} search="" onSearch={vi.fn()}
+      theme="dark" onTheme={vi.fn()} workspace={sampleWorkspace} />);
+
+    // Default Project grouping renders compact single-line rows without folder badge or branch.
+    const compactRow = screen.getByRole('button', { name: 'Alpha task chat' });
+    expect(compactRow.closest('.codex-chat-item')).toHaveClass('is-compact');
+    expect(compactRow.querySelector('.thread-project')).toBeNull();
+    expect(compactRow.querySelector('.thread-branch')).toBeNull();
+    expect(compactRow.parentElement?.querySelector('time')).toHaveAttribute('datetime', new Date(1000).toISOString());
+    const unfiledCompact = screen.getByRole('button', { name: 'General unfiled chat' });
+    expect(unfiledCompact.closest('.codex-chat-item')).toHaveClass('is-compact');
+    expect(unfiledCompact.querySelector('.thread-project')).toBeNull();
+    expect(mocks.projectBranches).not.toHaveBeenCalled();
+
+    // Switching Group By to None switches to detailed rows with folder name, branch, and live refresh.
+    await user.click(screen.getByRole('button', { name: 'Project view options' }));
+    await user.click(screen.getByRole('button', { name: /Group By/ }));
+    await user.click(screen.getByRole('menuitemradio', { name: 'None' }));
+    expect(screen.getByText('Conversations', { selector: '.sidebar-section-header span' })).toBeVisible();
+    const detailedRow = screen.getByRole('button', { name: 'Alpha task chat' });
+    expect(detailedRow.closest('.codex-chat-item')).toHaveClass('is-detailed');
+    expect(within(detailedRow).getByText('Alpha Project')).toBeVisible();
+    expect(await within(detailedRow).findByText('feature/sidebar')).toBeVisible();
+    expect(mocks.projectBranches).toHaveBeenCalledWith(['alpha-proj']);
+    expect(detailedRow.parentElement?.querySelector('time')).toHaveAttribute('datetime', new Date(1000).toISOString());
+    const unfiledDetailed = screen.getByRole('button', { name: 'General unfiled chat' });
+    expect(unfiledDetailed.closest('.codex-chat-item')).toHaveClass('is-detailed');
+    expect(within(unfiledDetailed).getByText('No project')).toBeVisible();
+    expect(unfiledDetailed.querySelector('.thread-branch')).toBeNull();
+
+    mocks.projectBranches.mockResolvedValueOnce({ 'alpha-proj': 'main' });
+    window.dispatchEvent(new Event('lmcode:git-branch-changed'));
+    expect(await within(detailedRow).findByText('main')).toBeVisible();
+    expect(within(detailedRow).queryByText('feature/sidebar')).toBeNull();
+  });
+
   it('shows the request instead of a truncated attachment payload', () => {
-    const conversations = [{ ...sampleConversations[0], title: '{"kind":"locallm-attachments-v1","text":"Review this image","attachments":[' }];
+    const conversations = [{ ...sampleConversations[0], title: '{"kind":"lmcode-attachments-v1","text":"Review this image","attachments":[' }];
     render(<Sidebar page="chat" onPage={vi.fn()} conversations={conversations} activeId="chat-1"
       onSelect={vi.fn()} onNew={vi.fn()} busy={false} search="" onSearch={vi.fn()}
       theme="dark" onTheme={vi.fn()} workspace={sampleWorkspace} />);
@@ -84,9 +127,9 @@ describe('Sidebar project folders and actions', () => {
       />
     );
 
-    expect(screen.getByText('Alpha Project')).toBeInTheDocument();
+    expect(screen.getByText('Alpha Project', { selector: '.codex-folder-name' })).toBeInTheDocument();
     expect(screen.getByText('Beta Project')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'New chat in localLM' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'New chat in lmCode' })).not.toBeInTheDocument();
     expect(screen.queryByText('Documents')).not.toBeInTheDocument();
   });
 
@@ -245,7 +288,7 @@ describe('Sidebar project folders and actions', () => {
       expect(screen.getByRole('button', { name: `Delete folder ${name}` })).toBeInTheDocument();
       expect(screen.getByRole('button', { name: `Options for ${name}` })).toBeInTheDocument();
     }
-    expect(screen.queryByRole('button', { name: 'Delete folder localLM' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Delete folder lmCode' })).not.toBeInTheDocument();
   });
 
   it('renders unassigned chats flat without a folder', () => {
@@ -268,7 +311,7 @@ describe('Sidebar project folders and actions', () => {
 
     // chat-2 has projectId: null — it appears flat, outside any folder
     expect(screen.getByText('General unfiled chat')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'New chat in localLM' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'New chat in lmCode' })).not.toBeInTheDocument();
   });
 
   it('scopes the top New chat button to the active folder', async () => {
@@ -635,14 +678,14 @@ describe('Sidebar project folders and actions', () => {
       />
     );
 
-    const folderHeader = screen.getByText('Alpha Project');
+    const folderHeader = screen.getByText('Alpha Project', { selector: '.codex-folder-name' });
     await userEvent.click(folderHeader);
 
     // Previously, clicking a folder header called onProject(projectId) which caused bugs
     expect(onProject).not.toHaveBeenCalled();
   });
 
-  it('renders the localLM brand button and navigates home', async () => {
+  it('renders the lmCode brand button and navigates home', async () => {
     const onPage = vi.fn();
 
     render(
@@ -663,7 +706,8 @@ describe('Sidebar project folders and actions', () => {
     );
 
     const brandBtn = screen.getByRole('button', { name: 'LM Code home' });
-    expect(brandBtn).toHaveTextContent('LM Code');
+    expect(brandBtn).not.toHaveTextContent('LM Code');
+    expect(brandBtn.querySelector('img.chat-mark')).not.toBeNull();
 
     await userEvent.click(brandBtn);
     expect(onPage).toHaveBeenCalledWith('chat');
@@ -742,7 +786,10 @@ describe('Project view options', () => {
     await user.click(screen.getByRole('button', { name: /Group By/ }));
     await user.click(screen.getByRole('menuitemradio', { name: 'Status' }));
     expect(screen.getByRole('button', { name: 'Working' })).toBeVisible();
+    expect(screen.getByText('Status', { selector: '.sidebar-section-header span' })).toBeVisible();
     expect(screen.queryByLabelText('Delete folder Working')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Alpha' }).closest('.codex-chat-item')).toHaveClass('is-compact');
+    expect(screen.getByRole('button', { name: 'Alpha' }).querySelector('.thread-project')).toBeNull();
     await user.keyboard('{Escape}');
     expect(trigger()).toHaveFocus();
     first.unmount();
@@ -794,7 +841,10 @@ describe('Project view options', () => {
     await user.hover(screen.getByRole('button', { name: /Group By/ }));
     await user.click(await screen.findByRole('menuitemradio', { name: 'Repo' }));
     expect(await screen.findByRole('button', { name: 'shared' })).toBeVisible();
+    expect(screen.getByText('Repositories', { selector: '.sidebar-section-header span' })).toBeVisible();
     expect(chats()).toEqual(['Beta', 'Alpha']);
+    expect(screen.getByRole('button', { name: 'Alpha' }).closest('.codex-chat-item')).toHaveClass('is-compact');
+    expect(screen.getByRole('button', { name: 'Alpha' }).querySelector('.thread-project')).toBeNull();
     await user.click(screen.getByRole('button', { name: /Group By/ }));
     await user.click(screen.getByRole('menuitemradio', { name: 'Project' }));
     expect(screen.getByRole('button', { name: 'Tools' })).toBeVisible();
@@ -889,7 +939,7 @@ describe('Project view options', () => {
     await user.click(screen.getByRole('switch', { name: 'Pin Running' }));
     const pinned = screen.getByRole('region', { name: 'Pinned' });
     const topCopy = within(pinned).getByRole('button', { name: 'Beta' });
-    expect(topCopy).toHaveAccessibleDescription('App, Working');
+    expect(topCopy).toHaveAccessibleDescription(/^App, \d+mo, Working$/);
     expect(topCopy).toHaveTextContent('App');
     expect(chats()).toEqual(['Beta', 'Alpha', 'Beta']);
     expect(document.querySelectorAll('.codex-chat-btn [data-running-indicator="four-dots"]')).toHaveLength(2);
@@ -909,7 +959,7 @@ describe('Project view options', () => {
   });
 
   it('updates existing animated profiles once and preserves later choices and Off', async () => {
-    const key = 'locallm-project-view-v2';
+    const key = 'lmcode-project-view-v2';
     localStorage.setItem(key, JSON.stringify({ 'Running Indicator': 'Spinner', autoPin: true }));
     const first = render(<Sidebar {...props} />);
     expect(document.querySelectorAll('.codex-chat-btn [data-running-indicator="orbit"]')).toHaveLength(2);
@@ -938,8 +988,8 @@ describe('Project view options', () => {
   });
 
   it('reveals a collapsed project temporarily, including active tasks beyond the first six', async () => {
-    localStorage.setItem('locallm-collapsed-folders', JSON.stringify({ p: true }));
-    localStorage.setItem('locallm-project-view-v2', JSON.stringify({ autoPin: true }));
+    localStorage.setItem('lmcode-collapsed-folders', JSON.stringify({ p: true }));
+    localStorage.setItem('lmcode-project-view-v2', JSON.stringify({ autoPin: true }));
     const conversations = Array.from({ length: 8 }, (_, i) => ({
       ...props.conversations[0], id: String(i), title: `Task ${i}`, updatedAt: i + 1,
     }));
@@ -962,7 +1012,7 @@ describe('Project view options', () => {
   });
 
   it('keeps manual pins after completion and edits only the copy that opened the menu', async () => {
-    localStorage.setItem('locallm-project-view-v2', JSON.stringify({ autoPin: true }));
+    localStorage.setItem('lmcode-project-view-v2', JSON.stringify({ autoPin: true }));
     const data = { ...props, workspace: { ...workspace, tasks: {
       ...workspace.tasks, a: { ...workspace.tasks.a, pinned: true },
     } } };
@@ -978,7 +1028,7 @@ describe('Project view options', () => {
   });
 
   it('keeps approvals visible without spinning and shows search results only once', () => {
-    localStorage.setItem('locallm-project-view-v2', JSON.stringify({ autoPin: true }));
+    localStorage.setItem('lmcode-project-view-v2', JSON.stringify({ autoPin: true }));
     const data = { ...props, sessionRuns: { a: { ...props.sessionRuns.a, generating: false,
       approvals: [{ id: '1', connector: 'Workspace', name: 'write', arguments: {} }],
     } } };
@@ -995,6 +1045,78 @@ describe('Project view options', () => {
       ...workspace.tasks, b: { ...workspace.tasks.b, sideChat: true },
     } }} />);
     expect(chats()).toEqual(['Alpha']);
+  });
+
+  it('adapts row layout, section headings, pinned rows, archived rows, subtitles, and search across every grouping', async () => {
+    const user = userEvent.setup();
+    mocks.projectBranches.mockResolvedValue({ p: 'main' });
+    const data = {
+      ...props,
+      sessionRuns: {
+        a: {
+          ...props.sessionRuns.a,
+          generating: false,
+          approvals: [{ id: '1', connector: 'Workspace', name: 'write', arguments: {} }],
+        },
+      },
+    };
+    const { rerender } = render(<Sidebar {...data} />);
+
+    // Environment grouping uses compact single-line rows and Environments heading.
+    await user.click(trigger());
+    await user.click(screen.getByRole('button', { name: /Group By/ }));
+    await user.click(screen.getByRole('menuitemradio', { name: 'Environment' }));
+    expect(screen.getByText('Environments', { selector: '.sidebar-section-header span' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Built-in' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Alpha' }).closest('.codex-chat-item')).toHaveClass('is-compact');
+    expect(screen.getByRole('button', { name: 'Alpha' }).querySelector('.thread-project')).toBeNull();
+
+    // Subtitle: Model still renders on compact rows without adding folder or branch metadata.
+    await user.click(screen.getByRole('button', { name: /Subtitle/ }));
+    await user.click(screen.getByRole('menuitemradio', { name: 'Model' }));
+    expect(within(screen.getByRole('button', { name: 'Beta' })).getByText('test')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Beta' }).querySelector('.thread-project')).toBeNull();
+
+    // Status grouping suppresses redundant status subtitle inside status groups, while keeping it in Pinned.
+    await user.click(screen.getByRole('button', { name: /Subtitle/ }));
+    await user.click(screen.getByRole('menuitemradio', { name: 'Status' }));
+    await user.click(screen.getByRole('button', { name: /Group By/ }));
+    await user.click(screen.getByRole('menuitemradio', { name: 'Status' }));
+    await user.click(screen.getByRole('switch', { name: 'Pin Running' }));
+    const pinned = within(screen.getByRole('region', { name: 'Pinned' }));
+    expect(pinned.getByText('Input needed')).toBeVisible();
+    expect(screen.getAllByText('Input needed', { selector: 'small' })).toHaveLength(1);
+    expect(screen.queryAllByText('Idle', { selector: 'small' })).toHaveLength(0);
+
+    // Search results are flat cross-project lists so they switch to detailed layout with folder & branch.
+    rerender(<Sidebar {...data} search="Alpha" />);
+    const searchRow = screen.getByRole('button', { name: 'Alpha' });
+    expect(searchRow.closest('.codex-chat-item')).toHaveClass('is-detailed');
+    expect(within(searchRow).getByText('Tools')).toBeVisible();
+    expect(await within(searchRow).findByText('main')).toBeVisible();
+    expect(within(searchRow).getByText('Input needed')).toBeVisible();
+
+    // Archived inline section and Archived Only follow the active grouping mode.
+    rerender(<Sidebar {...data} search="" />);
+    await user.click(trigger());
+    await user.click(screen.getByRole('button', { name: /Group By/ }));
+    await user.click(screen.getByRole('menuitemradio', { name: 'None' }));
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button', { name: 'Archived' }));
+    const archivedRow = screen.getByRole('button', { name: 'Gamma' });
+    expect(archivedRow.closest('.codex-nested-tasks')).toHaveClass('is-detailed');
+    expect(archivedRow.closest('.codex-chat-item')).toHaveClass('is-detailed');
+    expect(within(archivedRow).getByText('App')).toBeVisible();
+    expect(within(screen.getByRole('region', { name: 'Pinned' })).getByRole('button', { name: 'Alpha' }).closest('.codex-chat-item')).toHaveClass('is-detailed');
+
+    await user.click(trigger());
+    await user.click(screen.getByRole('switch', { name: 'Archived Only' }));
+    expect(screen.getByRole('button', { name: 'Gamma' }).closest('.codex-chat-item')).toHaveClass('is-detailed');
+    await user.click(screen.getByRole('button', { name: /Group By/ }));
+    await user.click(screen.getByRole('menuitemradio', { name: 'Project' }));
+    expect(screen.getByRole('button', { name: 'Gamma' }).closest('.codex-chat-item')).toHaveClass('is-compact');
+    expect(screen.getByRole('button', { name: 'Gamma' }).querySelector('.thread-project')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Gamma' }).closest('.codex-nested-tasks')).not.toHaveClass('is-detailed');
   });
 
   it('prevents text selection and toggles sidebar-resizing while dragging the resize handle', () => {
@@ -1027,7 +1149,7 @@ describe('Project view options', () => {
 
       fireEvent.pointerUp(handle, { pointerId: 7, clientX: 340 });
       expect(document.documentElement.classList.contains('sidebar-resizing')).toBe(false);
-      expect(localStorage.getItem('locallm-sidebar-width')).toBe('340');
+      expect(localStorage.getItem('lmcode-sidebar-width')).toBe('340');
 
       // Double-click resets to default width.
       fireEvent.doubleClick(handle);

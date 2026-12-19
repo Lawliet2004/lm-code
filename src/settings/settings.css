@@ -20,6 +20,15 @@
   color: var(--text);
   box-shadow: var(--shadow-lg);
   overflow: hidden;
+  contain: layout style;
+}
+
+@keyframes settings-modal-in {
+  from { opacity: 0; transform: scale(0.985); }
+}
+
+.settings-modal[open] {
+  animation: settings-modal-in calc(140ms * var(--motion-scale)) var(--ease);
 }
 
 .settings-modal::backdrop {
@@ -139,6 +148,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 8px 0 10px;
   scrollbar-width: thin;
 }
@@ -305,12 +315,21 @@
   color: var(--text);
 }
 
+.settings-modal[data-page="projects"] .settings-modal-content {
+  background: var(--surface);
+}
+
+.settings-modal[data-page="projects"] .settings-topbar {
+  border-bottom-color: transparent;
+}
+
 .settings-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   scrollbar-gutter: stable;
-  scroll-behavior: smooth;
+  contain: layout style;
 }
 
 /* Unified Page Column & Headings */

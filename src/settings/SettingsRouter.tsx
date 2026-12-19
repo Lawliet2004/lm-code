@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import type { ProviderHub } from '../hooks/useProviderHub';
 import type { Page } from '../components/Sidebar';
 import type {
@@ -14,33 +15,36 @@ import type {
 } from '../lib/types';
 import type { AppearancePreferences, ResolvedTheme } from '../lib/appearance';
 import { GeneralSettings } from '../components/GeneralSettings';
-import { KnowledgeWorkspace } from '../knowledge/KnowledgeWorkspace';
 import { AppearanceSettings } from '../components/AppearanceSettings';
-import { ToolsSettings } from '../components/ToolControls';
-import { Providers } from '../components/Providers';
-import { SecuritySettings } from '../components/SecuritySettings';
-import { GitSettings } from '../components/GitSettings';
-import { WorktreesSettings } from '../components/WorktreesSettings';
-import {
-  AboutSettings,
-  ArchiveSettings,
-  DiagnosticsSettings,
-  KeybindingsSettings,
-  MaintenanceSettings,
-  ProjectsSettings,
-  SnapshotsSettings,
-} from '../components/WorkspaceFeatureSettings';
-import { ChatSettings } from '../components/ChatSettings';
-import { Execution } from '../components/Execution';
-import { HooksSettings } from '../components/HooksSettings';
-import { NativeExecutionSettings } from '../components/NativeExecutionSettings';
-import { AutomationSettings } from '../components/AutomationSettings';
-import { Connectors } from '../components/Connectors';
-import { PermissionRulesSettings } from '../components/PermissionRulesSettings';
-import { PluginSettings } from '../components/PluginSettings';
-import { Skills } from '../components/Skills';
-import { VoiceAgentSettings } from '../components/VoiceAgentSettings';
 import { ProviderSettingsPanel } from './providers';
+
+const UsageSettings = lazy(() => import('../components/UsageSettings').then(m => ({ default: m.UsageSettings })));
+const GitHubSettings = lazy(() => import('../components/GitHubSettings').then(m => ({ default: m.GitHubSettings })));
+const KnowledgeWorkspace = lazy(() => import('../knowledge/KnowledgeWorkspace').then(m => ({ default: m.KnowledgeWorkspace })));
+const ToolsSettings = lazy(() => import('../components/ToolControls').then(m => ({ default: m.ToolsSettings })));
+const Providers = lazy(() => import('../components/Providers').then(m => ({ default: m.Providers })));
+const SecuritySettings = lazy(() => import('../components/SecuritySettings').then(m => ({ default: m.SecuritySettings })));
+const GitSettings = lazy(() => import('../components/GitSettings').then(m => ({ default: m.GitSettings })));
+const WorktreesSettings = lazy(() => import('../components/WorktreesSettings').then(m => ({ default: m.WorktreesSettings })));
+const AboutSettings = lazy(() => import('../components/WorkspaceFeatureSettings').then(m => ({ default: m.AboutSettings })));
+const ArchiveSettings = lazy(() => import('../components/WorkspaceFeatureSettings').then(m => ({ default: m.ArchiveSettings })));
+const DiagnosticsSettings = lazy(() => import('../components/WorkspaceFeatureSettings').then(m => ({ default: m.DiagnosticsSettings })));
+const KeybindingsSettings = lazy(() => import('../components/WorkspaceFeatureSettings').then(m => ({ default: m.KeybindingsSettings })));
+const MaintenanceSettings = lazy(() => import('../components/WorkspaceFeatureSettings').then(m => ({ default: m.MaintenanceSettings })));
+const ProjectsSettings = lazy(() => import('../components/ProjectsSettings').then(m => ({ default: m.ProjectsSettings })));
+const ThreadsSettings = lazy(() => import('../components/ThreadsSettings').then(m => ({ default: m.ThreadsSettings })));
+const SnapshotsSettings = lazy(() => import('../components/WorkspaceFeatureSettings').then(m => ({ default: m.SnapshotsSettings })));
+const ChatSettings = lazy(() => import('../components/ChatSettings').then(m => ({ default: m.ChatSettings })));
+const Execution = lazy(() => import('../components/Execution').then(m => ({ default: m.Execution })));
+const HooksSettings = lazy(() => import('../components/HooksSettings').then(m => ({ default: m.HooksSettings })));
+const NativeExecutionSettings = lazy(() => import('../components/NativeExecutionSettings').then(m => ({ default: m.NativeExecutionSettings })));
+const AutomationSettings = lazy(() => import('../components/AutomationSettings').then(m => ({ default: m.AutomationSettings })));
+const ScheduledTasksSettings = lazy(() => import('../components/ScheduledTasksSettings').then(m => ({ default: m.ScheduledTasksSettings })));
+const Connectors = lazy(() => import('../components/Connectors').then(m => ({ default: m.Connectors })));
+const PermissionRulesSettings = lazy(() => import('../components/PermissionRulesSettings').then(m => ({ default: m.PermissionRulesSettings })));
+const PluginSettings = lazy(() => import('../components/PluginSettings').then(m => ({ default: m.PluginSettings })));
+const Skills = lazy(() => import('../components/Skills').then(m => ({ default: m.Skills })));
+const VoiceAgentSettings = lazy(() => import('../components/VoiceAgentSettings').then(m => ({ default: m.VoiceAgentSettings })));
 
 export interface SettingsRouterProps {
   page: Page;
@@ -93,6 +97,7 @@ export interface SettingsRouterProps {
   onSavePreferences: (preferences: Preferences) => Promise<void>;
   onOpenGitReview: () => void;
   workspaceIndex?: import('../lib/types').WorkspaceIndex;
+  onWorkspaceChange?: (index: import('../lib/types').WorkspaceIndex) => void;
   onUnarchiveConversation?: (conversationId: string) => Promise<void>;
   onDeleteConversations?: (ids: string[]) => void;
 }
@@ -138,6 +143,7 @@ export function SettingsRouter({
   onSavePreferences,
   onOpenGitReview,
   workspaceIndex,
+  onWorkspaceChange,
   onUnarchiveConversation,
   onDeleteConversations,
 }: SettingsRouterProps) {
@@ -162,7 +168,8 @@ export function SettingsRouter({
     />
   );
 
-  switch (page) {
+  const content = (() => {
+    switch (page) {
     case 'general':
       return renderGeneral();
     case 'harnesses':
@@ -179,12 +186,39 @@ export function SettingsRouter({
           onOpenApiProviders={() => navigate('api-providers')}
         />
       );
+    case 'threads':
+      return (
+        <ThreadsSettings
+          projects={projects}
+          activeProjectId={activeProjectId}
+          activeProjectPath={activeProjectPath}
+          accessMode={accessMode}
+          providerHub={providerHub}
+          providers={data.providers}
+          preferredModel={data.preferredModel}
+          runtimeModelPath={data.runtime.modelPath}
+        />
+      );
     case 'voice-agent':
       return (
         <VoiceAgentSettings
           nativeAvailable={nativeAvailable}
           providerHub={providerHub}
           voiceState={voiceState}
+        />
+      );
+    case 'scheduled-tasks':
+      return (
+        <ScheduledTasksSettings
+          projects={projects}
+          activeProjectId={activeProjectId}
+          activeProjectPath={activeProjectPath}
+          nativeAvailable={nativeAvailable}
+          providerHub={providerHub}
+          providers={data.providers}
+          preferredModel={data.preferredModel}
+          runtimeModelPath={data.runtime.modelPath}
+          onStartInChat={onStartInChat}
         />
       );
     case 'api-providers':
@@ -239,6 +273,12 @@ export function SettingsRouter({
           busy={busy}
           nativeAvailable={nativeAvailable}
           onSave={onSavePreferences}
+          providerHub={providerHub}
+          providers={data.providers}
+          preferredModel={data.preferredModel}
+          runtimeModelPath={data.runtime.modelPath}
+          onSetDefaultProvider={onSetDefaultProvider}
+          onNavigate={navigate}
         />
       );
     case 'diagnostics':
@@ -261,6 +301,11 @@ export function SettingsRouter({
           scope={activeConversationTitle}
         />
       );
+    case 'usage':
+      return <UsageSettings providers={data.providers} hub={providerHub} />;
+    case 'issues':
+    case 'pull-requests':
+      return <GitHubSettings key={page} pulls={page === 'pull-requests'} root={activeProjectPath} projects={projects} />;
     case 'git':
       return (
         <GitSettings
@@ -286,8 +331,15 @@ export function SettingsRouter({
           projects={projects}
           activeProjectId={activeProjectId}
           activeProjectPath={activeProjectPath}
+          workspaceIndex={workspaceIndex}
+          onWorkspaceChange={onWorkspaceChange}
+          onDeleteConversations={onDeleteConversations}
           onChooseWorkspace={onChooseWorkspace}
           onOpenGit={() => navigate('git')}
+          providerHub={providerHub}
+          providers={data.providers}
+          preferredModel={data.preferredModel}
+          runtimeModelPath={data.runtime.modelPath}
         />
       );
     case 'maintenance':
@@ -336,5 +388,8 @@ export function SettingsRouter({
       return <Skills />;
     default:
       return renderGeneral();
-  }
+    }
+  })();
+
+  return <Suspense fallback={null}>{content}</Suspense>;
 }

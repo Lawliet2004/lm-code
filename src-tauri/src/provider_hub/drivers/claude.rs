@@ -264,7 +264,7 @@ async fn probe_claude_control_initialize(
             &mut stdin,
             &json!({
                 "type": "control_request",
-                "request_id": "locallm-init-1",
+                "request_id": "lmcode-init-1",
                 "request": { "subtype": "initialize" }
             }),
         )
@@ -485,20 +485,7 @@ pub fn parse_claude_stream_event(line: &str) -> Vec<ExternalEvent> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             if let Some(usage) = val.get("usage") {
-                let input_tokens = usage
-                    .get("input_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let output_tokens = usage
-                    .get("output_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                if input_tokens > 0 || output_tokens > 0 {
-                    events.push(ExternalEvent::Usage {
-                        input_tokens,
-                        output_tokens,
-                    });
-                }
+                events.push(ExternalEvent::Usage(usage.clone()));
             }
             if is_error {
                 let err = non_empty_str(val.get("result"))
@@ -785,12 +772,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn result_includes_cache_reads_and_creations_once() {
+        let raw = serde_json::json!({"type":"result","usage":{
+            "input_tokens": 10, "cache_read_input_tokens": 90,
+            "cache_creation_input_tokens": 5, "output_tokens": 7
+        }});
+        let events = parse_claude_stream_event(&raw.to_string());
+        let mut counters = crate::inference::InferenceUsage::default();
+        for event in events {
+            if let ExternalEvent::Usage(usage) = event {
+                counters.observe(&serde_json::json!({"usage":usage}));
+            }
+        }
+        assert_eq!(counters.input_tokens, Some(105));
+        assert_eq!(counters.cached_tokens, Some(90));
+        assert_eq!(counters.cache_write_tokens, Some(5));
+        assert_eq!(counters.output_tokens, Some(7));
+    }
+
+    #[test]
     fn parses_live_claude_control_initialize_models_and_account() {
         let frame = json!({
             "type": "control_response",
             "response": {
                 "subtype": "success",
-                "request_id": "locallm-init-1",
+                "request_id": "lmcode-init-1",
                 "response": {
                     "account": {
                         "email": "ada@anthropic.test",

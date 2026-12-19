@@ -214,11 +214,11 @@ impl TerminalRegistry {
             .sessions
             .remove(id)
             .ok_or("Terminal session no longer exists.")?;
-        let sentinel = format!("__LOCALLM_DONE_{}__", uuid::Uuid::new_v4().simple());
+        let sentinel = format!("__LMCODE_DONE_{}__", uuid::Uuid::new_v4().simple());
         let payload = if session.powershell {
-            format!("[Console]::InputEncoding=[System.Text.UTF8Encoding]::new(); [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); $OutputEncoding=[Console]::OutputEncoding\n$global:LASTEXITCODE=0\n{input}\n$locallm_status=if ($?) {{0}} elseif ($LASTEXITCODE) {{$LASTEXITCODE}} else {{1}}\n[Console]::Out.WriteLine(\"{sentinel}:$locallm_status\"); [Console]::Error.WriteLine(\"{sentinel}:$locallm_status\")\n")
+            format!("[Console]::InputEncoding=[System.Text.UTF8Encoding]::new(); [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); $OutputEncoding=[Console]::OutputEncoding\n$global:LASTEXITCODE=0\n{input}\n$lmcode_status=if ($?) {{0}} elseif ($LASTEXITCODE) {{$LASTEXITCODE}} else {{1}}\n[Console]::Out.WriteLine(\"{sentinel}:$lmcode_status\"); [Console]::Error.WriteLine(\"{sentinel}:$lmcode_status\")\n")
         } else {
-            format!("{input}\n__locallm_status=$?\nprintf '\\n{sentinel}:%s\\n' \"$__locallm_status\"\nprintf '\\n{sentinel}:%s\\n' \"$__locallm_status\" >&2\n")
+            format!("{input}\n__lmcode_status=$?\nprintf '\\n{sentinel}:%s\\n' \"$__lmcode_status\"\nprintf '\\n{sentinel}:%s\\n' \"$__lmcode_status\" >&2\n")
         };
         let started = std::time::Instant::now();
         let operation = async {
@@ -349,7 +349,7 @@ pub fn check_fs_path(root: &str, request: &str, for_write: bool) -> Result<(), S
     }
     let lowered = request.replace('\\', "/").to_lowercase();
     for part in lowered.split('/') {
-        if part == ".locallm-transactions" || part.starts_with(".locallm-txn-") {
+        if part == ".lmcode-transactions" || part.starts_with(".lmcode-txn-") {
             return Err(
                 "Internal workspace transaction files are only accessible through recover_patch."
                     .into(),

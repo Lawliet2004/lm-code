@@ -1,5 +1,5 @@
 /**
- * Live MiniCPM fixture families. Skipped unless LOCALLM_LIVE_MINICPM=1.
+ * Live MiniCPM fixture families. Skipped unless LMCODE_LIVE_MINICPM=1.
  * Drives the shipped PDF extractor and the managed llama-server binary.
  */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -9,14 +9,14 @@ import { zlibSync } from 'fflate';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { extractPdfText } from '../documents/document_store';
 
-const live = process.env.LOCALLM_LIVE_MINICPM === '1';
+const live = process.env.LMCODE_LIVE_MINICPM === '1';
 const root = resolve('.');
-const packagedServer = join(process.env.APPDATA || '', 'app.locallm.desktop/runtimes/llama-b10855-cuda12.4-89ecea3d-f0f2-4389-b40c-e51060da4cd0/llama-server.exe');
-const serverBin = process.env.LOCALLM_LLAMA_SERVER || packagedServer;
-const model = process.env.LOCALLM_MODEL || join(root, '.local/models/MiniCPM5-2B.Q6_K.gguf');
+const packagedServer = join(process.env.APPDATA || '', 'app.lmcode.desktop/runtimes/llama-b10855-cuda12.4-89ecea3d-f0f2-4389-b40c-e51060da4cd0/llama-server.exe');
+const serverBin = process.env.LMCODE_LLAMA_SERVER || packagedServer;
+const model = process.env.LMCODE_MODEL || join(root, '.local/models/MiniCPM5-2B.Q6_K.gguf');
 const port = 8107;
 const base = `http://127.0.0.1:${port}`;
-const scratch = process.env.LOCALLM_LIVE_SCRATCH || '';
+const scratch = process.env.LMCODE_LIVE_SCRATCH || '';
 
 type Row = { pass: number; task: string; sameAsOtherPass: boolean | null; detail: string };
 const rows: Row[] = [];
@@ -120,7 +120,7 @@ function shippedLedger(pass: number, message: unknown): {
     {
       encoding: 'utf8',
       timeout: 180000,
-      env: { ...process.env, LOCALLM_MODEL_MESSAGE: messagePath, LOCALLM_WORKSPACE: ws, LOCALLM_LEDGER_OUT: ledgerPath },
+      env: { ...process.env, LMCODE_MODEL_MESSAGE: messagePath, LMCODE_WORKSPACE: ws, LMCODE_LEDGER_OUT: ledgerPath },
     },
   );
   return JSON.parse(readFileSync(ledgerPath, 'utf8'));
@@ -159,7 +159,7 @@ async function abortThenPong(): Promise<{ aborted: boolean; later: string; first
 
 beforeAll(async () => {
   if (!live) return;
-  if (!scratch) throw new Error('Set LOCALLM_LIVE_SCRATCH to an owned acceptance output directory.');
+  if (!scratch) throw new Error('Set LMCODE_LIVE_SCRATCH to an owned acceptance output directory.');
   mkdirSync(scratch, { recursive: true });
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -169,7 +169,7 @@ beforeAll(async () => {
   server = spawn(serverBin, [
     '-m', model, '--jinja', '-c', '4096', '-ngl', '99', '--parallel', '1', '--no-agent',
     '--host', '127.0.0.1', '--port', String(port), '--no-webui',
-    ...(process.env.LOCALLM_LIVE_DEVICE ? ['--device', process.env.LOCALLM_LIVE_DEVICE] : []),
+    ...(process.env.LMCODE_LIVE_DEVICE ? ['--device', process.env.LMCODE_LIVE_DEVICE] : []),
   ], { stdio: ['ignore', 'pipe', 'pipe'] });
   server.stdout?.on('data', (chunk) => { serverLog += chunk; });
   server.stderr?.on('data', (chunk) => { serverLog += chunk; });

@@ -5,6 +5,7 @@ Open **Settings → Appearance**, or use **View → Appearance**. This separate 
 | Setting | Supported values | Default and effect |
 | --- | --- | --- |
 | Theme | Light, Dark, System | Light. System follows OS color-scheme changes, including while the app is open. The native select and miniature theme previews stay synchronized. |
+| Glossiness | Paper (0%), Satin (25%), Glossy (50%), Glass (100%), or any whole percentage | Paper. Adjusts highlights, edges, and shadows on panels and controls. Above 50%, the selected wallpaper extends behind the sidebars, toolbar, composer, and Thread details. Glass gives the strongest reflections and blur. |
 | Accent color | Forest, Ocean, Violet, Rose, Amber | Forest. Changes action, selection, and focus colors while retaining the theme's surfaces. |
 | Conversation font | IBM Plex Sans, System font, IBM Plex Serif | IBM Plex Sans. Applies to message text and the composer; interface labels retain IBM Plex Sans. Plex fonts are bundled locally. |
 | Text size | 12–20 px, whole pixels | 14 px for conversation text and the composer. |
@@ -13,15 +14,18 @@ Open **Settings → Appearance**, or use **View → Appearance**. This separate 
 | Conversation width | Standard, Wide, Full width | Standard. Composer limits are 824 px, 1080 px, and available width respectively; messages use the corresponding reading width with internal spacing. |
 | Animations | Follow system, Reduce motion | Follow system. Either an OS reduced-motion request or Reduce motion suppresses CSS animations/transitions, makes Jump to latest instant, and disables terminal cursor blinking. |
 
-The reading preview reflects conversation font, text size, and code size. Theme shortcuts in the rail and View menu select a fixed Light or Dark preference, replacing System. Narrow windows stack preference rows and use horizontal settings navigation.
+Use **Gloss intensity** to fine-tune a preset. The live preview updates as you drag. Select **Paper** to turn off gloss without resetting other settings. The same level applies in light and dark mode. The editor and code keep solid backgrounds. A separate layer keeps the conversation readable over wallpaper. The system setting for reduced transparency disables the extra blur and translucency.
+
+The reading preview reflects conversation font, text size, and code size. The theme shortcut in the command palette selects a fixed Light or Dark preference, replacing System. Narrow windows stack preference rows and use horizontal settings navigation.
 
 **Reset appearance** restores every default above and saves them immediately. It is disabled when all defaults are active and there is no save error. Reset affects appearance preferences; conversations, drafts, model configuration, and permissions keep their existing storage paths.
 
 ## Persistence and recovery
 
-- The complete preference object is stored as JSON in `localStorage` under `locallm-appearance`. Relevant storage events synchronize other windows sharing that storage. Startup applies saved preferences before React mounts.
-- Missing or malformed JSON falls back to the older `locallm-theme` value, with defaults for the new settings. Each field in valid JSON is validated independently; unsupported choices and out-of-range or fractional sizes fall back to that field's default. Reading legacy data alone does not rewrite storage; the next change or reset saves the full object.
-- Successful updates also attempt to write `locallm-theme` for compatibility. Failure of this compatibility write does not invalidate a successful full preference save.
+- The complete preference object is stored as JSON in `localStorage` under `lmcode-appearance`. Relevant storage events synchronize other windows sharing that storage. Startup applies saved preferences before React mounts.
+- Saved preferences without a valid `glossiness` percentage use the earlier `finish` value. Glossy maps to 50% and Paper to 0%.
+- Missing or malformed JSON falls back to the older `lmcode-theme` value, with defaults for the new settings. Each field in valid JSON is validated independently; unsupported choices and out-of-range or fractional sizes fall back to that field's default. Reading legacy data alone does not rewrite storage; the next change or reset saves the full object.
+- Successful updates also attempt to write `lmcode-theme` for compatibility. Failure of this compatibility write does not invalidate a successful full preference save.
 - If storage cannot be read at startup, defaults are used. If a write fails, the change remains active for the session and Appearance displays an alert explaining that it could not be saved. Its footer also reports the unsaved state. A later successful change or reset clears the error.
 
 ## Implementation and verification

@@ -1,6 +1,6 @@
 # Desktop lifecycle
 
-LocalLM registers Tauri's single-instance plugin before other plugins. A second launch exits and asks the existing main window to show, unminimize and focus. Arguments from the second process are ignored; they do not initiate model or tool actions. This prevents ordinary duplicate launches from creating a second runtime manager or opening the same SQLite store in another application instance.
+LM Code registers Tauri's single-instance plugin before other plugins. A second launch exits and asks the existing main window to show, unminimize and focus. Arguments from the second process are ignored; they do not initiate model or tool actions. This prevents ordinary duplicate launches from creating a second runtime manager or opening the same SQLite store in another application instance.
 
 The window-state plugin persists size, position and maximized state in `.window-state.json` in Tauri's application configuration directory. Visibility, decorations and fullscreen are not persisted. A minimized window reopens normally. The upstream plugin checks available monitors before restoring saved positions; disconnected-monitor behavior still needs a physical multi-monitor acceptance check.
 

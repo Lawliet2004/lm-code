@@ -16,7 +16,7 @@
 
 use serde_json::{json, Value};
 
-pub const SCHEMA_VERSION: &str = "locallm.tool-envelope/1";
+pub const SCHEMA_VERSION: &str = "lmcode.tool-envelope/1";
 
 /// All outcomes the envelope distinguishes. Constructed by execution,
 /// cancellation, and timeout paths across the harness.
@@ -129,7 +129,7 @@ pub fn is_envelope(value: &Value) -> bool {
     value
         .get("schemaVersion")
         .and_then(Value::as_str)
-        .is_some_and(|version| version.starts_with("locallm.tool-envelope/"))
+        .is_some_and(|version| version.starts_with("lmcode.tool-envelope/"))
 }
 
 /// Model-visible failure across legacy `isError` results and envelopes —

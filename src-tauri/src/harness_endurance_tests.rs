@@ -54,13 +54,13 @@ fn resident_bytes() -> Option<u64> {
 }
 
 #[tokio::test]
-#[ignore = "Real elapsed-time soak: LOCALLM_SOAK_SECONDS=3600 (2–7200), LOCALLM_SOAK_READS=24 (24–60). No real model or browser."]
+#[ignore = "Real elapsed-time soak: LMCODE_SOAK_SECONDS=3600 (2–7200), LMCODE_SOAK_READS=24 (24–60). No real model or browser."]
 async fn wall_clock_endurance() {
-    let seconds = std::env::var("LOCALLM_SOAK_SECONDS")
+    let seconds = std::env::var("LMCODE_SOAK_SECONDS")
         .ok()
         .map(|v| v.parse::<u64>().unwrap())
         .unwrap_or(3600);
-    let reads = std::env::var("LOCALLM_SOAK_READS")
+    let reads = std::env::var("LMCODE_SOAK_READS")
         .ok()
         .map(|v| v.parse::<usize>().unwrap())
         .unwrap_or(24);

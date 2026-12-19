@@ -153,7 +153,7 @@ describe('Inline visual engines', () => {
 
     const { rerender } = render(
       <KnowledgeArtifactBlock
-        language="locallm-quiz"
+        language="lmcode-quiz"
         code='{"title":"Partial'
         streaming
         onFollowUp={onFollowUp}
@@ -164,7 +164,7 @@ describe('Inline visual engines', () => {
     // Finished malformed JSON -> graceful fallback with Repair with AI
     rerender(
       <KnowledgeArtifactBlock
-        language="locallm-quiz"
+        language="lmcode-quiz"
         code='{"title":"Broken'
         streaming={false}
         onFollowUp={onFollowUp}
@@ -177,7 +177,7 @@ describe('Inline visual engines', () => {
     // Valid artifact -> Modify with AI preserves id and title for revision tracking
     rerender(
       <KnowledgeArtifactBlock
-        language="locallm-flashcards"
+        language="lmcode-flashcards"
         code={JSON.stringify({
           id: 'os-deck',
           title: 'OS Concepts',
@@ -206,7 +206,7 @@ describe('Inline visual engines', () => {
         id: 'm1',
         conversationId: 'c1',
         role: 'assistant',
-        content: '### TCP Flow\n```mermaid\nflowchart TD\nA-->B\n```\n```locallm-quiz\n{"id":"tcp-q","title":"TCP Quiz","questions":[{"id":"q1","type":"true_false","prompt":"TCP is reliable","answer":true}]}\n```',
+        content: '### TCP Flow\n```mermaid\nflowchart TD\nA-->B\n```\n```lmcode-quiz\n{"id":"tcp-q","title":"TCP Quiz","questions":[{"id":"q1","type":"true_false","prompt":"TCP is reliable","answer":true}]}\n```',
         reasoning: '',
         status: 'complete',
         createdAt: 1,

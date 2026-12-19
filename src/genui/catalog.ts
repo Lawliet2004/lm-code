@@ -13,7 +13,7 @@ import { z } from "zod/v4";
 import { richComponents, richGroups } from "./richCatalog";
 
 export const GENUI_ROOT = "Response";
-export const GENUI_LIBRARY_VERSION = "locallm.openui/2";
+export const GENUI_LIBRARY_VERSION = "lmcode.openui/2";
 
 // Bounds are enforced locally as well as serialized into the library schema.
 export const GENUI_LIMITS = {

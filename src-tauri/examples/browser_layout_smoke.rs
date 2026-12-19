@@ -61,7 +61,7 @@ mod smoke {
     fn click(x: i32, y: i32) -> Result<(), String> {
         let mut input = Enigo::new(&Settings {
             x11_display: Some(std::env::var("DISPLAY").map_err(|e| e.to_string())?),
-            wayland_display: Some("locallm-isolated-no-wayland".into()),
+            wayland_display: Some("lmcode-isolated-no-wayland".into()),
             ..Settings::default()
         })
         .map_err(|e| e.to_string())?;
@@ -109,7 +109,7 @@ mod smoke {
                 let html = if bytes[..count].starts_with(b"GET /main ") {
                     r#"<!doctype html><title>Main app ready</title><style>html,body{margin:0;height:100%;background:#202123}button{position:absolute;left:20px;top:20px;width:120px;height:40px}</style><button onclick="document.title='Main app click received'">App control</button>"#
                 } else {
-                    "<!doctype html><title>LocalLM browser layout fixture</title><style>html,body{margin:0;height:100%;background:#276b46;color:white}button{position:absolute;left:20px;top:20px;width:200px;height:40px}</style><button onclick=\"location.hash='clicked'\">Native browser button</button>"
+                    "<!doctype html><title>LM Code browser layout fixture</title><style>html,body{margin:0;height:100%;background:#276b46;color:white}button{position:absolute;left:20px;top:20px;width:200px;height:40px}</style><button onclick=\"location.hash='clicked'\">Native browser button</button>"
                 };
                 let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}", html.len());
             }
@@ -178,13 +178,13 @@ mod smoke {
             .ok_or("Child missing")?;
         let mut child_state = sample(&child).await?;
         for _ in 0..40 {
-            if child_state.title == "LocalLM browser layout fixture" {
+            if child_state.title == "LM Code browser layout fixture" {
                 break;
             }
             settle().await;
             child_state = sample(&child).await?;
         }
-        if child_state.title != "LocalLM browser layout fixture" {
+        if child_state.title != "LM Code browser layout fixture" {
             return Err(format!("Native page did not load: {child_state:?}"));
         }
         check_main(&sample(&main).await?, 900, 600)?;
@@ -277,7 +277,7 @@ mod smoke {
         settle().await;
         check_main(&sample(&main).await?, 1100, 700)?;
         check_child(&sample(&child).await?, 220, 110, 800, 530)?;
-        if sample(&child).await?.title != "LocalLM browser layout fixture" {
+        if sample(&child).await?.title != "LM Code browser layout fixture" {
             return Err("Browser lost its page when resized".into());
         }
         super::inspector_browser::browser_close(app.clone(), "layout-test".into())?;
@@ -292,7 +292,7 @@ mod smoke {
     pub fn start() {
         let exit_code = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(1));
         let result_code = exit_code.clone();
-        if std::env::var("LOCALLM_BROWSER_TEST_ISOLATED").as_deref() != Ok("1") {
+        if std::env::var("LMCODE_BROWSER_TEST_ISOLATED").as_deref() != Ok("1") {
             eprintln!("Run through scripts/test-browser-layout.mjs to use an isolated display.");
             std::process::exit(2);
         }
@@ -307,7 +307,7 @@ mod smoke {
                         format!("{}main", fixture().map_err(std::io::Error::other)?).parse()?,
                     ),
                 )
-                .title("LocalLM isolated browser layout test")
+                .title("LM Code isolated browser layout test")
                 .inner_size(900., 600.)
                 .position(0., 0.)
                 .decorations(false)

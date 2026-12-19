@@ -4,8 +4,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { FileEditor } from './FileEditor';
 import type { EditorHandle } from './FileEditor';
 
-const mocks = vi.hoisted(() => ({ editorRead: vi.fn(), editorSave: vi.fn(), openPath: vi.fn() }));
-vi.mock('../lib/api', () => ({ api: mocks, errorMessage: (e: unknown) => e instanceof Error ? e.message : String(e) }));
+const mocks = vi.hoisted(() => ({
+  editorRead: vi.fn(),
+  editorSave: vi.fn(),
+  openPath: vi.fn(),
+  registerHtmlPreview: vi.fn(),
+  releaseHtmlPreview: vi.fn(),
+}));
+vi.mock('../lib/api', () => ({ nativeAvailable: true, api: mocks, errorMessage: (e: unknown) => e instanceof Error ? e.message : String(e) }));
 vi.mock('@tauri-apps/plugin-opener', () => ({ openPath: mocks.openPath }));
 // Exercise document lifecycle without depending on jsdom's range geometry.
 // The real CodeMirror engine is exercised by the browser acceptance suite.
@@ -18,6 +24,11 @@ describe('FileEditor', () => {
     vi.clearAllMocks();
     mocks.editorRead.mockResolvedValue({ content: 'old\n', sha256: 'hash-old' });
     mocks.editorSave.mockResolvedValue({ content: 'new\n', sha256: 'hash-new' });
+    mocks.registerHtmlPreview.mockResolvedValue({
+      id: '33333333-3333-4333-8333-333333333333',
+      url: 'lmcode-preview://localhost/33333333-3333-4333-8333-333333333333',
+    });
+    mocks.releaseHtmlPreview.mockResolvedValue(undefined);
   });
   const props = () => ({ root: '/project', path: 'main.ts', active: true, onDirty: vi.fn(), onSaved: vi.fn(), register: vi.fn(), requestDialog: vi.fn().mockResolvedValue({ action: 'cancel' }) });
 
@@ -95,5 +106,35 @@ describe('FileEditor', () => {
     expect(breadcrumb).not.toBeNull();
     expect(breadcrumb).toHaveTextContent('lm-codesrccomponentsChat.test.tsx');
     expect(breadcrumb?.querySelector('[data-file-icon="react-test"]')).not.toBeNull();
+  });
+
+  it('defaults Markdown files to rendered Preview and YAML files to Highlighted with Edit toggle', async () => {
+    const callbacks = props();
+    mocks.editorRead.mockResolvedValueOnce({ content: '# Title\n\nParagraph', sha256: 'md-1' });
+    const { rerender } = render(<FileEditor {...callbacks} path="docs/README.md" />);
+    expect(await screen.findByRole('heading', { name: 'Title' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    expect(await screen.findByLabelText('Edit docs/README.md')).toHaveValue('# Title\n\nParagraph');
+
+    mocks.editorRead.mockResolvedValueOnce({ content: 'server:\n  port: 8080\n', sha256: 'yml-1' });
+    rerender(<FileEditor {...callbacks} path="config.yaml" />);
+    expect(await screen.findByLabelText('yaml source')).toHaveTextContent('port: 8080');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    expect(await screen.findByLabelText('Edit config.yaml')).toHaveValue('server:\n  port: 8080\n');
+  });
+
+  it('previews HTML files in the isolated script-enabled sandbox', async () => {
+    const callbacks = props();
+    mocks.editorRead.mockResolvedValueOnce({
+      content: '<!doctype html><html><head><title>Snake</title></head><body><button>START</button><script>window.started=true</script></body></html>',
+      sha256: 'html-1',
+    });
+    render(<FileEditor {...callbacks} path="snake.html" />);
+    expect(await screen.findByLabelText('Edit snake.html')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    const frame = await screen.findByTitle('snake.html');
+    expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
+    expect(frame).toHaveAttribute('src', 'lmcode-preview://localhost/33333333-3333-4333-8333-333333333333');
+    expect(screen.queryByText('Scripts are disabled in preview.')).not.toBeInTheDocument();
   });
 });

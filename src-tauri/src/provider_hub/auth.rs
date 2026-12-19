@@ -2,7 +2,7 @@
 //!
 //! Spawns official CLI login/logout commands per provider instance with
 //! isolated environment/home directories, extracts live `https://` OAuth URLs
-//! and device codes from stdout/stderr, emits `locallm://provider-auth` events
+//! and device codes from stdout/stderr, emits `lmcode://provider-auth` events
 //! to the UI, supports clean process-group cancellation, and provides an
 //! interactive terminal launcher fallback for CLIs requiring a full TTY.
 
@@ -24,7 +24,7 @@ use tokio::{
     sync::{mpsc, watch},
 };
 
-pub const PROVIDER_AUTH_EVENT: &str = "locallm://provider-auth";
+pub const PROVIDER_AUTH_EVENT: &str = "lmcode://provider-auth";
 const MAX_OUTPUT_LINES: usize = 40;
 const MAX_AUTH_INPUT_BYTES: usize = 4096;
 const AUTH_FLOW_TIMEOUT: Duration = Duration::from_secs(300);
@@ -52,6 +52,13 @@ impl ProviderAuthManager {
             .ok()
             .and_then(|map| map.get(instance_id).cloned())
             .unwrap_or_else(|| ProviderAuthFlowState::idle(instance_id))
+    }
+
+    pub fn is_active(&self, instance_id: &str) -> bool {
+        self.active
+            .lock()
+            .ok()
+            .is_some_and(|map| map.contains_key(instance_id))
     }
 
     fn set_state(&self, app: Option<&AppHandle>, state: ProviderAuthFlowState) {
@@ -787,6 +794,7 @@ exit 1
             .unwrap();
 
             // Wait for URL + awaiting_input
+            assert!(mgr.is_active("antigravity-2"));
             let mut ready = false;
             for _ in 0..80 {
                 let st = mgr.state("antigravity-2");

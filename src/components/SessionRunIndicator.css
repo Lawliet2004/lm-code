@@ -44,14 +44,7 @@
   display: block;
   animation: session-spin calc(1s * var(--motion-scale)) linear infinite;
 }
-.session-run-spinner circle:last-child {
-  animation: session-arc calc(1.6s * var(--motion-scale)) ease-in-out infinite;
-}
 @keyframes session-spin { to { transform: rotate(1turn); } }
-@keyframes session-arc {
-  0%, 100% { stroke-dasharray: 7 31; }
-  50% { stroke-dasharray: 23 15; }
-}
 .session-run-dots {
   display: grid;
   grid-template: repeat(2, 4px) / repeat(2, 4px);

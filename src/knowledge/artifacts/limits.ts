@@ -1,0 +1,15 @@
+export const ARTIFACT_LIMITS = {
+  maxSourceChars: 262_144,
+  maxTitleChars: 240,
+  maxTextChars: 16_384,
+  maxShortChars: 600,
+  maxNodes: 64,
+  maxEdges: 128,
+  maxChartSeries: 12,
+  maxChartPoints: 500,
+  maxFlashcards: 60,
+  maxQuizQuestions: 40,
+  maxTemplateSections: 24,
+  maxTemplateFields: 40,
+  maxTemplateItems: 120,
+} as const;

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { api } from "../lib/api";
 import type { PresentationMode, PresentationModes } from "../lib/types";
-export const PRESENTATION_DEFAULT_CHANGED = "locallm:presentation-default-changed";
+export const PRESENTATION_DEFAULT_CHANGED = "lmcode:presentation-default-changed";
 // Serialize global preference writes across modal instances. Successful writes
 // notify mounted chats even if the initiating Settings modal has closed.
 let defaultWrite: Promise<void> = Promise.resolve();

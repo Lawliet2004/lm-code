@@ -190,7 +190,7 @@ describe('GeneralSettings default provider and model controls', () => {
       applyToDraft: true,
     });
 
-    await userEvent.selectOptions(screen.getByLabelText('Default provider'), 'locallm');
-    expect(onSetDefaultProvider).toHaveBeenCalledWith('locallm', { applyToDraft: true });
+    await userEvent.selectOptions(screen.getByLabelText('Default provider'), 'lmcode');
+    expect(onSetDefaultProvider).toHaveBeenCalledWith('lmcode', { applyToDraft: true });
   });
 });

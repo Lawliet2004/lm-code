@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
 if (process.platform !== 'linux') throw new Error('This native smoke launcher requires Linux.');
-const output = resolve(process.env.LOCALLM_SMOKE_OUTPUT || '.local/qa/native-app');
+const output = resolve(process.env.LMCODE_SMOKE_OUTPUT || '.local/qa/native-app');
 await mkdir(output, { recursive: true });
 const run = (command, args, env = process.env) => new Promise((resolveRun, reject) => {
   const child = spawn(command, args, { env, stdio: 'inherit' });
@@ -17,7 +17,7 @@ await run('cargo', ['build', '--manifest-path', 'src-tauri/Cargo.toml', '--bin',
 // A debug Tauri binary uses the configured Vite URL.
 const response = await fetch('http://127.0.0.1:1420', { signal: AbortSignal.timeout(5000) });
 if (!response.ok) throw new Error('Start npm run dev before the native debug smoke test.');
-const display = spawn(process.env.LOCALLM_XVFB_BIN || 'Xvfb', ['-displayfd', '1', '-screen', '0', '1440x1000x24', '-nolisten', 'tcp', '-ac', '-noreset'], { stdio: ['ignore', 'pipe', 'inherit'] });
+const display = spawn(process.env.LMCODE_XVFB_BIN || 'Xvfb', ['-displayfd', '1', '-screen', '0', '1440x1000x24', '-nolisten', 'tcp', '-ac', '-noreset'], { stdio: ['ignore', 'pipe', 'inherit'] });
 let app;
 const log = await open(resolve(output, 'native-app.log'), 'w');
 try {
@@ -27,8 +27,8 @@ try {
     display.once('error', error => { clearTimeout(timer); reject(error); });
     lines.once('line', line => { clearTimeout(timer); lines.close(); /^\d+$/.test(line) ? resolveDisplay(line) : reject(new Error('Invalid Xvfb display')); });
   });
-  const env = { ...process.env, DISPLAY: `:${number}`, WAYLAND_DISPLAY: '', GDK_BACKEND: 'x11', XDG_SESSION_TYPE: 'x11', XDG_DATA_HOME: resolve(output, 'data'), XDG_CONFIG_HOME: resolve(output, 'config'), XDG_CACHE_HOME: resolve(output, 'cache'), LOCALLM_DESKTOP_TEST_ISOLATED: '1', NO_AT_BRIDGE: '0', GTK_MODULES: 'gail:atk-bridge', LIBGL_ALWAYS_SOFTWARE: '1', WEBKIT_DISABLE_COMPOSITING_MODE: '1' };
-  app = spawn('dbus-run-session', ['--', '/usr/bin/python3', resolve(process.env.LOCALLM_NATIVE_REVIEW_SCRIPT || 'scripts/native-review-atspi.py'), resolve('src-tauri/target/debug/lm-code'), output], { env, detached: true, stdio: ['ignore', log.fd, log.fd] });
+  const env = { ...process.env, DISPLAY: `:${number}`, WAYLAND_DISPLAY: '', GDK_BACKEND: 'x11', XDG_SESSION_TYPE: 'x11', XDG_DATA_HOME: resolve(output, 'data'), XDG_CONFIG_HOME: resolve(output, 'config'), XDG_CACHE_HOME: resolve(output, 'cache'), LMCODE_DESKTOP_TEST_ISOLATED: '1', NO_AT_BRIDGE: '0', GTK_MODULES: 'gail:atk-bridge', LIBGL_ALWAYS_SOFTWARE: '1', WEBKIT_DISABLE_COMPOSITING_MODE: '1' };
+  app = spawn('dbus-run-session', ['--', '/usr/bin/python3', resolve(process.env.LMCODE_NATIVE_REVIEW_SCRIPT || 'scripts/native-review-atspi.py'), resolve('src-tauri/target/debug/lm-code'), output], { env, detached: true, stdio: ['ignore', log.fd, log.fd] });
   const code = await new Promise((resolveExit, reject) => {
     const timer = setTimeout(() => reject(new Error('Native accessibility review timed out.')), 180000);
     app.once('exit', code => { clearTimeout(timer); resolveExit(code); });

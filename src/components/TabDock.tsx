@@ -1,63 +1,28 @@
-import { House, Moon, Settings, ShieldCheck, Sun } from 'lucide-react';
+import { ChartNoAxesColumn, CircleDot, GitPullRequest, Settings } from 'lucide-react';
 import type { Page } from './Sidebar';
-import { DOCK_PAGES, SETTINGS_ONLY_PAGES, SETTINGS_REGISTRY } from '../settings/registry';
 
-const dockItems = SETTINGS_REGISTRY.filter(item => DOCK_PAGES.includes(item.page));
+const shortcuts = [
+  { target: 'general', label: 'Open settings', icon: Settings },
+  { target: 'pull-requests', label: 'Pull requests', icon: GitPullRequest },
+  { target: 'issues', label: 'Issues', icon: CircleDot },
+  { target: 'usage', label: 'Usage limits', icon: ChartNoAxesColumn },
+] as const;
 
-export function TabDock({
-  page,
-  onPage,
-  theme,
-  onTheme,
-}: {
-  page: Page;
-  onPage: (page: Page) => void;
-  theme: string;
-  onTheme: () => void;
-}) {
-  const themeLabel = `Use ${theme === 'dark' ? 'light' : 'dark'} theme`;
+export function TabDock({ page, onPage }: { page: Page; onPage: (page: Page) => void }) {
+  const active = page !== 'chat' && !shortcuts.some(item => item.target === page) ? 'general' : page;
   return (
     <nav className="app-dock" aria-label="Main navigation">
-      <button
-        aria-label="Conversations"
-        aria-current={page === 'chat' ? 'page' : undefined}
-        onClick={() => onPage('chat')}
-        data-tooltip="Conversations"
-      >
-        <House size={19} />
-      </button>
-      {dockItems.map(({ page: target, label, icon: Icon }) => (
+      {shortcuts.map(({ target, label, icon: Icon }) => (
         <button
           key={target}
           aria-label={label}
-          aria-current={page === target ? 'page' : undefined}
+          aria-current={active === target ? 'page' : undefined}
           onClick={() => onPage(target)}
-          data-tooltip={label}
+          title={label}
         >
-          <Icon size={19} />
+          <Icon size={18} aria-hidden="true" />
         </button>
       ))}
-      <button
-        aria-label="Tools"
-        aria-current={page === 'tools' ? 'page' : undefined}
-        onClick={() => onPage('tools')}
-        data-tooltip="Tools & permissions"
-      >
-        <ShieldCheck size={19} />
-      </button>
-      <span className="dock-spacer" aria-hidden="true" />
-      <span className="dock-divider" aria-hidden="true" />
-      <button aria-label={themeLabel} onClick={onTheme} data-tooltip={themeLabel}>
-        {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
-      </button>
-      <button
-        aria-label="Open settings"
-        aria-current={SETTINGS_ONLY_PAGES.includes(page) ? 'page' : undefined}
-        onClick={() => onPage('general')}
-        data-tooltip="Settings"
-      >
-        <Settings size={19} />
-      </button>
     </nav>
   );
 }

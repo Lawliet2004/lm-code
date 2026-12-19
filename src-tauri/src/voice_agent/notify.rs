@@ -110,7 +110,7 @@ fn ensure_action_listener(app: AppHandle) {
                         if let Some(conversation_id) = conv_id {
                             crate::tray::show_main_window(&app);
                             let _ = app.emit(
-                                "locallm://open-conversation",
+                                "lmcode://open-conversation",
                                 serde_json::json!({ "conversationId": conversation_id }),
                             );
                         }
@@ -221,7 +221,7 @@ async fn send_linux_dbus_notification(
     let mut hints: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
     hints.insert(
         "desktop-entry",
-        zbus::zvariant::Value::from("app.locallm.desktop"),
+        zbus::zvariant::Value::from("app.lmcode.desktop"),
     );
     hints.insert("x-kde-appname", zbus::zvariant::Value::from("LM Code"));
     let urgency_byte: u8 = match urgency {
@@ -241,7 +241,7 @@ async fn send_linux_dbus_notification(
             &(
                 "LM Code",
                 0u32,
-                "app.locallm.desktop",
+                "app.lmcode.desktop",
                 title,
                 body,
                 actions,

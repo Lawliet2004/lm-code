@@ -22,7 +22,7 @@ for line in sys.stdin:
         result = {"protocolVersion": params["protocolVersion"], "capabilities": capabilities,
                   "serverInfo": {"name": "protocol-fixture", "version": "1"}}
     elif method == "tools/list":
-        name = "__locallm_mcp_resource_read" if mode == "collision" else "echo"
+        name = "__lmcode_mcp_resource_read" if mode == "collision" else "echo"
         result = {"tools": [{"name": name, "description": "Fixture echo", "inputSchema": {
             "type": "object", "properties": {"input": {"type": "string"}},
             "required": ["input"], "additionalProperties": False}}]}

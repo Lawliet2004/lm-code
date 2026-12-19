@@ -530,42 +530,14 @@ pub async fn snapshot_for_conversation(
         active_skills,
         db_path: state.db_path.clone(),
         data_dir: state.data_dir.clone(),
-        inference_slots: state
-            .database()
-            .ok()
-            .and_then(|store| store.runtime_config().ok())
-            .map(|config| config.inference_slots)
-            .unwrap_or(1),
+        inference_slots: 1,
     };
     if let (Some(provider_id), Some((provider, model))) = (selection.provider_id, remote_info) {
         snapshot.model_capabilities = Some(
             crate::provider_capabilities::ModelCapabilities::from_model(&model),
         );
         if crate::providers::is_subscription_format(&provider.api_format) {
-            let kind = if provider.api_format == crate::providers::CHATGPT_SUBSCRIPTION
-                || provider.id == "chatgpt-subscription"
-            {
-                "chatgpt"
-            } else {
-                "grok"
-            };
-            let session = crate::subscription_auth::get_valid_session(&state.vault, kind).await?;
-            let (token, account_id) = (session.access_token, session.account_id);
-            snapshot.kind = "subscription".into();
-            snapshot.key = token;
-            snapshot.account_id = account_id;
-            snapshot.api_format = provider.api_format.clone();
-            snapshot.base_url = provider.base_url;
-            snapshot.context_length = model
-                .context_length
-                .ok_or("Configure the selected remote model's context capacity.")?;
-            snapshot.max_output_tokens = model.max_output_tokens;
-            snapshot.supports_tools = snapshot.model_capabilities.as_ref().is_none_or(|caps| {
-                !matches!(
-                    caps.tool_support,
-                    crate::providers::ToolSupport::Unsupported
-                )
-            });
+            return Err(crate::inference::API_ONLY_HARNESS_ERROR.into());
         } else {
             let key = crate::providers::resolve_api_key(
                 &provider,
@@ -589,14 +561,7 @@ pub async fn snapshot_for_conversation(
             });
         }
     } else {
-        let mut runtime = state.runtime.lock().await;
-        let inspected = runtime.inspect();
-        if inspected.phase != "ready" {
-            return Err("Load a local model before spawning subagents.".into());
-        }
-        snapshot.endpoint = runtime.endpoint.clone();
-        snapshot.key = runtime.api_key.clone();
-        snapshot.context_length = runtime.context_length;
+        return Err(crate::inference::API_ONLY_HARNESS_ERROR.into());
     }
     Ok(snapshot)
 }
@@ -1205,11 +1170,8 @@ async fn run_child_model_round(
         "messages": messages, "temperature": preferences.temperature,
         "top_p": preferences.top_p, "max_tokens": preferences.max_tokens,
         "stream": true, "cache_prompt": true, "stream_options":{"include_usage":true},
-        "locallm_cache_key": crate::inference::prompt_cache_key(child_run_id),
+        "lmcode_cache_key": crate::inference::prompt_cache_key(child_run_id),
     });
-    if snapshot.inference_slots >= 2 {
-        payload["id_slot"] = serde_json::json!(1);
-    }
     if backend.supports_tools() && !schemas.is_empty() {
         payload["tools"] = serde_json::Value::Array(schemas.to_vec());
     }
@@ -2682,7 +2644,7 @@ mod tests {
         assert_eq!(first.calls.len(), 1);
         assert_eq!(first.calls[0].id, "call-child");
         assert_eq!(first.calls[0].arguments, json!({"input":"child"}));
-        assert_eq!(first.assistant_message["locallm_responses_output"], output);
+        assert_eq!(first.assistant_message["lmcode_responses_output"], output);
         messages.push(first.assistant_message);
         messages.push(
             json!({"role":"tool","tool_call_id":"call-child","content":"{\"processed\":true}"}),
@@ -2698,7 +2660,7 @@ mod tests {
         assert!(result.calls.is_empty());
         assert_eq!(answer, "Child done");
         assert_eq!(
-            result.assistant_message["locallm_responses_output"],
+            result.assistant_message["lmcode_responses_output"],
             final_output
         );
         server.await.unwrap();

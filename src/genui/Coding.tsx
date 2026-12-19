@@ -5,6 +5,8 @@ import { alignedDiff } from "./diff";
 import { DiffLines } from "../components/DiffView";
 import { CodeBlock } from "../components/CodeBlock";
 import { safeSourceUrl } from "../lib/sources";
+import { classifyExternalLink, isPlainPrimaryClick } from "../lib/sidebarLinks";
+import { useSidebarRouter } from "../lib/sidebarContext";
 import { useEvidence } from "./grounding";
 export function FilePreview({ props: p, stateId }: Props<typeof C.FilePreview.props> & {stateId?:string}) {
   const streaming = useIsStreaming();
@@ -56,11 +58,22 @@ export function FilePreview({ props: p, stateId }: Props<typeof C.FilePreview.pr
 }
 export function SourceCard({ props: p }: Props<typeof C.SourceCard.props>) {
   const sources = useEvidence();
+  const sidebar = useSidebarRouter();
   const url = safeSourceUrl(sources[p.citationId]);
+  const classified = url ? classifyExternalLink(url.href) : null;
   return (
     <aside className="genui-source">
       {url ? (
-        <a href={url.href} target="_blank" rel="noopener noreferrer">
+        <a
+          href={url.href}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={sidebar && classified ? event => {
+            if (!isPlainPrimaryClick(event)) return;
+            event.preventDefault();
+            sidebar.openLink(classified.url, { title: classified.title, linkKind: classified.kind });
+          } : undefined}
+        >
           [{p.citationId}] {p.title}
         </a>
       ) : (

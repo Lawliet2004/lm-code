@@ -24,7 +24,8 @@
 :root[data-density=compact] .desktop-app .composer-meta-badge { width: 20px; height: 20px; }
 :root[data-density=compact] .desktop-app .composer-meta-bar .composer-plan-label { height: 28px; padding: 0 9px; font-size: 11.5px; }
 :root[data-density=compact] .desktop-app .message { padding-bottom: 16px; }
-:root[data-density=compact] .desktop-app .message-user { padding: 9px 15px; margin-bottom: max(18px, var(--prompt-copy-space, 0px)); }
+:root[data-density=compact] .desktop-app .message-user { padding: 0; margin-bottom: 4px; }
+:root[data-density=compact] .desktop-app .message-user-bubble { padding: 9px 15px; }
 :root[data-density=compact] .desktop-app .markdown { line-height: 1.65; }
 
 :root[data-motion=reduced] *,
@@ -35,14 +36,15 @@
   scroll-behavior: auto !important;
 }
 
-/* Keep the wallpaper on the layout so it stays in place as messages scroll. */
-:root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-layout {
+/* Keep the wallpaper continuous behind the toolbar and scrolling messages. */
+:root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-layout { background: transparent; }
+:root[data-home-wallpaper]:not([data-home-wallpaper=none]):not([data-glass]) .workspace-conversation {
   --wallpaper-overlay: linear-gradient(to bottom, color-mix(in srgb, var(--surface) 82%, transparent) 75%, var(--surface));
   background-image: var(--wallpaper-overlay), var(--home-wallpaper);
   background-size: cover;
   background-position: center;
 }
-:root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home {
+:root[data-home-wallpaper]:not([data-home-wallpaper=none]):not([data-glass]) .workspace-conversation:has(.chat-home) {
   --wallpaper-overlay: linear-gradient(to bottom, transparent 45%, var(--surface));
 }
 :root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .welcome {
@@ -50,13 +52,16 @@
   opacity: 1;
   padding: 12px;
   border-radius: var(--radius-xl);
-  background: color-mix(in srgb, var(--surface) 86%, transparent);
+  background: color-mix(in srgb, var(--surface) calc(86% - 22% * var(--gloss-frost)), transparent);
+  backdrop-filter: blur(calc(24px * var(--gloss-frost)));
+  -webkit-backdrop-filter: blur(calc(24px * var(--gloss-frost)));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gloss-rim) calc(100% * var(--gloss-frost)), transparent);
 }
 :root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .composer-meta-item {
   background: color-mix(in srgb, var(--surface) 78%, transparent);
   border-color: var(--glass-border);
-  backdrop-filter: blur(18px) saturate(1.4);
-  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  backdrop-filter: blur(10px) saturate(1.25);
+  -webkit-backdrop-filter: blur(10px) saturate(1.25);
   box-shadow: inset 0 1px 0 var(--glass-rim);
 }
 :root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .codex-composer-wrapper:focus-within .composer-meta-bar[data-has-workspace="true"] .composer-meta-item,
@@ -67,15 +72,15 @@
 :root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .composer-meta-bar .composer-plan-label {
   background: color-mix(in srgb, var(--accent) 16%, color-mix(in srgb, var(--surface) 78%, transparent));
   border-color: color-mix(in srgb, var(--accent) 36%, var(--glass-border));
-  backdrop-filter: blur(18px) saturate(1.4);
-  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  backdrop-filter: blur(10px) saturate(1.25);
+  -webkit-backdrop-filter: blur(10px) saturate(1.25);
   box-shadow: inset 0 1px 0 var(--glass-rim);
 }
 :root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .codex-composer-body {
-  background: color-mix(in srgb, var(--input) 88%, transparent) !important;
+  background: var(--gloss-input) !important;
   border-color: var(--glass-border) !important;
-  backdrop-filter: blur(22px) saturate(1.35);
-  -webkit-backdrop-filter: blur(22px) saturate(1.35);
+  backdrop-filter: var(--gloss-blur);
+  -webkit-backdrop-filter: var(--gloss-blur);
   box-shadow: var(--shadow-md), inset 0 1px 0 var(--glass-rim);
 }
 :root[data-home-wallpaper]:not([data-home-wallpaper=none]) .desktop-app .chat-home .codex-composer-body:focus-within {
@@ -85,17 +90,63 @@
 
 /* Gloss is confined to chrome and controls. Reading and editing surfaces
    stay solid, and the chat wallpaper keeps its own background layers. */
-:root[data-finish=glossy] .desktop-app :is(.app-menubar, .workspace-tabs, .settings-topbar, .code-block-header, .appearance-chat-nav) {
+:root[data-finish=glossy] .desktop-app .chat-layout .codex-composer-body textarea::placeholder {
+  color: color-mix(in srgb, var(--text) calc(80% * var(--gloss-level)), var(--secondary));
+}
+:root[data-finish=glossy]:not([data-home-wallpaper=none]) .desktop-app .settings-modal {
+  background: transparent;
+  backdrop-filter: blur(calc(28px * var(--gloss-frost)));
+  -webkit-backdrop-filter: blur(calc(28px * var(--gloss-frost)));
+}
+:root[data-finish=glossy]:not([data-home-wallpaper=none]) .desktop-app .settings-modal-content {
+  background-color: color-mix(in srgb, color-mix(in srgb, var(--surface) 60%, var(--background))
+    calc(100% - 18% * var(--gloss-frost)), transparent);
+}
+:root[data-finish=glossy] .desktop-app :is(.settings-topbar, .code-block-header, .appearance-chat-nav) {
   background-image: var(--gloss-surface);
-  box-shadow: inset 0 1px 0 var(--glass-rim);
+  box-shadow: inset 0 1px 0 var(--gloss-rim);
   border-bottom-color: var(--gloss-edge);
 }
-:root[data-finish=glossy] .desktop-app :is(.sidebar, .settings-sidebar, .app-dock) {
-  background-image: linear-gradient(to bottom, var(--gloss-highlight), transparent 22%, var(--accent-soft));
-  border-right-color: var(--gloss-edge);
+/* Fade the toolbar backing independently of the controls and window buttons. */
+.desktop-app .conversation-topbar {
+  position: relative;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
 }
-:root[data-finish=glossy] .desktop-app :is(.sidebar-action-item, .settings-page .preference-group, .settings-navigation-group > button.selected,
-  .appearance-chat-input, .appearance-chat-sample p, .chat-transcript .message-user, .sidechat-message-user) {
+/* Render the 18px top fade as a non-scrolling overlay so the transcript scroll
+   layer stays on the compositor fast path without an offscreen mask pass. */
+.desktop-app .chat-transcript { position: relative; }
+:root:is(:not([data-home-wallpaper]), [data-home-wallpaper=none]) .desktop-app .chat-transcript::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 18px;
+  z-index: 2;
+  pointer-events: none;
+  background: linear-gradient(to bottom, var(--background), transparent);
+}
+:root[data-home-wallpaper]:not([data-home-wallpaper=none]) .conversation-topbar::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 -24px;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--surface);
+  -webkit-mask-image: linear-gradient(currentColor 35%, transparent);
+  mask-image: linear-gradient(currentColor 35%, transparent);
+}
+:root[data-glass] .desktop-app .conversation-topbar::before {
+  background: var(--crystal-panel);
+  -webkit-backdrop-filter: var(--crystal-blur);
+  backdrop-filter: var(--crystal-blur);
+}
+:root[data-finish=glossy] .desktop-app :is(.sidebar, .settings-sidebar) {
+  background-image: linear-gradient(to bottom, var(--gloss-highlight), transparent 22%, var(--gloss-wash));
+  border-right: 0;
+}
+:root[data-finish=glossy] .desktop-app :is(.settings-page .preference-group, .settings-navigation-group > button.selected,
+  .appearance-chat-input, .appearance-chat-sample p, .chat-transcript .message-user-bubble, .sidechat-message-user) {
   background-image: var(--gloss-surface);
   border-color: var(--gloss-edge);
   box-shadow: var(--gloss-depth);
@@ -114,3 +165,83 @@
   background-image: var(--gloss-control);
   box-shadow: var(--gloss-depth);
 }
+
+/* One continuous backdrop. Blur the sidebar's backing layer so its fixed
+   menus stay positioned relative to the window. */
+:root[data-glass]:not([data-home-wallpaper=none]) .desktop-app {
+  background: var(--background) var(--home-wallpaper) center / cover no-repeat;
+}
+:root[data-glass]:not([data-home-wallpaper=none]) .desktop-app :is(.workspace, .workspace-panel, .sidebar, .chat-layout) {
+  background: transparent;
+}
+:root[data-glass] .desktop-app :is(.sidebar, .workspace-panel) { isolation: isolate; }
+:root[data-glass] .desktop-app :is(.sidebar, .workspace-panel)::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+}
+:root[data-glass] .desktop-app .sidebar::before,
+:root[data-glass] .desktop-app .workspace-panel::before,
+:root[data-glass] .desktop-app .thread-details-popover {
+  background: var(--crystal-film), var(--crystal-panel);
+  -webkit-backdrop-filter: var(--crystal-blur);
+  backdrop-filter: var(--crystal-blur);
+  box-shadow: inset 0 1px 0 var(--crystal-edge), inset -1px 0 0 var(--glass-rim);
+}
+:root[data-glass] .desktop-app .sidebar-top-bar { background: none; }
+:root[data-glass] .desktop-app :is(.sidebar, .conversation-topbar, .workspace-empty, .thread-details-popover) {
+  --secondary: color-mix(in srgb, var(--text) 91%, var(--surface));
+  --muted: var(--secondary);
+  --sidebar-quiet: var(--secondary);
+}
+:root[data-glass] .desktop-app :is(.codex-chat-item.active-conversation, .workspace-tab.active, .thread-details-popover) {
+  background: var(--crystal-film), var(--crystal-panel);
+  border-color: var(--crystal-edge);
+  box-shadow: var(--crystal-depth);
+}
+/* Keep the reading layer continuous when the details card moves the chat. */
+:root[data-glass]:not([data-home-wallpaper=none]) .workspace-conversation:has(.chat-transcript) {
+  isolation: isolate;
+}
+:root[data-glass]:not([data-home-wallpaper=none]) .workspace-conversation:has(.chat-transcript)::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(to top, color-mix(in srgb, var(--surface) 28%, transparent),
+    color-mix(in srgb, var(--surface) 88%, transparent) 138px);
+}
+:root[data-glass] .desktop-app .chat-layout .codex-composer-body:not(.composer-dragging),
+:root[data-glass] .desktop-app .appearance-chat-input {
+  background: var(--crystal-film), var(--crystal-field) !important;
+  border-color: var(--crystal-edge) !important;
+  box-shadow: var(--crystal-depth), var(--shadow-lg);
+  -webkit-backdrop-filter: var(--gloss-blur);
+  backdrop-filter: var(--gloss-blur);
+}
+:root[data-glass] .desktop-app .chat-layout .codex-composer-body:not(.composer-dragging):focus-within {
+  border-color: var(--focus-border) !important;
+}
+:root[data-glass]:not([data-home-wallpaper=none]) .desktop-app .chat-home .welcome {
+  background-image: var(--crystal-film);
+  box-shadow: var(--crystal-depth);
+}
+:root[data-glass] .desktop-app .workspace-panel.panel-expanded { background: var(--background); }
+:root[data-glass]:not([data-home-wallpaper=none]) .desktop-app :is(.setup-hint, .composer-note, .composer-branch-meta) {
+  width: fit-content;
+  max-width: 100%;
+  margin-inline: auto;
+  padding: 5px 10px;
+  color: var(--text);
+  background: var(--crystal-panel);
+  border-radius: var(--radius-md);
+  -webkit-backdrop-filter: var(--crystal-blur);
+  backdrop-filter: var(--crystal-blur);
+}
+:root[data-glass]:not([data-home-wallpaper=none]) .desktop-app .setup-hint { margin-block: 8px; }
+:root[data-glass] .desktop-app .setup-hint button { color: var(--accent-strong); }
+:root[data-glass] .desktop-app .workspace-empty button:hover { background: var(--crystal-field); }

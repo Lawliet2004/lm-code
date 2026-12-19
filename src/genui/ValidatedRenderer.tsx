@@ -1,11 +1,11 @@
 import { useMemo, type ReactNode } from 'react';
 import { Renderer, type RendererProps } from '@openuidev/react-lang';
-import { locallmLibrary } from './library';
+import { lmCodeLibrary } from './library';
 import { validateProgram } from './validation';
 import { progressiveProgram } from './progressive';
 import { VisualErrorBoundary } from './VisualErrorBoundary';
 
-type Props = Omit<RendererProps<typeof locallmLibrary>, 'library' | 'toolProvider' | 'response'> & {
+type Props = Omit<RendererProps<typeof lmCodeLibrary>, 'library' | 'toolProvider' | 'response'> & {
   response: string;
   fallback?: ReactNode;
   onRenderError?: (error: Error) => void;
@@ -24,7 +24,7 @@ export function ValidatedRenderer({ response, isStreaming = false, fallback, onR
     </p>;
   }
   return <VisualErrorBoundary resetKey={response} fallback={fallback} onError={onRenderError}>
-    <Renderer {...props} response={committed!} library={locallmLibrary}
+    <Renderer {...props} response={committed!} library={lmCodeLibrary}
       isStreaming={isStreaming} toolProvider={null} publishObservability={false} />
   </VisualErrorBoundary>;
 }

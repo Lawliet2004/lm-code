@@ -66,12 +66,36 @@ export function readKnowledgePalette(): KnowledgePalette {
   };
 }
 
+function samePalette(a: KnowledgePalette, b: KnowledgePalette): boolean {
+  return (
+    a.dark === b.dark &&
+    a.background === b.background &&
+    a.surface === b.surface &&
+    a.elevated === b.elevated &&
+    a.text === b.text &&
+    a.secondary === b.secondary &&
+    a.border === b.border &&
+    a.borderStrong === b.borderStrong &&
+    a.accent === b.accent &&
+    a.accentSoft === b.accentSoft &&
+    a.warn === b.warn &&
+    a.error === b.error &&
+    a.fontSans === b.fontSans &&
+    a.fontMono === b.fontMono &&
+    a.series.length === b.series.length &&
+    a.series.every((v, i) => v === b.series[i])
+  );
+}
+
 export function useKnowledgeTheme(): KnowledgePalette {
   const [palette, setPalette] = useState<KnowledgePalette>(() => readKnowledgePalette());
 
   useEffect(() => {
     if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
-    const sync = () => setPalette(readKnowledgePalette());
+    const sync = () => {
+      const next = readKnowledgePalette();
+      setPalette((prev) => (samePalette(prev, next) ? prev : next));
+    };
     const observer = new MutationObserver(sync);
     observer.observe(document.documentElement, {
       attributes: true,

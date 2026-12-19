@@ -2,7 +2,7 @@ import { chromium, expect } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 const browser = await chromium.connectOverCDP('http://127.0.0.1:9223');
 const page = browser.contexts()[0].pages().find(value => value.url().includes('1420'));
-if (!page) throw new Error('Native LocalLM webview is unavailable.');
+if (!page) throw new Error('Native LM Code webview is unavailable.');
 page.setDefaultTimeout(15000);
 try {
   await page.getByRole('button', { name: 'Skills', exact: true }).click();

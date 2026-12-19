@@ -60,7 +60,7 @@ const BASE_CONFIG: VoiceAgentConfig = {
 const BASE_AUTH: VoiceAgentAuthStatus = {
   connected: true,
   sourceLabel: 'Voice Agent ChatGPT sign-in',
-  authPath: '/home/papan/.local/share/app.locallm.desktop/voice-codex/auth.json',
+  authPath: '/home/papan/.local/share/app.lmcode.desktop/voice-codex/auth.json',
   accountEmail: 'papan@example.com',
   planType: 'free',
   expiresAt: null,

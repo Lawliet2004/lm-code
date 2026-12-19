@@ -1,5 +1,5 @@
 const drafts = new Map<string, string>();
-const keyFor = (id: string | null) => `locallm-draft:${id ?? 'new'}`;
+const keyFor = (id: string | null) => `lmcode-draft:${id ?? 'new'}`;
 
 export function loadDraft(id: string | null): string {
   const key = keyFor(id);

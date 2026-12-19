@@ -1,7 +1,7 @@
 services:
   searxng:
     image: searxng/searxng:2026.9.22-019460e07
-    container_name: locallm-searxng
+    container_name: lmcode-searxng
     restart: unless-stopped
     ports:
       - "127.0.0.1:8080:8080"

@@ -20,35 +20,14 @@ import {
   repairMermaidSource,
   slugify,
 } from './repair';
+import {
+  isKnowledgeFence,
+  knowledgeKindForLanguage,
+  visualTitle,
+  type KnowledgeFenceKind,
+} from './fence';
 
-export type KnowledgeFenceKind = KnowledgeArtifactSpec['kind'];
-
-const LANGUAGE_TO_KIND: Record<string, KnowledgeFenceKind> = {
-  mermaid: 'mermaid',
-  'lm-visual': 'visual',
-  'locallm-diagram': 'mermaid',
-  'locallm-chart': 'chart',
-  'locallm-flow': 'flow',
-  'locallm-flashcards': 'flashcards',
-  'locallm-quiz': 'quiz',
-  'locallm-template': 'template',
-  'locallm-simulation': 'simulation',
-  'locallm-sketch': 'sketch',
-};
-
-export function knowledgeKindForLanguage(language: string): KnowledgeFenceKind | null {
-  const name = language.trim().toLowerCase();
-  const key = name === 'lm-visual' ? name : name.replace(/^lm-/, 'locallm-');
-  return Object.prototype.hasOwnProperty.call(LANGUAGE_TO_KIND, key) ? LANGUAGE_TO_KIND[key] : null;
-}
-
-export function visualTitle(code: string, fallback?: string) {
-  return (code.trimStart().match(/^\/\/[ \t]*([^\n]+)/)?.[1].trim() || fallback || 'Interactive visual').slice(0, 240);
-}
-
-export function isKnowledgeFence(language: string): boolean {
-  return knowledgeKindForLanguage(language) !== null;
-}
+export { isKnowledgeFence, knowledgeKindForLanguage, visualTitle, type KnowledgeFenceKind };
 
 export type ParseArtifactResult =
   | { ok: true; artifact: KnowledgeArtifactSpec; repaired: boolean; kind: KnowledgeFenceKind }

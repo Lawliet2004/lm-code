@@ -24,7 +24,7 @@ use std::{
 #[path = "workspace_file_identity.rs"]
 pub(crate) mod file_identity;
 
-const JOURNAL: &str = ".locallm-transactions";
+const JOURNAL: &str = ".lmcode-transactions";
 const MAX_FILE: usize = 1024 * 1024;
 const MAX_BATCH: usize = 8 * MAX_FILE;
 const MAX_MANIFEST: usize = 128 * 1024;
@@ -76,7 +76,7 @@ fn id_valid(id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 fn name(id: &str, index: usize, kind: &str) -> String {
-    format!(".locallm-txn-{id}-{index}-{kind}")
+    format!(".lmcode-txn-{id}-{index}-{kind}")
 }
 
 pub(crate) fn sync_dir(dir: &Dir) -> Result<(), String> {
@@ -796,7 +796,7 @@ fn scan_tree(
         let name = entry.file_name().to_string_lossy().into_owned();
         // Journal internals are never model-visible tree entries, matching
         // the check_fs_path part-level deny policy.
-        if name == JOURNAL || name.starts_with(".locallm-txn-") {
+        if name == JOURNAL || name.starts_with(".lmcode-txn-") {
             continue;
         }
         let path = if prefix.is_empty() {
@@ -2484,8 +2484,8 @@ mod tests {
             "../escape.txt",
             ".env",
             "nested/.ssh/key",
-            ".locallm-transactions/forged.json",
-            ".locallm-txn-forged-old",
+            ".lmcode-transactions/forged.json",
+            ".lmcode-txn-forged-old",
         ] {
             assert!(
                 w.call(

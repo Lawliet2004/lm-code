@@ -282,7 +282,7 @@ impl Executor {
             if !self.config.browser_enabled {
                 return Err("Browser use is disabled in Browser settings.".into());
             }
-            if let Ok(store) = crate::store::Store::open(&self.data_dir.join("locallm.sqlite")) {
+            if let Ok(store) = crate::store::Store::open(&self.data_dir.join("lm-code.sqlite")) {
                 if store.setting::<bool>("offline_mode").unwrap_or(false) {
                     return Err("Offline mode is enabled. Turn off Offline mode in Security settings to use browser automation.".into());
                 }
@@ -1009,7 +1009,7 @@ mod tests {
         assert!(config.validate().is_err());
     }
     #[tokio::test]
-    #[ignore = "Requires LOCALLM_BROWSER_TEST_PACKAGE pointing to @playwright/mcp@0.0.83 and installed Chrome"]
+    #[ignore = "Requires LMCODE_BROWSER_TEST_PACKAGE pointing to @playwright/mcp@0.0.83 and installed Chrome"]
     async fn real_browser_form_tabs_screenshots_isolation_and_cleanup() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1038,9 +1038,9 @@ mod tests {
         let manager = Arc::new(Manager::default());
         let config = Config {
             browser_enabled: true,
-            browser_package_path: std::env::var("LOCALLM_BROWSER_TEST_PACKAGE")
+            browser_package_path: std::env::var("LMCODE_BROWSER_TEST_PACKAGE")
                 .expect("set browser package path"),
-            headless: std::env::var("LOCALLM_BROWSER_TEST_HEADED").as_deref() != Ok("1"),
+            headless: std::env::var("LMCODE_BROWSER_TEST_HEADED").as_deref() != Ok("1"),
             ..Config::default()
         };
         let executor = Executor {

@@ -449,7 +449,7 @@ function makeInitialSnapshot(): ProviderHubSnapshot {
 }
 
 const sampleProjects: Project[] = [
-  { id: 'proj-1', name: 'localLM', path: '/workspace/localLM' },
+  { id: 'proj-1', name: 'lmCode', path: '/workspace/lmCode' },
 ];
 
 beforeEach(() => {

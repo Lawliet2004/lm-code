@@ -81,7 +81,7 @@ pub fn checkpoint_from_audits(
 }
 
 const HANDOFF_MARKER: &str = "\nTask handoff (recorded context):\n";
-pub(crate) const HANDOFF_FIELD: &str = "_locallm_handoff";
+pub(crate) const HANDOFF_FIELD: &str = "_lmcode_handoff";
 
 /// Only internally constructed messages carry checkpoint metadata. Text that
 /// happens to quote the display marker is never interpreted as saved state.
@@ -1283,7 +1283,7 @@ mod handoff_regressions {
     fn long_active_exchange_keeps_recent_native_rounds_and_unfinished_calls() {
         let mut messages = vec![json!({"role":"system","content":"system"}), json!({"role":"user","content":"Keep the API. Implement the feature."})];
         for n in 0..6 {
-            messages.push(json!({"role":"assistant","content":"","locallm_responses_output":[],"tool_calls":[{"id":format!("c{n}"),"type":"function","function":{"name":"read_file","arguments":"{}"}}]}));
+            messages.push(json!({"role":"assistant","content":"","lmcode_responses_output":[],"tool_calls":[{"id":format!("c{n}"),"type":"function","function":{"name":"read_file","arguments":"{}"}}]}));
             if n < 5 { messages.push(json!({"role":"tool","tool_call_id":format!("c{n}"),"content":json!({"content":"x".repeat(2000)}).to_string()})); }
         }
         let plan = plan_compaction(&messages, 10).unwrap();

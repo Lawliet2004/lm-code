@@ -96,6 +96,7 @@ export function HarnessModelPicker({
 }) {
   const list = useRef<HTMLDivElement>(null);
   const thinkingListRef = useRef<HTMLDivElement>(null);
+  const quickSelectRef = useRef(false);
   const [query, setQuery] = useState('');
   const needle = query.trim().toLowerCase();
 
@@ -139,8 +140,8 @@ export function HarnessModelPicker({
     [externalHarnesses],
   );
   const selectedAccount = connected.find(item => item.id === account);
-  const builtIn = account === 'locallm';
-  const defaultHarness = externalHarnessConfig?.defaultHarness || 'locallm';
+  const builtIn = account === 'lmcode';
+  const defaultHarness = externalHarnessConfig?.defaultHarness || 'lmcode';
   const savedPreferred = preferredModel ?? modelSelection;
   const favorites = externalHarnessConfig?.favorites ?? [];
   const isFavorited = (harness: HarnessKind, modelId: string) =>
@@ -234,7 +235,12 @@ export function HarnessModelPicker({
       if (!target) return;
       event.preventDefault();
       event.stopPropagation();
-      target.click();
+      quickSelectRef.current = true;
+      try {
+        target.click();
+      } finally {
+        quickSelectRef.current = false;
+      }
     }
     document.addEventListener('keydown', handleShortcut);
     return () => document.removeEventListener('keydown', handleShortcut);
@@ -258,7 +264,11 @@ export function HarnessModelPicker({
           ? nextEffort
           : (model?.defaultEffort as HarnessReasoningEffort | undefined) ?? '',
     });
-    onClose();
+    const keepOpenForEffort =
+      !needle && !quickSelectRef.current && model.supportedEfforts.length > 0;
+    if (!keepOpenForEffort) {
+      onClose();
+    }
   }
 
   let shortcutCounter = 0;
@@ -419,7 +429,7 @@ export function HarnessModelPicker({
                 aria-label={provider.name}
                 aria-pressed={isActive}
                 title={`${provider.name} · API`}
-                onClick={() => chooseAccount('locallm', provider.id)}
+                onClick={() => chooseAccount('lmcode', provider.id)}
               >
                 <ProviderIcon driver={resolveApiProviderBrand(provider)} size={19} />
               </button>
@@ -610,11 +620,11 @@ export function HarnessModelPicker({
                     {models.map(m => {
                       const ready = remoteModelReady(p, m);
                       const selected =
-                        activeHarness === 'locallm' &&
+                        activeHarness === 'lmcode' &&
                         modelSelection?.providerId === p.id &&
                         modelSelection.modelId === m.id;
                       const isDefaultModel =
-                        defaultHarness === 'locallm' &&
+                        defaultHarness === 'lmcode' &&
                         savedPreferred?.providerId === p.id &&
                         savedPreferred?.modelId === m.id;
                       const kbd = ready ? nextShortcutLabel() : null;
@@ -662,7 +672,7 @@ export function HarnessModelPicker({
                                 disabled={defaultBusy}
                                 onClick={() =>
                                   void handleSetDefault(
-                                    'locallm',
+                                    'lmcode',
                                     { preferredModel: { providerId: p.id, modelId: m.id } },
                                     `${p.name} · ${m.id}`,
                                   )

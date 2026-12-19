@@ -1,6 +1,6 @@
 [package]
 name = "lm-code"
-version = "0.1.1"
+version = "0.1.2"
 description = "Desktop workspace for coding agents, APIs and local models"
 authors = ["LM Code contributors"]
 edition = "2021"
@@ -96,6 +96,6 @@ tempfile = "3.27.0"
 
 
 # GTK3 requires glib 0.18. Backport its upstream FFI fix without changing
-# ABI or pretending this package is a newer release. See vendor/glib/LOCALLM-BACKPORT.json.
+# ABI or pretending this package is a newer release. See vendor/glib/LMCODE-BACKPORT.json.
 [patch.crates-io]
 glib = { path = "vendor/glib" }

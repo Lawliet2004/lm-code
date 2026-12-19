@@ -5,9 +5,9 @@ import { randomUUID } from 'node:crypto';
 const record = 'test-results/install-recovery-fixture.json';
 if (process.argv.includes('--prepare')) {
   // Run only after the native app is closed, before launching the new build.
-  const root = join(process.env.APPDATA, 'app.locallm.desktop');
-  const model = join(root, 'models', `.locallm-download-${randomUUID().replaceAll('-', '')}.part`);
-  const runtime = join(root, 'runtimes', `.locallm-runtime-${randomUUID().replaceAll('-', '')}`);
+  const root = join(process.env.APPDATA, 'app.lmcode.desktop');
+  const model = join(root, 'models', `.lmcode-download-${randomUUID().replaceAll('-', '')}.part`);
+  const runtime = join(root, 'runtimes', `.lmcode-runtime-${randomUUID().replaceAll('-', '')}`);
   mkdirSync(runtime);
   mkdirSync(join(runtime, 'bundle'));
   writeFileSync(join(runtime, 'bundle', 'llama-server.exe'), 'partial fixture', { flag: 'wx' });

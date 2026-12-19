@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 
 // Local MCP chat acceptance: real MiniCPM -> local fixture tool -> approval ->
 // tool result -> completed response -> persisted records verified after reload.
-const directory = mkdtempSync(join(tmpdir(), 'locallm-mcp-chat-'));
+const directory = mkdtempSync(join(tmpdir(), 'lmcode-mcp-chat-'));
 const name = `Local chat fixture ${Date.now()}`;
 const script = join(directory, 'server.cjs');
 writeFileSync(script, `

@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUp, Check, ChevronDown, CodeXml, ImagePlus, LayoutPanelLeft, Monitor, Moon, Palette, Play, RotateCcw, Sun, SwatchBook, Type } from 'lucide-react';
-import { accentColors, codeFonts, colorGroups, contrastRatio, defaultAppearance, hexColor, palettePresets, paletteTokens, prefersReducedMotion, syntaxPresets, tintLevels, type PaletteOverrides, type PaletteToken, type AppearancePreferences, type ResolvedTheme } from '../lib/appearance';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { ArrowUp, Check, ChevronDown, CodeXml, ImagePlus, Layers, LayoutPanelLeft, Monitor, Moon, Palette, Play, RotateCcw, Sun, SwatchBook, Type } from 'lucide-react';
+import { accentColors, codeFonts, colorGroups, contrastRatio, defaultAppearance, glossLevels, hexColor, palettePresets, paletteTokens, prefersReducedMotion, syntaxPresets, tintLevels, type PaletteOverrides, type PaletteToken, type AppearancePreferences, type ResolvedTheme } from '../lib/appearance';
 import { homeWallpapers, prepareWallpaper, wallpaperUrl, type HomeWallpaper } from '../lib/homeWallpaper';
 import { ThinkingIndicator } from './ActivityIndicator';
 import { ChatMark } from './ChatMark';
@@ -322,14 +322,6 @@ function ThemeSettings({ preferences, theme, onChange }: AppearanceProps) {
           <Icon size={16} aria-hidden="true" />{label}
         </button>)}
       </div>
-      <div className="appearance-modes appearance-finishes" role="group" aria-label="Surface finish">
-        {(['paper', 'glossy'] as const).map(finish => <button type="button" key={finish}
-          aria-pressed={preferences.finish === finish} onClick={() => onChange({ finish })}>
-          <span className="finish-sample" data-sample={finish} aria-hidden="true" />
-          {finish === 'paper' ? 'Paper' : 'Glossy'}
-          <Check size={14} aria-hidden="true" />
-        </button>)}
-      </div>
       <div className="appearance-accent-picker">
         <div className="appearance-studio-title">
           <strong id="appearance-accent-label">App color</strong>
@@ -361,6 +353,36 @@ function ThemeSettings({ preferences, theme, onChange }: AppearanceProps) {
             {Object.entries(tintLevels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
           </select>
         </label>
+      </div>
+    </div>
+  </section>;
+}
+
+function GlossinessSettings({ preferences, onChange }: Omit<AppearanceProps, 'theme'>) {
+  const { glossiness } = preferences;
+  const presets = Object.entries(glossLevels);
+  const current = presets.find(([, level]) => level === glossiness)?.[0];
+  return <section className="preference-section" aria-labelledby="appearance-gloss-heading">
+    <div className="preference-section-heading">
+      <h2 id="appearance-gloss-heading"><Layers size={17} aria-hidden="true" />Glossiness</h2>
+      <p id="appearance-gloss-help">Higher levels add shine and blur the wallpaper behind controls.</p>
+    </div>
+    <div className="preference-group">
+      <div className="appearance-modes appearance-finishes" role="group" aria-label="Surface finish">
+        {presets.map(([label, level]) => <button type="button" key={label} title={`${label} · ${level}%`}
+          aria-pressed={glossiness === level} onClick={() => onChange({ glossiness: level })}>
+          <span className="finish-sample" aria-hidden="true" style={{ '--gloss-level': level / 100 } as CSSProperties}>
+            {glossiness === level && <span className="wallpaper-check"><Check size={12} strokeWidth={2.5} /></span>}
+          </span>
+          {label}
+        </button>)}
+      </div>
+      <div className="appearance-range appearance-gloss-range">
+        <label htmlFor="appearance-gloss">Gloss intensity</label>
+        <input id="appearance-gloss" type="range" min="0" max="100" step="1" value={glossiness}
+          aria-describedby="appearance-gloss-help" aria-valuetext={`${glossiness}% (${current ?? 'Custom'})`}
+          onChange={event => onChange({ glossiness: event.target.valueAsNumber })} />
+        <output htmlFor="appearance-gloss">{glossiness}%</output>
       </div>
     </div>
   </section>;
@@ -425,7 +447,10 @@ export function AppearanceSettings({ preferences, theme, onChange, onReset, save
     </div>
     {saveError && <p className="appearance-save-error" role="alert">{saveError}</p>}
     <div className="appearance-studio">
-      <ThemeSettings preferences={preferences} theme={theme} onChange={onChange} />
+      <div>
+        <ThemeSettings preferences={preferences} theme={theme} onChange={onChange} />
+        <GlossinessSettings preferences={preferences} onChange={onChange} />
+      </div>
       <LivePreview theme={theme} />
       <div className="appearance-details">
         <CodeSettings preferences={preferences} onChange={onChange} />

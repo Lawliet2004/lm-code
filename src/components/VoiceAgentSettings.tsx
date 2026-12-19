@@ -407,7 +407,7 @@ export function VoiceAgentSettings({
   const hubInstances = providerHub.snapshot?.config.instances ?? [];
   const hubStatuses = providerHub.snapshot?.statuses ?? [];
   const hubDrivers = providerHub.snapshot?.drivers ?? [];
-  const defaultHubId = providerHub.snapshot?.config.defaultInstanceId ?? 'locallm';
+  const defaultHubId = providerHub.snapshot?.config.defaultInstanceId ?? 'lmcode';
   const effectiveInstanceId = config.targetInstanceId || defaultHubId;
 
   const selectedInstance = useMemo(
@@ -1081,7 +1081,7 @@ export function VoiceAgentSettings({
                   {inst.displayName || inst.id} ({driverLabel(inst.driver)})
                 </option>
               ))}
-              <option value="locallm">LM Code built-in (API / local)</option>
+              <option value="lmcode">LM Code built-in (API / local)</option>
             </select>
           </div>
 

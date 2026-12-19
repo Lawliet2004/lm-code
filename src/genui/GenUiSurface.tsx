@@ -6,15 +6,21 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import { ValidatedRenderer } from './ValidatedRenderer';
 import { presentationAction } from './actions';
 import { nativeAvailable } from '../lib/api';
+import { classifyExternalLink } from '../lib/sidebarLinks';
+import { useSidebarRouter } from '../lib/sidebarContext';
 
 export function GenUiSurface({ code, onFollowUp }: { code: string; onFollowUp?: (text: string) => void }) {
   const [linkError, setLinkError] = useState(false);
+  const sidebar = useSidebarRouter();
   const onAction = useCallback((event: ActionEvent) => {
     const action = presentationAction(event);
     if (!action) return;
     if (action.type === 'open_url') {
       const { url } = action;
-      if (nativeAvailable) {
+      const classified = classifyExternalLink(url);
+      if (sidebar && classified) {
+        sidebar.openLink(classified.url, { title: classified.title, linkKind: classified.kind });
+      } else if (nativeAvailable) {
         void openUrl(url).catch(() => setLinkError(true));
       } else {
         window.open(url, '_blank', 'noopener,noreferrer');
@@ -22,7 +28,7 @@ export function GenUiSurface({ code, onFollowUp }: { code: string; onFollowUp?: 
       return;
     }
     onFollowUp?.(action.message);
-  }, [onFollowUp]);
+  }, [onFollowUp, sidebar]);
 
   return <div className="genui-surface">
     <ValidatedRenderer response={code} isStreaming={false} onAction={onAction} />

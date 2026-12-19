@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import { Eraser, RotateCcw } from 'lucide-react';
+import { RotateCcw } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 import { prefersReducedMotion } from '../lib/appearance';
+import type { TerminalMeta } from '../lib/tabLabels';
 import '@xterm/xterm/css/xterm.css';
 
 // One PTY session per workspace tab, keyed by tab id. Sessions outlive the
@@ -31,15 +32,22 @@ export function closeTerminalForTab(tabKey: string) {
   if (entry) void Promise.resolve(entry).then(id => api.terminalClose(id)).catch(() => {});
 }
 
-export function TerminalPanel({ tabKey, root, agentId, queuedCommand }: { tabKey: string; root?: string; agentId?: string; queuedCommand?: { command: string; seq: number } | null }) {
+export function TerminalPanel({ tabKey, root, agentId, queuedCommand, onMetaChange }: {
+  tabKey: string;
+  root?: string;
+  agentId?: string;
+  queuedCommand?: { command: string; seq: number } | null;
+  onMetaChange?: (meta: TerminalMeta) => void;
+}) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const liveIdRef = useRef<string | null>(null);
   const pendingCommandRef = useRef<{ command: string; seq: number } | null>(null);
   const executedSeqRef = useRef<number>(0);
+  const onMetaChangeRef = useRef(onMetaChange);
+  onMetaChangeRef.current = onMetaChange;
   const [exited, setExited] = useState(false);
   const [error, setError] = useState('');
   const [nonce, setNonce] = useState(0);
-  const terminalRef = useRef<Terminal | null>(null);
 
   useEffect(() => {
     if (!queuedCommand || queuedCommand.seq <= executedSeqRef.current) return;
@@ -78,7 +86,6 @@ export function TerminalPanel({ tabKey, root, agentId, queuedCommand }: { tabKey
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host);
-    terminalRef.current = term;
     fit.fit();
     setError('');
 
@@ -101,6 +108,14 @@ export function TerminalPanel({ tabKey, root, agentId, queuedCommand }: { tabKey
           if (event.type === 'output' && event.data) term.write(event.data, () => {
             if (!cancelled && event.seq !== undefined) void api.terminalAck(id, event.seq).catch(e => { if (!cancelled) setError(errorMessage(e)); });
           });
+          else if (event.type === 'meta') {
+            onMetaChangeRef.current?.({
+              cwd: event.cwd,
+              home: event.home,
+              title: event.title,
+              processName: event.processName,
+            });
+          }
           else if (event.type === 'exit') {
             didExit = true;
             liveIdRef.current = null;
@@ -108,6 +123,14 @@ export function TerminalPanel({ tabKey, root, agentId, queuedCommand }: { tabKey
           }
         });
         if (cancelled) return;
+        if (result.cwd !== undefined || result.home !== undefined || result.title !== undefined || result.processName !== undefined) {
+          onMetaChangeRef.current?.({
+            cwd: result.cwd,
+            home: result.home,
+            title: result.title,
+            processName: result.processName,
+          });
+        }
         liveIdRef.current = result.exited || didExit ? null : result.id;
         setExited(result.exited || didExit);
         fit.fit();
@@ -147,8 +170,12 @@ export function TerminalPanel({ tabKey, root, agentId, queuedCommand }: { tabKey
       if (id) void api.terminalResize(id, term.cols, term.rows).catch(() => {});
     });
     observer.observe(host);
+    let lastAppearanceKey = JSON.stringify(appearanceOptions());
     const updateAppearance = () => {
       const options = appearanceOptions();
+      const nextKey = JSON.stringify(options);
+      if (nextKey === lastAppearanceKey) return;
+      lastAppearanceKey = nextKey;
       term.options.theme = options.theme;
       term.options.fontFamily = options.fontFamily;
       term.options.fontSize = options.fontSize;
@@ -169,7 +196,6 @@ export function TerminalPanel({ tabKey, root, agentId, queuedCommand }: { tabKey
       appearanceObserver.disconnect();
       motionQuery?.removeEventListener('change', updateAppearance);
       term.dispose();
-      terminalRef.current = null;
     };
     // nonce restarts the shell; a tabKey change re-attaches the selected tab.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -187,7 +213,6 @@ export function TerminalPanel({ tabKey, root, agentId, queuedCommand }: { tabKey
   }
 
   return <div className="terminal-shell">
-    {!agentId && <div className="terminal-toolbar"><span title={root}>{root || 'System shell'}</span><button className="icon-button" aria-label="Clear terminal" title="Clear terminal" onClick={() => { terminalRef.current?.clear(); terminalRef.current?.focus(); }}><Eraser size={14} /></button><button className="icon-button" aria-label="Restart terminal" title="Restart terminal" onClick={restart}><RotateCcw size={14} /></button></div>}
     <div className="terminal-host" ref={hostRef} />
     {(exited || error) && <div className="terminal-status">
       <span>{error || 'Shell exited.'}</span>

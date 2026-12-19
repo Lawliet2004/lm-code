@@ -45,7 +45,7 @@ describe('response audit regressions', () => {
   it('reviews batch patch changes and native file_write deliverables', () => {
     render(<WorkSummary messages={[
       tool('patch', 'workspace_apply_patch', { changes: [{ kind: 'create', path: 'created.ts', content: 'hello' }] }, {
-        schemaVersion: 'locallm.tool-envelope/1', status: 'success', error: null,
+        schemaVersion: 'lmcode.tool-envelope/1', status: 'success', error: null,
         data: { status: 'committed', changes: [{ path: 'created.ts', kind: 'create', diff: '--- /dev/null\n+++ b/created.ts\n@@ -0,0 +1 @@\n+hello' }] },
       }),
       tool('write', 'file_write', { path: 'report.md', content: 'report' }, { ok: true, path: 'report.md' }),
@@ -76,8 +76,8 @@ describe('response audit regressions', () => {
   });
 
   it('keeps clipped successful reads visible without treating clipping as failure', () => {
-    const rows = [tool('a', 'workspace_read_file', { path: 'a.md' }, { schemaVersion: 'locallm.tool-envelope/1', status: 'partial', error: null, _truncated: true }),
-      tool('b', 'workspace_read_file', { path: 'b.md' }, { schemaVersion: 'locallm.tool-envelope/1', status: 'partial', error: null, _truncated: true })];
+    const rows = [tool('a', 'workspace_read_file', { path: 'a.md' }, { schemaVersion: 'lmcode.tool-envelope/1', status: 'partial', error: null, _truncated: true }),
+      tool('b', 'workspace_read_file', { path: 'b.md' }, { schemaVersion: 'lmcode.tool-envelope/1', status: 'partial', error: null, _truncated: true })];
     render(<Chat messages={rows} generating={false} ready={false} loading={false} onSend={async () => {}} onCancel={() => {}} onConfigure={() => {}} />);
     expect(screen.getByText('a.md')).toBeVisible();
     expect(screen.getByText('b.md')).toBeVisible();
@@ -86,7 +86,7 @@ describe('response audit regressions', () => {
 
   it('shows a live process as running with decoded terminal output', () => {
     const message = tool('launch', 'process_start', { command: 'sleep 20' }, {
-      schemaVersion: 'locallm.tool-envelope/1', status: 'success', error: null,
+      schemaVersion: 'lmcode.tool-envelope/1', status: 'success', error: null,
       data: { id: 'process-1', state: 'running', exitCode: null, output: [{ cursor: 0, stream: 'stdout', text: 'starting' }], nextCursor: 1 },
     });
     render(<Chat messages={[message]} generating={false} ready={false} loading={false}

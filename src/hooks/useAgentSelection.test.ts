@@ -50,7 +50,7 @@ it('keeps the selected model across new chats and existing conversations until c
   expect(api.setConversationHarness).toHaveBeenCalledWith('chat-2', 'codex-work', {
     model: 'work-only',
     reasoningEffort: null,
-    approvalMode: 'default',
+    approvalMode: 'full-auto',
   });
 
   // Clearing back to the default resets to config.defaultHarness.
@@ -68,7 +68,7 @@ it('ignores a late account read after switching conversations and avoids redunda
       overrideHarness: 'codex-work',
       effectiveModel: 'work-only',
       effectiveReasoningEffort: null,
-      effectiveApprovalMode: 'default',
+      effectiveApprovalMode: 'full-auto',
     });
   const { result, rerender } = renderHook(id => useAgentSelection(id, id, config, error), { initialProps: 'first' });
   await act(async () => {
@@ -76,7 +76,7 @@ it('ignores a late account read after switching conversations and avoids redunda
       effectiveHarness: 'codex-work',
       effectiveModel: 'work-only',
       effectiveReasoningEffort: null,
-      effectiveApprovalMode: 'default',
+      effectiveApprovalMode: 'full-auto',
     });
     await result.current.select({ harness: 'codex-work', model: 'work-only' });
   });

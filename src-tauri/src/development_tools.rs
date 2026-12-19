@@ -132,7 +132,7 @@ pub async fn execute(
             && !ctx
                 .inherit_tools
                 .iter()
-                .any(|t| t.alias == alias && t.tool.input_schema["x-locallm-always-ask"] == true)
+                .any(|t| t.alias == alias && t.tool.input_schema["x-lmcode-always-ask"] == true)
         {
             return Err("Shell approval policy changed; refresh tools before executing.".into());
         }

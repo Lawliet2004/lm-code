@@ -10,7 +10,7 @@ import { useKnowledgeTheme } from '../theme';
 
 const SVG_CACHE = new Map<string, string>();
 const MAX_CACHE = 48;
-const ID_SENTINEL = '__LOCALLM_MMD_ID__';
+const ID_SENTINEL = '__LMCODE_MMD_ID__';
 
 // Mermaid configures a shared global singleton during initialize(); serialize
 // initialize+render calls so sibling diagrams with different themes never race.
@@ -95,7 +95,7 @@ export interface MermaidDiagramProps {
 export function MermaidDiagram({ artifact, expanded = false, onRequestRepair }: MermaidDiagramProps) {
   const palette = useKnowledgeTheme();
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '');
-  const instanceId = `locallm-mmd-${uid}`;
+  const instanceId = `lmcode-mmd-${uid}`;
   const [svg, setSvg] = useState<string>('');
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number }>({ w: 560, h: 320 });
   const [renderError, setRenderError] = useState<string>('');
@@ -227,7 +227,7 @@ export function MermaidDiagram({ artifact, expanded = false, onRequestRepair }: 
           },
         });
 
-        const tempRenderId = `locallm-mmd-${uid}-${Date.now().toString(36)}`;
+        const tempRenderId = `lmcode-mmd-${uid}-${Date.now().toString(36)}`;
         const { svg: rendered } = await mermaid.render(tempRenderId, artifact.source);
         const templated = rendered.split(tempRenderId).join(ID_SENTINEL);
         cacheSet(cacheKey, templated);
@@ -412,6 +412,7 @@ export function MermaidDiagram({ artifact, expanded = false, onRequestRepair }: 
         onPointerDown={(e) => {
           if (e.button !== 0) return;
           dragging.current = { startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y };
+          e.currentTarget.querySelector('.kw-mermaid-stage')?.classList.add('is-dragging');
           e.currentTarget.setPointerCapture(e.pointerId);
         }}
         onPointerMove={(e) => {
@@ -428,6 +429,7 @@ export function MermaidDiagram({ artifact, expanded = false, onRequestRepair }: 
         }}
         onPointerUp={(e) => {
           dragging.current = null;
+          e.currentTarget.querySelector('.kw-mermaid-stage')?.classList.remove('is-dragging');
           try {
             e.currentTarget.releasePointerCapture(e.pointerId);
           } catch {

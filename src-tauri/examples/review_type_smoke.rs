@@ -2,7 +2,7 @@
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use enigo::{Axis, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
-    if std::env::var("LOCALLM_DESKTOP_TEST_ISOLATED").as_deref() != Ok("1") {
+    if std::env::var("LMCODE_DESKTOP_TEST_ISOLATED").as_deref() != Ok("1") {
         return Err("Isolated native review required.".into());
     }
     let text = std::env::args().nth(1).ok_or("Missing fixture text")?;

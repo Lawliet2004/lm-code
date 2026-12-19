@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({ getOwnedProcess: vi.fn(), stopOwnedProcess: vi
 vi.mock('../lib/api', () => ({ nativeAvailable: true, errorMessage: String, api: mocks }));
 const snapshot = (state: string) => ({ id: 'owned-p', state, exitCode: null, output: [{ cursor: 0, stream: 'stdout', text: 'process output' }], nextCursor: 1, hasMore: false });
 const message = (id: string, name: string, state: string, cursor = 0): Message => ({ id, conversationId: 'c', role: 'tool', reasoning: '', status: 'complete', createdAt: cursor,
-  content: JSON.stringify({ request: { connector: 'Harness', name, arguments: { command: 'sleep 20' } }, result: { schemaVersion: 'locallm.tool-envelope/1', status: 'success', error: null, metadata: { family: 'harness' }, data: { ...snapshot(state), output: [{ cursor, stream: 'stdout', text: `page ${cursor}` }] } } }) });
+  content: JSON.stringify({ request: { connector: 'Harness', name, arguments: { command: 'sleep 20' } }, result: { schemaVersion: 'lmcode.tool-envelope/1', status: 'success', error: null, metadata: { family: 'harness' }, data: { ...snapshot(state), output: [{ cursor, stream: 'stdout', text: `page ${cursor}` }] } } }) });
 beforeEach(() => vi.clearAllMocks());
 it('uses the owned process stop control and updates its terminal state', async () => {
   mocks.getOwnedProcess.mockResolvedValue(snapshot('running'));

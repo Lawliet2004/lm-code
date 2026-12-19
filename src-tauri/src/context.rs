@@ -90,7 +90,7 @@ fn normalized_count_payload(payload: &Value) -> Value {
             "id_slot",
             "timings",
             "stream_options",
-            "locallm_cache_key",
+            "lmcode_cache_key",
             "prompt_cache_key",
         ] {
             object.remove(field);

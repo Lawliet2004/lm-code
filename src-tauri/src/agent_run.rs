@@ -456,7 +456,7 @@ mod tests {
             }
         }
         let dir = tempfile::tempdir().unwrap();
-        let workspace_path = std::env::var("LOCALLM_WORKSPACE")
+        let workspace_path = std::env::var("LMCODE_WORKSPACE")
             .unwrap_or_else(|_| dir.path().to_str().unwrap().to_string());
         std::fs::create_dir_all(&workspace_path).unwrap();
         let db_path = std::path::PathBuf::from(&workspace_path).join("entry.sqlite");
@@ -478,7 +478,7 @@ mod tests {
             .build()
             .unwrap();
         let (later_tool, arguments, model_invoked) = if let Ok(path) =
-            std::env::var("LOCALLM_MODEL_MESSAGE")
+            std::env::var("LMCODE_MODEL_MESSAGE")
         {
             let raw = std::fs::read_to_string(path).unwrap();
             let message: serde_json::Value = serde_json::from_str(&raw).unwrap();
@@ -493,7 +493,7 @@ mod tests {
                 }
             };
             (calls[0].name.clone(), calls[0].arguments.clone(), 1u32)
-        } else if let Ok(base) = std::env::var("LOCALLM_LIVE_BASE") {
+        } else if let Ok(base) = std::env::var("LMCODE_LIVE_BASE") {
             runtime.block_on(live_model_run_code(&base))
         } else {
             let valid = "<tool_call>{\"name\":\"run_code\",\"arguments\":{\"code\":\"round(19.99 * 1.08, 2)\"}}</tool_call>";
@@ -518,7 +518,7 @@ mod tests {
             .unwrap_or("")
             .replace(['\n', '\r'], " ");
         assert_eq!(later_tool, "run_code");
-        if std::env::var("LOCALLM_MODEL_MESSAGE").is_ok() {
+        if std::env::var("LMCODE_MODEL_MESSAGE").is_ok() {
             assert_eq!(model_invoked, 1);
         }
         crate::chat::begin_catalog_op(&store, &mut task, "calc", "run_code");
@@ -718,7 +718,7 @@ mod tests {
         assert!(resume_from_checkpoint);
         assert!(!cancel_blocks_later);
         assert!(pause_blocks);
-        if let Ok(out) = std::env::var("LOCALLM_LEDGER_OUT") {
+        if let Ok(out) = std::env::var("LMCODE_LEDGER_OUT") {
             let payload = serde_json::json!({
                 "calculated": text,
                 "file": body,

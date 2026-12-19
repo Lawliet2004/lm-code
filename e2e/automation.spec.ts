@@ -48,11 +48,15 @@ test('browser and computer settings have separate destinations and native action
       if (width === 390 || width === 1440) {
         await page.mouse.move(0, 0);
         await page.screenshot({ path: `.impeccable/review/${mode}-use-${width}.png`, animations: 'disabled' });
-        await page.getByRole('button', { name: 'Use dark theme', exact: true }).click();
+        await page.getByRole('button', { name: 'Settings: Appearance', exact: true }).click();
+        await page.getByLabel('Theme', { exact: true }).selectOption('dark');
+        await tab.click();
         await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
         await page.mouse.move(0, 0);
         await page.screenshot({ path: `.impeccable/review/${mode}-use-${width}-dark.png`, animations: 'disabled' });
-        await page.getByRole('button', { name: 'Use light theme', exact: true }).click();
+        await page.getByRole('button', { name: 'Settings: Appearance', exact: true }).click();
+        await page.getByLabel('Theme', { exact: true }).selectOption('light');
+        await tab.click();
       }
     }
   }

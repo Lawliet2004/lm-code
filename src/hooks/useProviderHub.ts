@@ -34,13 +34,18 @@ export function useProviderHub(active = true) {
   const [loading, setLoading] = useState(nativeAvailable && active);
   const [error, setError] = useState('');
   const revision = useRef(0);
+  const inFlightId = useRef(0);
   const pending = useRef(false);
+  const queuedRefresh = useRef(false);
+  const mounted = useRef(false);
   const lastCheck = useRef(0);
   const [retryRound, setRetryRound] = useState(0);
   const runCheck = useCallback(async (automatic: boolean) => {
     if (!nativeAvailable || !api.getProviderHubSnapshot || pending.current) return;
+    const flight = ++inFlightId.current;
     const version = ++revision.current;
     pending.current = true;
+    queuedRefresh.current = false;
     lastCheck.current = Date.now();
     if (!automatic) setRetryRound(0);
     setLoading(true);
@@ -81,9 +86,15 @@ export function useProviderHub(active = true) {
         }
       }
     } finally {
-      if (version === revision.current) {
+      if (inFlightId.current === flight) {
         pending.current = false;
-        setLoading(false);
+        if (version === revision.current) {
+          setLoading(false);
+        }
+        if (queuedRefresh.current && mounted.current) {
+          queuedRefresh.current = false;
+          void runCheck(false);
+        }
       }
     }
   }, []);
@@ -95,17 +106,25 @@ export function useProviderHub(active = true) {
     setRetryRound(0);
     set(change);
     if (pending.current) {
-      // A change during startup supersedes the older directory/probe.
-      pending.current = false;
-      void refresh();
+      // Wait for the active backend check to finish before issuing a follow-up so
+      // we never launch overlapping CLI probes against the same account profile.
+      queuedRefresh.current = true;
     }
-  }, [refresh]);
+  }, []);
 
   useEffect(() => {
     if (!active || !nativeAvailable) return;
+    mounted.current = true;
     let disposed = false;
     queueMicrotask(() => { if (!disposed) void refresh(); });
-    return () => { disposed = true; revision.current++; pending.current = false; };
+    return () => {
+      disposed = true;
+      mounted.current = false;
+      revision.current++;
+      inFlightId.current++;
+      pending.current = false;
+      queuedRefresh.current = false;
+    };
   }, [active, refresh]);
 
   useEffect(() => {
@@ -124,18 +143,22 @@ export function useProviderHub(active = true) {
       if (!failures.length || !api.probeProviderInstance) return;
       running = true;
       clearTimeout(timer);
-      const changes = await Promise.all(failures.map(async status => {
-        try {
-          const result = await api.probeProviderInstance(status.instanceId);
-          if (result.instanceId === status.instanceId && result.driver === status.driver) return result;
-        } catch {
-          // Preserve the failed state until a live check succeeds.
+      try {
+        const changes = await Promise.all(failures.map(async status => {
+          try {
+            const result = await api.probeProviderInstance(status.instanceId);
+            if (result.instanceId === status.instanceId && result.driver === status.driver) return result;
+          } catch {
+            // Preserve the failed state until a live check succeeds.
+          }
+          return status;
+        }));
+        if (!stopped && version === revision.current) {
+          setRetryRound(round => round + 1);
+          set(current => current && mergeAccounts(current, changes));
         }
-        return status;
-      }));
-      if (!stopped && version === revision.current) {
-        setRetryRound(round => round + 1);
-        set(current => current && mergeAccounts(current, changes));
+      } finally {
+        running = false;
       }
     };
     if ((failures.length || transientAgentError(error)) && retryRound < RETRY_DELAYS.length) {

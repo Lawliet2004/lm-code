@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
-pub const PREFIX: &str = "__locallm_mcp_";
+pub const PREFIX: &str = "__lmcode_mcp_";
 const MAX_ITEMS: usize = 512;
 const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_RESULT_BYTES: usize = 256 * 1024;
@@ -22,11 +22,11 @@ pub enum Operation {
 impl Operation {
     pub fn name(self) -> &'static str {
         match self {
-            Self::Resources => "__locallm_mcp_resources_list",
-            Self::Templates => "__locallm_mcp_resource_templates_list",
-            Self::ReadResource => "__locallm_mcp_resource_read",
-            Self::Prompts => "__locallm_mcp_prompts_list",
-            Self::GetPrompt => "__locallm_mcp_prompt_get",
+            Self::Resources => "__lmcode_mcp_resources_list",
+            Self::Templates => "__lmcode_mcp_resource_templates_list",
+            Self::ReadResource => "__lmcode_mcp_resource_read",
+            Self::Prompts => "__lmcode_mcp_prompts_list",
+            Self::GetPrompt => "__lmcode_mcp_prompt_get",
         }
     }
     pub fn from_name(name: &str) -> Option<Self> {
@@ -222,7 +222,7 @@ fn bound(value: Value) -> Result<Value, String> {
 /// template's fixed literal structure, never fetches or expands a URL, and
 /// leaves expression semantics and data authorization to the selected server.
 fn template_contains(template: &str, uri: &str) -> Result<bool, String> {
-    let mut pattern = String::from("\\A");
+    let mut literals: Vec<&str> = Vec::new();
     let mut rest = template;
     let mut expressions = 0;
     while let Some(open) = rest.find('{') {
@@ -230,7 +230,7 @@ fn template_contains(template: &str, uri: &str) -> Result<bool, String> {
         if literal.contains('}') {
             return Err("Malformed MCP resource template.".into());
         }
-        pattern.push_str(&regex::escape(literal));
+        literals.push(literal);
         let tail = &rest[open + 1..];
         let close = tail.find('}').ok_or("Malformed MCP resource template.")?;
         let expression = &tail[..close];
@@ -241,17 +241,35 @@ fn template_contains(template: &str, uri: &str) -> Result<bool, String> {
         if expressions > 32 {
             return Err("MCP resource template exceeds32 expressions.".into());
         }
-        pattern.push_str("[^{}]*");
         rest = &tail[close + 1..];
     }
     if rest.contains('}') {
         return Err("Malformed MCP resource template.".into());
     }
-    pattern.push_str(&regex::escape(rest));
-    pattern.push_str("\\z");
-    regex::Regex::new(&pattern)
-        .map(|compiled| compiled.is_match(uri))
-        .map_err(|_| "Could not validate MCP resource template membership.".into())
+    literals.push(rest);
+    if literals.len() == 1 {
+        return Ok(uri == literals[0]);
+    }
+    let Some(mut tail) = uri.strip_prefix(literals[0]) else {
+        return Ok(false);
+    };
+    let last = literals[literals.len() - 1];
+    let Some(trimmed) = tail.strip_suffix(last) else {
+        return Ok(false);
+    };
+    tail = trimmed;
+    for lit in &literals[1..literals.len() - 1] {
+        // Expressions match `[^{}]*`, so backtrack-free earliest match is exact:
+        // verify the skipped span holds neither `{` nor `}`.
+        let Some(pos) = tail.find(lit) else {
+            return Ok(false);
+        };
+        if tail[..pos].contains(['{', '}']) {
+            return Ok(false);
+        }
+        tail = &tail[pos + lit.len()..];
+    }
+    Ok(!tail.contains(['{', '}']))
 }
 /// Bound then echo an opaque `request_state` verbatim — never parsed, trimmed
 /// or normalized, only rejected when the server overshoots the byte limit.

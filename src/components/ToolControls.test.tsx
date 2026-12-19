@@ -404,10 +404,10 @@ describe('tool controls', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Auto-approve' }));
     expect(onApprovalModeChange).toHaveBeenCalledWith('auto');
 
-    // 6. OpenAI HTTP API provider under locallm
+    // 6. OpenAI HTTP API provider under lmcode
     rerender(
       <PermissionSelector
-        activeHarness="locallm"
+        activeHarness="lmcode"
         accessMode="ask"
         onAccessModeChange={vi.fn()}
         selectedProvider={{
@@ -493,7 +493,7 @@ describe('tool controls', () => {
       Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: function(this: HTMLDialogElement) { this.setAttribute('open', ''); } });
       return () => { if (original) Object.defineProperty(HTMLDialogElement.prototype, 'showModal', original); else Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal'); };
     };
-    const formRequest = { id: 'mcp-input-1', kind: 'mcp_input' as const, connector: 'local-stable-id', localServerName: 'Research server', name: '__locallm_mcp_resource_read', arguments: {}, form: {
+    const formRequest = { id: 'mcp-input-1', kind: 'mcp_input' as const, connector: 'local-stable-id', localServerName: 'Research server', name: '__lmcode_mcp_resource_read', arguments: {}, form: {
       message: 'Choose a label',
       fields: [
         { name: 'label', kind: 'text' as const, required: true, title: 'Label' },

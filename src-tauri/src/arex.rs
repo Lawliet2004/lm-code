@@ -28,11 +28,6 @@ pub fn normalize_arguments(name: &str, mut args: Value) -> Value {
     args
 }
 
-/// Research-loop guidance injected for AREX models. The contract swap alone
-/// leaves the model without its trained operating instructions; this compact
-/// block restores them without BAAI's benchmark framing.
-pub const RESEARCH_GUIDANCE: &str = "Research agent mode: answer by iterating tool calls — break multi-part questions into sub-questions first (todo_write where offered), search for candidate sources, visit key pages to read them (never rely on snippets alone for critical claims), and update_context to compress progress when the exchange grows long. When a result is truncated, call artifact_read with its _artifactId instead of repeating the same call. Re-check critical claims against the gathered evidence before finishing. finish with the answer, evidences with URLs, and a confidence score. If evidence is insufficient, change the approach and keep going rather than guessing.";
-
 /// True for AREX-family models — filename or remote id carries the marker.
 pub fn is_arex_model(model: &str) -> bool {
     model.to_ascii_lowercase().contains("arex")
@@ -99,7 +94,7 @@ pub fn apply_control(
     if result["isError"] == true {
         return Ok(None);
     }
-    // The result may already be a `locallm.tool-envelope/1` envelope — the
+    // The result may already be a `lmcode.tool-envelope/1` envelope — the
     // finish path and the harness dispatch both produce one. Read the inner
     // payload from `data` in that case, so a control tool works on the same
     // result shape regardless of which path produced it.

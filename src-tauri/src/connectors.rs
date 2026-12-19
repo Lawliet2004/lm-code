@@ -498,7 +498,7 @@ impl AgentTool {
     }
     pub fn requires_approval(&self, arguments: &Value) -> bool {
         self.is_package_install()
-            || self.tool.input_schema["x-locallm-always-ask"] == true
+            || self.tool.input_schema["x-lmcode-always-ask"] == true
             || (matches!(self.alias.as_str(), "lsp_apply_edit" | "lsp_rename")
                 && arguments["confirmed_annotations"]
                     .as_array()
@@ -1283,7 +1283,7 @@ impl McpHub {
             .any(|tool| tool.name.starts_with(crate::mcp_protocol::PREFIX))
         {
             let _ = service.cancel().await;
-            return Err("Server tool names conflict with the reserved __locallm_mcp_ protocol namespace; rename the conflicting tool on the server.".into());
+            return Err("Server tool names conflict with the reserved __lmcode_mcp_ protocol namespace; rename the conflicting tool on the server.".into());
         }
         let mut views: Vec<_> = tools
             .into_iter()

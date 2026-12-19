@@ -1,0 +1,244 @@
+/* Threads settings view — extends ProjectsSettings.css grouped card language
+   and uses only semantic tokens from src/tokens.css. */
+
+.desktop-app .settings-modal .settings-page.threads-settings-page,
+.settings-modal .settings-page.threads-settings-page {
+  max-width: 760px;
+  padding: 12px 32px 56px;
+}
+
+.threads-settings-page .projects-scope-bar {
+  margin-bottom: 28px;
+}
+
+/* Override indicator button next to project-scoped row titles */
+.threads-override-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  margin: -2px;
+  border-radius: 5px;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  flex-shrink: 0;
+  cursor: default;
+  transition: color var(--dur) var(--ease), background-color var(--dur) var(--ease);
+}
+
+button.threads-override-indicator {
+  cursor: pointer;
+  color: var(--accent);
+}
+
+button.threads-override-indicator:hover {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+/* Stacked row for multi-line instructions textarea */
+.threads-row-stacked {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  padding: 16px 18px;
+}
+
+.settings-modal .settings-page.threads-settings-page .threads-path-input {
+  width: 286px;
+  max-width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13.5px;
+  box-shadow: none;
+}
+
+.settings-modal .settings-page.threads-settings-page .threads-path-input::placeholder {
+  color: var(--muted);
+}
+
+.settings-modal .settings-page.threads-settings-page .threads-path-input:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.settings-modal .settings-page.threads-settings-page .threads-path-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--ring);
+}
+
+.settings-modal .settings-page.threads-settings-page .threads-number-input {
+  width: 104px;
+  height: 34px;
+  padding: 0 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+  box-shadow: none;
+}
+
+.settings-modal .settings-page.threads-settings-page .threads-number-input:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.settings-modal .settings-page.threads-settings-page .threads-number-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--ring);
+}
+
+.settings-modal .settings-page.threads-settings-page .threads-number-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.settings-modal .settings-page.threads-settings-page .threads-textarea {
+  width: 100%;
+  min-height: 92px;
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.5;
+  resize: vertical;
+  box-shadow: none;
+}
+
+.settings-modal .settings-page.threads-settings-page .threads-textarea::placeholder {
+  color: var(--muted);
+}
+
+.settings-modal .settings-page.threads-settings-page .threads-textarea:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.settings-modal .settings-page.threads-settings-page .threads-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--ring);
+}
+
+/* Styled trigger matching Permissions & model pill buttons */
+.threads-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 34px;
+  min-width: 152px;
+  padding: 0 11px 0 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1;
+  box-shadow: var(--shadow-sm);
+  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+
+.threads-select-trigger:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+
+.threads-select-trigger-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.threads-select-trigger-icon {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+/* Slightly taller model/effort pills to match screenshot cadence */
+.threads-settings-page .projects-btn-model,
+.threads-settings-page .projects-btn-effort {
+  height: 34px;
+  font-size: 13.5px;
+}
+
+.threads-settings-page .projects-select {
+  min-width: 212px;
+}
+
+/* Collapsible Advanced section row inside Text generation card */
+.threads-advanced-toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 12px 18px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+.threads-advanced-toggle:hover {
+  background: color-mix(in srgb, var(--hover) 55%, transparent);
+  color: var(--text);
+}
+
+.threads-advanced-panel {
+  background: color-mix(in srgb, var(--overlay) 40%, var(--surface));
+}
+
+.threads-advanced-panel > * + * {
+  border-top: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+}
+
+.threads-advanced-reset {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 10px 18px;
+}
+
+.threads-popover-note {
+  padding: 6px 9px 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* Subtle dot separator inside "Low · Standard" effort/tier pill */
+.threads-effort-label {
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .desktop-app .settings-modal .settings-page.threads-settings-page,
+  .settings-modal .settings-page.threads-settings-page {
+    padding: 12px 16px 36px;
+  }
+
+  .settings-modal .settings-page.threads-settings-page .threads-path-input {
+    width: 100%;
+  }
+
+  .threads-select-trigger,
+  .threads-settings-page .projects-select {
+    width: 100%;
+    min-width: 0;
+  }
+}

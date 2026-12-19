@@ -192,7 +192,7 @@ impl ModelStream {
                     }
                     value["index"] = json!(tool.index);
                 }
-                crate::claude_adapter::normalize_sse_event(&value.to_string())?
+                crate::claude_adapter::normalize_sse_value(&value)?
             }
         } else {
             // We request one choice. Tool indices are local to that choice,
@@ -300,10 +300,10 @@ impl ModelStream {
             .as_ref()
             .and_then(|responses| responses.replay())
         {
-            message["locallm_responses_output"] = content;
+            message["lmcode_responses_output"] = content;
         }
         if let Some(content) = self.native_content.replay(calls) {
-            message["locallm_claude_content"] = content;
+            message["lmcode_claude_content"] = content;
         }
         message
     }
@@ -655,7 +655,7 @@ mod responses_tests {
             assert_eq!(usage.input_tokens, Some(12));
             assert_eq!(usage.cached_tokens, Some(2));
             let replay = stream.assistant_message("", &calls);
-            assert_eq!(replay["locallm_responses_output"][0]["id"], "fc-item");
+            assert_eq!(replay["lmcode_responses_output"][0]["id"], "fc-item");
         }
     }
     #[test]
@@ -717,7 +717,7 @@ mod responses_tests {
 /// Literal fallback calls are absent from the provider's native channel.
 pub fn canonicalize_text_calls(message: &mut serde_json::Value) {
     if let Some(object) = message.as_object_mut() {
-        object.remove("locallm_responses_output");
-        object.remove("locallm_claude_content");
+        object.remove("lmcode_responses_output");
+        object.remove("lmcode_claude_content");
     }
 }

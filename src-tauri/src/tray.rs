@@ -51,7 +51,7 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
 
-    let mut builder = TrayIconBuilder::with_id("locallm-tray")
+    let mut builder = TrayIconBuilder::with_id("lmcode-tray")
         .menu(&menu)
         .tooltip("LM Code")
         .show_menu_on_left_click(false)
@@ -64,7 +64,7 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
             "voice_settings" => {
                 show_main_window(app);
                 let _ = app.emit(
-                    "locallm://open-settings",
+                    "lmcode://open-settings",
                     serde_json::json!({ "page": "voice-agent" }),
                 );
             }

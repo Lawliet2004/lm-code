@@ -31,6 +31,8 @@
   --accent-strong: #1741ac;
   --accent-subtle: #2757ca08;
   --accent-soft: #2757ca14;
+  --user-bubble-bg: #e8f3fe;
+  --user-bubble-fg: #0c274a;
   --accent-2: #2757ca;
   --accent-3: #2757ca;
   --warn: #8a5c15;
@@ -63,8 +65,8 @@
   --glass-border: #b8c5b988;
   --ring: 0 0 0 3px var(--accent-soft);
   --ring-strong: 0 0 0 2px var(--accent);
-  --dur: calc(.18s * var(--motion-scale));
-  --ease: cubic-bezier(.22, .68, .32, 1);
+  --dur: calc(.13s * var(--motion-scale));
+  --ease: cubic-bezier(.2, 0, 0, 1);
 
   /* Activity categories: each kind of assistant work keeps one hue across
      icons, labels and borders. Status (success/warn/error/interrupted) stays
@@ -140,6 +142,16 @@
   --file-icon-php: #6366f1;
   --file-icon-docker: #0284c7;
   --file-icon-image: #7c3aed;
+  --file-icon-pdf: #c83e32;
+  --file-icon-word: #2563eb;
+  --file-icon-excel: #15803d;
+  --file-icon-ppt: #c2410c;
+  --file-icon-csv: #0f766e;
+  --file-icon-archive: #92400e;
+  --file-icon-audio: #7e22ce;
+  --file-icon-video: #be123c;
+  --file-icon-text: #475569;
+  --file-icon-binary: #64748b;
   --file-icon-config: #64748b;
   --file-icon-log: #778094;
 
@@ -166,6 +178,14 @@
   --diff-hdr-fg: #536153;
   --diff-hdr-bg: #f3f4f6;
 
+  /* GitHub issue status accents */
+  --issue-open: #1a7f37;
+  --issue-open-soft: #1a7f3714;
+  --issue-closed: #8250df;
+  --issue-closed-soft: #8250df14;
+  --issue-not-planned: #656d7c;
+  --issue-not-planned-soft: #656d7c14;
+
   /* Provider brand logo accents */
   --brand-ag-blue: #4285f4;
   --brand-ag-green: #34a853;
@@ -176,6 +196,25 @@
   --brand-gemini-end: #9b72cb;
   --brand-deepseek: #4d6bfe;
   --brand-mistral: #f26522;
+
+  /* Inline sketch board chrome */
+  --sketch-surface: #ffffff;
+  --sketch-paper: #ffffff;
+  --sketch-border: #e2e5eb;
+  --sketch-toolbar-bg: rgba(255, 255, 255, 0.94);
+  --sketch-toolbar-border: #e2e5eb;
+  --sketch-active-bg: #eef0f4;
+  --sketch-hover-bg: #f3f4f6;
+  --sketch-ink: #191c23;
+  --sketch-muted: #535b6b;
+  --sketch-track: #d5dae3;
+  --sketch-thumb: #ffffff;
+  --sketch-thumb-border: #c9ced9;
+  --sketch-grid-dot: rgba(25, 28, 35, 0.14);
+  --sketch-grid-line: rgba(25, 28, 35, 0.08);
+  --sketch-swatch-ring: rgba(25, 28, 35, 0.24);
+  --sketch-wheel-grad: conic-gradient(#ef4444, #f59e0b, #eab308, #22c55e, #06b6d4, #3b82f6, #8b5cf6, #ec4899, #ef4444);
+  --sketch-confirm-disabled: color-mix(in srgb, var(--accent) 44%, var(--sketch-surface));
 }
 :root[data-theme=dark] {
   color-scheme: dark;
@@ -197,6 +236,8 @@
   --accent-strong: #b9ccff;
   --accent-subtle: #9cbaff08;
   --accent-soft: #9cbaff20;
+  --user-bubble-bg: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  --user-bubble-fg: var(--text);
   --accent-2: #9cbaff;
   --accent-3: #9cbaff;
   --warn: #dfb974;
@@ -267,6 +308,16 @@
   --file-icon-php: #818cf8;
   --file-icon-docker: #38bdf8;
   --file-icon-image: #a78bfa;
+  --file-icon-pdf: #e05c50;
+  --file-icon-word: #60a5fa;
+  --file-icon-excel: #4ade80;
+  --file-icon-ppt: #fb923c;
+  --file-icon-csv: #2dd4bf;
+  --file-icon-archive: #fbbf24;
+  --file-icon-audio: #c084fc;
+  --file-icon-video: #fb7185;
+  --file-icon-text: #94a3b8;
+  --file-icon-binary: #94a3b8;
   --file-icon-config: #94a3b8;
 
   --syn-keyword: #c8aef0;
@@ -290,6 +341,13 @@
   --diff-hdr-fg: #a1ae9d;
   --diff-hdr-bg: #292d34;
 
+  --issue-open: #3fb950;
+  --issue-open-soft: #3fb95020;
+  --issue-closed: #a371f7;
+  --issue-closed-soft: #a371f720;
+  --issue-not-planned: #a2a9b6;
+  --issue-not-planned-soft: #a2a9b620;
+
   --brand-ag-blue: #669df6;
   --brand-ag-green: #5bb974;
   --brand-ag-yellow: #fdd663;
@@ -299,6 +357,23 @@
   --brand-gemini-end: #b794f4;
   --brand-deepseek: #708bff;
   --brand-mistral: #ff8547;
+
+  --sketch-surface: #1e2026;
+  --sketch-paper: #ffffff;
+  --sketch-border: #383c47;
+  --sketch-toolbar-bg: rgba(34, 37, 45, 0.94);
+  --sketch-toolbar-border: #424754;
+  --sketch-active-bg: #323744;
+  --sketch-hover-bg: #2a2e38;
+  --sketch-ink: #f2f3f6;
+  --sketch-muted: #b0b6c2;
+  --sketch-track: #464b59;
+  --sketch-thumb: #f2f3f6;
+  --sketch-thumb-border: #555b6b;
+  --sketch-grid-dot: rgba(25, 28, 35, 0.14);
+  --sketch-grid-line: rgba(25, 28, 35, 0.08);
+  --sketch-swatch-ring: rgba(242, 243, 246, 0.36);
+  --sketch-confirm-disabled: color-mix(in srgb, var(--accent) 34%, var(--sketch-surface));
 }
 /* ANSI output remains readable on each theme's tool surface. */
 :root {
@@ -351,6 +426,10 @@
   --border-strong: color-mix(in srgb, var(--text) 25%, var(--surface));
   --code-border: var(--border);
   --code-gutter: var(--secondary);
+}
+:root:is([data-palette=graphite], [data-palette=indigo]):not([data-theme=dark]) {
+  --user-bubble-bg: color-mix(in srgb, var(--accent) 11%, var(--surface));
+  --user-bubble-fg: var(--text);
 }
 
 :root[data-palette=graphite] {
@@ -457,16 +536,68 @@
   --pill-mode-handsfree: var(--cat-read);
   --pill-mode-sent: var(--cat-read);
   --pill-mode-error: var(--error);
+
+  /* Lightbox image editor chrome (always rendered over the dark blurred scrim). */
+  --img-editor-surface: #181a20e6;
+  --img-editor-popover: #1d2028f7;
+  --img-editor-fg: #f4f6fb;
+  --img-editor-muted: #a6aec0;
+  --img-editor-border: #ffffff21;
+  --img-editor-hover: #ffffff14;
+  --img-editor-active: #ffffff24;
+  --img-editor-primary-bg: #f4f6fb;
+  --img-editor-primary-fg: #14161c;
+  --img-editor-primary-hover: #ffffff;
+  --img-editor-crop-mask: #0b0c10ad;
+  --img-editor-grid: #ffffff52;
+  --img-editor-handle: #ffffff;
+  --img-editor-shadow: 0 18px 50px #00000073, 0 2px 10px #00000047;
+  --img-editor-danger: #f87171;
+  --img-editor-danger-bg: #7f1d1d45;
+  --img-editor-checker-a: #252830;
+  --img-editor-checker-b: #1e2027;
 }
 
+/* Recompute the same material on each preset swatch at its own intensity.
+   The midpoint matches the original glossy finish. */
 :root {
-  --gloss-edge: color-mix(in srgb, var(--accent) 22%, var(--border));
-  --gloss-highlight: #ffffffb0;
-  --gloss-surface: linear-gradient(165deg, var(--gloss-highlight), transparent 41%, var(--accent-soft));
-  --gloss-control: linear-gradient(to bottom, #ffffff42, #ffffff12 46%, transparent 49%, #0000000f);
-  --gloss-depth: inset 0 1px 0 var(--glass-rim), inset 0 -1px 0 var(--accent-subtle), var(--shadow-sm);
+  --gloss-level: 0;
+  --gloss-light: 1.38;
+  --gloss-rim-light: 1.4;
+  --gloss-tint: 16%;
+  --gloss-shadow: #151f3510;
 }
-:root[data-theme=dark] { --gloss-highlight: #ffffff17; }
+:root[data-theme=dark] {
+  --gloss-light: .18;
+  --gloss-rim-light: .24;
+  --gloss-tint: 22%;
+  --gloss-shadow: #00000020;
+}
+:root, .finish-sample {
+  --gloss-edge: color-mix(in srgb, var(--accent) calc(44% * var(--gloss-level)), var(--border));
+  --gloss-rim: rgb(255 255 255 / calc(var(--gloss-rim-light) * var(--gloss-level)));
+  --gloss-highlight: rgb(255 255 255 / calc(var(--gloss-light) * var(--gloss-level)));
+  --gloss-wash: color-mix(in srgb, var(--accent) calc(var(--gloss-tint) * var(--gloss-level)), transparent);
+  --gloss-surface: linear-gradient(165deg, var(--gloss-highlight), transparent calc(26% + 30% * var(--gloss-level)), var(--gloss-wash));
+  --gloss-control: linear-gradient(to bottom, rgb(255 255 255 / calc(.52 * var(--gloss-level))),
+    rgb(255 255 255 / calc(.14 * var(--gloss-level))) 46%, transparent 49%, rgb(0 0 0 / calc(.12 * var(--gloss-level))));
+  --gloss-depth: inset 0 1px 0 var(--gloss-rim),
+    inset 0 -1px 0 color-mix(in srgb, var(--accent) calc(6% * var(--gloss-level)), transparent),
+    0 2px calc(2px + 6px * var(--gloss-level)) color-mix(in srgb, var(--gloss-shadow) calc(100% * var(--gloss-level)), transparent);
+}
+/* Above the midpoint, frost the wallpaper where backdrop blur is available. */
+:root {
+  --gloss-frost: 0;
+  --gloss-blur: none;
+  --gloss-input: color-mix(in srgb, var(--input) calc(88% - 8% * var(--gloss-frost)), transparent);
+}
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  :root { --gloss-frost: max(0, calc(2 * var(--gloss-level) - 1)); }
+  :root[data-glass] { --gloss-blur: blur(calc(10px + 12px * var(--gloss-frost))) saturate(1.25); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root, :root[data-glass] { --gloss-frost: 0; --gloss-blur: none; --gloss-input: var(--input); }
+}
 
 :root[data-code-font=system] { --font-mono: ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace; }
 :root[data-code-font=courier] { --font-mono: 'Courier New', Courier, 'Liberation Mono', monospace; }
@@ -561,3 +692,20 @@
   --syn-meta: #d6d4ff;
   --syn-link: #c0dcff;
 }
+
+/* Crystal highlights fade in above the original Glossy midpoint. */
+:root {
+  --crystal-light: .7;
+  --crystal-edge: rgb(255 255 255 / calc(var(--crystal-light) * var(--gloss-frost)));
+  --crystal-film: radial-gradient(ellipse 75% 8px at 22% 0%, var(--crystal-edge), transparent),
+    radial-gradient(ellipse 48% 5px at 85% 100%, var(--crystal-edge), transparent),
+    linear-gradient(142deg, rgb(255 255 255 / calc(.18 * var(--gloss-frost))), transparent 28%,
+      transparent 68%, rgb(255 255 255 / calc(.12 * var(--gloss-frost)))),
+    linear-gradient(175deg, var(--accent-subtle), transparent 52%, var(--gloss-wash));
+  --crystal-depth: inset 0 1px 0 var(--crystal-edge), inset 0 -1px 0 var(--glass-border),
+    inset 1px 0 2px var(--glass-rim), inset -1px 0 2px var(--glass-rim), var(--shadow-md);
+  --crystal-panel: color-mix(in srgb, var(--sidebar) calc(100% - 32% * var(--gloss-frost)), transparent);
+  --crystal-field: color-mix(in srgb, var(--input) calc(88% - 30% * var(--gloss-frost)), transparent);
+  --crystal-blur: blur(calc(17px * var(--gloss-frost))) saturate(1.45);
+}
+:root[data-theme=dark] { --crystal-light: .46; }

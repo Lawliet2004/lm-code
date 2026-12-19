@@ -77,7 +77,7 @@ The selected MCP release depends on the listed Playwright alpha build; its preci
 The real-browser test starts a loopback fixture and exercises this integration's actual Rust → MCP process → Chrome path, including forms, click, snapshots, scrolling, screenshots, tabs, conversation isolation, in-flight cancellation, and cleanup:
 
 ```sh
-LOCALLM_BROWSER_TEST_PACKAGE=/absolute/path/node_modules/@playwright/mcp \
+LMCODE_BROWSER_TEST_PACKAGE=/absolute/path/node_modules/@playwright/mcp \
 cargo test --manifest-path src-tauri/Cargo.toml --lib automation::tests::real_browser -- --ignored --nocapture
 ```
 
@@ -86,11 +86,11 @@ The test is opt-in because Chrome and the pinned MCP package are external runtim
 ```sh
 node scripts/test-desktop-automation.mjs
 # Run browser acceptance separately, also on an isolated display:
-LOCALLM_BROWSER_TEST_PACKAGE=/absolute/path/node_modules/@playwright/mcp \
+LMCODE_BROWSER_TEST_PACKAGE=/absolute/path/node_modules/@playwright/mcp \
 node scripts/test-desktop-automation.mjs --browser
 ```
 
-It requires Xvfb, a C compiler, X11 development files (`xvfb build-essential libx11-dev` on Debian/Ubuntu), and the source-build dependencies above. `LOCALLM_XVFB_BIN` can select a locally extracted Xvfb binary. The launcher supplies the isolated display only to its child test and terminates it on completion; it does not send input to the user's desktop. The ignored Rust test refuses to run without the launcher's explicit isolation flag and fixture path.
+It requires Xvfb, a C compiler, X11 development files (`xvfb build-essential libx11-dev` on Debian/Ubuntu), and the source-build dependencies above. `LMCODE_XVFB_BIN` can select a locally extracted Xvfb binary. The launcher supplies the isolated display only to its child test and terminates it on completion; it does not send input to the user's desktop. The ignored Rust test refuses to run without the launcher's explicit isolation flag and fixture path.
 
 Diagnostics and the Wayland input rejection path were checked read-only here. Windows desktop input/capture and installer acceptance remain untested on this Linux host. No end-to-end model-driven desktop task is claimed.
 

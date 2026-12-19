@@ -101,7 +101,7 @@ pub fn request(internal: &Value, model: &str) -> Result<Value, String> {
             return Err("Unsupported Responses input role.".into());
         }
         if role == "assistant" {
-            if let Some(native) = message.get("locallm_responses_output") {
+            if let Some(native) = message.get("lmcode_responses_output") {
                 let items = native.as_array().ok_or("Invalid saved Responses output.")?;
                 if items.len() > MAX_ITEMS || native.to_string().len() > MAX_BYTES {
                     return Err("Saved Responses output exceeds its bound.".into());
@@ -748,7 +748,7 @@ mod tests {
         let request=request(&json!({"messages":[{"role":"system","content":"Instructions"},{"role":"user","content":[{"type":"text","text":"Look"},{"type":"image_url","image_url":{"url":"data:image/png;base64,aGVsbG8=","detail":"low"}}]},
             {"role":"assistant","content":"","tool_calls":[{"id":"call-real","type":"function","function":{"name":"echo","arguments":"{\"input\":\"hello\"}"}}]},
             {"role":"tool","tool_call_id":"call-real","content":"{\"processed\":true}"}],"tools":[function()],"tool_choice":{"type":"function","function":{"name":"echo"}},"parallel_tool_calls":false,
-            "max_tokens":64,"cache_prompt":true,"id_slot":9,"repeat_penalty":1.2,"locallm_reasoning_mode":"think","response_format":{"type":"json_schema","json_schema":{"name":"answer","strict":true,"schema":{"type":"object","properties":{},"additionalProperties":false}}}}),"configured-model").unwrap();
+            "max_tokens":64,"cache_prompt":true,"id_slot":9,"repeat_penalty":1.2,"lmcode_reasoning_mode":"think","response_format":{"type":"json_schema","json_schema":{"name":"answer","strict":true,"schema":{"type":"object","properties":{},"additionalProperties":false}}}}),"configured-model").unwrap();
         assert_eq!(request["store"], false);
         assert_eq!(request["max_output_tokens"], 64);
         assert_eq!(request["input"][1]["content"][1]["type"], "input_image");
@@ -769,7 +769,7 @@ mod tests {
             "cache_prompt",
             "id_slot",
             "repeat_penalty",
-            "locallm_reasoning_mode",
+            "lmcode_reasoning_mode",
             "messages",
             "max_tokens",
         ] {
@@ -842,7 +842,7 @@ mod tests {
         assert_eq!(usage.cached_tokens, Some(7));
         assert_eq!(usage.output_tokens, Some(3));
         assert_eq!(stream.replay().unwrap(), output);
-        let replay = json!({"messages":[{"role":"assistant","content":text,"tool_calls":calls.iter().map(|c|c.model_value()).collect::<Vec<_>>(),"locallm_responses_output":stream.replay().unwrap()}]});
+        let replay = json!({"messages":[{"role":"assistant","content":text,"tool_calls":calls.iter().map(|c|c.model_value()).collect::<Vec<_>>(),"lmcode_responses_output":stream.replay().unwrap()}]});
         assert_eq!(
             request(&replay, "configured-model").unwrap()["input"],
             output
@@ -1034,7 +1034,7 @@ mod integration_tests {
         let cached = store.cached_model_history(&conversation).unwrap().unwrap();
         assert!(cached
             .iter()
-            .any(|message| message["locallm_responses_output"]
+            .any(|message| message["lmcode_responses_output"]
                 .as_array()
                 .is_some_and(|items| items
                     .iter()

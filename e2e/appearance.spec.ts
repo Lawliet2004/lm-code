@@ -72,7 +72,9 @@ test('system theme follows the OS while a manual choice stays fixed', async ({ p
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await page.getByRole('button', { name: 'Close settings', exact: true }).click();
-  await page.getByRole('button', { name: 'Use dark theme', exact: true }).click();
+  await page.keyboard.press('Control+Shift+p');
+  await page.getByRole('combobox', { name: 'Search commands' }).fill('Use dark theme');
+  await page.getByRole('option', { name: /Use dark theme/ }).getByRole('button').click();
   await openAppearance(page);
   await expect(page.getByLabel('Theme', { exact: true })).toHaveValue('dark');
 });

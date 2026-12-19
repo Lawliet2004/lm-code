@@ -123,6 +123,59 @@ pub struct ToolCallDraft {
     pub command: Option<String>,
 }
 
+/// Skip one complete JSON value starting at `offset` without allocating a `Value`.
+/// Returns the byte offset immediately after the value, or `None` if incomplete/invalid.
+fn skip_json_value(bytes: &[u8], mut offset: usize) -> Option<usize> {
+    while bytes.get(offset).is_some_and(u8::is_ascii_whitespace) { offset += 1; }
+    match *bytes.get(offset)? {
+        b'"' => {
+            offset += 1;
+            let mut escaped = false;
+            while let Some(&b) = bytes.get(offset) {
+                offset += 1;
+                if escaped { escaped = false; continue; }
+                if b == b'\\' { escaped = true; continue; }
+                if b == b'"' { return Some(offset); }
+            }
+            None
+        }
+        b'{' | b'[' => {
+            let mut stack = vec![if bytes[offset] == b'{' { b'}' } else { b']' }];
+            offset += 1;
+            let mut in_string = false;
+            let mut escaped = false;
+            while let Some(&b) = bytes.get(offset) {
+                offset += 1;
+                if in_string {
+                    if escaped { escaped = false; continue; }
+                    if b == b'\\' { escaped = true; continue; }
+                    if b == b'"' { in_string = false; }
+                    continue;
+                }
+                match b {
+                    b'"' => in_string = true,
+                    b'{' => stack.push(b'}'),
+                    b'[' => stack.push(b']'),
+                    b'}' | b']' => {
+                        if stack.pop() != Some(b) { return None; }
+                        if stack.is_empty() { return Some(offset); }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        _ => {
+            let start = offset;
+            while let Some(&b) = bytes.get(offset) {
+                if matches!(b, b',' | b'}' | b']') || b.is_ascii_whitespace() { break; }
+                offset += 1;
+            }
+            (offset > start).then_some(offset)
+        }
+    }
+}
+
 /// Read a complete top-level string value from an otherwise incomplete JSON
 /// object. The normal `validated` path remains the only execution authority.
 fn partial_preview(input: &str) -> Option<(&'static str, String)> {
@@ -142,14 +195,16 @@ fn partial_preview(input: &str) -> Option<(&'static str, String)> {
         if bytes.get(offset) != Some(&b':') { return None; }
         offset += 1;
         while bytes.get(offset).is_some_and(u8::is_ascii_whitespace) { offset += 1; }
-        let mut value = serde_json::Deserializer::from_str(&input[offset..]).into_iter::<Value>();
-        let decoded = value.next()?.ok()?;
-        offset += value.byte_offset();
-        while bytes.get(offset).is_some_and(u8::is_ascii_whitespace) { offset += 1; }
         if matches!(name, "path" | "command") {
+            let mut value = serde_json::Deserializer::from_str(&input[offset..]).into_iter::<Value>();
+            let decoded = value.next()?.ok()?;
+            offset += value.byte_offset();
+            while bytes.get(offset).is_some_and(u8::is_ascii_whitespace) { offset += 1; }
             if bytes.get(offset).is_some_and(|&byte| !matches!(byte, b',' | b'}')) { return None; }
             return decoded.as_str().map(|value| (if name == "path" { "path" } else { "command" }, value.to_owned()));
         }
+        offset = skip_json_value(bytes, offset)?;
+        while bytes.get(offset).is_some_and(u8::is_ascii_whitespace) { offset += 1; }
         if bytes.get(offset) != Some(&b',') { return None; }
         offset += 1;
     }

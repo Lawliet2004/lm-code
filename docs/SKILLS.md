@@ -31,7 +31,7 @@ Every installed skill reports its runtime dependencies through `skill_dependenci
 
 - `connector` names a TrueForge preset (for example `tavily`, `github`, `notion`). Satisfied means that connector currently has a live session; otherwise the remedy points at Connectors and per-conversation tool selection.
 - `interpreter` names the Execution-page interpreter (`python`, `node`, `powershell`). Satisfied means the saved absolute path exists; otherwise the remedy points at Execution.
-- `externalCli` names a separately installed CLI (`uv`, `gh`, `sentry`, `tvly`, `bash`). Satisfied means it resolves on PATH; LocalLM never installs these.
+- `externalCli` names a separately installed CLI (`uv`, `gh`, `sentry`, `tvly`, `bash`). Satisfied means it resolves on PATH; LM Code never installs these.
 
 Skill instructions never bypass conversation permissions: missing connectors, interpreters, or CLIs produce clear errors naming the absent dependency instead of silent fallback.
 

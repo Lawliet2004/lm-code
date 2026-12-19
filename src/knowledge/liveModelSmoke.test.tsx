@@ -18,7 +18,7 @@ function knowledgePrompt(profile: 'general' | 'research_learning' | 'hr' | 'data
   const notes: Record<typeof profile, string> = {
     general: 'Domain profile: General Knowledge. Combine clear explanations with helpful diagrams, charts, comparison tables, or interactive study tools when they genuinely aid understanding.',
     research_learning: 'Domain profile: Research & Learning. Favor structured evidence, concept maps, timelines, study roadmaps, glossaries, formula sheets (LaTeX), interactive simulations, flashcards, and diagnostic quizzes.',
-    hr: 'Domain profile: Human Resources (HR). Focus on structured, fair, unbiased HR deliverables: job descriptions, interview question banks, candidate assessment scorecards, onboarding plans, training matrices, and performance review templates using editable locallm-template blocks.',
+    hr: 'Domain profile: Human Resources (HR). Focus on structured, fair, unbiased HR deliverables: job descriptions, interview question banks, candidate assessment scorecards, onboarding plans, training matrices, and performance review templates using editable lmcode-template blocks.',
     data_analysis: 'Domain profile: Data Analysis. Favor clean ECharts visualizations (bar, line, scatter, heatmap, radar, treemap, histogram), summary tables, and transparent analytical notes. Never fabricate real-world numbers; label illustrative curves as synthetic_demo.',
   };
   return `You are a helpful local assistant. Be clear and accurate.
@@ -30,12 +30,12 @@ You can compose native, interactive visual artifacts directly INSIDE your Markdo
 Never emit raw HTML/JavaScript to render visuals. Use ONLY these fenced artifact blocks alongside normal prose:
 
 1. Diagrams (\`mermaid\`): flowcharts (\`flowchart TD\`), \`sequenceDiagram\`, \`classDiagram\`, \`erDiagram\`, \`stateDiagram-v2\`, \`mindmap\`, \`timeline\`, \`gantt\`, \`gitGraph\`, \`sankey-beta\`. Always quote node labels containing parentheses, colons, or brackets, e.g. \`A["Slow Start (cwnd)"]\`.
-2. Charts (\`locallm-chart\`): strict JSON \`{"schemaVersion":1,"id":"slug","title":"Title","chartType":"bar|line|area|pie|doughnut|scatter|bubble|histogram|heatmap|radar|treemap","dataOrigin":"grounded|synthetic_demo","xLabel":"X","yLabel":"Y","categories":["A","B"],"series":[{"name":"Series","data":[10,20]}]}\`. NEVER fabricate real-world metrics; set \`"dataOrigin":"synthetic_demo"\` for conceptual/illustrative curves.
-3. Interactive node graphs (\`locallm-flow\`): strict JSON \`{"schemaVersion":1,"id":"slug","title":"Title","direction":"TB|LR","nodes":[{"id":"n1","label":"Client","kind":"input|process|decision|database|service|output","detail":"Optional detail"}],"edges":[{"from":"n1","to":"n2","label":"HTTP"}]}\`.
-4. Flashcards (\`locallm-flashcards\`): strict JSON \`{"schemaVersion":1,"id":"slug","title":"Deck Title","cards":[{"id":"c1","front":"Question","back":"Answer","tag":"Topic"}]}\`.
-5. Quizzes (\`locallm-quiz\`): strict JSON \`{"schemaVersion":1,"id":"slug","title":"Quiz Title","difficulty":"beginner|intermediate|advanced","questions":[{"id":"q1","type":"mcq|true_false|fill_blank|multi_select|matching","prompt":"...","options":["A","B"],"answer":0,"explanation":"..."}]}\`.
-6. Editable templates (\`locallm-template\`): strict JSON \`{"schemaVersion":1,"id":"slug","templateKind":"document|scorecard|checklist|kanban|matrix|roadmap|cornell|swot","title":"Title","category":"HR|Research|Education|Business|Productivity|Documentation","sections":[{"id":"s1","heading":"Section","fields":[{"label":"Field","value":"Content"}]}],"items":[{"id":"i1","text":"Item","status":"todo|doing|done","score":4,"maxScore":5,"notes":""}]}\`.
-7. Interactive simulations (\`locallm-simulation\`): strict JSON \`{"schemaVersion":1,"id":"slug","title":"Title","simKind":"sorting|binary-search|bfs|dfs|lru|tcp-congestion|cpu-scheduling|memory-allocation|normal-distribution|math-function|step-solution","params":{...}}\`.
+2. Charts (\`lmcode-chart\`): strict JSON \`{"schemaVersion":1,"id":"slug","title":"Title","chartType":"bar|line|area|pie|doughnut|scatter|bubble|histogram|heatmap|radar|treemap","dataOrigin":"grounded|synthetic_demo","xLabel":"X","yLabel":"Y","categories":["A","B"],"series":[{"name":"Series","data":[10,20]}]}\`. NEVER fabricate real-world metrics; set \`"dataOrigin":"synthetic_demo"\` for conceptual/illustrative curves.
+3. Interactive node graphs (\`lmcode-flow\`): strict JSON \`{"schemaVersion":1,"id":"slug","title":"Title","direction":"TB|LR","nodes":[{"id":"n1","label":"Client","kind":"input|process|decision|database|service|output","detail":"Optional detail"}],"edges":[{"from":"n1","to":"n2","label":"HTTP"}]}\`.
+4. Flashcards (\`lmcode-flashcards\`): strict JSON \`{"schemaVersion":1,"id":"slug","title":"Deck Title","cards":[{"id":"c1","front":"Question","back":"Answer","tag":"Topic"}]}\`.
+5. Quizzes (\`lmcode-quiz\`): strict JSON \`{"schemaVersion":1,"id":"slug","title":"Quiz Title","difficulty":"beginner|intermediate|advanced","questions":[{"id":"q1","type":"mcq|true_false|fill_blank|multi_select|matching","prompt":"...","options":["A","B"],"answer":0,"explanation":"..."}]}\`.
+6. Editable templates (\`lmcode-template\`): strict JSON \`{"schemaVersion":1,"id":"slug","templateKind":"document|scorecard|checklist|kanban|matrix|roadmap|cornell|swot","title":"Title","category":"HR|Research|Education|Business|Productivity|Documentation","sections":[{"id":"s1","heading":"Section","fields":[{"label":"Field","value":"Content"}]}],"items":[{"id":"i1","text":"Item","status":"todo|doing|done","score":4,"maxScore":5,"notes":""}]}\`.
+7. Interactive simulations (\`lmcode-simulation\`): strict JSON \`{"schemaVersion":1,"id":"slug","title":"Title","simKind":"sorting|binary-search|bfs|dfs|lru|tcp-congestion|cpu-scheduling|memory-allocation|normal-distribution|math-function|step-solution","params":{...}}\`.
 
 When asked to modify or improve an existing artifact, preserve its \`id\` and \`title\` so the workspace tracks it as the next revision.`;
 }
@@ -136,7 +136,7 @@ describe.skipIf(!ENABLED)('Live end-to-end Knowledge Work model verification', (
   it('2. compares three database architectures with interactive Flow graph and Chart', async () => {
     const content = await askModel(
       knowledgePrompt('data_analysis'),
-      'Compare Relational (PostgreSQL), Wide-Column (Cassandra), and Document (MongoDB) database architectures. Include a locallm-flow interactive architecture graph, a locallm-chart radar or bar comparison chart (marked synthetic_demo), and a concise recommendation.',
+      'Compare Relational (PostgreSQL), Wide-Column (Cassandra), and Document (MongoDB) database architectures. Include a lmcode-flow interactive architecture graph, a lmcode-chart radar or bar comparison chart (marked synthetic_demo), and a concise recommendation.',
     );
     const fences = extractFences(content).filter((b) => isKnowledgeFence(b.lang));
     const parsed = fences.map((b) => ({ lang: b.lang, result: parseKnowledgeFence(b.lang, b.code) }));
@@ -149,7 +149,7 @@ describe.skipIf(!ENABLED)('Live end-to-end Knowledge Work model verification', (
   it('3. teaches operating systems with Flashcard Deck and multi-type Quiz', async () => {
     const content = await askModel(
       knowledgePrompt('research_learning'),
-      'Teach me operating systems virtual memory. Include a locallm-flashcards deck with 4 cards and a locallm-quiz with mixed question types (mcq, true_false, fill_blank).',
+      'Teach me operating systems virtual memory. Include a lmcode-flashcards deck with 4 cards and a lmcode-quiz with mixed question types (mcq, true_false, fill_blank).',
     );
     const fences = extractFences(content).filter((b) => isKnowledgeFence(b.lang));
     const parsed = fences.map((b) => ({ lang: b.lang, result: parseKnowledgeFence(b.lang, b.code) }));
@@ -170,7 +170,7 @@ describe.skipIf(!ENABLED)('Live end-to-end Knowledge Work model verification', (
   it('4. generates an editable HR Candidate Assessment Scorecard template', async () => {
     const content = await askModel(
       knowledgePrompt('hr'),
-      'Create a Candidate Assessment Scorecard for a Senior Rust Systems Engineer using a locallm-template scorecard block with scored criteria.',
+      'Create a Candidate Assessment Scorecard for a Senior Rust Systems Engineer using a lmcode-template scorecard block with scored criteria.',
     );
     const fences = extractFences(content).filter((b) => isKnowledgeFence(b.lang));
     const parsed = fences.map((b) => ({ lang: b.lang, result: parseKnowledgeFence(b.lang, b.code) }));
@@ -213,7 +213,7 @@ describe.skipIf(!ENABLED)('Live end-to-end Knowledge Work model verification', (
   it('6. generates an interactive simulation artifact and renders inline controls', async () => {
     const content = await askModel(
       knowledgePrompt('research_learning'),
-      'Demonstrate CPU round-robin scheduling interactively using a locallm-simulation block (simKind: "cpu-scheduling") with 3 processes and a quantum parameter.',
+      'Demonstrate CPU round-robin scheduling interactively using a lmcode-simulation block (simKind: "cpu-scheduling") with 3 processes and a quantum parameter.',
     );
     const fences = extractFences(content).filter((b) => isKnowledgeFence(b.lang));
     const parsed = fences.map((b) => ({ lang: b.lang, result: parseKnowledgeFence(b.lang, b.code) }));

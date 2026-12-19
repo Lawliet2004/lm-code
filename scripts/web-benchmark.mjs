@@ -48,7 +48,7 @@ await new Promise((r) => fixture.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${fixture.address().port}`;
 
 const workerPath = resolve('src-tauri/resources/web/worker.mjs');
-const dbDir = mkdtempSync(join(tmpdir(), 'locallm-bench-'));
+const dbDir = mkdtempSync(join(tmpdir(), 'lmcode-bench-'));
 const databasePath = join(dbDir, 'web-research.sqlite');
 const localModel = process.env.LOCAL_LLM_BASE_URL
   ? { baseUrl: process.env.LOCAL_LLM_BASE_URL, modelName: process.env.LOCAL_LLM_MODEL || 'local-model' }

@@ -9,7 +9,7 @@ type WorkspaceTab = 'saved' | 'learning';
 
 function language(kind: string) {
   if (kind === 'mermaid' || kind === 'openui') return kind;
-  return kind === 'template' ? 'locallm-template' : `lm-${kind}`;
+  return kind === 'template' ? 'lmcode-template' : `lm-${kind}`;
 }
 
 export function KnowledgeWorkspace({ onStartInChat }: { onStartInChat: (prompt: string) => void }) {
@@ -31,7 +31,7 @@ export function KnowledgeWorkspace({ onStartInChat }: { onStartInChat: (prompt: 
         setLearningRows(prog);
       } else {
         try {
-          const raw = localStorage.getItem('locallm:kw:saved-artifacts');
+          const raw = localStorage.getItem('lmcode:kw:saved-artifacts');
           setSavedArtifacts(raw ? (JSON.parse(raw) as KnowledgeArtifactRecord[]) : []);
         } catch {
           setSavedArtifacts([]);
@@ -40,7 +40,7 @@ export function KnowledgeWorkspace({ onStartInChat }: { onStartInChat: (prompt: 
           const fallbackRows: LearningProgressRecord[] = [];
           for (let i = 0; i < localStorage.length; i++) {
             const k = localStorage.key(i);
-            if (!k || (!k.startsWith('locallm:kw:flashcards:') && !k.startsWith('locallm:kw:quiz:'))) {
+            if (!k || (!k.startsWith('lmcode:kw:flashcards:') && !k.startsWith('lmcode:kw:quiz:'))) {
               continue;
             }
             let val: Record<string, unknown>;
@@ -92,7 +92,7 @@ export function KnowledgeWorkspace({ onStartInChat }: { onStartInChat: (prompt: 
       const next = savedArtifacts.filter((a) => a.id !== id);
       setSavedArtifacts(next);
       try {
-        localStorage.setItem('locallm:kw:saved-artifacts', JSON.stringify(next));
+        localStorage.setItem('lmcode:kw:saved-artifacts', JSON.stringify(next));
       } catch {
         /* ignore */
       }

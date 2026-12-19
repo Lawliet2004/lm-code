@@ -27,7 +27,7 @@ search:
 server:
   port: 8080
   bind_address: "0.0.0.0"
-  secret_key: "locallm-local-search-secret-key-change-in-production"
+  secret_key: "lmcode-local-search-secret-key-change-in-production"
   limiter: false
   image_proxy: false
 

@@ -1,9 +1,10 @@
 import { collectSources, SourceList } from './AnswerSources';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { memo, useState, useEffect, useMemo, useRef } from 'react';
-import { ArrowDown, Check, Copy, ChevronRight, AlertCircle, XCircle } from 'lucide-react';
+import { ArrowDown, Check, Copy, ChevronRight, AlertCircle, PanelRight, XCircle } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
 import { AccumulatedAnsiParser, type AnsiLine } from '../lib/ansi';
+import { useSidebarRouter } from '../lib/sidebarContext';
 import { TraceIcon, toolKindOf } from './TraceIcon';
 import { pauseHiddenMotion, TerminalCursor } from './ActivityIndicator';
 import { CodeBlock } from './CodeBlock';
@@ -173,6 +174,7 @@ export function CommandRunCard({
 }: CommandRunCardProps) {
   const [selectedView, setSelectedView] = useState<ResultView>();
   const { copied, copyError, copyText } = useCopyFeedback();
+  const sidebar = useSidebarRouter();
   const [expanded, setExpanded] = useState(status === 'failed' || status === 'awaiting_approval');
   const [inspected, setInspected] = useState(status === 'failed' || status === 'awaiting_approval');
   const [inspectedMetadata, setInspectedMetadata] = useState(false);
@@ -493,7 +495,28 @@ export function CommandRunCard({
 
           {activeTab === 'result' && structuredResult && (
             <div className="code-view" data-testid="result-viewport">
-              <CodeBlock code={structuredResult} language="json" ariaLabel="Structured result" />
+              <CodeBlock
+                code={structuredResult}
+                language="json"
+                ariaLabel="Structured result"
+                actions={sidebar ? (
+                  <button
+                    type="button"
+                    className="code-block-copy-btn"
+                    aria-label="Open result in sidebar"
+                    title="Open in right sidebar"
+                    onClick={() => sidebar.openDocument({
+                      kind: 'document',
+                      title: `${displayTitle || toolName} result.json`,
+                      content: structuredResult,
+                      language: 'json',
+                    })}
+                  >
+                    <PanelRight size={12} />
+                    <span>Sidebar</span>
+                  </button>
+                ) : undefined}
+              />
             </div>
           )}
 
@@ -502,19 +525,82 @@ export function CommandRunCard({
           </div>}
           {activeTab === 'diff' && !hasEdits && diff && (
             <div className="diff-viewport" data-testid="diff-viewport">
+              {sidebar && (
+                <div className="diff-sidebar-action">
+                  <button
+                    type="button"
+                    className="code-block-copy-btn"
+                    aria-label="Open diff in sidebar"
+                    title="Open in right sidebar"
+                    onClick={() => sidebar.openDocument({
+                      kind: 'document',
+                      title: path ? `${path.split(/[\\/]/).pop()}.diff` : `${toolName}.diff`,
+                      content: diff,
+                      path: path ? `${path}.diff` : undefined,
+                      language: 'diff',
+                    })}
+                  >
+                    <PanelRight size={12} />
+                    <span>Open in sidebar</span>
+                  </button>
+                </div>
+              )}
               <DiffLines diff={diff} path={path} />
             </div>
           )}
 
           {activeTab === 'command' && command && (
             <div className="code-view">
-              <CodeBlock code={command} language={language || 'bash'} defaultWrap ariaLabel="Shell command" />
+              <CodeBlock
+                code={command}
+                language={language || 'bash'}
+                defaultWrap
+                ariaLabel="Shell command"
+                actions={sidebar ? (
+                  <button
+                    type="button"
+                    className="code-block-copy-btn"
+                    aria-label="Open command in sidebar"
+                    title="Open in right sidebar"
+                    onClick={() => sidebar.openDocument({
+                      kind: 'document',
+                      title: 'command.sh',
+                      content: command,
+                      language: language || 'bash',
+                    })}
+                  >
+                    <PanelRight size={12} />
+                    <span>Sidebar</span>
+                  </button>
+                ) : undefined}
+              />
             </div>
           )}
 
           {activeTab === 'code' && code && (
             <div className="code-view" data-testid="code-viewport">
-              <CodeBlock code={code} language={language} ariaLabel={`${language ?? 'code'} input`} />
+              <CodeBlock
+                code={code}
+                language={language}
+                ariaLabel={`${language ?? 'code'} input`}
+                actions={sidebar ? (
+                  <button
+                    type="button"
+                    className="code-block-copy-btn"
+                    aria-label="Open code in sidebar"
+                    title="Open in right sidebar"
+                    onClick={() => sidebar.openDocument({
+                      kind: 'document',
+                      title: language ? `${toolName}.${language}` : `${toolName} code`,
+                      content: code,
+                      language: language ?? null,
+                    })}
+                  >
+                    <PanelRight size={12} />
+                    <span>Sidebar</span>
+                  </button>
+                ) : undefined}
+              />
             </div>
           )}
 

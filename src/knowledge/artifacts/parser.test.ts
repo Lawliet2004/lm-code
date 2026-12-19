@@ -9,13 +9,13 @@ describe('Knowledge artifact parser & local syntax repair', () => {
   it('recognizes all knowledge fence languages', () => {
     for (const lang of [
       'mermaid',
-      'locallm-chart',
-      'locallm-flow',
-      'locallm-flashcards',
-      'locallm-quiz',
-      'locallm-template',
-      'locallm-simulation',
-      'locallm-sketch',
+      'lmcode-chart',
+      'lmcode-flow',
+      'lmcode-flashcards',
+      'lmcode-quiz',
+      'lmcode-template',
+      'lmcode-simulation',
+      'lmcode-sketch',
     ]) {
       expect(isKnowledgeFence(lang)).toBe(true);
     }
@@ -51,7 +51,7 @@ flowchart TD
 
   it('preserves simulation simKind from either simKind or kind alias', () => {
     const fromKind = parseKnowledgeFence(
-      'locallm-simulation',
+      'lmcode-simulation',
       JSON.stringify({ title: 'CPU Round Robin', kind: 'cpu-scheduling', params: { quantum: 3 } }),
     );
     expect(fromKind.ok).toBe(true);
@@ -61,7 +61,7 @@ flowchart TD
     }
 
     const fromSimKind = parseKnowledgeFence(
-      'locallm-simulation',
+      'lmcode-simulation',
       JSON.stringify({ title: 'TCP Sim', simKind: 'tcp-congestion', ssthresh: 16 }),
     );
     expect(fromSimKind.ok).toBe(true);
@@ -87,7 +87,7 @@ Here is your chart:
     const jsonFix = repairJsonPayload(raw);
     expect(jsonFix.repaired).toBe(true);
 
-    const parsed = parseKnowledgeFence('locallm-chart', raw);
+    const parsed = parseKnowledgeFence('lmcode-chart', raw);
     expect(parsed.ok).toBe(true);
     if (parsed.ok && parsed.artifact.kind === 'chart') {
       expect(parsed.artifact.chartType).toBe('line');
@@ -113,7 +113,7 @@ Here is your chart:
         { source: 'client', target: 'missing', label: 'Bad' },
       ],
     });
-    const parsed = parseKnowledgeFence('locallm-flow', raw);
+    const parsed = parseKnowledgeFence('lmcode-flow', raw);
     expect(parsed.ok).toBe(true);
     if (parsed.ok && parsed.artifact.kind === 'flow') {
       expect(parsed.artifact.direction).toBe('LR');
@@ -135,7 +135,7 @@ Here is your chart:
         { type: 'matching', prompt: 'Match terms', pairs: [{ left: 'TLB', right: 'Page cache' }, { left: 'MMU', right: 'Address translation' }] },
       ],
     });
-    const parsed = parseKnowledgeFence('locallm-quiz', raw);
+    const parsed = parseKnowledgeFence('lmcode-quiz', raw);
     expect(parsed.ok).toBe(true);
     if (parsed.ok && parsed.artifact.kind === 'quiz') {
       expect(parsed.artifact.questions).toHaveLength(5);
@@ -148,7 +148,7 @@ Here is your chart:
 
   it('parses flashcards and templates and exports template markdown', () => {
     const cards = parseKnowledgeFence(
-      'locallm-flashcards',
+      'lmcode-flashcards',
       JSON.stringify({
         title: 'OS Flashcards',
         cards: [{ question: 'What is thrashing?', answer: 'Excessive paging that stalls CPU work.' }],
@@ -157,7 +157,7 @@ Here is your chart:
     expect(cards.ok).toBe(true);
 
     const tpl = parseKnowledgeFence(
-      'locallm-template',
+      'lmcode-template',
       JSON.stringify({
         title: 'Candidate Scorecard',
         templateKind: 'scorecard',
@@ -186,7 +186,7 @@ Here is your chart:
   });
 
   it('normalizes DeepSeek & local model aliases, whitespace, and table escaping cleanly', () => {
-    expect(isKnowledgeFence('locallm-diagram')).toBe(true);
+    expect(isKnowledgeFence('lmcode-diagram')).toBe(true);
 
     // Formatting whitespace alone is not marked as syntax repair.
     const cleanJson = repairJsonPayload('  {"a": 1}\n');
@@ -197,16 +197,16 @@ Here is your chart:
     const partialStr =
       '{"schemaVersion":1,"id":"p","title":"Partial","questions":[{"id":"q1","type":"mcq","prompt":"Q?","options":["A","B"],"answer":0';
     expect(
-      parseKnowledgeFence('locallm-quiz', partialStr, undefined, { allowTruncatedClose: false }).ok,
+      parseKnowledgeFence('lmcode-quiz', partialStr, undefined, { allowTruncatedClose: false }).ok,
     ).toBe(false);
-    expect(parseKnowledgeFence('locallm-quiz', partialStr).ok).toBe(true);
+    expect(parseKnowledgeFence('lmcode-quiz', partialStr).ok).toBe(true);
     const closedPartial = repairJsonPayload('{"a": [1, 2', { allowTruncatedClose: true });
     expect(closedPartial.repaired).toBe(true);
     expect(() => JSON.parse(closedPartial.text)).not.toThrow();
 
     // LaTeX backslashes + block comments repair cleanly.
     const latexChart = parseKnowledgeFence(
-      'locallm-chart',
+      'lmcode-chart',
       '/* quarterly */\n{"title":"Half \\frac{1}{2}","chartType":"horizontal_bar","xAxis":{"data":["Q1","Q2"]},"datasets":[{"label":"Rev","data":["10.5","20"]}]}',
     );
     expect(latexChart.ok).toBe(true);
@@ -218,7 +218,7 @@ Here is your chart:
 
     // Quiz letter/string answer aliases + boolean string coercion.
     const quiz = parseKnowledgeFence(
-      'locallm-quiz',
+      'lmcode-quiz',
       JSON.stringify({
         title: 'Aliased Quiz',
         questions: [
@@ -238,7 +238,7 @@ Here is your chart:
 
     // Template cell coercion + Markdown pipe escaping.
     const tpl = parseKnowledgeFence(
-      'locallm-template',
+      'lmcode-template',
       JSON.stringify({
         title: 'Matrix Pipes',
         templateKind: 'matrix',
@@ -258,19 +258,19 @@ Here is your chart:
 
 describe('Study formats from chat', () => {
   it('accepts charts with nested labels and datasets and infers ECharts series types', () => {
-    const chart = parseKnowledgeFence('locallm-chart', JSON.stringify({
+    const chart = parseKnowledgeFence('lmcode-chart', JSON.stringify({
       type: 'line', data: { labels: ['Jan', 'Feb'], datasets: [{ label: 'Rainfall', data: [12, 20] }] },
     }));
     expect(chart).toMatchObject({ ok: true, artifact: {
       chartType: 'line', categories: ['Jan', 'Feb'], series: [{name: 'Rainfall', data: [12, 20]}],
     } });
-    expect(parseKnowledgeFence('locallm-chart', JSON.stringify({
+    expect(parseKnowledgeFence('lmcode-chart', JSON.stringify({
       series: [{ type: 'pie', data: [1, 2] }],
     }))).toMatchObject({ ok: true, artifact: { chartType: 'pie' } });
   });
 
   it('keeps data flow links and gives each edge a distinct ID', () => {
-    const graph = parseKnowledgeFence('locallm-flow', JSON.stringify({
+    const graph = parseKnowledgeFence('lmcode-flow', JSON.stringify({
       nodes: [{id: 'a'}, {id: 'b'}],
       links: [{id: 'x', source: 'a', target: 'b'}, {id: 'x', source: 'b', target: 'a'}],
     }));
@@ -286,7 +286,7 @@ describe('Study formats from chat', () => {
       {prompt: 'Invalid key', type: 'true_false', answer: 'maybe'},
       {prompt: 'Valid key', type: 'true_false', answer: false, difficulty: 'advanced'},
     ];
-    expect(parseKnowledgeFence('locallm-quiz', JSON.stringify({questions}))).toMatchObject({
+    expect(parseKnowledgeFence('lmcode-quiz', JSON.stringify({questions}))).toMatchObject({
       ok: true, artifact: {questions: [{prompt: 'Valid key', answer: false, difficulty: 'advanced'}]},
     });
   });

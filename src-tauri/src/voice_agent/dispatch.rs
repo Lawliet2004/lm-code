@@ -292,7 +292,7 @@ pub fn dispatch_transcript(
     }
 
     let _ = app.emit(
-        "locallm://voice-agent-updated",
+        "lmcode://voice-agent-updated",
         json!({
             "conversationId": conversation_id,
             "title": title,
@@ -578,7 +578,7 @@ async fn execute_headless_turn(
                 .unwrap_or_else(|| "Task completed.".into());
 
             let _ = app.emit(
-                "locallm://voice-agent-updated",
+                "lmcode://voice-agent-updated",
                 json!({
                     "conversationId": conversation_id,
                     "title": title,
@@ -600,7 +600,7 @@ async fn execute_headless_turn(
         Err(err) => {
             let cancelled = err.to_ascii_lowercase().contains("cancelled");
             let _ = app.emit(
-                "locallm://voice-agent-updated",
+                "lmcode://voice-agent-updated",
                 json!({
                     "conversationId": conversation_id,
                     "title": title,

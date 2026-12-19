@@ -16,7 +16,7 @@ The toolbox POST `/process/code-run` request requires both `code` and `language`
 
 ## Transport implementation
 
-`src-tauri/src/daytona.rs` implements create/inspect/delete/code-run requests. It limits responses to 1 MiB, disables redirects, bounds request durations and returns status-only errors instead of reflecting remote error bodies. Code accepts Python/JavaScript/TypeScript, 32 KiB maximum and 1–90 seconds. Creation requires a LocalLM operation name, requests private previews, and sets explicit resource/lifetime limits. No HTTP mutation is automatically retried by the application.
+`src-tauri/src/daytona.rs` implements create/inspect/delete/code-run requests. It limits responses to 1 MiB, disables redirects, bounds request durations and returns status-only errors instead of reflecting remote error bodies. Code accepts Python/JavaScript/TypeScript, 32 KiB maximum and 1–90 seconds. Creation requires a LM Code operation name, requests private previews, and sets explicit resource/lifetime limits. No HTTP mutation is automatically retried by the application.
 
 The client accepts only the hosted `https://proxy.app.daytona.io/toolbox` origin/path before attaching credentials. Regional or self-hosted endpoints currently fail explicitly. Proxy fallback lookup, durable ownership, readiness polling, cleanup recovery, credentials UI and tool integration remain outstanding. The transport alone must not be exposed as an executable chat tool before those lifecycle pieces exist.
 
@@ -24,7 +24,7 @@ SDK details were checked at [daytona/clients revision 246056df](https://github.c
 
 Local TCP fixtures verify authentication, creation JSON, explicit ownership/lifetime settings, missing sandboxes, redirect rejection, oversized responses and exclusion of credentials/remote error text from returned errors. URL/key validation tests reject unsafe origins, paths and header injection.
 
-## LocalLM design decisions to implement
+## LM Code design decisions to implement
 
 These are application decisions, not claims about completed functionality:
 

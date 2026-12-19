@@ -45,7 +45,7 @@ def main():
     results = []
     for engine in (['postgres', 'mysql'] if args.engine == 'all' else [args.engine]):
         started = time.monotonic()
-        name = 'locallm-acceptance-' + uuid.uuid4().hex
+        name = 'lmcode-acceptance-' + uuid.uuid4().hex
         directory = output / engine
         directory.mkdir()
         secret = secrets.token_urlsafe(32)
@@ -64,9 +64,9 @@ def main():
                        '--memory', '768m', '--cpus', '1.0', '--pids-limit', '128',
                        '--publish', f'127.0.0.1::{port}', '--env', variable]
             if engine == 'postgres':
-                command += ['--env', 'POSTGRES_DB=locallm_acceptance', image]
+                command += ['--env', 'POSTGRES_DB=lmcode_acceptance', image]
             else:
-                command += ['--env', 'MYSQL_DATABASE=locallm_acceptance', '--env', 'MYSQL_ROOT_HOST=%', image,
+                command += ['--env', 'MYSQL_DATABASE=lmcode_acceptance', '--env', 'MYSQL_ROOT_HOST=%', image,
                             '--performance-schema=OFF', '--innodb-buffer-pool-size=64M',
                             '--innodb-redo-log-capacity=64M', '--max-connections=20']
             subprocess.run(command, env=env, stdout=subprocess.DEVNULL, check=True, timeout=120)
@@ -90,11 +90,11 @@ def main():
                 # This deliberately incompatible option proves the rehearsal
                 # launches with the selected profile's options only.
                 subprocess.run(docker_command + ['exec', '-i', name, 'sh', '-c',
-                    'cat > /root/.my.cnf'], input='[client]\nlocallm-acceptance-invalid-option\n',
+                    'cat > /root/.my.cnf'], input='[client]\nlmcode-acceptance-invalid-option\n',
                     text=True, check=True, timeout=15)
                 control = subprocess.run(docker_command + ['exec', '--env', 'HOME=/root',
                     name, 'mysql', '--print-defaults'], capture_output=True, text=True, timeout=15)
-                if control.returncode != 0 or '--locallm-acceptance-invalid-option' not in control.stdout:
+                if control.returncode != 0 or '--lmcode-acceptance-invalid-option' not in control.stdout:
                     raise ValueError('MySQL client did not observe the fixture option file')
                 result['isolatedClientOptionsControl'] = True
             paths = {}
@@ -125,7 +125,7 @@ sys.exit(completed.returncode)
                 launcher.write_text(source)
                 launcher.chmod(0o700)
                 paths[role] = str(launcher)
-            prefix = 'LOCALLM_ACCEPTANCE_' + ('PG' if engine == 'postgres' else 'MYSQL')
+            prefix = 'LMCODE_ACCEPTANCE_' + ('PG' if engine == 'postgres' else 'MYSQL')
             test_env = dict(os.environ, **{prefix + '_PORT': external_port,
                 prefix + '_PASSWORD': secret, prefix + '_DUMP': paths['dump'], prefix + '_RESTORE': paths['restore']})
             label = 'real_' + engine + '_readonly_and_disposable_rehearsal'
@@ -158,7 +158,7 @@ sys.exit(completed.returncode)
                 result['cleanupError'] = str(error).replace(secret, '[redacted]')
             result['elapsedSeconds'] = time.monotonic() - started
             results.append(result)
-            report_path.write_text(json.dumps({'schemaVersion': 'locallm.database-acceptance/1',
+            report_path.write_text(json.dumps({'schemaVersion': 'lmcode.database-acceptance/1',
                 'recordedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'results': results}, indent=2) + '\n')
         print(engine + ': ' + result['status'] + ', fixture removed=' + str(result['cleaned']), flush=True)
     return 0 if all(row['status'] == 'passed' and row['cleaned'] for row in results) else 1

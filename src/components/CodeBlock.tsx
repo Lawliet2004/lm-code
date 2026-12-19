@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Check, CodeXml, Copy, SquareTerminal, WrapText } from 'lucide-react';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
-import { highlightCode, languageLabel } from '../lib/highlight';
+import { ensureLanguageLoaded, hasLazyLanguage, highlightCode, languageLabel } from '../lib/highlight';
 
 export interface CodeBlockProps {
   code: string;
@@ -44,9 +44,19 @@ export const CodeBlock = memo(function CodeBlock({ code, language, actions, stre
     observer.observe(scroller);
     return () => observer.disconnect();
   }, [wrap, code, lineNumbers]);
+  const [loadedLangRev, setLoadedLangRev] = useState(0);
+  useEffect(() => {
+    if (streaming || !language || !hasLazyLanguage(language)) return;
+    let cancelled = false;
+    void ensureLanguageLoaded(language).then(loaded => {
+      if (!cancelled && loaded) setLoadedLangRev(v => v + 1);
+    });
+    return () => { cancelled = true; };
+  }, [language, streaming]);
   const highlighted = useMemo(
     () => highlightCode(code, streaming && code.length > STREAMING_HIGHLIGHT_LIMIT ? null : language),
-    [code, language, streaming],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [code, language, streaming, loadedLangRev],
   );
 
   const label = languageLabel(language);

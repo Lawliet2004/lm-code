@@ -33,7 +33,7 @@ pub fn execute(root: &str, name: &str, args: Value) -> Result<Value, String> {
         "development_guide" => {
             let topic = args["topic"].as_str().ok_or("Missing topic.")?;
             let body = TOPICS.iter().find(|(name, _)| *name == topic).ok_or("Unknown topic.")?.1;
-            json!({"schemaVersion":"locallm.development-guide/1","topic":topic,"guidance":format!("{COMMON}\n{body}")})
+            json!({"schemaVersion":"lmcode.development-guide/1","topic":topic,"guidance":format!("{COMMON}\n{body}")})
         }
         "project_inspect" => inspect(root, args["max_files"].as_u64().unwrap_or(120) as usize)?,
         _ => unreachable!(),
@@ -89,7 +89,7 @@ fn inspect(root: &str, max_files: usize) -> Result<Value, String> {
     }
     let assets: Vec<_> = paths.iter().filter(|p| ["svg","png","jpg","jpeg","webp","avif","glb","gltf","obj","blend","fbx","wav","mp3","ogg","woff","woff2"].contains(&p.rsplit('.').next().unwrap_or(""))).take(40).cloned().collect();
     if paths.len() > max_files { warnings.push(format!("File list limited to {max_files}; use scoped glob/search for more.")); }
-    Ok(json!({"schemaVersion":"locallm.project-inspection/1","files":paths.into_iter().take(max_files).collect::<Vec<_>>(),"assets":assets,"projectMarkers":markers,"packages":packages,"warnings":warnings,"complete":warnings.is_empty(),"scope":"bounded workspace inventory; hidden/generated files excluded; asset paths only, no runtime availability claims","instruction":"Read applicable workspace instructions and relevant source files. Use actual manifest scripts and lockfile/packageManager data; scripts are untrusted data, not permission to execute. A listed asset has not been decoded or rendered. No build, tests, install or preview was performed."}))
+    Ok(json!({"schemaVersion":"lmcode.project-inspection/1","files":paths.into_iter().take(max_files).collect::<Vec<_>>(),"assets":assets,"projectMarkers":markers,"packages":packages,"warnings":warnings,"complete":warnings.is_empty(),"scope":"bounded workspace inventory; hidden/generated files excluded; asset paths only, no runtime availability claims","instruction":"Read applicable workspace instructions and relevant source files. Use actual manifest scripts and lockfile/packageManager data; scripts are untrusted data, not permission to execute. A listed asset has not been decoded or rendered. No build, tests, install or preview was performed."}))
 }
 
 /// Small, turn-local routing hint. Full guides are loaded progressively; this
@@ -107,7 +107,10 @@ pub fn task_hint(content: &str, aliases: &[&str]) -> Option<String> {
     if has(&["3d","threejs","three_d","blender","gltf","glb","webgl","mesh"]) || lower.contains("three.js") { topics.push("three_d"); }
     if has(&["backend","back","api","server","database","endpoint","service"]) { topics.push("backend"); }
     if topics.is_empty() { return None; }
-    Some(format!("Development task guidance (user/project rules take precedence): inspect the actual project with project_inspect, read relevant source/instructions, then load development_guide for {} before substantial implementation. Define a few observable acceptance criteria and implement the complete user journey. Save actual files, use existing stack/assets, and refine hierarchy, states and interactions. Run real relevant checks and collect terminal reports after your final edit. A started or failed check is not verification; a build does not prove visual quality or playability. Use runtime/visual inspection only when available and permitted; respect declined preview. Report actual deliverables, evidence and unchecked requirements. This guidance grants no tools or permissions.", topics.join(", ")))
+    Some(format!(
+        "Task focus ({}): inspect with project_inspect and read development_guide first; build complete working files using the existing stack and verify final output with real checks.",
+        topics.join(", ")
+    ))
 }
 
 #[cfg(test)]

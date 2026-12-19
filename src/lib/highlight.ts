@@ -1,3 +1,4 @@
+import type { LanguageFn } from 'highlight.js';
 import hljs from 'highlight.js/lib/core';
 import c from 'highlight.js/lib/languages/c';
 import cpp from 'highlight.js/lib/languages/cpp';
@@ -25,10 +26,11 @@ import sql from 'highlight.js/lib/languages/sql';
 import typescript from 'highlight.js/lib/languages/typescript';
 import xml from 'highlight.js/lib/languages/xml';
 import yaml from 'highlight.js/lib/languages/yaml';
+import { registryLanguageFromPath } from './fileRegistry';
 
-// One shared grammar set for every code surface. Language metadata comes from
-// model-provided fence info strings and tool arguments; unrestricted language
-// auto-detection is never used, which keeps streaming highlighting bounded.
+// Core grammar set eagerly registered for instant, flicker-free rendering on
+// chat streaming and the most common languages. Less-common languages load on
+// demand from `LAZY_LANGUAGES` so the main bundle stays lean.
 hljs.registerLanguage('c', c);
 hljs.registerLanguage('cpp', cpp);
 hljs.registerLanguage('csharp', csharp);
@@ -56,42 +58,105 @@ hljs.registerLanguage('diff', diff);
 hljs.registerLanguage('ini', ini);
 hljs.registerLanguage('plaintext', plaintext);
 
+const LAZY_LANGUAGES: Record<string, () => Promise<{ default: LanguageFn }>> = {
+  ada: () => import('highlight.js/lib/languages/ada'),
+  apache: () => import('highlight.js/lib/languages/apache'),
+  armasm: () => import('highlight.js/lib/languages/armasm'),
+  asciidoc: () => import('highlight.js/lib/languages/asciidoc'),
+  awk: () => import('highlight.js/lib/languages/awk'),
+  clojure: () => import('highlight.js/lib/languages/clojure'),
+  cmake: () => import('highlight.js/lib/languages/cmake'),
+  coq: () => import('highlight.js/lib/languages/coq'),
+  crystal: () => import('highlight.js/lib/languages/crystal'),
+  d: () => import('highlight.js/lib/languages/d'),
+  dart: () => import('highlight.js/lib/languages/dart'),
+  delphi: () => import('highlight.js/lib/languages/delphi'),
+  django: () => import('highlight.js/lib/languages/django'),
+  dos: () => import('highlight.js/lib/languages/dos'),
+  elixir: () => import('highlight.js/lib/languages/elixir'),
+  elm: () => import('highlight.js/lib/languages/elm'),
+  erb: () => import('highlight.js/lib/languages/erb'),
+  erlang: () => import('highlight.js/lib/languages/erlang'),
+  fortran: () => import('highlight.js/lib/languages/fortran'),
+  fsharp: () => import('highlight.js/lib/languages/fsharp'),
+  gherkin: () => import('highlight.js/lib/languages/gherkin'),
+  glsl: () => import('highlight.js/lib/languages/glsl'),
+  gradle: () => import('highlight.js/lib/languages/gradle'),
+  graphql: () => import('highlight.js/lib/languages/graphql'),
+  groovy: () => import('highlight.js/lib/languages/groovy'),
+  handlebars: () => import('highlight.js/lib/languages/handlebars'),
+  haskell: () => import('highlight.js/lib/languages/haskell'),
+  http: () => import('highlight.js/lib/languages/http'),
+  julia: () => import('highlight.js/lib/languages/julia'),
+  latex: () => import('highlight.js/lib/languages/latex'),
+  less: () => import('highlight.js/lib/languages/less'),
+  lisp: () => import('highlight.js/lib/languages/lisp'),
+  llvm: () => import('highlight.js/lib/languages/llvm'),
+  lua: () => import('highlight.js/lib/languages/lua'),
+  matlab: () => import('highlight.js/lib/languages/matlab'),
+  mipsasm: () => import('highlight.js/lib/languages/mipsasm'),
+  nginx: () => import('highlight.js/lib/languages/nginx'),
+  nim: () => import('highlight.js/lib/languages/nim'),
+  nix: () => import('highlight.js/lib/languages/nix'),
+  objectivec: () => import('highlight.js/lib/languages/objectivec'),
+  ocaml: () => import('highlight.js/lib/languages/ocaml'),
+  perl: () => import('highlight.js/lib/languages/perl'),
+  prolog: () => import('highlight.js/lib/languages/prolog'),
+  properties: () => import('highlight.js/lib/languages/properties'),
+  protobuf: () => import('highlight.js/lib/languages/protobuf'),
+  r: () => import('highlight.js/lib/languages/r'),
+  scala: () => import('highlight.js/lib/languages/scala'),
+  scheme: () => import('highlight.js/lib/languages/scheme'),
+  scss: () => import('highlight.js/lib/languages/scss'),
+  smalltalk: () => import('highlight.js/lib/languages/smalltalk'),
+  sml: () => import('highlight.js/lib/languages/sml'),
+  stylus: () => import('highlight.js/lib/languages/stylus'),
+  tcl: () => import('highlight.js/lib/languages/tcl'),
+  thrift: () => import('highlight.js/lib/languages/thrift'),
+  twig: () => import('highlight.js/lib/languages/twig'),
+  vbnet: () => import('highlight.js/lib/languages/vbnet'),
+  vbscript: () => import('highlight.js/lib/languages/vbscript'),
+  verilog: () => import('highlight.js/lib/languages/verilog'),
+  vhdl: () => import('highlight.js/lib/languages/vhdl'),
+  wasm: () => import('highlight.js/lib/languages/wasm'),
+  x86asm: () => import('highlight.js/lib/languages/x86asm'),
+};
+
+const pendingLoads = new Map<string, Promise<string | null>>();
+
 /** Common aliases models and tools emit in fences and arguments. */
 const ALIASES: Record<string, string> = {
   ts: 'typescript', tsx: 'typescript', mts: 'typescript', cts: 'typescript',
   js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript', node: 'javascript',
   rs: 'rust',
-  py: 'python', py3: 'python', python3: 'python',
-  sh: 'bash', shell: 'bash', zsh: 'bash', console: 'bash', shellsession: 'bash', terminal: 'bash',
-  json5: 'json', jsonl: 'json', ndjson: 'json',
-  html: 'xml', xhtml: 'xml', vue: 'xml', svelte: 'xml', svg: 'xml', hbs: 'xml',
+  py: 'python', py3: 'python', python3: 'python', pyi: 'python', pyw: 'python',
+  sh: 'bash', shell: 'bash', zsh: 'bash', fish: 'bash', ksh: 'bash', csh: 'bash', tcsh: 'bash', dash: 'bash',
+  console: 'bash', shellsession: 'bash', terminal: 'bash',
+  json5: 'json', jsonc: 'json', jsonl: 'json', ndjson: 'json',
+  html: 'xml', xhtml: 'xml', vue: 'xml', svelte: 'xml', astro: 'xml', svg: 'xml',
   yml: 'yaml',
-  md: 'markdown', mdx: 'markdown',
+  md: 'markdown', mdx: 'markdown', mkd: 'markdown', rmd: 'markdown',
   patch: 'diff', udiff: 'diff',
-  toml: 'ini', conf: 'ini', cfg: 'ini', properties: 'ini', env: 'ini', dotenv: 'ini',
+  toml: 'ini', conf: 'ini', cfg: 'ini', env: 'ini', dotenv: 'ini', hcl: 'ini', tf: 'ini', tfvars: 'ini',
   text: 'plaintext', txt: 'plaintext', log: 'plaintext', plain: 'plaintext',
-  'c++': 'cpp', cc: 'cpp', cxx: 'cpp', h: 'c', hpp: 'cpp',
+  'c++': 'cpp', cc: 'cpp', cxx: 'cpp', hh: 'cpp', h: 'c', hpp: 'cpp',
   cs: 'csharp', 'c#': 'csharp', kt: 'kotlin', kts: 'kotlin', rb: 'ruby',
-  golang: 'go', pwsh: 'powershell', ps1: 'powershell', docker: 'dockerfile', make: 'makefile',
-};
-
-/** Extensions used to infer a grammar for file reads and artifacts. */
-const EXTENSIONS: Record<string, string> = {
-  ts: 'typescript', tsx: 'typescript', mts: 'typescript', cts: 'typescript',
-  js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript',
-  rs: 'rust', py: 'python', pyw: 'python',
-  c: 'c', h: 'c', cpp: 'cpp', cc: 'cpp', cxx: 'cpp', hpp: 'cpp',
-  cs: 'csharp', java: 'java', go: 'go', kt: 'kotlin', kts: 'kotlin',
-  swift: 'swift', rb: 'ruby', php: 'php', ps1: 'powershell',
-  sh: 'bash', bash: 'bash', zsh: 'bash',
-  json: 'json', jsonl: 'json',
-  html: 'xml', htm: 'xml', xhtml: 'xml', xml: 'xml', svg: 'xml',
-  css: 'css', scss: 'css', less: 'css',
-  yaml: 'yaml', yml: 'yaml', sql: 'sql',
-  md: 'markdown', markdown: 'markdown',
-  diff: 'diff', patch: 'diff',
-  toml: 'ini', ini: 'ini', cfg: 'ini',
-  txt: 'plaintext', log: 'plaintext', csv: 'plaintext',
+  golang: 'go', pwsh: 'powershell', ps1: 'powershell', psm1: 'powershell', psd1: 'powershell',
+  docker: 'dockerfile', make: 'makefile',
+  bat: 'dos', cmd: 'dos', batch: 'dos',
+  sass: 'scss', styl: 'stylus',
+  gql: 'graphql', proto: 'protobuf',
+  objc: 'objectivec', 'obj-c': 'objectivec', mm: 'objectivec',
+  hs: 'haskell', lhs: 'haskell', ex: 'elixir', exs: 'elixir', erl: 'erlang', hrl: 'erlang',
+  clj: 'clojure', cljs: 'clojure', cljc: 'clojure', edn: 'clojure',
+  ml: 'ocaml', mli: 'ocaml', fs: 'fsharp', 'f#': 'fsharp', fsx: 'fsharp', fsi: 'fsharp',
+  pl: 'perl', pm: 'perl', jl: 'julia', sc: 'scala', cr: 'crystal',
+  f90: 'fortran', f95: 'fortran', asm: 'x86asm', s: 'x86asm', wat: 'wasm', ll: 'llvm',
+  sv: 'verilog', vhd: 'vhdl', frag: 'glsl', vert: 'glsl',
+  vb: 'vbnet', vbs: 'vbscript', pas: 'delphi', lsp: 'lisp', scm: 'scheme', rkt: 'scheme',
+  hbs: 'handlebars', jinja: 'django', j2: 'django',
+  tex: 'latex', bib: 'latex', adoc: 'asciidoc',
+  feature: 'gherkin', pro: 'prolog',
 };
 
 /** Above this size the readable plain-text fallback is cheaper than parsing. */
@@ -102,29 +167,58 @@ export function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-/**
- * Resolve a fence info string or tool language argument to a registered
- * grammar id, or null when the surface should render plain text.
- */
-export function resolveLanguage(language?: string | null): string | null {
+function canonicalName(language?: string | null): string | null {
   if (!language) return null;
   const normalized = language.trim().toLowerCase();
   if (!normalized) return null;
-  const canonical = ALIASES[normalized] ?? normalized;
+  return ALIASES[normalized] ?? normalized;
+}
+
+/**
+ * Resolve a fence info string or tool language argument to a registered
+ * grammar id, or null when the surface should render plain text (or wait for
+ * `ensureLanguageLoaded`).
+ */
+export function resolveLanguage(language?: string | null): string | null {
+  const canonical = canonicalName(language);
+  if (!canonical) return null;
   return hljs.getLanguage(canonical) ? canonical : null;
 }
 
-/** Guess a grammar from a file name. Returns null when nothing matches. */
+/** Returns true when a grammar can be dynamically loaded on demand. */
+export function hasLazyLanguage(language?: string | null): boolean {
+  const canonical = canonicalName(language);
+  if (!canonical || hljs.getLanguage(canonical)) return false;
+  return Boolean(LAZY_LANGUAGES[canonical]);
+}
+
+/** Lazily load and register an extended highlight.js grammar once. */
+export function ensureLanguageLoaded(language?: string | null): Promise<string | null> {
+  const canonical = canonicalName(language);
+  if (!canonical) return Promise.resolve(null);
+  if (hljs.getLanguage(canonical)) return Promise.resolve(canonical);
+  const loader = LAZY_LANGUAGES[canonical];
+  if (!loader) return Promise.resolve(null);
+  const existing = pendingLoads.get(canonical);
+  if (existing) return existing;
+  const task = loader()
+    .then(mod => {
+      if (!hljs.getLanguage(canonical)) {
+        hljs.registerLanguage(canonical, mod.default);
+      }
+      return canonical;
+    })
+    .catch(() => null)
+    .finally(() => {
+      pendingLoads.delete(canonical);
+    });
+  pendingLoads.set(canonical, task);
+  return task;
+}
+
+/** Guess a grammar from a file name using the shared file registry. */
 export function languageFromPath(path?: string | null): string | null {
-  if (!path) return null;
-  const name = path.split(/[\\/]/).pop() ?? '';
-  const lower = name.toLowerCase();
-  if (lower === 'dockerfile' || lower.startsWith('dockerfile.')) return 'dockerfile';
-  if (lower === 'makefile' || lower === 'gnumakefile') return 'makefile';
-  if (lower === 'cmakelists.txt') return 'plaintext';
-  const dot = lower.lastIndexOf('.');
-  if (dot <= 0 || dot === lower.length - 1) return null;
-  return EXTENSIONS[lower.slice(dot + 1)] ?? null;
+  return registryLanguageFromPath(path);
 }
 
 export interface HighlightResult {

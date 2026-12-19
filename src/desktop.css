@@ -2,37 +2,34 @@
 .desktop-app {
   display: grid;
   grid-template-columns: var(--sidebar-width, 254px) minmax(0, 1fr);
-  grid-template-rows: 42px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 0;
-  padding: 0 0 0 52px;
+  padding: 0;
   background: var(--background);
 }
 .desktop-app.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); }
-.desktop-app .app-menubar { grid-column: 1 / -1; grid-row: 1; height: 42px; background: var(--sidebar); border-bottom: 1px solid var(--border); padding-left: 12px; gap: 2px; }
 .desktop-app .app-menu > summary { font-size: 12px; color: var(--secondary); padding: 5px 9px; }
 .desktop-app .menubar-sidebar-toggle { display: grid; }
-.desktop-app .workspace { grid-column: 2; grid-row: 2; position: relative; container-type: inline-size; background: var(--surface); border: 0; border-radius: 0; overflow: hidden; }
+.desktop-app .workspace { grid-column: 2; grid-row: 1; position: relative; container-type: inline-size; background: var(--surface); border: 0; border-radius: 0; overflow: hidden; }
 .desktop-app.sidebar-collapsed .workspace { grid-column: 1; }
-/* Expanded tools must stay beside the persistent navigation dock. */
-.desktop-app .workspace-panel.panel-expanded { left: 52px; }
-.desktop-app .sidebar { grid-column: 1; grid-row: 2; border: 0; border-right: 1px solid var(--border); border-radius: 0; background: var(--sidebar); padding: 10px 10px 6px; }
+/* Expanded tools cover the chat canvas while keeping the sidebar and dock accessible. */
+.desktop-app .workspace-panel { border-left: 1px solid var(--border); }
+.desktop-app .workspace-panel[data-dock='bottom']:not(.panel-expanded) { border-left: 0; border-top: 1px solid var(--border); }
+.desktop-app .workspace-panel.panel-expanded { position: absolute; inset: 0; z-index: 35; width: auto; border: 0; }
+.desktop-app .sidebar { grid-column: 1; grid-row: 1; border: 0; border-right: 1px solid var(--border); border-radius: 0; background: var(--sidebar); padding: 0 10px 10px; }
 .desktop-app .preview-banner { background: var(--surface); color: var(--secondary); font-size: 11px; border: 0; padding: 8px 20px; flex-shrink: 0; }
 .desktop-app .error-banner { flex-shrink: 0; }
 .desktop-app :is(input, textarea) { caret-color: var(--accent); }
 .desktop-app :is(button, summary, a) { -webkit-tap-highlight-color: transparent; }
 .desktop-app :is(input, select, button, textarea) { font-family: var(--font-sans); }
 .desktop-app :is(input, select) { border-radius: 8px; }
-/* Primary navigation */
-.app-dock { position: fixed; z-index: 70; inset: 0 auto 0 0; width: 52px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 12px 0; background: var(--rail-bg); border-right: 1px solid var(--border); }
-.app-dock button { position: relative; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; color: var(--rail-text); flex-shrink: 0; transition: color .15s, background-color .15s, transform .15s; }
+/* Sidebar footer */
+.app-dock { display: flex; align-items: center; gap: 6px; flex: none; padding-top: 8px; }
+.app-dock button { display: grid; place-items: center; min-width: 0; flex: 0 1 34px; height: 32px; padding: 0; border-radius: var(--radius-sm); color: var(--secondary); transition: color .15s, background-color .15s, transform .15s; }
 .app-dock button:hover { color: var(--text); background: var(--hover); }
 .app-dock button:active { transform: scale(.94); }
 .app-dock button[aria-current=page] { color: var(--accent); background: var(--accent-soft); }
 .app-dock button svg { stroke-width: 1.6; }
-.dock-divider { width: 22px; height: 1px; background: var(--border-strong); margin: 4px 0; flex-shrink: 0; }
-.dock-spacer { flex: 1 0 8px; }
-.app-dock [data-tooltip]::after { content: attr(data-tooltip); position: absolute; left: calc(100% + 12px); top: 50%; transform: translateY(-50%); z-index: 90; visibility: hidden; pointer-events: none; white-space: nowrap; padding: 7px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--elevated); color: var(--text); box-shadow: var(--shadow-md); font-size: 12px; }
-.app-dock [data-tooltip]:hover::after, .app-dock [data-tooltip]:focus-visible::after { visibility: visible; }
 /* Home keeps one task in view: write a message. */
 .desktop-app .chat-layout { background: var(--surface); }
 .desktop-app .chat-home { justify-content: center; padding-bottom: 6vh; }
@@ -47,7 +44,6 @@
 .desktop-app .chat-home .composer-region { display: flex; flex-direction: column; max-width: 760px; padding-top: 0; padding-bottom: 24px; }
 .desktop-app .codex-composer-wrapper { max-width: none; }
 .desktop-app .composer-meta-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: transparent; border: 0; border-radius: 0; margin: 8px 0 0; padding: 0 4px; font-size: 12.5px; font-weight: 500; color: var(--secondary); }
-.desktop-app .composer-footer-bar-compact { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 6px 0 0; padding: 0 4px; }
 .desktop-app .composer-footer-right { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
 .desktop-app .codex-composer-wrapper:focus-within .composer-meta-bar { border-color: transparent; }
 .desktop-app .composer-meta-group { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; }
@@ -105,7 +101,7 @@
 .desktop-app .work-summary > p { margin: 4px 0 0 22px; font-size: 12px; color: var(--secondary); }
 @media (hover: none) { .desktop-app .message .copy-message { opacity: 1; } }
 /* Settings navigation is the modal's left column; content scrolls beside it. */
-.settings-sidebar { display: flex; flex-direction: column; min-height: 0; overflow: hidden; padding: 26px 15px 16px; background: var(--sidebar); border-right: 1px solid var(--border); }
+.settings-sidebar { display: flex; flex-direction: column; min-height: 0; overflow: hidden; padding: 26px 15px 16px; background: var(--sidebar); border-right: 0; }
 
 .settings-sidebar h2 { font-size: 22px; line-height: 1.4; font-weight: 500; margin: 0; letter-spacing: -.025em; }
 
@@ -130,7 +126,7 @@
 
 .local-indicator { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex-shrink: 0; display: inline-block; }
 /* Clear section rhythm and compact, aligned preference controls. */
-.desktop-app .settings-page { padding: 48px max(36px, calc((100% - 840px) / 2)) 56px; scrollbar-gutter: stable; scroll-behavior: smooth; }
+.desktop-app .settings-page { padding: 48px max(36px, calc((100% - 840px) / 2)) 56px; scrollbar-gutter: stable; }
 .desktop-app .settings-page.models-page { padding-left: max(30px, calc((100% - 1000px) / 2)); padding-right: max(30px, calc((100% - 1000px) / 2)); }
 .desktop-app .page-heading { display: block; margin: 0 0 36px; }
 .desktop-app .page-heading .eyebrow { display: none; }
@@ -280,17 +276,10 @@ input[type=checkbox].switch:disabled { opacity: .5; cursor: not-allowed; }
   .desktop-app .studio-detail { min-height: 300px; }
 }
 @media (max-width: 760px) {
-  .desktop-app { grid-template-columns: minmax(0, 1fr); padding: 0 6px 66px; gap: 6px; }
-  .desktop-app .workspace-panel.panel-expanded { left: 0; bottom: 66px; }
+  .desktop-app { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); padding: 0 6px; gap: 0; }
+  .desktop-app .workspace-panel.panel-expanded { inset: 0; }
   .desktop-app .workspace { grid-column: 1; border-radius: 11px; }
-  .desktop-app:not(.sidebar-collapsed) .sidebar { display: flex; position: absolute; top: 48px; left: 6px; bottom: 72px; width: min(284px, calc(100vw - 24px)); border-radius: 14px; z-index: 50; box-shadow: var(--shadow-lg); }
-  .app-dock { inset: auto auto 8px 50%; width: auto; height: auto; transform: translateX(-50%); flex-direction: row; padding: 5px 7px; gap: 2px; max-width: calc(100vw - 16px); overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-pill); background: var(--elevated); box-shadow: var(--shadow-lg); }
-  .app-dock button { border-radius: 50%; }
-  .app-dock button[aria-current=page]::before, .dock-spacer { display: none; }
-  .app-dock .dock-logo { display: none; }
-  .app-dock button { width: 34px; height: 34px; }
-  .dock-divider { width: 1px; height: 18px; margin: 0 3px; }
-  .app-dock [data-tooltip]::after { left: 50%; top: auto; bottom: calc(100% + 10px); transform: translateX(-50%); }
+  .desktop-app:not(.sidebar-collapsed) .sidebar { display: flex; position: absolute; top: 0; left: 0; bottom: 0; width: min(284px, calc(100vw - 24px)); border-radius: 0 14px 14px 0; z-index: 50; box-shadow: var(--shadow-lg); }
   .desktop-app .chat-scroll { padding: 0 18px; }
   .desktop-app .chat-home .chat-scroll { padding: 0 20px 12px; }
   .desktop-app .composer-region, .desktop-app .chat-home .composer-region { padding: 10px 18px 18px; }
@@ -351,8 +340,6 @@ input[type=checkbox].switch:disabled { opacity: .5; cursor: not-allowed; }
   .settings-device-label { display: none; }
 }
 @media (max-height: 700px) {
-  .app-dock { gap: 2px; padding-block: 6px; }
-  .app-dock button { width: 30px; height: 30px; }
   .desktop-app .chat-home { justify-content: safe center; padding: 10px 0; overflow-y: auto; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -378,7 +365,7 @@ input[type=checkbox].switch:disabled { opacity: .5; cursor: not-allowed; }
 .weather-table table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
 .weather-table caption { text-align: start; font-weight: 600; margin-bottom: 8px; }
 .weather-table th, .weather-table td { text-align: start; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--border); white-space: nowrap; }
-.review-file-row { display: flex; align-items: center; gap: 8px; }
+.review-file-row { display: flex; align-items: center; gap: 8px; content-visibility: auto; contain-intrinsic-size: auto 30px; }
 .review-file-row > button:first-child { flex: 1; min-width: 0; }
 .review-file-row > button.secondary { width: auto; flex: none; padding: 5px 8px; font-size: 12px; }
 .review-commit, .review-history { padding: 14px; border-top: 1px solid var(--border); }
@@ -413,7 +400,7 @@ input[type=checkbox].switch:disabled { opacity: .5; cursor: not-allowed; }
 .command-palette-content { padding: 16px; }
 .command-palette label { display: flex; gap: 10px; align-items: center; }
 .command-palette input { width: 100%; }
-.command-palette [role=listbox] { max-height: 50vh; overflow-y: auto; margin: 12px 0; }
+.command-palette [role=listbox] { max-height: 50vh; overflow-y: auto; overscroll-behavior: contain; margin: 12px 0; }
 .command-palette [role=option] button { width: 100%; border: 0; background: transparent; color: inherit; text-align: left; padding: 10px; }
 .command-palette [aria-selected=true] { background: var(--active); border-radius: 8px; }
 .command-palette small { color: var(--secondary); }
@@ -961,6 +948,7 @@ input[type=checkbox].switch:disabled { opacity: .5; cursor: not-allowed; }
 .review-source pre.diff-lines {
   max-height: 60vh;
   overflow: auto;
+  overscroll-behavior: contain;
   white-space: pre;
   font: var(--code-font-size, 13px)/1.65 var(--font-mono);
   scrollbar-width: thin;

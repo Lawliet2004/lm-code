@@ -88,7 +88,7 @@ describe('SideChatPanel', () => {
           ready: true,
           modelLabel: 'OpenAI · gpt-4o',
           projectId: 'proj-1',
-          agentForNewChat: () => ({ harness: 'locallm' }),
+          agentForNewChat: () => ({ harness: 'lmcode' }),
           onPromoteConversation,
         }}
       />,
@@ -100,7 +100,7 @@ describe('SideChatPanel', () => {
     const input = screen.getByRole('textbox', { name: 'Side chat message' });
     await user.type(input, 'Explain closures{Enter}');
 
-    await waitFor(() => expect(mocks.createConversation).toHaveBeenCalledWith('proj-1', { harness: 'locallm' }));
+    await waitFor(() => expect(mocks.createConversation).toHaveBeenCalledWith('proj-1', { harness: 'lmcode' }));
     expect(mocks.saveTaskMeta).toHaveBeenCalledWith('side-conv-1', {
       projectId: 'proj-1',
       archived: false,
@@ -117,12 +117,12 @@ describe('SideChatPanel', () => {
     act(() => {
       emit!({ messageId: 'a1', content: '', reasoning: 'Recall JS lexical scope', activity: 'Thinking…' });
     });
-    expect(screen.getByLabelText('Reasoning in progress').querySelector('.thinking-indicator')).toBeInTheDocument();
+    expect((await screen.findByLabelText('Reasoning in progress')).querySelector('.thinking-indicator')).toBeInTheDocument();
     expect(document.querySelectorAll('.thinking-indicator')).toHaveLength(1);
     act(() => {
       emit!({ messageId: 'a1', content: 'A closure captures ', reasoning: '', activity: 'Streaming response…' });
     });
-    expect(screen.getByText('A closure captures')).toBeInTheDocument();
+    expect(await screen.findByText('A closure captures')).toBeInTheDocument();
     expect(document.querySelector('.thinking-indicator')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Stop response' })).toBeInTheDocument();
 
@@ -324,12 +324,12 @@ describe('SideChatPanel', () => {
       }),
     );
 
-    // Switching to an API model persists both locallm harness and conversation model
+    // Switching to an API model persists both lmcode harness and conversation model
     const openDialog = screen.getByRole('dialog', { name: 'Select model' });
     await user.click(within(openDialog).getByRole('button', { name: /^OpenAI/ }));
     await user.click(within(openDialog).getByRole('button', { name: /^gpt-4o/ }));
     await waitFor(() =>
-      expect(mocks.setConversationHarness).toHaveBeenCalledWith('side-conv-1', 'locallm', {
+      expect(mocks.setConversationHarness).toHaveBeenCalledWith('side-conv-1', 'lmcode', {
         model: '',
         reasoningEffort: '',
       }),

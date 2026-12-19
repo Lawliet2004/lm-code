@@ -21,7 +21,7 @@ pub async fn preview_execution_artifact(
                     .into(),
             );
         }
-        let content = if mime.starts_with("image/") {
+        let content = if mime.starts_with("image/") || mime == "application/pdf" {
             format!(
                 "data:{mime};base64,{}",
                 base64::engine::general_purpose::STANDARD.encode(&bytes)
@@ -41,10 +41,24 @@ pub async fn preview_execution_artifact(
 /// or a fake-success result.
 pub const MIN_RESULT_BUDGET: usize = 512;
 
+/// Byte-counting `std::io::Write` sink for zero-allocation serialized length checks.
+struct CountWriter(usize);
+
+impl std::io::Write for CountWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Serialized UTF-8 length of any JSON value; `usize::MAX` when serialization
 /// fails so an unmeasurable value is always treated as over budget.
-fn serialized_len<T: serde::Serialize + ?Sized>(value: &T) -> usize {
-    serde_json::to_string(value).map_or(usize::MAX, |s| s.len())
+pub(crate) fn serialized_len<T: serde::Serialize + ?Sized>(value: &T) -> usize {
+    let mut counter = CountWriter(0);
+    serde_json::to_writer(&mut counter, value).map_or(usize::MAX, |()| counter.0)
 }
 
 /// Cut a string to at most `max_bytes` bytes on a UTF-8 boundary.
@@ -92,10 +106,11 @@ fn bounded_metadata(value: &Value, cap: usize) -> Value {
             Value::Array(kept)
         }
         Value::Object(_) => {
-            if serialized_len(value) <= cap {
+            let len = serialized_len(value);
+            if len <= cap {
                 value.clone()
             } else {
-                json!({"_omittedBytes": serialized_len(value)})
+                json!({"_omittedBytes": len})
             }
         }
         _ => value.clone(),
@@ -214,7 +229,7 @@ fn minimal_envelope(
 }
 
 /// Re-wrap an excerpt of an envelope result so bounded model output keeps the
-/// `locallm.tool-envelope/1` contract: truncation downgrades success to
+/// `lmcode.tool-envelope/1` contract: truncation downgrades success to
 /// `partial`, the original error/metadata survive, and the artifact pointer
 /// rides `metadata`. Non-envelope results pass through unchanged.
 fn rewrap_envelope(
@@ -2086,14 +2101,26 @@ fn write_artifact_copy(
     if !path.is_absolute() || path.file_name().is_none() {
         return Err("Choose an absolute artifact save path.".into());
     }
-    if content.len() > 4 * 1024 * 1024 {
-        return Err("Artifact copy exceeds 4 MiB.".into());
+    let max_encoded = if mime_type == "application/pdf" {
+        24 * 1024 * 1024
+    } else {
+        4 * 1024 * 1024
+    };
+    if content.len() > max_encoded {
+        return Err(format!(
+            "Artifact copy exceeds {} MiB.",
+            max_encoded / 1024 / 1024
+        ));
     }
-    let bytes = if ["image/png", "image/jpeg", "image/webp"].contains(&mime_type) {
+    let bytes = if ["image/png", "image/jpeg", "image/webp", "application/pdf"].contains(&mime_type) {
         let prefix = format!("data:{mime_type};base64,");
-        base64::engine::general_purpose::STANDARD
-            .decode(content.strip_prefix(&prefix).ok_or("Invalid image data.")?)
-            .map_err(|_| "Invalid image encoding.")?
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(content.strip_prefix(&prefix).ok_or("Invalid binary artifact data.")?)
+            .map_err(|_| "Invalid binary artifact encoding.")?;
+        if mime_type == "application/pdf" && !decoded.starts_with(b"%PDF-") {
+            return Err("Invalid PDF data.".into());
+        }
+        decoded
     } else {
         content.as_bytes().to_vec()
     };

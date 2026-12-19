@@ -174,7 +174,7 @@ async fn managed_process_preserves_explicit_lifetime_bound() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn owner_exit_terminates_managed_process_descendants() {
-    const CHILD_ENV: &str = "LOCALLM_AUDIT_SHUTDOWN_FIXTURE";
+    const CHILD_ENV: &str = "LMCODE_AUDIT_SHUTDOWN_FIXTURE";
     if let Some(root) = std::env::var_os(CHILD_ENV) {
         let root = std::path::PathBuf::from(root);
         let mut config = crate::execution::ExecutionConfig::default();

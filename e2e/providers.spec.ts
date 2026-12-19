@@ -81,7 +81,7 @@ test('saved provider retries keep one ID and refreshed models can be selected fo
       window.__providerSaveIds = [];
       export const api = {
         getProviderHubSnapshot: async () => ({
-          config:{defaultInstanceId:'locallm',instances:[],favorites:[],projectOverrides:{}},
+          config:{defaultInstanceId:'lmcode',instances:[],favorites:[],projectOverrides:{}},
           drivers:[],statuses:[],checkedAt:Date.now()
         }),
         bootstrap: async () => ({conversations:[],config:defaultRuntimeConfig,

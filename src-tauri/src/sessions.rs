@@ -21,7 +21,7 @@ pub fn notify_activity(conversation_id: &str, seq: u64) {
     use tauri::Emitter;
     if let Some(app) = ACTIVITY_TARGET.get() {
         let _ = app.emit(
-            "locallm://session-activity",
+            "lmcode://session-activity",
             ActivityNotification {
                 conversation_id,
                 seq,

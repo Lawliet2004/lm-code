@@ -1,11 +1,27 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
 
+// Tauri webviews (WebKitGTK, WKWebView, WebView2) all support WOFF2 natively;
+// stripping KaTeX's legacy .woff/.ttf fallbacks removes ~875 KB of duplicate assets.
+function stripLegacyKatexFonts(): Plugin {
+  return {
+    name: "strip-legacy-katex-fonts",
+    enforce: "pre",
+    transform(code, id) {
+      if (!id.endsWith("katex.min.css")) return null;
+      return {
+        code: code.replace(/,url\(fonts\/[^)]+\.(?:woff|ttf)\) format\("(?:woff|truetype)"\)/g, ""),
+        map: null,
+      };
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig(() => ({
-  plugins: [react()],
+  plugins: [stripLegacyKatexFonts(), react()],
   worker: { format: "es" },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
@@ -30,20 +46,10 @@ export default defineConfig(() => ({
     },
   },
   build: {
-    rollupOptions: {
-      output: {
-        manualChunks(id) {
-          if (!id.includes("node_modules")) return;
-          if (id.includes("echarts")) return "vendor-echarts";
-          if (id.includes("mermaid")) return "vendor-mermaid";
-          if (id.includes("@excalidraw")) return "vendor-excalidraw";
-          if (id.includes("@codemirror") || id.includes("@lezer")) return "vendor-codemirror";
-          if (id.includes("@xyflow") || id.includes("@dagrejs")) return "vendor-flow";
-          if (id.includes("@xterm")) return "vendor-xterm";
-          if (id.includes("katex")) return "vendor-katex";
-          if (id.includes("highlight.js")) return "vendor-hljs";
-        },
-      },
-    },
+    target: "es2022",
+    // Keep Rolldown's native automatic chunk splitting: hand-pinning
+    // @excalidraw / mermaid into manualChunks pulls shared modules (React /
+    // runtime helpers) into multi-MB lazy chunks and forces cold startup to
+    // preload them.
   },
 }));

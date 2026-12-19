@@ -78,17 +78,17 @@ export const TurnNavigator = memo(function TurnNavigator({ turns, activity, scro
       if (prompts.length < count) return;
       const index = readingIndex(scroll, prompts, count);
       // Multiple short turns may share the same bottom-clamped destination.
-      const target = selected.current;
-      if (target !== null && index === count - 1 && document.activeElement === prompts[target] &&
-          prompts[target].getBoundingClientRect().top >= scroll.getBoundingClientRect().top) {
-        setActive(target);
+      const currentTarget = selected.current;
+      if (currentTarget !== null && index === count - 1 && document.activeElement === prompts[currentTarget] &&
+          prompts[currentTarget].getBoundingClientRect().top >= scroll.getBoundingClientRect().top) {
+        setActive(currentTarget);
       } else {
         setActive(index);
       }
     };
     selected.current = null;
     update();
-    scroll.addEventListener('scroll', update);
+    scroll.addEventListener('scroll', update, { passive: true });
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
     observer?.observe(scroll);
     observer?.observe(messages);
@@ -109,17 +109,21 @@ export const TurnNavigator = memo(function TurnNavigator({ turns, activity, scro
         // Don't move targets under the pointer while someone is browsing.
         const top = marker.offsetTop;
         const bottom = top + marker.offsetHeight;
-        if (top < list.scrollTop) list.scrollTop = top;
-        else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+        const scrollTop = list.scrollTop;
+        const clientHeight = list.clientHeight;
+        if (top < scrollTop) list.scrollTop = top;
+        else if (bottom > scrollTop + clientHeight) list.scrollTop = bottom - clientHeight;
       } else if (popup.current) {
         const y = list.offsetTop + marker.offsetTop + marker.offsetHeight / 2 - list.scrollTop;
         const height = popup.current.offsetHeight;
+        const railHeight = rail.clientHeight;
         if (!height) return;
-        const top = Math.max(0, Math.min(y - height / 2, rail.clientHeight - height));
+        const top = Math.max(0, Math.min(y - height / 2, railHeight - height));
         // Open beside the first marker immediately. Only animate subsequent moves.
         const style = popup.current.style;
+        const baseTop = style.top ? parseFloat(style.top) : top;
         if (!style.top) style.top = `${top}px`;
-        style.transform = `translateY(${top - parseFloat(style.top)}px)`;
+        style.transform = `translateY(${top - baseTop}px)`;
       }
     };
     position();

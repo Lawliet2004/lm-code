@@ -2,7 +2,7 @@ import { chromium, expect } from '@playwright/test';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-const directory = mkdtempSync(join(tmpdir(), 'locallm-mcp-smoke-'));
+const directory = mkdtempSync(join(tmpdir(), 'lmcode-mcp-smoke-'));
 const name = `Local fixture ${Date.now()}`;
 const script = join(directory, 'server.cjs');
 writeFileSync(script, `

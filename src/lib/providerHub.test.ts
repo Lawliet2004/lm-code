@@ -178,13 +178,13 @@ describe('providerHub default provider helpers', () => {
 
     expect(
       resolveDefaultProviderSummary({
-        config: { ...sampleConfig, defaultInstanceId: 'locallm' },
+        config: { ...sampleConfig, defaultInstanceId: 'lmcode' },
         statuses: sampleStatuses,
         providers: sampleProviders,
         preferredModel: { providerId: 'openai-api', modelId: 'gpt-4o' },
       }),
     ).toEqual({
-      instanceId: 'locallm',
+      instanceId: 'lmcode',
       providerLabel: 'LM Code · OpenAI',
       modelId: 'gpt-4o',
       modelLabel: 'gpt-4o',
@@ -193,14 +193,14 @@ describe('providerHub default provider helpers', () => {
 
     expect(
       resolveDefaultProviderSummary({
-        config: { ...sampleConfig, defaultInstanceId: 'locallm' },
+        config: { ...sampleConfig, defaultInstanceId: 'lmcode' },
         statuses: sampleStatuses,
         providers: sampleProviders,
         preferredModel: { providerId: null, modelId: '' },
         runtimeModelPath: '/models/gemma-4.gguf',
       }),
     ).toEqual({
-      instanceId: 'locallm',
+      instanceId: 'lmcode',
       providerLabel: 'LM Code',
       modelId: '',
       modelLabel: 'gemma-4.gguf',
@@ -234,9 +234,9 @@ describe('providerHub default provider helpers', () => {
     const builtIn = buildUpdatedDefaultConfig(
       sampleConfig,
       sampleStatuses,
-      'locallm',
+      'lmcode',
     );
-    expect(builtIn.defaultInstanceId).toBe('locallm');
+    expect(builtIn.defaultInstanceId).toBe('lmcode');
   });
 
   it('encodes, decodes, and lists built-in default model options', () => {
@@ -299,6 +299,10 @@ describe('providerHub default provider helpers', () => {
     expect(transientAgentError('Agent disconnected before completing the request.')).toBe(true);
     expect(transientAgentError('Post "https://oauth2.googleapis.com/token": dial tcp: server misbehaving')).toBe(true);
     expect(transientAgentError('token refresh failed: context canceled')).toBe(true);
+    expect(transientAgentError('Antigravity credential storage is temporarily unavailable or busy.')).toBe(true);
+    expect(transientAgentError('Antigravity is busy with an active session and temporarily unavailable for checks.')).toBe(true);
+    expect(transientAgentError('org.freedesktop.secrets: keyring is locked')).toBe(true);
+    expect(transientAgentError('HTTP 503 service unavailable')).toBe(true);
     expect(transientAgentError('Authentication required')).toBe(false);
     expect(transientAgentError('VALIDATION_REQUIRED')).toBe(false);
   });

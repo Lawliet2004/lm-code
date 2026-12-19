@@ -8,7 +8,7 @@ use std::{collections::HashSet, sync::OnceLock};
 
 const MAX_CASES: usize = 200;
 const MAX_COUNT: u64 = 1_000_000;
-const VERSION: &str = "locallm.check-report/1";
+const VERSION: &str = "lmcode.check-report/1";
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -183,7 +183,7 @@ fn parse_json(text: &str) -> Result<Option<Parsed>, String> {
         consumed = offset + (text[offset..].len() - slice.len()) + stream.byte_offset();
         if value["schemaVersion"]
             .as_str()
-            .is_some_and(|v| v.starts_with("locallm.check-report/") && v != VERSION)
+            .is_some_and(|v| v.starts_with("lmcode.check-report/") && v != VERSION)
         {
             return Err("Unsupported structured check report version.".into());
         }
@@ -913,12 +913,12 @@ pub(crate) async fn execute_observed(
 
 pub fn registry() -> Vec<crate::tool_spec::ToolSpec> {
     let schema = |properties, required: &[&str]| json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
-    let format = json!({"type":"string","enum":["auto","cargo","vitest","tap","json"],"default":"auto","description":"Recognized report format. JSON accepts Vitest/Jest summaries or locallm.check-report/1 counts/cases. Explicit formats fail loudly when missing or invalid; auto retains an honest command-only outcome."});
+    let format = json!({"type":"string","enum":["auto","cargo","vitest","tap","json"],"default":"auto","description":"Recognized report format. JSON accepts Vitest/Jest summaries or lmcode.check-report/1 counts/cases. Explicit formats fail loudly when missing or invalid; auto retains an honest command-only outcome."});
     let offset = json!({"type":"integer","minimum":0,"maximum":1000000,"default":0});
     let limit = json!({"type":"integer","minimum":0,"maximum":200,"default":50,"description":"Case detail page size;0 returns summary only. Failing cases sort first, then source order."});
     vec![
         ("check_run".into(),"Run a build, test suite or check with the configured approved shell. Returns an owned process ID and structured report promptly; use check_report for completion, process_stop for cancellation, and process_poll for raw output. Launch success does not mean tests passed: inspect report.verdict/testsPassed/counts. No implicit command retry. Uses configured environment/time/memory/approval limits; CI=1/NO_COLOR/CARGO_TERM_COLOR=never defaults respect explicit saved environment overrides.".into(),schema(json!({"command":{"type":"string","minLength":1,"maxLength":32768},"cwd":{"type":"string","maxLength":4096},"timeout_seconds":{"type":"integer","minimum":1,"maximum":crate::execution::MAX_MANAGED_SHELL_SECONDS,"description":"Process lifetime. Reduced to the configured shell timeout when larger. timeout_secs is an alias."},"timeout_secs":{"type":"integer","minimum":1,"maximum":crate::execution::MAX_MANAGED_SHELL_SECONDS,"description":"Alias of timeout_seconds."},"yield_ms":{"type":"integer","minimum":0,"maximum":1000,"default":100,"description":"Initial wait in milliseconds. Larger values are reduced to 1000."},"format":format,"case_offset":offset,"max_cases":limit}),&["command"])),
-        ("check_report".into(),"Read structured build/test evidence from an owned process without rerunning it. For a running check, wait up to 30 seconds for its terminal state. Parses Cargo/libtest, Vitest/Jest, TAP, and locallm.check-report/1. A successful exit without recognized tests does not claim testsPassed. Page case details with sourceSha256; inspect raw output via process_poll.".into(),schema(json!({"id":{"type":"string","minLength":1,"maxLength":128},"format":format,"wait_ms":{"type":"integer","minimum":0,"maximum":MAX_REPORT_WAIT_MS,"default":0},"case_offset":offset,"max_cases":limit,"expected_sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),&["id"])),
+        ("check_report".into(),"Read structured build/test evidence from an owned process without rerunning it. For a running check, wait up to 30 seconds for its terminal state. Parses Cargo/libtest, Vitest/Jest, TAP, and lmcode.check-report/1. A successful exit without recognized tests does not claim testsPassed. Page case details with sourceSha256; inspect raw output via process_poll.".into(),schema(json!({"id":{"type":"string","minLength":1,"maxLength":128},"format":format,"wait_ms":{"type":"integer","minimum":0,"maximum":MAX_REPORT_WAIT_MS,"default":0},"case_offset":offset,"max_cases":limit,"expected_sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),&["id"])),
     ].into_iter().map(crate::tool_spec::ToolSpec::from).collect()
 }
 
@@ -1062,7 +1062,7 @@ mod tests {
             "command_failed"
         );
         for value in [
-            json!({"schemaVersion":"locallm.check-report/999","counts":{"total":1,"passed":1,"failed":0}}),
+            json!({"schemaVersion":"lmcode.check-report/999","counts":{"total":1,"passed":1,"failed":0}}),
             json!({"schemaVersion":VERSION,"counts":{"total":2,"passed":1,"failed":0}}),
             json!({"numTotalTests":1,"numPassedTests":-1,"numFailedTests":0}),
             json!({"numTotalTests":1,"numPassedTests":1,"numFailedTests":0,"success":"false"}),

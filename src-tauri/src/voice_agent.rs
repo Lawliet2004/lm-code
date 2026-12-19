@@ -383,7 +383,7 @@ impl VoiceAgentManager {
             s.updated_at = crate::store::now();
             s.clone()
         };
-        let _ = app.emit("locallm://voice-agent-state", &snap);
+        let _ = app.emit("lmcode://voice-agent-state", &snap);
         snap
     }
 
@@ -1062,7 +1062,7 @@ pub fn voice_agent_disconnect_auth(
 ) -> Result<VoiceAgentAuthStatus, String> {
     auth::disconnect_voice_codex(&state.data_dir)?;
     let status = current_auth_status(&app);
-    let _ = app.emit("locallm://voice-agent-auth", &status);
+    let _ = app.emit("lmcode://voice-agent-auth", &status);
     Ok(status)
 }
 
@@ -1136,7 +1136,7 @@ pub fn voice_agent_pill_ready(
     manager: State<'_, VoiceAgentManager>,
 ) -> Result<VoiceAgentState, String> {
     let snap = manager.snapshot();
-    let _ = app.emit_to(pill::PILL_LABEL, "locallm://voice-agent-state", &snap);
+    let _ = app.emit_to(pill::PILL_LABEL, "lmcode://voice-agent-state", &snap);
     Ok(snap)
 }
 

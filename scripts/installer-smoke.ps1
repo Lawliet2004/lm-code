@@ -4,13 +4,13 @@ Set-Location -LiteralPath $taskRoot
 $taskInstall = Join-Path $taskRoot '.local/installer-smoke'
 $taskExe = Join-Path $taskInstall 'lm-code.exe'
 $taskInstaller = Join-Path $taskRoot 'src-tauri/target/release/bundle/nsis/LM Code_0.1.0_x64-setup.exe'
-$taskDb = Join-Path $env:APPDATA 'app.locallm.desktop/locallm.sqlite'
+$taskDb = Join-Path $env:APPDATA 'app.lmcode.desktop/lm-code.sqlite'
 function Get-TestRegistration {
-  Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -in @('LM Code', 'LocalLM') }
+  Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -in @('LM Code', 'LM Code') }
 }
-if (Get-TestRegistration) { throw 'An existing LM Code or LocalLM installation must not be overwritten by this test' }
+if (Get-TestRegistration) { throw 'An existing LM Code or LM Code installation must not be overwritten by this test' }
 if (Test-Path -LiteralPath $taskInstall) { throw 'Test installation directory already exists' }
-if (Get-Process -Name 'lm-code','locallm' -ErrorAction SilentlyContinue) { throw 'Close LM Code and LocalLM before this installation test' }
+if (Get-Process -Name 'lm-code','lmcode' -ErrorAction SilentlyContinue) { throw 'Close LM Code and LM Code before this installation test' }
 $taskProcess = Start-Process -FilePath $taskInstaller -ArgumentList @('/S',("/D="+$taskInstall)) -WindowStyle Hidden -PassThru
 if (!$taskProcess.WaitForExit(60000)) { throw 'Installer is still running' }
 if ($taskProcess.ExitCode -ne 0 -or !(Test-Path -LiteralPath $taskExe)) { throw 'Installation failed' }

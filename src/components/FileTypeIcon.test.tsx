@@ -18,6 +18,16 @@ describe('FileTypeIcon', () => {
     expect(fileIconKind('README.md')).toBe('markdown');
     expect(fileIconKind('Cargo.toml')).toBe('toml');
     expect(fileIconKind('Dockerfile')).toBe('docker');
+    expect(fileIconKind('report.docx')).toBe('word');
+    expect(fileIconKind('budget.xlsx')).toBe('excel');
+    expect(fileIconKind('deck.pptx')).toBe('powerpoint');
+    expect(fileIconKind('data.csv')).toBe('csv');
+    expect(fileIconKind('bundle.zip')).toBe('archive');
+    expect(fileIconKind('track.mp3')).toBe('audio');
+    expect(fileIconKind('clip.mp4')).toBe('video');
+    expect(fileIconKind('notes.txt')).toBe('text');
+    expect(fileIconKind('deploy.bash')).toBe('shell');
+    expect(fileIconKind('prog.bin')).toBe('binary');
     expect(fileIconKind('unknown.xyz')).toBe('file');
   });
 

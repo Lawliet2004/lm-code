@@ -115,19 +115,36 @@ export const DiffLines = memo(function DiffLines({ diff, path, excerpt = false, 
     }
     return regions;
   }, [display]);
-  const folded = new Set<number>();
-  for (const [start, end] of regions) if (!expanded.has(start)) for (let index = start; index < end; index++) folded.add(index);
+  const folded = useMemo(() => {
+    const next = new Set<number>();
+    for (const [start, end] of regions) {
+      if (!expanded.has(start)) {
+        for (let index = start; index < end; index++) next.add(index);
+      }
+    }
+    return next;
+  }, [regions, expanded]);
   const fallbackLanguage = languageFromPath(path ?? '');
+  const canHighlight = diff.length <= HIGHLIGHT_MAX_CHARS;
+  const highlightedLines = useMemo(() => {
+    const map = new Map<DiffRow, string>();
+    if (!canHighlight) return map;
+    for (const row of rows) {
+      const code = row.oldLine !== '' || row.newLine !== '';
+      const language = row.language ?? fallbackLanguage;
+      if (!code || (!language && !changes.has(row))) continue;
+      map.set(row, emphasize(highlightCode(row.text.slice(1), language).html, changes.get(row)));
+    }
+    return map;
+  }, [rows, changes, fallbackLanguage, canHighlight]);
   function renderLine(row?: DiffRow, side?: 'before' | 'after') {
     if (!row) return <div className="diff-spacer" aria-hidden="true" />;
-    const language = row.language ?? fallbackLanguage;
-    const code = row.oldLine !== '' || row.newLine !== '';
-    const highlight = code && diff.length <= HIGHLIGHT_MAX_CHARS && (language || changes.has(row));
+    const html = highlightedLines.get(row);
     return <div className={`diff-line${row.kind ? ` ${row.kind}` : ''}`}>
       {side !== 'after' && <span className="diff-gutter" aria-hidden="true">{row.oldLine}</span>}
       {side !== 'before' && <span className="diff-gutter" aria-hidden="true">{row.newLine}</span>}
-      <span className="diff-content">{highlight
-        ? <><span>{row.text[0]}</span><span dangerouslySetInnerHTML={{ __html: emphasize(highlightCode(row.text.slice(1), language).html, changes.get(row)) }} /></>
+      <span className="diff-content">{html !== undefined
+        ? <><span>{row.text[0]}</span><span dangerouslySetInnerHTML={{ __html: html }} /></>
         : row.text}</span>
     </div>;
   }

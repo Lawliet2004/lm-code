@@ -10,12 +10,233 @@ use portable_pty::{native_pty_system, Child, ChildKiller, CommandBuilder, Master
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 /// Scrollback replayed when the UI reattaches to a live session.
 const REPLAY_CAP: usize = 256 * 1024;
 const MAX_SESSIONS: usize = 8;
 const MAX_INPUT: usize = 64 * 1024;
+const MAX_OSC_BYTES: usize = 4096;
+const MAX_META_TEXT_CHARS: usize = 256;
+const META_SETTLE_DELAY: Duration = Duration::from_millis(120);
+const META_POLL_INTERVAL: Duration = Duration::from_millis(1000);
+const META_OUTPUT_THROTTLE: Duration = Duration::from_millis(200);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalMeta {
+    pub cwd: Option<String>,
+    pub home: Option<String>,
+    pub title: Option<String>,
+    pub process_name: Option<String>,
+}
+
+#[derive(Debug, Default)]
+enum OscState {
+    #[default]
+    Normal,
+    Esc,
+    OscBuf,
+    OscEsc,
+}
+
+#[derive(Debug, Default)]
+struct OscParser {
+    state: OscState,
+    buf: String,
+    overflow: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum OscEvent {
+    Title(Option<String>),
+    Cwd { path: String, remote: bool },
+}
+
+fn sanitize_meta_text(raw: &str) -> Option<String> {
+    let mut cleaned = String::with_capacity(raw.len().min(MAX_META_TEXT_CHARS));
+    for ch in raw.chars() {
+        if ch.is_control() {
+            cleaned.push(' ');
+        } else {
+            cleaned.push(ch);
+        }
+    }
+    let normalized = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return None;
+    }
+    Some(normalized.chars().take(MAX_META_TEXT_CHARS).collect())
+}
+
+fn percent_decode_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn local_hostname() -> Option<String> {
+    static HOSTNAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    HOSTNAME
+        .get_or_init(|| {
+            std::env::var("HOSTNAME")
+                .or_else(|_| std::env::var("COMPUTERNAME"))
+                .ok()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    std::fs::read_to_string("/etc/hostname")
+                        .ok()
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty())
+                })
+        })
+        .clone()
+}
+
+fn parse_osc7_cwd(payload: &str) -> Option<(String, bool)> {
+    let url = tauri::Url::parse(payload.trim()).ok()?;
+    if url.scheme() != "file" {
+        return None;
+    }
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let remote = !host.is_empty()
+        && host != "localhost"
+        && local_hostname().as_deref() != Some(host.as_str());
+    let mut path = percent_decode_path(url.path());
+    if path.is_empty() {
+        return None;
+    }
+    // Windows file URIs encode drive paths as `/C:/Users/...`.
+    let bytes = path.as_bytes();
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        path.remove(0);
+    }
+    let clean = sanitize_meta_text(&path)?;
+    Some((clean, remote))
+}
+
+impl OscParser {
+    fn feed(&mut self, text: &str) -> Vec<OscEvent> {
+        let mut events = Vec::new();
+        for ch in text.chars() {
+            match self.state {
+                OscState::Normal => {
+                    if ch == '\x1b' {
+                        self.state = OscState::Esc;
+                    }
+                }
+                OscState::Esc => match ch {
+                    ']' => {
+                        self.buf.clear();
+                        self.overflow = false;
+                        self.state = OscState::OscBuf;
+                    }
+                    '\x1b' => {}
+                    _ => self.state = OscState::Normal,
+                },
+                OscState::OscBuf => match ch {
+                    '\x07' => {
+                        if !self.overflow {
+                            if let Some(ev) = Self::dispatch(&self.buf) {
+                                events.push(ev);
+                            }
+                        }
+                        self.buf.clear();
+                        self.overflow = false;
+                        self.state = OscState::Normal;
+                    }
+                    '\x1b' => self.state = OscState::OscEsc,
+                    _ => {
+                        if self.buf.len() + ch.len_utf8() <= MAX_OSC_BYTES {
+                            self.buf.push(ch);
+                        } else {
+                            self.overflow = true;
+                        }
+                    }
+                },
+                OscState::OscEsc => match ch {
+                    '\\' | '\x07' => {
+                        if !self.overflow {
+                            if let Some(ev) = Self::dispatch(&self.buf) {
+                                events.push(ev);
+                            }
+                        }
+                        self.buf.clear();
+                        self.overflow = false;
+                        self.state = OscState::Normal;
+                    }
+                    '\x1b' => {}
+                    _ => {
+                        self.buf.clear();
+                        self.overflow = false;
+                        self.state = OscState::Normal;
+                    }
+                },
+            }
+        }
+        events
+    }
+
+    fn dispatch(raw: &str) -> Option<OscEvent> {
+        let (code, payload) = raw.split_once(';')?;
+        match code {
+            "0" | "2" => Some(OscEvent::Title(sanitize_meta_text(payload))),
+            "7" => parse_osc7_cwd(payload).map(|(path, remote)| OscEvent::Cwd { path, remote }),
+            _ => None,
+        }
+    }
+}
+
+fn normalized_shell_name(raw: &str) -> String {
+    let base = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(raw)
+        .trim_start_matches('-')
+        .to_ascii_lowercase();
+    base.strip_suffix(".exe").unwrap_or(&base).to_string()
+}
+
+#[derive(Default)]
+struct MetaState {
+    osc: OscParser,
+    osc_cwd: Option<String>,
+    osc_cwd_remote: bool,
+    osc_title: Option<String>,
+    current: TerminalMeta,
+    last_emitted: TerminalMeta,
+    last_probe: Option<Instant>,
+}
+
+#[derive(Default)]
+struct MetaWake {
+    dirty: bool,
+    attached: bool,
+    exited: bool,
+}
 
 pub struct PtySession {
     id: String,
@@ -27,6 +248,9 @@ pub struct PtySession {
     // wait(), so locking `child` to kill a live shell would deadlock.
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     output: Mutex<OutputState>,
+    meta: Mutex<MetaState>,
+    meta_wake: Arc<(Mutex<MetaWake>, Condvar)>,
+    shell_name: String,
     exit_code: Mutex<Option<u32>>,
     #[cfg(unix)]
     pid: Option<u32>,
@@ -122,7 +346,24 @@ pub(crate) fn decode(pending: &mut Vec<u8>, bytes: &[u8], eof: bool) -> String {
 }
 
 impl PtySession {
+    fn wake_meta(&self, dirty: bool, attached: Option<bool>, exited: Option<bool>) {
+        let (lock, cvar) = &*self.meta_wake;
+        if let Ok(mut wake) = lock.lock() {
+            if dirty {
+                wake.dirty = true;
+            }
+            if let Some(value) = attached {
+                wake.attached = value;
+            }
+            if let Some(value) = exited {
+                wake.exited = value;
+            }
+            cvar.notify_one();
+        }
+    }
+
     pub fn kill(&self) {
+        self.wake_meta(false, Some(false), Some(true));
         if self.exit_code.lock().is_ok_and(|code| code.is_some()) {
             return;
         }
@@ -145,6 +386,96 @@ impl PtySession {
             }
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn probe_linux_proc(session: &PtySession) -> (Option<String>, Option<String>) {
+    let fg_pgrp = session
+        .master
+        .lock()
+        .ok()
+        .and_then(|master| master.process_group_leader())
+        .filter(|pg| *pg > 0)
+        .map(|pg| pg as u32);
+    let shell_pid = session.pid;
+    let process_name = fg_pgrp.and_then(|pg| {
+        if Some(pg) == shell_pid {
+            return None;
+        }
+        let comm = std::fs::read_to_string(format!("/proc/{pg}/comm")).ok()?;
+        let clean = sanitize_meta_text(&comm)?;
+        if normalized_shell_name(&clean) == session.shell_name {
+            None
+        } else {
+            Some(clean)
+        }
+    });
+    let fg_cwd = fg_pgrp
+        .and_then(|pg| std::fs::read_link(format!("/proc/{pg}/cwd")).ok())
+        .and_then(|p| p.to_str().map(ToOwned::to_owned));
+    let shell_cwd = shell_pid
+        .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).ok())
+        .and_then(|p| p.to_str().map(ToOwned::to_owned));
+    (fg_cwd.or(shell_cwd), process_name)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn probe_linux_proc(_session: &PtySession) -> (Option<String>, Option<String>) {
+    (None, None)
+}
+
+fn emit_meta_if_changed(session: &PtySession, snapshot: TerminalMeta) {
+    let payload = json!({
+        "type": "meta",
+        "cwd": snapshot.cwd,
+        "home": snapshot.home,
+        "title": snapshot.title,
+        "processName": snapshot.process_name,
+    });
+    emit(session, payload);
+}
+
+fn refresh_meta(session: &PtySession, emit_event: bool) -> TerminalMeta {
+    let exited = session
+        .exit_code
+        .lock()
+        .is_ok_and(|slot| slot.is_some());
+    let (proc_cwd, proc_name) = if exited {
+        (None, None)
+    } else {
+        probe_linux_proc(session)
+    };
+    let (snapshot, changed) = {
+        let Ok(mut meta) = session.meta.lock() else {
+            return TerminalMeta::default();
+        };
+        meta.last_probe = Some(Instant::now());
+        let is_ssh_remote = meta.osc_cwd_remote
+            && proc_name
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case("ssh"));
+        if !is_ssh_remote {
+            if let Some(cwd) = proc_cwd {
+                meta.current.cwd = Some(cwd);
+            } else if let Some(cwd) = meta.osc_cwd.clone() {
+                meta.current.cwd = Some(cwd);
+            }
+        } else if let Some(cwd) = meta.osc_cwd.clone() {
+            meta.current.cwd = Some(cwd);
+        }
+        meta.current.process_name = if exited { None } else { proc_name };
+        meta.current.title = meta.osc_title.clone();
+        let snap = meta.current.clone();
+        let changed = snap != meta.last_emitted;
+        if changed && emit_event {
+            meta.last_emitted = snap.clone();
+        }
+        (snap, changed)
+    };
+    if changed && emit_event {
+        emit_meta_if_changed(session, snapshot.clone());
+    }
+    snapshot
 }
 
 pub type PtyRegistry = Mutex<HashMap<String, Arc<PtySession>>>;
@@ -184,19 +515,25 @@ fn spawn_session(
         command.arg("-NoLogo");
     }
     command.env("TERM", "xterm-256color");
+    let shell_name = normalized_shell_name(shell);
     let home = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
-        .unwrap_or_default();
-    let cwd = if cwd.is_empty() { home.as_str() } else { cwd };
-    if !cwd.is_empty() {
-        command.cwd(cwd);
+        .ok()
+        .filter(|value| !value.is_empty());
+    let initial_cwd = if cwd.is_empty() {
+        home.clone()
+    } else {
+        Some(cwd.to_string())
+    };
+    if let Some(dir) = initial_cwd.as_deref() {
+        command.cwd(dir);
     }
-    spawn_command(command, cols, rows)
+    spawn_command(command, cols, rows, initial_cwd, home, shell_name)
 }
 
 /// Launch a provider directly, never interpolating account settings into a shell.
 pub(crate) fn open_agent(state: &crate::AppState, command: CommandBuilder) -> Result<String, String> {
-    let session = spawn_command(command, 96, 20)?;
+    let session = spawn_command(command, 96, 20, None, None, String::new())?;
     insert_session(&mut *lock(&state.pty_sessions)?, session)
 }
 
@@ -205,7 +542,14 @@ pub(crate) fn agent_exited(state: &crate::AppState, id: &str) -> bool {
         .is_none_or(|s| s.exit_code.lock().map_or(true, |code| code.is_some()))
 }
 
-fn spawn_command(command: CommandBuilder, cols: u16, rows: u16) -> Result<Arc<PtySession>, String> {
+fn spawn_command(
+    command: CommandBuilder,
+    cols: u16,
+    rows: u16,
+    initial_cwd: Option<String>,
+    home: Option<String>,
+    shell_name: String,
+) -> Result<Arc<PtySession>, String> {
     let pair = native_pty_system()
         .openpty(PtySize {
             rows: rows.clamp(1, 500),
@@ -233,6 +577,12 @@ fn spawn_command(command: CommandBuilder, cols: u16, rows: u16) -> Result<Arc<Pt
         .take_writer()
         .map_err(|error| format!("Could not open terminal input: {error}"))?;
 
+    let initial_meta = TerminalMeta {
+        cwd: initial_cwd,
+        home,
+        title: None,
+        process_name: None,
+    };
     let session = Arc::new(PtySession {
         id: format!("pty-{}", uuid::Uuid::new_v4()),
         master: Mutex::new(pair.master),
@@ -240,21 +590,29 @@ fn spawn_command(command: CommandBuilder, cols: u16, rows: u16) -> Result<Arc<Pt
         child: Mutex::new(child),
         killer: Mutex::new(killer),
         output: Mutex::new(OutputState::default()),
+        meta: Mutex::new(MetaState {
+            current: initial_meta.clone(),
+            last_emitted: initial_meta,
+            ..Default::default()
+        }),
+        meta_wake: Arc::new((Mutex::new(MetaWake::default()), Condvar::new())),
+        shell_name,
         exit_code: Mutex::new(None),
         #[cfg(unix)]
         pid,
     });
+    let _ = refresh_meta(&session, false);
 
-    // PTY output -> capped scrollback buffer + whichever UI channel is attached.
+    // PTY output -> capped scrollback buffer + OSC title/cwd parser + UI channel.
     let output_session = session.clone();
     std::thread::spawn(move || {
         let mut chunk = [0u8; 8192];
         loop {
             let count = reader.read(&mut chunk).unwrap_or(0);
-            if let Ok(mut output) = output_session.output.lock() {
+            let text = if let Ok(mut output) = output_session.output.lock() {
                 let text = decode(&mut output.pending, &chunk[..count], count == 0);
                 output.buffer.push_str(&text);
-                if output.buffer.len() > REPLAY_CAP {
+                if output.buffer.len() > REPLAY_CAP * 2 {
                     let mut excess = output.buffer.len() - REPLAY_CAP;
                     while !output.buffer.is_char_boundary(excess) {
                         excess += 1;
@@ -263,9 +621,99 @@ fn spawn_command(command: CommandBuilder, cols: u16, rows: u16) -> Result<Arc<Pt
                 }
                 queue_output(&mut output, &text);
                 send_pending(&mut output);
+                text
+            } else {
+                String::new()
+            };
+            if !text.is_empty() {
+                let (osc_changed, should_probe) = if let Ok(mut meta) = output_session.meta.lock() {
+                    let events = meta.osc.feed(&text);
+                    let mut osc_changed = false;
+                    for event in events {
+                        match event {
+                            OscEvent::Title(next_title) => {
+                                if meta.osc_title != next_title {
+                                    meta.osc_title = next_title;
+                                    osc_changed = true;
+                                }
+                            }
+                            OscEvent::Cwd { path, remote } => {
+                                if meta.osc_cwd.as_deref() != Some(path.as_str())
+                                    || meta.osc_cwd_remote != remote
+                                {
+                                    if remote {
+                                        meta.current.cwd = Some(path.clone());
+                                    }
+                                    meta.osc_cwd = Some(path);
+                                    meta.osc_cwd_remote = remote;
+                                    osc_changed = true;
+                                }
+                            }
+                        }
+                    }
+                    let should_probe = meta
+                        .last_probe
+                        .is_none_or(|t| t.elapsed() >= META_OUTPUT_THROTTLE);
+                    (osc_changed, should_probe)
+                } else {
+                    (false, false)
+                };
+                if osc_changed {
+                    let _ = refresh_meta(&output_session, true);
+                } else if should_probe {
+                    output_session.wake_meta(true, None, None);
+                }
             }
             if count == 0 {
                 break;
+            }
+        }
+    });
+
+    // Wakeable metadata monitor: refreshes foreground process & cwd after
+    // input/output activity and gently while attached, exiting cleanly on close.
+    let meta_weak = Arc::downgrade(&session);
+    let meta_wake = session.meta_wake.clone();
+    std::thread::spawn(move || {
+        loop {
+            let (dirty, attached, exited) = {
+                let (lock, cvar) = &*meta_wake;
+                let Ok(mut wake) = lock.lock() else {
+                    break;
+                };
+                if wake.exited {
+                    break;
+                }
+                if !wake.attached {
+                    wake = match cvar.wait(wake) {
+                        Ok(guard) => guard,
+                        Err(_) => break,
+                    };
+                } else if wake.dirty {
+                    let _ = cvar.wait_timeout(wake, META_SETTLE_DELAY);
+                    wake = match lock.lock() {
+                        Ok(guard) => guard,
+                        Err(_) => break,
+                    };
+                } else {
+                    let (guard, _) = match cvar.wait_timeout(wake, META_POLL_INTERVAL) {
+                        Ok(res) => res,
+                        Err(_) => break,
+                    };
+                    wake = guard;
+                }
+                let dirty = wake.dirty;
+                wake.dirty = false;
+                (dirty, wake.attached, wake.exited)
+            };
+            if exited {
+                break;
+            }
+            let Some(live) = meta_weak.upgrade() else {
+                break;
+            };
+            if attached || dirty {
+                let _ = refresh_meta(&live, attached);
             }
         }
     });
@@ -282,6 +730,8 @@ fn spawn_command(command: CommandBuilder, cols: u16, rows: u16) -> Result<Arc<Pt
         if let Ok(mut slot) = exit_session.exit_code.lock() {
             *slot = Some(code);
         }
+        let _ = refresh_meta(&exit_session, true);
+        exit_session.wake_meta(false, Some(false), Some(true));
         emit(&exit_session, json!({"type":"exit","code":code}));
     });
 
@@ -339,9 +789,18 @@ pub fn terminal_open(
     // starting the reader/exit threads must never happen while the registry
     // lock is held, or one slow spawn blocks every other terminal command.
     let session = spawn_session(&root, cols, rows, Some(&config.bash_path))?;
+    let initial = session
+        .meta
+        .lock()
+        .map(|m| m.current.clone())
+        .unwrap_or_default();
     let mut sessions = lock(&state.pty_sessions)?;
     let id = insert_session(&mut sessions, session)?;
-    Ok(json!({"id":id}))
+    Ok(json!({
+        "id": id,
+        "cwd": initial.cwd,
+        "home": initial.home,
+    }))
 }
 
 /// Attach the UI to a live session: replays scrollback, retargets output to
@@ -358,6 +817,10 @@ pub fn terminal_attach(
         .cloned()
         .ok_or("Terminal session no longer exists.")?;
     let exit = *lock(&session.exit_code)?;
+    let snapshot = refresh_meta(&session, false);
+    if let Ok(mut meta) = session.meta.lock() {
+        meta.last_emitted = snapshot.clone();
+    }
     {
         // Replay and live delivery share one lock: output can neither be
         // duplicated nor slip between replay and channel installation.
@@ -368,10 +831,18 @@ pub fn terminal_attach(
         output.skipped = 0;
         send_pending(&mut output);
     }
+    session.wake_meta(false, Some(exit.is_none()), None);
     if let Some(code) = exit {
         emit(&session, json!({"type":"exit","code":code}));
     }
-    Ok(json!({"id":session.id,"exited":exit.is_some()}))
+    Ok(json!({
+        "id": session.id,
+        "exited": exit.is_some(),
+        "cwd": snapshot.cwd,
+        "home": snapshot.home,
+        "title": snapshot.title,
+        "processName": snapshot.process_name,
+    }))
 }
 
 /// xterm acknowledges only after parsing a chunk. At most one output chunk
@@ -403,15 +874,23 @@ pub fn terminal_input(
     if data.len() > MAX_INPUT {
         return Err("Terminal input is limited to 64 KiB.".into());
     }
-    let sessions = lock(&state.pty_sessions)?;
-    let session = sessions
+    let session = lock(&state.pty_sessions)?
         .get(&id)
+        .cloned()
         .ok_or("Terminal session no longer exists.")?;
     let mut writer = lock(&session.writer)?;
     writer
         .write_all(data.as_bytes())
         .and_then(|_| writer.flush())
-        .map_err(|error| format!("Terminal write failed: {error}"))
+        .map_err(|error| format!("Terminal write failed: {error}"))?;
+    drop(writer);
+    if data
+        .bytes()
+        .any(|b| b == b'\r' || b == b'\n' || b == 0x03 || b == 0x04)
+    {
+        session.wake_meta(true, None, None);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -624,5 +1103,82 @@ mod tests {
             expected,
             output
         );
+    }
+
+    #[test]
+    fn osc_parser_handles_chunk_boundaries_bel_st_clear_and_overflow() {
+        let mut parser = OscParser::default();
+        assert_eq!(parser.feed("hello \x1b]0;My"), vec![]);
+        assert_eq!(
+            parser.feed(" Server\x07world"),
+            vec![OscEvent::Title(Some("My Server".into()))]
+        );
+        // ST terminator (ESC \) and control char sanitization
+        assert_eq!(
+            parser.feed("\x1b]2;Vim\t—\nApp.tsx\x1b\\"),
+            vec![OscEvent::Title(Some("Vim — App.tsx".into()))]
+        );
+        // Empty title clears the OSC title
+        assert_eq!(
+            parser.feed("\x1b]0;\x07"),
+            vec![OscEvent::Title(None)]
+        );
+        // OSC 7 local path with percent encoding
+        assert_eq!(
+            parser.feed("\x1b]7;file://localhost/home/papan/my%20project\x07"),
+            vec![OscEvent::Cwd {
+                path: "/home/papan/my project".into(),
+                remote: false,
+            }]
+        );
+        // Oversized OSC payload is dropped cleanly without corrupting later events
+        let huge = format!("\x1b]2;{}\x07\x1b]2;ok\x07", "x".repeat(MAX_OSC_BYTES + 10));
+        assert_eq!(parser.feed(&huge), vec![OscEvent::Title(Some("ok".into()))]);
+    }
+
+    #[test]
+    fn parse_osc7_cwd_decodes_paths_and_windows_drives() {
+        assert_eq!(
+            parse_osc7_cwd("file:///home/papan/Desktop/lm-code"),
+            Some(("/home/papan/Desktop/lm-code".into(), false))
+        );
+        assert_eq!(
+            parse_osc7_cwd("file://other-host.example/srv/app%20one"),
+            Some(("/srv/app one".into(), true))
+        );
+        assert_eq!(
+            parse_osc7_cwd("file:///C:/Users/Alice/repo"),
+            Some(("C:/Users/Alice/repo".into(), false))
+        );
+        assert_eq!(parse_osc7_cwd("https://example.com/nope"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_pty_tracks_live_cwd_after_cd_without_osc() {
+        let temp = tempfile::tempdir().unwrap();
+        let sub = temp.path().join("nested-dir");
+        std::fs::create_dir_all(&sub).unwrap();
+        let expected = std::fs::canonicalize(&sub).unwrap();
+        let session = spawn_session(temp.path().to_str().unwrap(), 80, 24, Some("/bin/sh")).unwrap();
+        let cmd = format!("cd '{}'\n", expected.to_str().unwrap());
+        session
+            .writer
+            .lock()
+            .unwrap()
+            .write_all(cmd.as_bytes())
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut cwd = None;
+        while std::time::Instant::now() < deadline {
+            let meta = refresh_meta(&session, false);
+            if meta.cwd.as_deref() == expected.to_str() {
+                cwd = meta.cwd;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        session.kill();
+        assert_eq!(cwd.as_deref(), expected.to_str());
     }
 }

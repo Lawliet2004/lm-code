@@ -3,7 +3,7 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
     use std::{path::PathBuf, time::Duration};
-    if std::env::var("LOCALLM_DESKTOP_TEST_ISOLATED").as_deref() != Ok("1") {
+    if std::env::var("LMCODE_DESKTOP_TEST_ISOLATED").as_deref() != Ok("1") {
         return Err("Use scripts/native-linux-smoke.mjs on its isolated display.".into());
     }
     let output = PathBuf::from(std::env::args().nth(1).ok_or("Missing capture directory")?);
@@ -45,7 +45,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut input = Enigo::new(&Settings::default())?;
     let actions: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(std::env::var(
-        "LOCALLM_NATIVE_REVIEW_ACTIONS",
+        "LMCODE_NATIVE_REVIEW_ACTIONS",
     )?)?)?;
     for action in actions {
         if let Some(position) = action["click"].as_array() {

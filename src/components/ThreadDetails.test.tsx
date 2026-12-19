@@ -3,6 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThreadDetails } from './ThreadDetails';
+import { GIT_BRANCH_CHANGED_EVENT } from '../lib/gitEvents';
 
 const workspaceGit = vi.fn();
 const workspaceGitAction = vi.fn();
@@ -25,17 +26,17 @@ vi.mock('../lib/api', () => ({
 function Harness({
   workspacePath = '/work/papan-JARVIS',
   projectName = 'papan-JARVIS',
+  conversationId = null,
   onChooseWorkspace = vi.fn(),
   onOpenReview = vi.fn(),
   onOpenEditor = vi.fn(),
-  onOpenTerminal = vi.fn(),
 }: {
   workspacePath?: string;
   projectName?: string;
+  conversationId?: string | null;
   onChooseWorkspace?: () => void;
   onOpenReview?: () => void;
   onOpenEditor?: () => void;
-  onOpenTerminal?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -45,12 +46,12 @@ function Harness({
       onClose={() => setOpen(false)}
       workspacePath={workspacePath}
       projectName={projectName}
+      conversationId={conversationId}
       revision="rev-1"
       busy={false}
       onChooseWorkspace={onChooseWorkspace}
       onOpenReview={onOpenReview}
       onOpenEditor={onOpenEditor}
-      onOpenTerminal={onOpenTerminal}
     />
   );
 }
@@ -178,7 +179,10 @@ describe('ThreadDetails', () => {
     await user.click(screen.getByRole('button', { name: 'Toggle thread details' }));
     expect(screen.getByRole('region', { name: 'Thread details' })).toBeInTheDocument();
 
+    const card = screen.getByRole('region', { name: 'Thread details' });
     await user.keyboard('{Escape}');
+    expect(card).toHaveAttribute('inert');
+    expect(screen.getByRole('button', { name: 'Toggle thread details' })).toHaveFocus();
     expect(screen.queryByRole('region', { name: 'Thread details' })).not.toBeInTheDocument();
   });
 
@@ -218,7 +222,7 @@ describe('ThreadDetails', () => {
     expect(menu.querySelector('.editor-brand-intellij-idea')).toBeInTheDocument();
     expect(screen.getByText('Open in Files')).toBeInTheDocument();
     expect(screen.getByText('Built-in Editor')).toBeInTheDocument();
-    expect(screen.getByText('Open in Terminal')).toBeInTheDocument();
+    expect(screen.queryByText('Open in Terminal')).not.toBeInTheDocument();
     expect(screen.getByText('Copy path')).toBeInTheDocument();
 
     await user.click(screen.getByRole('menuitem', { name: /^Zed/ }));
@@ -227,7 +231,7 @@ describe('ThreadDetails', () => {
   });
 
   it('falls back to the first available editor if a previously preferred editor is uninstalled', async () => {
-    window.localStorage.setItem('locallm.preferredEditor.v1', 'kiro');
+    window.localStorage.setItem('lmcode.preferredEditor.v1', 'kiro');
     workspaceGit.mockResolvedValue({
       repository: false,
       branch: '',
@@ -247,5 +251,72 @@ describe('ThreadDetails', () => {
     await user.click(screen.getByRole('button', { name: 'Toggle thread details' }));
     const primaryBtn = await screen.findByRole('button', { name: 'Open in IntelliJ IDEA' });
     expect(primaryBtn.querySelector('.editor-brand-intellij-idea')).toBeInTheDocument();
+  });
+
+  it('allows switching branches before a conversation starts and notifies listeners', async () => {
+    workspaceGit.mockResolvedValueOnce({
+      repository: true,
+      branch: 'main',
+      branches: ['main', 'feature/ui'],
+      upstream: 'origin/main',
+      status: '',
+      diff: '',
+      files: [],
+    }).mockResolvedValueOnce({
+      repository: true,
+      branch: 'feature/ui',
+      branches: ['main', 'feature/ui'],
+      upstream: null,
+      status: '',
+      diff: '',
+      files: [],
+    });
+
+    const onBranchChanged = vi.fn();
+    window.addEventListener(GIT_BRANCH_CHANGED_EVENT, onBranchChanged);
+    try {
+      const user = userEvent.setup();
+      render(<Harness conversationId={null} />);
+
+      await user.click(screen.getByRole('button', { name: 'Toggle thread details' }));
+      const switchBtn = await screen.findByRole('button', { name: 'Switch branch' });
+      await user.click(switchBtn);
+
+      const menu = screen.getByRole('menu', { name: 'Git branches' });
+      expect(menu).toBeInTheDocument();
+      await user.click(screen.getByRole('menuitemradio', { name: 'feature/ui' }));
+
+      await waitFor(() => expect(workspaceGit).toHaveBeenCalledWith('feature/ui', '/work/papan-JARVIS'));
+      await waitFor(() => expect(screen.getByText('feature/ui')).toBeInTheDocument());
+      expect(onBranchChanged).toHaveBeenCalledOnce();
+    } finally {
+      window.removeEventListener(GIT_BRANCH_CHANGED_EVENT, onBranchChanged);
+    }
+  });
+
+  it('shows branch read-only without switching controls once a conversation starts', async () => {
+    workspaceGit.mockResolvedValue({
+      repository: true,
+      branch: 'main',
+      branches: ['main', 'feature/ui'],
+      upstream: 'origin/main',
+      status: '',
+      diff: '',
+      files: [],
+    });
+
+    const user = userEvent.setup();
+    const { rerender } = render(<Harness conversationId={null} />);
+
+    await user.click(screen.getByRole('button', { name: 'Toggle thread details' }));
+    await user.click(await screen.findByRole('button', { name: 'Switch branch' }));
+    expect(screen.getByRole('menu', { name: 'Git branches' })).toBeInTheDocument();
+
+    rerender(<Harness conversationId="conv-1" />);
+    await waitFor(() => expect(screen.queryByRole('menu', { name: 'Git branches' })).not.toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Switch branch' })).not.toBeInTheDocument();
+    const branchText = screen.getByText('main');
+    expect(branchText).toBeInTheDocument();
+    expect(branchText.closest('button')).toBeNull();
   });
 });

@@ -3,7 +3,7 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
     use std::{path::PathBuf, time::Duration};
-    if std::env::var("LOCALLM_DESKTOP_TEST_ISOLATED").as_deref() != Ok("1") {
+    if std::env::var("LMCODE_DESKTOP_TEST_ISOLATED").as_deref() != Ok("1") {
         return Err("Use scripts/native-linux-smoke.mjs on its isolated display.".into());
     }
     let output = PathBuf::from(std::env::args().nth(1).ok_or("Missing capture directory")?);
@@ -52,7 +52,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .capture_image()?
         .save(output.join("native-settings.png"))?;
     println!(
-        "Native LocalLM desktop captured: {}×{}; settings shortcut sent on isolated X11 display.",
+        "Native LM Code desktop captured: {}×{}; settings shortcut sent on isolated X11 display.",
         monitor.width()?,
         monitor.height()?
     );

@@ -92,6 +92,59 @@ pub fn classify_execution_failure(message: &str) -> FailureClass {
     }
 }
 
+/// Monotonic progress and retry accounting for the constant API loop.
+/// Infrastructure retries (transient stream errors, context-overflow compaction)
+/// re-attempt the current round without consuming the segment's round budget.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LoopState {
+    pub retrying_same_round: bool,
+    pub progress_epoch: u64,
+    pub finish_nudged_epoch: Option<u64>,
+    pub consecutive_compactions: u32,
+}
+
+impl LoopState {
+    pub const MAX_CONSECUTIVE_COMPACTIONS: u32 = 3;
+
+    /// Returns `true` when this iteration should consume a round permit.
+    pub fn take_round_charge(&mut self) -> bool {
+        let retry = std::mem::take(&mut self.retrying_same_round);
+        !retry
+    }
+
+    /// Mark the next iteration as a replay of the same round after an
+    /// infrastructure retry or compaction.
+    pub fn mark_retry_same_round(&mut self) {
+        self.retrying_same_round = true;
+    }
+
+    /// Record verified progress that survives `completed_calls` resets after edits.
+    pub fn note_progress(&mut self) {
+        self.progress_epoch = self.progress_epoch.saturating_add(1);
+    }
+
+    /// Whether a finish-verification nudge has not yet fired for the latest progress epoch.
+    pub fn can_nudge_finish(&self) -> bool {
+        self.finish_nudged_epoch != Some(self.progress_epoch)
+    }
+
+    pub fn mark_finish_nudged(&mut self) {
+        self.finish_nudged_epoch = Some(self.progress_epoch);
+    }
+
+    pub fn note_compaction(&mut self) -> bool {
+        if self.consecutive_compactions >= Self::MAX_CONSECUTIVE_COMPACTIONS {
+            return false;
+        }
+        self.consecutive_compactions = self.consecutive_compactions.saturating_add(1);
+        true
+    }
+
+    pub fn reset_compactions(&mut self) {
+        self.consecutive_compactions = 0;
+    }
+}
+
 /// Per-segment ceilings for parent turns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Budgets {
@@ -517,6 +570,28 @@ mod tests {
             ));
         }
     }
+    #[test]
+    fn loop_state_keeps_retries_free_and_tracks_monotonic_progress() {
+        let mut loop_state = LoopState::default();
+        assert!(loop_state.take_round_charge());
+        loop_state.mark_retry_same_round();
+        assert!(!loop_state.take_round_charge());
+        assert!(loop_state.take_round_charge());
+
+        assert!(loop_state.can_nudge_finish());
+        loop_state.mark_finish_nudged();
+        assert!(!loop_state.can_nudge_finish());
+        loop_state.note_progress();
+        assert!(loop_state.can_nudge_finish());
+
+        assert!(loop_state.note_compaction());
+        assert!(loop_state.note_compaction());
+        assert!(loop_state.note_compaction());
+        assert!(!loop_state.note_compaction());
+        loop_state.reset_compactions();
+        assert!(loop_state.note_compaction());
+    }
+
     #[test]
     fn a_segment_uses_its_last_round_then_renews_all_its_counters() {
         let mut budgets = Budgets {

@@ -122,6 +122,10 @@ fn command(agent: &Agent, sid: &str) -> CommandBuilder {
 pub(super) async fn run(call: &mut Call, agent: Agent) -> Result<(), String> {
     let app = call.app.clone();
     let state = app.state::<AppState>();
+    let profile_dir =
+        crate::provider_hub::drivers::antigravity::profile_dir_from_args(&agent.invocation.args);
+    let _session_guard =
+        crate::provider_hub::drivers::antigravity::enter_session(profile_dir.as_deref());
     let (sid, before) = tokio::select! {
         _=&mut call.cancel=>return Ok(()),
         loaded=timeout(Duration::from_secs(30),load(&agent,agent.saved.as_deref()))=>loaded.map_err(|_|"Antigravity session timed out.")??,

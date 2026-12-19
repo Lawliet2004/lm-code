@@ -108,7 +108,7 @@ export function DefaultProviderControl({
           </option>
         );
       })}
-      <option value="locallm">LM Code (API providers)</option>
+      <option value="lmcode">LM Code (API providers)</option>
     </select>
   );
 

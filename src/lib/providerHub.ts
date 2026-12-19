@@ -13,7 +13,7 @@ import type {
 } from './types';
 
 export function transientAgentError(message?: string | null) {
-  return !!message && /timed?\s*out|temporarily unavailable|connection (?:reset|refused|closed)|network (?:unreachable|is unreachable|error)|over the network|broken pipe|unexpected eof|agent disconnected|context canceled|context deadline exceeded|server misbehaving|no such host|dial tcp|i\/o timeout|tls handshake/i.test(message);
+  return !!message && /timed?\s*out|temporarily unavailable|\bunavailable\b|connection (?:reset|refused|closed)|network (?:unreachable|is unreachable|error)|over the network|broken pipe|unexpected eof|\beof\b|agent disconnected|context canceled|context deadline exceeded|deadline_exceeded|resource_exhausted|server misbehaving|no such host|dial tcp|i\/o timeout|tls handshake|proxyconnect|bad gateway|gateway timeout|service unavailable|too many requests|rate.?limit|(?:http|status)\s*(?:429|500|502|503|504)\b|\bgoaway\b|stream error|credential storage|busy with an active session|(?:keyring|secret service).*(?:timeout|timed out|unavailable|error|locked|failed)/i.test(message);
 }
 
 export const EFFORT_LABELS: Record<string, string> = {
@@ -135,7 +135,7 @@ export function formatDriverLabel(driver: ProviderDriverKind | string): string {
       return 'Antigravity';
     case 'opencode':
       return 'OpenCode';
-    case 'locallm':
+    case 'lmcode':
       return 'LM Code';
     default:
       return driver;
@@ -212,7 +212,7 @@ export function formatInstanceDisplayName(
   instanceId: string | null | undefined,
   statuses?: HarnessDetectionStatus[] | ProviderInstanceStatus[],
 ): string {
-  if (!instanceId || instanceId === 'locallm') return 'LM Code';
+  if (!instanceId || instanceId === 'lmcode') return 'LM Code';
   if (statuses) {
     for (const item of statuses) {
       if ('instanceId' in item && item.instanceId === instanceId) {
@@ -231,7 +231,7 @@ export function resolveModelInfo(
   activeInstanceId: string,
   activeModelId: string | null | undefined,
 ): ProviderModelInfo | undefined {
-  if (!activeInstanceId || activeInstanceId === 'locallm') return undefined;
+  if (!activeInstanceId || activeInstanceId === 'lmcode') return undefined;
   const status = harnesses?.find(h => h.id === activeInstanceId);
   if (!status?.connected || !status.enabled) return undefined;
   return status.models.find(m => !m.hidden && !m.isCustom &&
@@ -306,7 +306,7 @@ export interface BuiltInDefaultModelOption {
   selection: ModelSelection;
 }
 
-const LOCAL_MODEL_OPTION_KEY = 'locallm::';
+const LOCAL_MODEL_OPTION_KEY = 'lmcode::';
 
 /** Encode a built-in (API provider or local) model selection for `<select>` options. */
 export function encodeBuiltInModelOption(selection: ModelSelection | null | undefined): string {
@@ -383,12 +383,12 @@ export function resolveDefaultProviderSummary({
   preferredModel?: ModelSelection | null;
   runtimeModelPath?: string | null;
 }): DefaultProviderSummary {
-  const instanceId = config?.defaultInstanceId?.trim() || 'locallm';
-  if (instanceId === 'locallm') {
+  const instanceId = config?.defaultInstanceId?.trim() || 'lmcode';
+  if (instanceId === 'lmcode') {
     if (preferredModel?.providerId) {
       const provider = (providers ?? []).find(p => p.id === preferredModel.providerId);
       return {
-        instanceId: 'locallm',
+        instanceId: 'lmcode',
         providerLabel: provider ? `LM Code · ${provider.name}` : 'LM Code',
         modelId: preferredModel.modelId,
         modelLabel: preferredModel.modelId || 'Choose a model',
@@ -397,7 +397,7 @@ export function resolveDefaultProviderSummary({
     }
     const localFilename = runtimeModelPath?.split(/[\\/]/).pop()?.trim();
     return {
-      instanceId: 'locallm',
+      instanceId: 'lmcode',
       providerLabel: 'LM Code',
       modelId: '',
       modelLabel: localFilename || 'Local model (llama.cpp)',
@@ -433,11 +433,11 @@ export function buildUpdatedDefaultConfig(
   instanceId: string,
   modelId?: string,
 ): ProviderHubConfig {
-  const targetId = instanceId.trim() || 'locallm';
-  if (targetId === 'locallm') {
+  const targetId = instanceId.trim() || 'lmcode';
+  if (targetId === 'lmcode') {
     return {
       ...config,
-      defaultInstanceId: 'locallm',
+      defaultInstanceId: 'lmcode',
     };
   }
   const status = statuses.find(s => s.instanceId === targetId);

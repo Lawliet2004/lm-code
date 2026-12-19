@@ -20,7 +20,7 @@ export function useAppearance() {
 
   useEffect(() => {
     const sync = (event: StorageEvent) => {
-      if (event.key === APPEARANCE_STORAGE_KEY || event.key === 'locallm-theme' || event.key === null) {
+      if (event.key === APPEARANCE_STORAGE_KEY || event.key === 'lmcode-theme' || event.key === null) {
         setPreferences(loadAppearance());
         setSaveError('');
       }
@@ -40,7 +40,7 @@ export function useAppearance() {
       localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(next));
       setSaveError('');
       // Keep compatibility with the previous light/dark preference.
-      try { localStorage.setItem('locallm-theme', next.theme); } catch { /* The full preference was saved. */ }
+      try { localStorage.setItem('lmcode-theme', next.theme); } catch { /* The full preference was saved. */ }
     } catch {
       setSaveError('Your changes are applied for this session, but could not be saved on this device. Allow local storage and try again.');
     }

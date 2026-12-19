@@ -5,9 +5,36 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
+struct ObserverState {
+    changed: BTreeSet<String>,
+    complete: bool,
+    barrier_observed: bool,
+    warnings: Vec<&'static str>,
+    started_at: i64,
+}
+impl ObserverState {
+    fn new() -> Self {
+        Self {
+            changed: BTreeSet::new(),
+            complete: true,
+            barrier_observed: false,
+            warnings: Vec::new(),
+            started_at: crate::store::now(),
+        }
+    }
+    fn to_json(&self) -> Value {
+        json!({
+            "changed": self.changed,
+            "complete": self.complete,
+            "barrierObserved": self.barrier_observed,
+            "warnings": self.warnings,
+            "startedAt": self.started_at,
+        })
+    }
+}
 struct Watch {
     _watcher: notify::RecommendedWatcher,
-    state: Arc<Mutex<Value>>,
+    state: Arc<Mutex<ObserverState>>,
     owner: String,
     root: String,
 }
@@ -18,7 +45,7 @@ pub struct Registry {
 pub struct Pending {
     watcher: notify::RecommendedWatcher,
     barrier: String,
-    state: Arc<Mutex<Value>>,
+    state: Arc<Mutex<ObserverState>>,
 }
 // Owned by the process supervisor before launch, so even a child that exits
 // immediately cannot finish before its observation completion hook is installed.
@@ -77,7 +104,7 @@ impl Completion {
                     .pending
                     .state
                     .lock()
-                    .map(|v| v["barrierObserved"] == true)
+                    .map(|v| v.barrier_observed)
                     .unwrap_or(false)
                 {
                     drained = cfg!(target_os = "linux");
@@ -91,7 +118,7 @@ impl Completion {
             let _ = std::fs::remove_file(marker_path);
         }
         let mut value = match self.pending.state.lock() {
-            Ok(v) => v.clone(),
+            Ok(v) => v.to_json(),
             Err(_) => {
                 json!({"complete":false,"warnings":["observer_state_unavailable"],"changed":[]})
             }
@@ -136,10 +163,8 @@ impl Completion {
 }
 impl Registry {
     pub fn begin(root: &str) -> Result<Pending, String> {
-        let state = Arc::new(Mutex::new(
-            json!({"changed":[],"complete":true,"warnings":[],"startedAt":crate::store::now()}),
-        ));
-        let barrier = format!(".locallm-observer-{}", uuid::Uuid::new_v4().simple());
+        let state = Arc::new(Mutex::new(ObserverState::new()));
+        let barrier = format!(".lmcode-observer-{}", uuid::Uuid::new_v4().simple());
         let marker = barrier.clone();
         let output = state.clone();
         let prefix = std::path::PathBuf::from(root);
@@ -149,39 +174,29 @@ impl Registry {
                     match event {
                         Ok(event) => {
                             if event.need_rescan() {
-                                state["complete"] = json!(false);
-                                state["warnings"] = json!(["native_observer_rescan_required"]);
+                                state.complete = false;
+                                state.warnings = vec!["native_observer_rescan_required"];
                             }
                             if matches!(event.kind, EventKind::Access(_)) {
                                 return;
                             }
-                            let mut paths = state["changed"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(Value::as_str)
-                                .map(str::to_string)
-                                .collect::<BTreeSet<_>>();
                             for path in event.paths {
                                 if let Ok(relative) = path.strip_prefix(&prefix) {
                                     let path = relative.to_string_lossy().replace('\\', "/");
                                     if path == marker {
-                                        state["barrierObserved"] = json!(true);
-                                    } else {
-                                        paths.insert(path);
+                                        state.barrier_observed = true;
+                                    } else if state.changed.len() < 4096 {
+                                        state.changed.insert(path);
+                                    } else if !state.changed.contains(&path) {
+                                        state.complete = false;
+                                        state.warnings = vec!["event_budget_exceeded"];
                                     }
                                 }
                             }
-                            if paths.len() > 4096 {
-                                state["complete"] = json!(false);
-                                state["warnings"] = json!(["event_budget_exceeded"]);
-                            }
-                            state["changed"] =
-                                json!(paths.into_iter().take(4096).collect::<Vec<_>>());
                         }
                         Err(_) => {
-                            state["complete"] = json!(false);
-                            state["warnings"] = json!(["native_observer_error"]);
+                            state.complete = false;
+                            state.warnings = vec!["native_observer_error"];
                         }
                     }
                 }
@@ -242,7 +257,7 @@ impl Registry {
             .state
             .lock()
             .map_err(|_| "Source observer unavailable.")?
-            .clone();
+            .to_json();
         if finished {
             value["endedAt"] = json!(crate::store::now());
             watches.remove(id);

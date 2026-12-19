@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare isolated LocalLM and Claude Code against one loopback model.
+"""Compare isolated LM Code and Claude Code against one loopback model.
 
 This is a small compatibility/efficiency experiment, not a Claude model eval.
 No account credentials, saved settings, browser or network tools are used.
@@ -25,7 +25,7 @@ import time
 import urllib.parse
 import urllib.request
 
-MODEL = 'locallm-benchmark'
+MODEL = 'lmcode-benchmark'
 MAX_OUTPUT = 1024
 MAX_TURNS = 64
 TIMEOUT_SECONDS = 240
@@ -166,7 +166,7 @@ def read_claude_run(path, *, timed_out=False):
 
 
 def tool_operations(harness, result, emitted):
-    if harness == 'LocalLM':
+    if harness == 'LM Code':
         blocked = {'authorization-changed', 'capability-disabled', 'denied',
                    'hook-blocked', 'tool-budget-blocked', 'unavailable-tool'}
         audits = result['toolAudits']
@@ -280,7 +280,7 @@ def main():
                 with closing(http.client.HTTPConnection(backend.hostname, backend.port, timeout=180)) as connection:
                     connection.request('POST', self.path, body=request_body, headers={
                         'Content-Type': 'application/json', 'anthropic-version': '2023-06-01',
-                        'x-api-key': 'locallm-fixture-only'})
+                        'x-api-key': 'lmcode-fixture-only'})
                     response = connection.getresponse()
                     body = response.read(32 * 1024 * 1024 + 1)
                 if len(body) > 32 * 1024 * 1024:
@@ -311,9 +311,9 @@ def main():
     threading.Thread(target=proxy.serve_forever, daemon=True).start()
     base = f'http://127.0.0.1:{proxy.server_port}'
     results = []
-    # A workspace under this repository inherits its AGENTS.md in LocalLM.
+    # A workspace under this repository inherits its AGENTS.md in LM Code.
     # Keep fixture inputs outside it so both harnesses see only the task files.
-    fixtures = tempfile.TemporaryDirectory(prefix='locallm-harness-comparison-', dir='/tmp')
+    fixtures = tempfile.TemporaryDirectory(prefix='lmcode-harness-comparison-', dir='/tmp')
     try:
         for repetition in range(args.repetitions):
             for task_index, task in enumerate(['single_read', 'four_file_join']):
@@ -337,7 +337,7 @@ def main():
                 (fixture/'task.json').write_text(json.dumps(dict(prompt=prompt, expected=expected, inputHashes=fixture_hashes), indent=2))
                 # Alternate which harness runs first; erase the same slot before
                 # every cold run. Warm repeats immediately reuse that harness.
-                order = ['LocalLM', 'Claude Code'] if (repetition + task_index) % 2 == 0 else ['Claude Code', 'LocalLM']
+                order = ['LM Code', 'Claude Code'] if (repetition + task_index) % 2 == 0 else ['Claude Code', 'LM Code']
                 for harness in order:
                     erase = urllib.request.Request(args.base_url+'/slots/0?action=erase', b'', method='POST')
                     with urllib.request.urlopen(erase, timeout=10) as response:
@@ -368,18 +368,18 @@ def main():
                         env = {key: os.environ[key] for key in ('PATH', 'LANG', 'LC_ALL', 'TZ') if key in os.environ}
                         env.update(HOME=str(home), XDG_CONFIG_HOME=str(home/'config'),
                                    XDG_DATA_HOME=str(home/'data'), XDG_CACHE_HOME=str(home/'cache'))
-                        if harness == 'LocalLM':
+                        if harness == 'LM Code':
                             config = dict(workspace=str(workspace), baseUrl=base+'/v1', modelId=MODEL,
                                           prompt=prompt, output=str(directory/'result.json'))
                             config_path = directory/'config.json'
                             config_path.write_text(json.dumps(config, indent=2))
-                            env['LOCALLM_COMPARISON_CONFIG'] = str(config_path)
+                            env['LMCODE_COMPARISON_CONFIG'] = str(config_path)
                             command = [str(binary), '--exact', 'harness_comparison_tests::registered_local_model_comparison', '--ignored', '--nocapture', '--test-threads=1']
                         else:
                             config_dir = home/'claude'
                             config_dir.mkdir()
                             env.update(CLAUDE_CONFIG_DIR=str(config_dir), ANTHROPIC_BASE_URL=base,
-                                       ANTHROPIC_API_KEY='locallm-fixture-only', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
+                                       ANTHROPIC_API_KEY='lmcode-fixture-only', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
                                        DISABLE_TELEMETRY='1', DISABLE_ERROR_REPORTING='1',
                                        CLAUDE_CODE_MAX_OUTPUT_TOKENS=str(MAX_OUTPUT), MAX_THINKING_TOKENS='0')
                             command = [str(claude), '--bare', '--print', '--model', MODEL,
@@ -393,7 +393,7 @@ def main():
                         try:
                             with (directory/'stdout.log').open('w') as stdout, (directory/'stderr.log').open('w') as stderr:
                                 row['exitCode'] = run_child(command, workspace, env, stdout, stderr)
-                            if harness == 'LocalLM':
+                            if harness == 'LM Code':
                                 result = json.loads((directory/'result.json').read_text())
                                 emitted = []
                                 answer = '\n'.join(m['content'] for m in result['messages'] if m['role']=='assistant')
@@ -457,7 +457,7 @@ def main():
                                           and not row.get('permissionDenials') and not own_errors
                                           and row.get('successfulToolOperations', 0) > 0)
                         results.append(row)
-                        (output/'report.json').write_text(json.dumps(dict(schemaVersion='locallm.harness-comparison/2',
+                        (output/'report.json').write_text(json.dumps(dict(schemaVersion='lmcode.harness-comparison/2',
                             model=MODEL, repetitions=args.repetitions, maxTurns=MAX_TURNS, maxOutputTokens=MAX_OUTPUT,
                             timeoutSeconds=TIMEOUT_SECONDS, graderCasesPassed=grader_cases,
                             bufferingProxy=True, results=results), indent=2)+'\n')

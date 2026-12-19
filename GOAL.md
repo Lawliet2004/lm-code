@@ -6,12 +6,12 @@
 
 ## Objective
 
-LocalLM agent loop runs long autonomous tasks to completion without harness-caused mid-run stops. The stopped runs are root-caused, the loop is compared against other harnesses, and the continuation, tool-alignment, timeout and prompt defects behind the stops are fixed and verified.
+LM Code agent loop runs long autonomous tasks to completion without harness-caused mid-run stops. The stopped runs are root-caused, the loop is compared against other harnesses, and the continuation, tool-alignment, timeout and prompt defects behind the stops are fixed and verified.
 
 ## Success criteria
 
 - [x] Root-cause report identifies why the 2,652 s soak run and the Omen round-limit run stopped, with each cause mapped to a file:line and labelled harness or model
-- [ ] Side-by-side comparison of LocalLM and Claude Code (plus any other harness reviewed) covers loop continuation, tool-call alignment, timeout handling, prompt/context size and long-run durability, with a prioritized fix list
+- [ ] Side-by-side comparison of LM Code and Claude Code (plus any other harness reviewed) covers loop continuation, tool-call alignment, timeout handling, prompt/context size and long-run durability, with a prioritized fix list
 - [ ] A regression test exhausts a small round/time/search budget and proves the task continues into another segment instead of ending
 - [ ] Model-issued tool calls that do not match the advertised schema are rejected or corrected before dispatch, with regression coverage
 - [ ] A fixture with a slow or timing-out stream continues the run instead of ending it; model and harness timeouts are distinguished
@@ -29,7 +29,7 @@ LocalLM agent loop runs long autonomous tasks to completion without harness-caus
 ## Constraints
 
 - Do not break existing tests (AGENTS.md baseline; current counts in docs/HARNESS_ACCEPTANCE_REVALIDATION_2026-11-09.md)
-- Keep the locallm.tool-envelope/1 contract; normalize once at model boundaries
+- Keep the lmcode.tool-envelope/1 contract; normalize once at model boundaries
 - Respect AGENTS.md: removed homepage selector ban; preserve uncommitted work; no reset/stash/clean
 - Ponytail full: smallest change that fully works; no new dependency for a few lines
 - Sandbox: TCP socket creation fails; real HTTP/socket fixtures must run on a permitted host and be reported as not executed here otherwise
@@ -51,7 +51,7 @@ Acceptance:
 
 Acceptance:
 
-- [ ] Comparison doc covers continuation policy, tool-call alignment, timeout handling, prompt/context size and long-run durability for LocalLM vs Claude Code and any other harness reviewed
+- [ ] Comparison doc covers continuation policy, tool-call alignment, timeout handling, prompt/context size and long-run durability for LM Code vs Claude Code and any other harness reviewed
 - [ ] Prioritized fix list with severity and code locations
 
 ### M3 — M3: Durable continuation across budgets

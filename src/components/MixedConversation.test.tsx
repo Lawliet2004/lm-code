@@ -109,7 +109,8 @@ describe('mixed conversation fixture', () => {
     // One stable reasoning disclosure for the turn inside the expanded work log.
     const reasoning = screen.getAllByTestId('turn-reasoning');
     expect(reasoning).toHaveLength(1);
-    expect(reasoning[0]).not.toHaveTextContent('constant');
+    expect(reasoning[0].querySelector('summary .trace-thought-label')).toHaveTextContent('constant');
+    expect(reasoning[0].querySelector('.trace-thought-content')).toBeNull();
     fireEvent.click(reasoning[0].querySelector('summary')!);
     expect(reasoning[0]).toHaveTextContent('constant');
 

@@ -54,7 +54,7 @@ impl Vault {
                 "Persistent native credential storage is not supported on this platform.".into(),
             );
         }
-        let entry = keyring::Entry::new("app.locallm.desktop", "credential-encryption-key")
+        let entry = keyring::Entry::new("app.lmcode.desktop", "credential-encryption-key")
             .map_err(|_| "The operating-system credential store is unavailable.")?;
         let key = match entry.get_secret() {
             Ok(key) if key.len() == 32 => key,

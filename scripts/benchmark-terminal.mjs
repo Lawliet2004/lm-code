@@ -1,11 +1,11 @@
 // Run: node --import ./scripts/register-test-loader.mjs scripts/benchmark-terminal.mjs
-// Optional baseline: LOCALLM_ANSI_BASELINE=/absolute/path/to/old-ansi.ts
+// Optional baseline: LMCODE_ANSI_BASELINE=/absolute/path/to/old-ansi.ts
 import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import { AnsiStreamParser, AccumulatedAnsiParser } from '../src/lib/ansi.ts';
 const chunk = '\u001b[32mPASS\u001b[0m fixture: output streamed safely\n'.repeat(12);
 const chunks = Array.from({ length: 500 }, () => chunk);
-const baseline = process.env.LOCALLM_ANSI_BASELINE ? await import(pathToFileURL(process.env.LOCALLM_ANSI_BASELINE)) : null;
+const baseline = process.env.LMCODE_ANSI_BASELINE ? await import(pathToFileURL(process.env.LMCODE_ANSI_BASELINE)) : null;
 function measure(run) {
   const samples = [];
   for (let i = 0; i < 3; i++) { const start = performance.now(); run(); samples.push(performance.now() - start); }

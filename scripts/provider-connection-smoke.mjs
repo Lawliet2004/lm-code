@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 // Exercise the real desktop IPC, encrypted vault, HTTP adapter and persistence.
 let modelRequests = 0;
 const server = createServer((request, response) => {
-  assert.equal(request.headers.authorization, 'Bearer locallm-smoke-fixture');
+  assert.equal(request.headers.authorization, 'Bearer lmcode-smoke-fixture');
   if (request.url === '/custom/models' && modelRequests++ === 0) {
     response.writeHead(200, { 'Content-Type': 'application/json' });
     response.end(JSON.stringify({ data: [{ id: 'fixture-model', description: 'x'.repeat(20000) }] }));
@@ -36,7 +36,7 @@ try {
         const {invoke, Channel} = await import('/node_modules/@tauri-apps/api/core.js');
         let provider, conversation;
         try {
-          provider = await invoke('save_provider', {draft:{name:'Connection smoke fixture', apiFormat:'openai-chat-completions',baseUrl:'http://127.0.0.1:${server.address().port}/custom',apiKey:'locallm-smoke-fixture',models:[{id:'fixture-model',contextLength:2000000,maxOutputTokens:100000,toolSupport:'unsupported'}]}});
+          provider = await invoke('save_provider', {draft:{name:'Connection smoke fixture', apiFormat:'openai-chat-completions',baseUrl:'http://127.0.0.1:${server.address().port}/custom',apiKey:'lmcode-smoke-fixture',models:[{id:'fixture-model',contextLength:2000000,maxOutputTokens:100000,toolSupport:'unsupported'}]}});
           const test = await invoke('test_provider', {id:provider.id});
           const saved = (await invoke('list_providers')).find(item=>item.id===provider.id);
           conversation = await invoke('create_conversation');
@@ -51,7 +51,7 @@ try {
           let rejected = false;
           try { await invoke('test_provider', {id:provider.id}); } catch { rejected = true; }
           const afterFailure = (await invoke('list_providers')).find(item=>item.id===provider.id);
-          return {reply:reply.content, replyStatus:reply.status, attachmentPersisted, rejected, verifiedAfterFailure:afterFailure.verified, verified:test.verified, models:test.models, savedVerified:saved.verified, hasApiKey:saved.hasApiKey, keyExposed:JSON.stringify(saved).includes('locallm-smoke-fixture')};
+          return {reply:reply.content, replyStatus:reply.status, attachmentPersisted, rejected, verifiedAfterFailure:afterFailure.verified, verified:test.verified, models:test.models, savedVerified:saved.verified, hasApiKey:saved.hasApiKey, keyExposed:JSON.stringify(saved).includes('lmcode-smoke-fixture')};
         } finally { if(conversation) await invoke('delete_conversation',{id:conversation.id}); if(provider) await invoke('delete_provider',{id:provider.id}); }
       })()` } }));
   });

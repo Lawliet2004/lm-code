@@ -307,7 +307,7 @@ pub fn validate_views(views: &[RuleView]) -> Result<RuleSet, String> {
 /// - A matching `Allow` permits the call regardless of access mode, but ONLY
 ///   when the rule is explicit. An `Allow` rule still does not override a
 ///   tool that requires explicit approval for its own reasons (a tool
-///   flagged `x-locallm-always-ask`).
+///   flagged `x-lmcode-always-ask`).
 /// - A matching `Ask` forces a prompt even under Full Access.
 /// - When no rule matches, fall through to the access mode exactly as today.
 ///
@@ -335,7 +335,7 @@ pub fn decide(
 /// [`decide`] plus the tool's own approval policy.
 ///
 /// A tool that requires explicit approval for its own reasons (the
-/// `x-locallm-always-ask` pin, or a shell policy that demands a prompt) keeps
+/// `x-lmcode-always-ask` pin, or a shell policy that demands a prompt) keeps
 /// that requirement: an `allow` rule narrows nothing away from it and the
 /// call is still confirmed by the user.
 #[cfg(test)]

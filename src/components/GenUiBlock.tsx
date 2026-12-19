@@ -8,6 +8,8 @@ import { type ActionEvent, type OpenUIError } from '@openuidev/react-lang';
 import { ValidatedRenderer } from '../genui/ValidatedRenderer';
 import { presentationAction } from '../genui/actions';
 import { nativeAvailable } from '../lib/api';
+import { classifyExternalLink } from '../lib/sidebarLinks';
+import { useSidebarRouter } from '../lib/sidebarContext';
 import { openUrl } from '@tauri-apps/plugin-opener';
 
 interface Props {
@@ -21,6 +23,7 @@ export function GenUiBlock({ code, streaming = false, onFollowUp, onOpenCanvas }
   const [showSource, setShowSource] = useState(false);
   const [copied, setCopied] = useState(false);
   const [problems, setProblems] = useState<OpenUIError[]>([]);
+  const sidebar = useSidebarRouter();
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
 
@@ -34,7 +37,10 @@ export function GenUiBlock({ code, streaming = false, onFollowUp, onOpenCanvas }
     if (!action) return;
     if (action.type === 'open_url') {
       const { url } = action;
-      if (nativeAvailable) {
+      const classified = classifyExternalLink(url);
+      if (sidebar && classified) {
+        sidebar.openLink(classified.url, { title: classified.title, linkKind: classified.kind });
+      } else if (nativeAvailable) {
         void openUrl(url).catch(() => setProblems([{ code: 'runtime-error', source: 'runtime', message: 'Could not open the link.' }]));
       } else {
         window.open(url, '_blank', 'noopener,noreferrer');
@@ -42,7 +48,7 @@ export function GenUiBlock({ code, streaming = false, onFollowUp, onOpenCanvas }
       return;
     }
     onFollowUp?.(action.message);
-  }, [onFollowUp, streaming]);
+  }, [onFollowUp, streaming, sidebar]);
 
   const firstError = useMemo(() => problems.find(error => error.severity !== 'warning'), [problems]);
 

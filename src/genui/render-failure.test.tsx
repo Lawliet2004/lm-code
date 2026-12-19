@@ -9,7 +9,7 @@ vi.mock('@openuidev/react-lang',async original=>({...await original<typeof impor
 describe('render failure persistence',()=>{
  it('preserves the answer and reports only owned program identity on a renderer exception',async()=>{
   const log=vi.spyOn(console,'error').mockImplementation(()=>{});
-  const p:PresentationRecord={messageId:'owned',format:'openui',formatVersion:1,libraryVersion:'locallm.openui/2',sourceText:'Original answer',uiProgram:'root = Response([Text("Visual")])',interactiveState:{},generationStatus:'complete'};
+  const p:PresentationRecord={messageId:'owned',format:'openui',formatVersion:1,libraryVersion:'lmcode.openui/2',sourceText:'Original answer',uiProgram:'root = Response([Text("Visual")])',interactiveState:{},generationStatus:'complete'};
   render(<VisualAnswer record={p} conversationId="conversation"/>);
   await waitFor(()=>expect(api.rejectPresentation).toHaveBeenCalledWith('conversation','owned',p.uiProgram));
   expect(screen.getByText('Original answer',{selector:'p'})).toBeInTheDocument();

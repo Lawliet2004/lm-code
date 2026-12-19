@@ -5,7 +5,7 @@ import type { PresentationRecord } from '../lib/types';
 import { api } from '../lib/api';
 vi.mock('../lib/api',()=>({nativeAvailable:false,api:{saveVisualState:vi.fn(async()=>{}),rejectPresentation:vi.fn(async()=>{})}}));
 vi.mock('@tauri-apps/plugin-opener',()=>({openUrl:vi.fn()}));
-const base:PresentationRecord={messageId:'m',format:'openui',formatVersion:1,libraryVersion:'locallm.openui/2',sourceText:'The factual answer is preserved.',uiProgram:'root = Response([Text("Visual facts")])',interactiveState:{},generationStatus:'complete'};
+const base:PresentationRecord={messageId:'m',format:'openui',formatVersion:1,libraryVersion:'lmcode.openui/2',sourceText:'The factual answer is preserved.',uiProgram:'root = Response([Text("Visual facts")])',interactiveState:{},generationStatus:'complete'};
 afterEach(()=>vi.useRealTimers());
 describe('persisted visual answer boundary',()=>{
  it.each(['error','interrupted'] as const)('preserves original for %s programs',status=>{render(<VisualAnswer record={{...base,generationStatus:status}} conversationId="c"/>);expect(screen.getByText(base.sourceText)).toBeInTheDocument();});

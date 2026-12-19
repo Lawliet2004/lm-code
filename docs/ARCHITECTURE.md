@@ -2,7 +2,7 @@
 
 ## 1. Capability Microkernel Seam (`src-tauri/src/capabilities.rs`)
 
-LocalLM incorporates DeepSeek Harness's plugin microkernel model (adapted from Cordis `ctx.effect()` and `ctx.on()`) into idiomatic Rust:
+LM Code incorporates DeepSeek Harness's plugin microkernel model (adapted from Cordis `ctx.effect()` and `ctx.on()`) into idiomatic Rust:
 
 - **`CapabilityKind`**: Categorizes capabilities into `Model`, `Tool`, `Skill`, `Session`, `Sandbox`, `Storage`, `Loop`, `Ui`.
 - **`Capability`**: Typed record holding `id`, `kind`, `version`, `enabled`, `description`, and `config: serde_json::Value`.

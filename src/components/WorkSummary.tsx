@@ -1,13 +1,13 @@
 import { changedFiles } from '../lib/toolActivity';
 import { computeWorkMeta } from '../lib/workSummary';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ChevronRight, FileDiff } from 'lucide-react';
 import { DiffLines, diffCounts } from './DiffView';
 import { UndoEdits } from './UndoEdits';
 import type { Message, RunRecord, SessionEvent } from '../lib/types';
 import { activityTools } from './ActivityTimeline';
 
-export function WorkSummary({
+export const WorkSummary = memo(function WorkSummary({
   messages,
   events = [],
   run,
@@ -54,8 +54,14 @@ export function WorkSummary({
   const extraFiles = files.length - 3;
   const visibleFiles = allFiles ? files : files.slice(0, 3);
   const hasDiffs = files.some(file => file.diffs.length > 0);
-  const totals = files.reduce((sum, file) => ({ added: sum.added + file.added, removed: sum.removed + file.removed }), { added: 0, removed: 0 });
-  const { duration, outcome, label } = computeWorkMeta(tools.length, events, run);
+  const totals = useMemo(
+    () => files.reduce((sum, file) => ({ added: sum.added + file.added, removed: sum.removed + file.removed }), { added: 0, removed: 0 }),
+    [files],
+  );
+  const { duration, outcome, label } = useMemo(
+    () => computeWorkMeta(tools.length, events, run),
+    [tools.length, events, run],
+  );
   const verification = outcome?.verification?.status;
   const remaining = (outcome?.unfinishedTodos?.length ?? 0) + (outcome?.unfinishedTasks?.length ?? 0);
   const pending = outcome?.pendingWork ?? [];
@@ -160,7 +166,7 @@ export function WorkSummary({
       </div>}
     </section></div>}
   </div>;
-}
+});
 
 const OPERATION_LABELS: Record<string, string> = { command: 'Command', edit: 'File edit', write: 'File write', tool: 'Tool call' };
 function operationLabel(kind: string): string {

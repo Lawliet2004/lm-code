@@ -8,7 +8,7 @@ use std::{
 pub(crate) fn app_state(root: &Path) -> crate::AppState {
     let data = root.join("fixture-state");
     std::fs::create_dir_all(&data).unwrap();
-    let db_path = data.join("locallm.sqlite");
+    let db_path = data.join("lm-code.sqlite");
     let vault = Arc::new(crate::vault::Vault::new(data.join("credentials")));
     crate::AppState {
         automation: Arc::new(crate::automation::Manager::default()),

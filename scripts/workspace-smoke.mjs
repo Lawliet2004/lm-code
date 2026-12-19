@@ -8,7 +8,7 @@ const marker = `LOCAL-${randomUUID()}`;
 writeFileSync(join(folder, 'fixture.txt'), `The verification code is ${marker}.\n`);
 const browser = await chromium.connectOverCDP('http://127.0.0.1:9223');
 const page = browser.contexts()[0].pages().find(value => value.url().includes('1420'));
-if (!page) throw new Error('Native LocalLM webview is unavailable.');
+if (!page) throw new Error('Native LM Code webview is unavailable.');
 page.setDefaultTimeout(15000);
 try {
   await page.evaluate(async path => { const { invoke } = await import('/node_modules/@tauri-apps/api/core.js'); await invoke('set_workspace', { path }); }, folder);

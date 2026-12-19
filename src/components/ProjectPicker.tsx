@@ -1,7 +1,9 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Folder, FolderOpen, FolderPlus, Plus, Search, X } from 'lucide-react';
+import { sortAndFilterProjects, useProjectSettings } from '../lib/projectSettings';
 import type { Project } from '../lib/types';
+import { ProjectIconBadge } from './ProjectIconBadge';
 
 function formatProjectHint(path: string, name: string): string | null {
   const trimmed = path.trim().replace(/[\\/]+$/, '');
@@ -69,6 +71,7 @@ export function ProjectPicker({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const modalTitleId = useId();
+  const projectSettings = useProjectSettings();
 
   const resolvedActiveId = useMemo(() => {
     if (activeProjectId !== undefined) return activeProjectId;
@@ -77,13 +80,18 @@ export function ProjectPicker({
     return null;
   }, [activeProjectId, projectName, projectPath, projects]);
 
+  const orderedProjects = useMemo(
+    () => sortAndFilterProjects(projects, projectSettings, { keepId: resolvedActiveId }),
+    [projects, projectSettings, resolvedActiveId],
+  );
+
   const filteredProjects = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return projects;
-    return projects.filter(
+    if (!q) return orderedProjects;
+    return orderedProjects.filter(
       project => project.name.toLowerCase().includes(q) || project.path.toLowerCase().includes(q),
     );
-  }, [projects, query]);
+  }, [orderedProjects, query]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -224,7 +232,14 @@ export function ProjectPicker({
                     onClick={() => void handleSelect(project.id)}
                   >
                     <span className="project-picker-item-icon" aria-hidden="true">
-                      {isSelected ? (
+                      {projectSettings[project.id]?.icon && projectSettings[project.id]?.icon?.kind !== 'auto' ? (
+                        <ProjectIconBadge
+                          projectId={project.id}
+                          name={project.name}
+                          config={projectSettings[project.id]?.icon}
+                          size="xs"
+                        />
+                      ) : isSelected ? (
                         <FolderOpen size={15} strokeWidth={1.9} />
                       ) : (
                         <Folder size={15} strokeWidth={1.75} />

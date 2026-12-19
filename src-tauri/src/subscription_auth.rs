@@ -496,7 +496,7 @@ pub async fn sign_in_subscription(
     let redirect_uri = format!("http://127.0.0.1:{port}/callback");
 
     let (verifier, challenge) = generate_pkce();
-    let state_param = format!("locallm-{}", uuid::Uuid::new_v4());
+    let state_param = format!("lmcode-{}", uuid::Uuid::new_v4());
 
     let (auth_url, token_url, client_id) = match canonical {
         PROVIDER_CHATGPT => (

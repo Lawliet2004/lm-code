@@ -494,6 +494,9 @@
   align-items: center;
   justify-content: center;
 }
+.kw-mermaid-stage.is-dragging {
+  transition: none;
+}
 
 .kw-mermaid-stage svg {
   display: block;
@@ -1590,11 +1593,57 @@ dialog.kw-fullscreen-dialog::backdrop {
   font-weight: 600;
   color: var(--accent);
   min-width: 96px;
+  flex-shrink: 0;
+}
+
+.kw-slash-tag {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--secondary);
+  background: var(--hover);
+  border-radius: var(--radius-xs);
+  padding: 1px 6px;
+  flex-shrink: 0;
 }
 
 .kw-slash-desc {
   font-size: 12.5px;
   color: var(--secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kw-slash-empty {
+  padding: 8px 10px;
+  font-size: 12.5px;
+  color: var(--secondary);
+}
+
+.kw-slash-option .file-type-icon {
+  align-self: center;
+  flex-shrink: 0;
+}
+
+.composer-mentions {
+  margin-bottom: 6px;
+}
+
+.composer-mention-chip {
+  gap: 6px;
+  color: var(--text);
+}
+
+.composer-mention-link {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--accent);
+  padding: 0;
+  white-space: nowrap;
+}
+
+.composer-mention-link:hover {
+  text-decoration: underline;
 }
 
 /* ── Dedicated Settings & Workspace Page ─────────────────── */

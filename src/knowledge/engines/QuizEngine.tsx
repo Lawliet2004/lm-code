@@ -21,7 +21,7 @@ interface QuizState {
 }
 
 function storageKey(conversationId: string | undefined, artifactId: string) {
-  return `locallm:kw:quiz:${conversationId ?? 'global'}:${artifactId}`;
+  return `lmcode:kw:quiz:${conversationId ?? 'global'}:${artifactId}`;
 }
 
 export function evaluateQuestion(q: QuizQuestion, answer: AnswerValue | undefined): boolean {

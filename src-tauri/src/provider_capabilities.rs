@@ -423,7 +423,7 @@ pub fn apply(payload: &mut Value, controls: &Controls, format: &str) -> Result<(
     {
         return Err("This model is configured without parallel-tool-call control support.".into());
     }
-    let mode = object.remove("locallm_reasoning_mode");
+    let mode = object.remove("lmcode_reasoning_mode");
     if controls.reasoning_effort == ToolSupport::Supported {
         if let Some(effort) = mode
             .as_ref()
@@ -766,7 +766,7 @@ mod tests {
     }
     #[test]
     fn configured_controls_replace_family_guesses_and_map_each_protocol() {
-        let input = json!({"messages":[{"role":"user","content":"Return a result"}],"max_tokens":1000,"temperature":0.4,"top_p":0.8,"locallm_reasoning_mode":"think"});
+        let input = json!({"messages":[{"role":"user","content":"Return a result"}],"max_tokens":1000,"temperature":0.4,"top_p":0.8,"lmcode_reasoning_mode":"think"});
         for format in [OPENAI_CHAT_COMPLETIONS, OPENAI_RESPONSES, CLAUDE_MESSAGES] {
             let backend = backend(format, ToolSupport::Unknown, Some(supported()));
             assert!(backend.supports_tools());
@@ -774,7 +774,7 @@ mod tests {
             let payload = backend.payload(&input).unwrap();
             assert!(payload.get("temperature").is_none());
             assert!(payload.get("top_p").is_none());
-            assert!(payload.get("locallm_reasoning_mode").is_none());
+            assert!(payload.get("lmcode_reasoning_mode").is_none());
             match format {
                 OPENAI_RESPONSES => assert_eq!(payload["reasoning"]["effort"], "high"),
                 CLAUDE_MESSAGES => assert_eq!(payload["output_config"]["effort"], "high"),
@@ -809,7 +809,7 @@ mod tests {
         for format in [OPENAI_CHAT_COMPLETIONS, OPENAI_RESPONSES, CLAUDE_MESSAGES] {
             let backend = backend(format, ToolSupport::Supported, Some(supported()));
             let mut payload =
-                json!({"messages":[],"max_tokens":1000,"locallm_reasoning_mode":"quick"});
+                json!({"messages":[],"max_tokens":1000,"lmcode_reasoning_mode":"quick"});
             assert!(backend.constrain_output(&mut payload, &schema).unwrap());
             let native = backend.payload(&payload).unwrap();
             let actual = match format {
@@ -878,7 +878,7 @@ mod tests {
         let claude =
             super::tests::backend(CLAUDE_MESSAGES, ToolSupport::Supported, Some(supported()));
         assert!(claude
-            .payload(&json!({"output_config":42,"locallm_reasoning_mode":"think"}))
+            .payload(&json!({"output_config":42,"lmcode_reasoning_mode":"think"}))
             .is_err());
         assert!(claude.payload(&json!({"output_config":42})).is_err());
     }

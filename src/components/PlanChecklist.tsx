@@ -42,23 +42,32 @@ export function todosFromPlanEvents(events: SessionEvent[]): TodoItem[] {
   return [];
 }
 
+function sameTodos(a: TodoItem[], b: TodoItem[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].text !== b[i].text || a[i].status !== b[i].status || a[i].updatedAt !== b[i].updatedAt) return false;
+  }
+  return true;
+}
+
 export function useConversationTodos(conversationId: string, generating: boolean, fallback: TodoItem[] = []) {
   const [todos, setTodos] = useState<TodoItem[]>([]);
   useEffect(() => {
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     if (!nativeAvailable || conversationId === 'new' || !api.getTodos) {
-      setTodos([]);
+      setTodos(prev => (prev.length === 0 ? prev : []));
       return;
     }
     async function load() {
       try {
         const items = await api.getTodos(conversationId);
-        if (!disposed) setTodos(items);
+        if (!disposed) setTodos(prev => (sameTodos(prev, items) ? prev : items));
       } catch {
-        if (!disposed) setTodos([]);
+        if (!disposed) setTodos(prev => (prev.length === 0 ? prev : []));
       }
-      if (!disposed && generating) timer = setTimeout(() => void load(), 500);
+      if (!disposed && generating) timer = setTimeout(() => void load(), 1000);
     }
     void load();
     return () => {

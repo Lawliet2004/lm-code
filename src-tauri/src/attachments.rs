@@ -5,7 +5,7 @@ const MAX_ATTACHMENT_MESSAGE: usize = 16 * 1024 * 1024;
 pub fn exceeds_message_limit(text: &str) -> bool {
     text.len() > MAX_ATTACHMENT_MESSAGE
         || (text.len() > 1024 * 1024
-            && !text.trim_start().starts_with(r#"{"kind":"locallm-attachments-v1","#))
+            && !text.trim_start().starts_with(r#"{"kind":"lmcode-attachments-v1","#))
 }
 
 /// Stored message envelopes keep document data separate from the user's request.
@@ -13,7 +13,7 @@ pub fn model_content(text: &str) -> Result<Value, String> {
     let Ok(value) = serde_json::from_str::<Value>(text) else {
         return Ok(json!(text));
     };
-    if value["kind"] != "locallm-attachments-v1" {
+    if value["kind"] != "lmcode-attachments-v1" {
         return Ok(json!(text));
     }
     let request = value["text"]
@@ -71,7 +71,7 @@ mod tests {
     #[test]
     fn preserves_request_and_rejects_remote_image_fetches() {
         let make = |url: &str| {
-            json!({"kind":"locallm-attachments-v1","text":"Describe this","attachments":[{"name":"image.png","imageUrl":url}]}).to_string()
+            json!({"kind":"lmcode-attachments-v1","text":"Describe this","attachments":[{"name":"image.png","imageUrl":url}]}).to_string()
         };
         let parts = model_content(&make("data:image/png;base64,aGVsbG8=")).unwrap();
         assert_eq!(parts[0]["text"], "Describe this");
