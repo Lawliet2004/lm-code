@@ -561,6 +561,40 @@ pub(crate) fn inline_guidance(
     (mode.effective_mode != crate::presentation::Mode::Text).then_some(hint)
 }
 
+/// Commands whose answer LM Code itself draws in the chat. They are the only
+/// guidance a connected agent receives: agents own their prompts, tools, files
+/// and slash commands, so everything else must reach them exactly as typed.
+const RENDERED_COMMANDS: &[&str] = &[
+    "/diagram",
+    "/chart",
+    "/flow",
+    "/mindmap",
+    "/quiz",
+    "/flashcards",
+    "/visual",
+    "/plot",
+    "/simulate",
+    "/summary",
+];
+
+pub(crate) fn connected_agent_guidance(
+    store: &crate::store::Store,
+    conversation: &str,
+    content: &str,
+) -> Option<String> {
+    let envelope = attachment_envelope(content);
+    let request = envelope
+        .as_ref()
+        .and_then(|v| v["text"].as_str())
+        .unwrap_or(content);
+    let command = request.split_whitespace().next()?;
+    RENDERED_COMMANDS
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(command))
+        .then(|| inline_guidance(store, conversation, content))
+        .flatten()
+}
+
 fn attachment_envelope(content: &str) -> Option<Value> {
     if !content.trim_start().starts_with('{') {
         return None;
@@ -606,7 +640,7 @@ pub fn has_inline_knowledge_artifacts(answer: &str) -> bool {
     answer.lines().any(|line| fence_kind(line).is_some())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_knowledge_artifacts(
     state: State<'_, AppState>,
     conversation_id: Option<String>,
@@ -617,7 +651,7 @@ pub fn list_knowledge_artifacts(
         .list_knowledge_artifacts(conversation_id.as_deref(), saved_only.unwrap_or(false))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_knowledge_artifact(
     state: State<'_, AppState>,
     artifact: KnowledgeArtifactInput,
@@ -625,22 +659,27 @@ pub fn save_knowledge_artifact(
     state.database()?.save_knowledge_artifact(artifact)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_knowledge_artifact(state: State<'_, AppState>, id: String) -> Result<(), String> {
     state.database()?.delete_knowledge_artifact(&id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_learning_progress(
     state: State<'_, AppState>,
     conversation_id: Option<String>,
+    artifact_key: Option<String>,
+    kind: Option<String>,
+    message_id: Option<String>,
 ) -> Result<Vec<LearningProgress>, String> {
-    state
-        .database()?
-        .list_learning_progress(conversation_id.as_deref())
+    let store = state.database()?;
+    match (artifact_key.as_deref(), kind.as_deref()) {
+        (Some(key), Some(kind)) => store.learning_progress(conversation_id.as_deref(), Some((key, kind, message_id.as_deref()))),
+        _ => store.list_learning_progress(conversation_id.as_deref()),
+    }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_learning_progress(
     state: State<'_, AppState>,
     progress: LearningProgressInput,
@@ -648,12 +687,12 @@ pub fn save_learning_progress(
     state.database()?.save_learning_progress(progress)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_custom_templates(state: State<'_, AppState>) -> Result<Vec<CustomTemplate>, String> {
     state.database()?.list_custom_templates()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_custom_template(
     state: State<'_, AppState>,
     template: CustomTemplateInput,
@@ -661,7 +700,7 @@ pub fn save_custom_template(
     state.database()?.save_custom_template(template)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_custom_template(state: State<'_, AppState>, id: String) -> Result<(), String> {
     state.database()?.delete_custom_template(&id)
 }
@@ -746,6 +785,29 @@ mod tests {
             .set_presentation_mode(None, Some(crate::presentation::Mode::Text))
             .unwrap();
         assert!(inline_guidance(&store, &id, "/visual wave").is_none());
+    }
+
+    #[test]
+    fn connected_agents_only_receive_guidance_for_commands_we_render() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("agents.sqlite")).unwrap();
+        let id = store.create_conversation().unwrap().id;
+        for verbatim in [
+            "/review",
+            "/compact",
+            "/graphify src",
+            "/charting",
+            "Draw a flowchart of @src/main.rs",
+            "Plot y=sin(x)",
+        ] {
+            assert!(
+                connected_agent_guidance(&store, &id, verbatim).is_none(),
+                "{verbatim}"
+            );
+        }
+        assert!(connected_agent_guidance(&store, &id, "/chart sales by month")
+            .unwrap()
+            .contains("lm-chart"));
     }
 
     #[test]
@@ -906,6 +968,16 @@ mod tests {
             1
         );
 
+        for (kind, message) in [("quiz", "m2"), ("flashcards", "m3"), ("quiz", "m2")] {
+            store.save_learning_progress(LearningProgressInput {
+                conversation_id: Some(conv.id.clone()), message_id: Some(message.into()),
+                artifact_key: "deck-os".into(), kind: kind.into(), title: kind.into(),
+                state: serde_json::json!({}), score: None, total: None, mastered: 0,
+            }).unwrap();
+        }
+        assert_eq!(store.list_learning_progress(Some(&conv.id)).unwrap().len(), 3);
+        let original = store.learning_progress(Some(&conv.id), Some(("deck-os", "flashcards", Some("m2")))).unwrap();
+        assert_eq!(original[0].mastered, 2);
         // Deleting conversation cascades both tables.
         store.delete_conversation(&conv.id).unwrap();
         assert!(store

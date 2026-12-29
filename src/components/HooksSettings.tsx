@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 import type { Hook } from '../lib/types';
+import { SettingsLoadError } from '../settings/SettingsLayout';
 
 const EVENTS: { value: Hook['event']; label: string }[] = [
   { value: 'pre_tool_use', label: 'Before tool' },
@@ -17,29 +18,31 @@ export function HooksSettings() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const request = useRef(0);
 
-  useEffect(() => {
+  const load = useCallback(async () => {
     if (!nativeAvailable) return;
-    let disposed = false;
-    api
-      .getHooks()
-      .then(value => {
-        if (!disposed) {
-          setHooks(value);
-          setDirty(false);
-        }
-      })
-      .catch(e => {
-        if (!disposed) setError(errorMessage(e));
-      });
-    return () => {
-      disposed = true;
-    };
+    const id = ++request.current;
+    setLoadError('');
+    try {
+      const value = await api.getHooks();
+      if (id !== request.current) return;
+      setHooks(value);
+      setDirty(false);
+    } catch (e) {
+      if (id === request.current) setLoadError(errorMessage(e));
+    }
   }, []);
+  useEffect(() => {
+    void load();
+    return () => { request.current++; };
+  }, [load]);
 
   const update = (index: number, patch: Partial<Hook>) => {
     setDirty(true);
     setStatus('');
+    setError('');
     setHooks(current =>
       current?.map((hook, i) => (i === index ? { ...hook, ...patch } : hook)) ?? null,
     );
@@ -74,16 +77,19 @@ export function HooksSettings() {
         setError(`Hook ${i + 1}: enter a shell command before saving.`);
         return;
       }
+      if (!Number.isInteger(hooks[i].timeoutSecs) || hooks[i].timeoutSecs < 1 || hooks[i].timeoutSecs > 600) {
+        setError(`Hook ${i + 1}: the timeout must be 1 to 600 seconds.`);
+        return;
+      }
     }
     setSaving(true);
-    setStatus('Saving…');
+    setStatus('');
     setError('');
     try {
       await api.saveHooks(hooks);
       setDirty(false);
       setStatus('Hooks saved.');
     } catch (e) {
-      setStatus('');
       setError(errorMessage(e));
     } finally {
       setSaving(false);
@@ -95,7 +101,7 @@ export function HooksSettings() {
       <div className="page-heading">
         <h1 id="hooks-title">Hooks</h1>
         <p>
-          Shell commands that run around tool calls and run completion in the task workspace. A{' '}
+          Shell commands that run around tool calls and run completion in the thread’s workspace. A{' '}
           <em>Before tool</em> hook exiting with code 2 blocks the call; its stderr reaches the
           model. An <em>After tool</em> hook&apos;s stdout is appended to the tool result.
         </p>
@@ -112,11 +118,17 @@ export function HooksSettings() {
           <h2 id="hooks-list-heading">Configured hooks</h2>
         </div>
         <div className="preference-group">
-          {hooks === null && !error ? (
+          {loadError ? (
+            <SettingsLoadError what="hooks" error={loadError} onRetry={() => void load()}>
+              <button type="button" className="secondary" onClick={() => { setLoadError(''); setHooks([]); }}>
+                Start a new list
+              </button>
+            </SettingsLoadError>
+          ) : hooks === null ? (
             <p className="panel-empty" role="status">
               Loading hooks…
             </p>
-          ) : !hooks || hooks.length === 0 ? (
+          ) : hooks.length === 0 ? (
             <p className="panel-empty">No hooks configured.</p>
           ) : (
             hooks.map((hook, index) => (
@@ -163,12 +175,9 @@ export function HooksSettings() {
                   min={1}
                   max={600}
                   disabled={!nativeAvailable || saving}
-                  value={hook.timeoutSecs}
-                  onChange={e =>
-                    update(index, {
-                      timeoutSecs: Math.max(1, Number.parseInt(e.target.value, 10) || 30),
-                    })
-                  }
+                  title="Timeout in seconds, up to 600"
+                  value={hook.timeoutSecs || ''}
+                  onChange={e => update(index, { timeoutSecs: Number(e.target.value) })}
                 />
                 <button
                   type="button"

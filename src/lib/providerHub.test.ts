@@ -197,13 +197,12 @@ describe('providerHub default provider helpers', () => {
         statuses: sampleStatuses,
         providers: sampleProviders,
         preferredModel: { providerId: null, modelId: '' },
-        runtimeModelPath: '/models/gemma-4.gguf',
       }),
     ).toEqual({
       instanceId: 'lmcode',
       providerLabel: 'LM Code',
       modelId: '',
-      modelLabel: 'gemma-4.gguf',
+      modelLabel: 'Choose a model',
       isBuiltIn: true,
     });
   });
@@ -243,10 +242,8 @@ describe('providerHub default provider helpers', () => {
     const options = listBuiltInDefaultModelOptions(
       sampleProviders,
       { providerId: 'openai-api', modelId: 'gpt-4o' },
-      '/models/qwen.gguf',
     );
     expect(options.map(o => o.label)).toEqual([
-      'Local · qwen.gguf',
       'OpenAI · gpt-4o',
     ]);
     const encoded = encodeBuiltInModelOption({ providerId: 'openai-api', modelId: 'gpt-4o' });

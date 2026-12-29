@@ -53,20 +53,21 @@ async fn long_turn_uses_rotated_credentials_and_rejects_account_switch() {
         .await
         .unwrap();
     server.await.unwrap();
-    let sent = requests.lock().unwrap();
-    assert_eq!(sent.len(), 2);
-    assert!(sent[0]
-        .headers
-        .to_ascii_lowercase()
-        .contains("authorization: bearer initial-fixture-secret"));
-    assert!(sent[1]
-        .headers
-        .to_ascii_lowercase()
-        .contains("authorization: bearer rotated-fixture-secret"));
-    let error =
-        backend.stream_error(&json!({"message":"initial-fixture-secret rotated-fixture-secret"}));
-    assert!(!error.contains("initial-fixture-secret") && !error.contains("rotated-fixture-secret"));
-    drop(sent);
+    {
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert!(sent[0]
+            .headers
+            .to_ascii_lowercase()
+            .contains("authorization: bearer initial-fixture-secret"));
+        assert!(sent[1]
+            .headers
+            .to_ascii_lowercase()
+            .contains("authorization: bearer rotated-fixture-secret"));
+        let error =
+            backend.stream_error(&json!({"message":"initial-fixture-secret rotated-fixture-secret"}));
+        assert!(!error.contains("initial-fixture-secret") && !error.contains("rotated-fixture-secret"));
+    }
     session.account_id = Some("another-account".into());
     save_session(&vault, &session).unwrap();
     let error = backend.stream(&json!({"messages":[]})).await.unwrap_err();

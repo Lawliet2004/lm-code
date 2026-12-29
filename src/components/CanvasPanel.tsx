@@ -61,6 +61,7 @@ export function CanvasPanel({ artifact, versionCount, onVersion, onClose, onFoll
   const fullscreenBtnRef = useRef<HTMLButtonElement>(null);
   useEffect(() => () => {
     if (dragRafRef.current !== null) cancelAnimationFrame(dragRafRef.current);
+    clearTimeout(timer.current);
   }, []);
 
   useEffect(() => {

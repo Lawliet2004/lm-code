@@ -172,7 +172,7 @@ mod smoke {
             450.,
         )
         .await?;
-        super::inspector_browser::browser_navigate(app.clone(), "layout-test".into(), url)?;
+        super::inspector_browser::browser_navigate(app.clone(), app.state(), "layout-test".into(), url)?;
         let child = app
             .get_webview("inspector-browser-layout-test")
             .ok_or("Child missing")?;
@@ -238,7 +238,7 @@ mod smoke {
         if sample(&child).await?.visible {
             return Err("Inactive browser tab became visible".into());
         }
-        super::inspector_browser::browser_close(app.clone(), "second-test".into())?;
+        super::inspector_browser::browser_close(app.clone(), app.state(), "second-test".into())?;
         if allocations
             .lock()
             .unwrap()
@@ -280,7 +280,7 @@ mod smoke {
         if sample(&child).await?.title != "LM Code browser layout fixture" {
             return Err("Browser lost its page when resized".into());
         }
-        super::inspector_browser::browser_close(app.clone(), "layout-test".into())?;
+        super::inspector_browser::browser_close(app.clone(), app.state(), "layout-test".into())?;
         settle().await;
         check_main(&sample(&main).await?, 1100, 700)?;
         println!(
@@ -299,6 +299,7 @@ mod smoke {
         let mut context = tauri::generate_context!();
         context.config_mut().app.windows.clear();
         tauri::Builder::default()
+            .manage(super::inspector_browser::BrowserNavState::default())
             .setup(move |app| {
                 WebviewWindowBuilder::new(
                     app,

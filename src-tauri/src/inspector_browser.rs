@@ -457,6 +457,17 @@ pub async fn browser_show(
     let view = if let Some(view) = app.get_webview(&label) {
         view
     } else {
+        const MAX_INSPECTOR_TABS: usize = 12;
+        let active_inspector_tabs = app
+            .webviews()
+            .keys()
+            .filter(|k| k.starts_with("inspector-browser-"))
+            .count();
+        if active_inspector_tabs >= MAX_INSPECTOR_TABS {
+            return Err(format!(
+                "At most {MAX_INSPECTOR_TABS} embedded browser tabs may be open at once. Close an existing browser tab first."
+            ));
+        }
         let navigator = app.clone();
         let nav_label = label.clone();
         let popup_router = app.clone();
@@ -1110,7 +1121,7 @@ pub async fn browser_screenshot(app: AppHandle, label: String) -> Result<Value, 
     #[cfg(target_os = "linux")]
     {
         let data_url = linux::screenshot(&view).await?;
-        return Ok(serde_json::json!({ "dataUrl": data_url }));
+        Ok(serde_json::json!({ "dataUrl": data_url }))
     }
     #[cfg(not(target_os = "linux"))]
     {

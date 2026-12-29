@@ -22,7 +22,6 @@ import type {
   HarnessModelInfo,
   HarnessReasoningEffort,
   HarnessSelectionChange,
-  InstalledModel,
   ModelSelection,
   ProviderConnection,
 } from '../lib/types';
@@ -59,7 +58,6 @@ export function HarnessModelPicker({
   onRefreshHarnesses,
   refreshingHarnesses,
   providers,
-  libraryError,
   onSelectModel,
   onConfigureHarnesses,
   onConfigureApi,
@@ -84,10 +82,7 @@ export function HarnessModelPicker({
   onRefreshHarnesses?: () => Promise<void>;
   refreshingHarnesses?: boolean;
   providers?: ProviderConnection[];
-  downloadedModels: InstalledModel[];
-  libraryError?: string;
   onSelectModel?: (selection: ModelSelection) => Promise<void>;
-  onConfigureLocalModel?: (filename: string) => void;
   modelSelection?: ModelSelection;
   onConfigureApi?: () => void;
   onConfigureHarnesses?: (account?: string) => void;
@@ -187,7 +182,7 @@ export function HarnessModelPicker({
     setDefaultNotice('');
     try {
       await onSetDefaultProvider(instanceId, options);
-      setDefaultNotice(`Default for new chats: ${label}`);
+      setDefaultNotice(`Default for new threads: ${label}`);
     } catch (e) {
       setDefaultError(errorMessage(e));
     } finally {
@@ -316,7 +311,7 @@ export function HarnessModelPicker({
               type="button"
               className="icon-button t3-default-btn mp-action-btn"
               aria-label={`Set ${model.name} as default`}
-              title={`Use ${status.name} · ${model.name} as default for new chats`}
+              title={`Use ${status.name} · ${model.name} as default for new threads`}
               disabled={defaultBusy}
               onClick={() =>
                 void handleSetDefault(status.id, { modelId: model.id }, `${status.name} · ${model.name}`)
@@ -504,7 +499,7 @@ export function HarnessModelPicker({
                     type="button"
                     className="mp-account-action"
                     aria-label={`Set ${selectedAccount.name} as default`}
-                    title="Use as default provider for new chats"
+                    title="Use as default provider for new threads"
                     disabled={defaultBusy}
                     onClick={() => {
                       const nextModel =
@@ -555,12 +550,6 @@ export function HarnessModelPicker({
               className="composer-model-list mp-list"
               key={JSON.stringify([view, account, apiId, needle])}
             >
-              {builtIn && !selectedApi && libraryError && (
-                <p className="error" role="alert">
-                  {libraryError}
-                </p>
-              )}
-
               {!needle && view === 'favorites' && (
                 <div className="composer-provider-group" role="group" aria-label="Favorite models">
                   {favoriteEntries.length > 0 ? (
@@ -668,7 +657,7 @@ export function HarnessModelPicker({
                                 type="button"
                                 className="icon-button t3-default-btn mp-action-btn"
                                 aria-label={`Set ${m.id} as default`}
-                                title={`Use ${p.name} · ${m.id} as default for new chats`}
+                                title={`Use ${p.name} · ${m.id} as default for new threads`}
                                 disabled={defaultBusy}
                                 onClick={() =>
                                   void handleSetDefault(

@@ -20,7 +20,6 @@ pub const SCHEMA_VERSION: &str = "lmcode.tool-envelope/1";
 
 /// All outcomes the envelope distinguishes. Constructed by execution,
 /// cancellation, and timeout paths across the harness.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Success,
@@ -31,7 +30,6 @@ pub enum Status {
 }
 
 impl Status {
-    #[allow(dead_code)]
     pub fn as_str(self) -> &'static str {
         match self {
             Status::Success => "success",
@@ -42,7 +40,6 @@ impl Status {
         }
     }
 
-    #[allow(dead_code)]
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "success" => Some(Status::Success),
@@ -57,7 +54,6 @@ impl Status {
 
 /// Build an envelope. `data` must be non-null for success/partial; `error`
 /// must be `{"code","message"}` for failure/cancelled/unknown.
-#[allow(dead_code)]
 pub fn make(
     status: Status,
     data: Value,
@@ -517,12 +513,12 @@ pub fn failure_notice(
     envelope
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn success(data: Value) -> Value {
     make(Status::Success, data, Vec::new(), None, json!({}))
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn error_envelope(code: &str, message: &str, retryable: bool) -> Value {
     make(
         Status::Failure,
@@ -537,7 +533,6 @@ pub fn error_envelope(code: &str, message: &str, retryable: bool) -> Value {
 /// parsed status on success; any contract violation is a loud error.
 /// Exercised by envelope and execution tests; the chat loop validates
 /// through the execution result shape.
-#[allow(dead_code)]
 pub fn validate_envelope(value: &Value) -> Result<Status, String> {
     let version = value
         .get("schemaVersion")
@@ -600,7 +595,6 @@ pub fn validate_envelope(value: &Value) -> Result<Status, String> {
 /// Legacy fields are preserved verbatim inside `data.logs` and at the top
 /// level for existing consumers; the envelope status derives from the same
 /// `isError`/exit-code rules the old code used.
-#[allow(dead_code)]
 pub fn legacy_execution_to_envelope(legacy: &Value, duration_ms: u128) -> Value {
     let exit_code = legacy.get("exitCode").cloned().unwrap_or(Value::Null);
     let is_error = legacy

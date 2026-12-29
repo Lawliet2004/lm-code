@@ -5,7 +5,7 @@ import type { Message } from '../lib/types';
 const message: Message = { id: '1', conversationId: 'c', role: 'assistant', content: 'answer', reasoning: '', status: 'complete', createdAt: 0 };
 it('shows missing legacy timing honestly and expands the measurement boundary', () => {
   render(<ResponseMetrics message={message} />);
-  const summary = screen.getByText('Response diagnostics');
+  const summary = screen.getByText('Response details');
   fireEvent.click(summary);
   expect(screen.getByText('This message has no recorded measurements.')).toBeInTheDocument();
   expect(screen.getByText(/precede rendering/)).toBeInTheDocument();

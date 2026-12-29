@@ -1,85 +1,28 @@
 import { fromMarkdown } from 'mdast-util-from-markdown';
+import { mathMarkdown, protectedRanges, type ProtectedRange, type SourceSpan } from './mathMarkdown';
 
 export interface MarkdownBlock { offset: number; content: string; stable: boolean }
 
-/** Boundaries only: rendering still uses the single react-markdown pipeline.
- * Keep two trailing CommonMark blocks mutable, and commit only at blank-line
- * boundaries. Document-wide constructs fall back to a single block so appended
- * definitions, footnotes, HTML and math can still change earlier content. */
-/** Strip fenced code blocks and inline code spans in a single linear pass so
- * generics (`Array<string>`), HTML examples, or `$foo` inside code never defeat
- * incremental block caching. Unclosed trailing fences consume to EOF. */
-function stripCodeForDocCheck(source: string): string {
-  if (!source.includes('`') && !source.includes('~')) return source;
-  let out = '';
-  let i = 0;
-  let atLineStart = true;
-  while (i < source.length) {
-    if (atLineStart) {
-      let lead = i;
-      while (lead < source.length && lead - i < 3 && source[lead] === ' ') lead++;
-      const ch = source[lead];
-      if (ch === '`' || ch === '~') {
-        let count = 0;
-        while (lead + count < source.length && source[lead + count] === ch) count++;
-        if (count >= 3) {
-          let cursor = source.indexOf('\n', lead + count);
-          if (cursor === -1) return out;
-          cursor++;
-          if (cursor >= source.length) return out;
-          while (cursor < source.length) {
-            let lineEnd = source.indexOf('\n', cursor);
-            if (lineEnd === -1) lineEnd = source.length;
-            let fStart = cursor;
-            while (fStart < lineEnd && fStart - cursor < 3 && source[fStart] === ' ') fStart++;
-            let fCount = 0;
-            while (fStart + fCount < lineEnd && source[fStart + fCount] === ch) fCount++;
-            let rest = fStart + fCount;
-            while (rest < lineEnd && (source[rest] === ' ' || source[rest] === '\t' || source[rest] === '\r')) rest++;
-            i = lineEnd < source.length ? lineEnd + 1 : source.length;
-            if (fCount >= count && rest === lineEnd) break;
-            cursor = i;
-          }
-          atLineStart = true;
-          out += '\n';
-          continue;
-        }
-      }
-    }
-    const ch = source[i];
-    if (ch === '`') {
-      let ticks = 0;
-      while (i + ticks < source.length && source[i + ticks] === '`') ticks++;
-      let close = i + ticks;
-      let found = -1;
-      while (close < source.length) {
-        if (source[close] === '`') {
-          let cTicks = 0;
-          while (close + cTicks < source.length && source[close + cTicks] === '`') cTicks++;
-          if (cTicks === ticks) { found = close + cTicks; break; }
-          close += cTicks;
-        } else {
-          close++;
-        }
-      }
-      if (found !== -1) {
-        i = found;
-        atLineStart = false;
-        out += ' ';
-        continue;
-      }
-      out += source.slice(i, i + ticks);
-      i += ticks;
-      atLineStart = false;
-      continue;
-    }
-    out += ch;
-    atLineStart = ch === '\n';
-    i++;
+type Node = ReturnType<typeof fromMarkdown>['children'][number];
+
+const isDefinition = (node: Node): boolean =>
+  node.type === 'definition' || ('children' in node && (node.children as Node[]).some(isDefinition));
+
+/** A link or footnote definition can change text anywhere above it. */
+function hasDefinition(source: string, nodes: Node[], ranges: ProtectedRange[]): boolean {
+  if (!source.includes(']:')) return false;
+  if (nodes.some(isDefinition)) return true;
+  // Footnotes are a GFM extension that this parser reads as ordinary text.
+  for (const match of source.matchAll(/^[ \t>*+\-\d.)]*\[\^[^\]\s]+\]:/gm)) {
+    if (!ranges.some(range => match.index >= range.start && match.index < range.end)) return true;
   }
-  return out;
+  return false;
 }
 
+/** Boundaries only: rendering still uses the single react-markdown pipeline.
+ * Keep two trailing CommonMark blocks mutable, and commit only at blank-line
+ * boundaries that no formula crosses. Only the uncommitted tail is parsed.
+ * Definitions fall back to a single block, because they change earlier text. */
 export class MarkdownBlockBuffer {
   private source = '';
   private stable: MarkdownBlock[] = [];
@@ -89,16 +32,17 @@ export class MarkdownBlockBuffer {
   update(source: string): MarkdownBlock[] {
     if (!source.startsWith(this.source)) { this.stable = []; this.offset = 0; }
     this.source = source;
-    // Labels may contain newlines and escaped closing brackets. Check outside
-    // code spans/fences so TypeScript generics or code examples keep incremental caching.
-    const prose = stripCodeForDocCheck(source);
-    if ((prose.includes('[') && prose.includes(']:')) || /\[\^|\$\$|\\[([]|\\begin\{|<[A-Za-z!/]/.test(prose)) {
+    const tail = source.slice(this.offset);
+    this.parsedCharacters += tail.length;
+    const tree = fromMarkdown(tail);
+    const nodes = tree.children;
+    const ranges = protectedRanges(tree);
+    if (hasDefinition(tail, nodes, ranges)) {
       this.stable = []; this.offset = 0;
       return [{ offset: 0, content: source, stable: false }];
     }
-    const tail = source.slice(this.offset);
-    this.parsedCharacters += tail.length;
-    const nodes = fromMarkdown(tail).children;
+    const formulas: SourceSpan[] = [];
+    mathMarkdown(tail, { ranges, formulas });
     // Render each known blank-line block immediately, with stable offset keys.
     // Only the safe prefix enters the cache; the two trailing AST blocks are
     // rechecked for continuation/setext/list changes on the next append.
@@ -106,7 +50,9 @@ export class MarkdownBlockBuffer {
     for (let index = 0; index < nodes.length - 1; index++) {
       const end = nodes[index].position?.end.offset;
       const next = nodes[index + 1].position?.start.offset;
-      if (end !== undefined && next !== undefined && /\r?\n[\t ]*\r?\n/.test(tail.slice(end, next))) boundaries.push({ end: next, stable: index < nodes.length - 2 });
+      if (end === undefined || next === undefined || !/\r?\n[\t ]*\r?\n/.test(tail.slice(end, next))) continue;
+      if (formulas.some(formula => formula.start < next && next <= formula.end)) continue;
+      boundaries.push({ end: next, stable: index < nodes.length - 2 });
     }
     const result = [...this.stable];
     let consumed = 0, committed = 0;

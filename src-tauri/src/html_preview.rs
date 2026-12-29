@@ -16,6 +16,7 @@ use uuid::Uuid;
 pub const SCHEME: &str = "lmcode-preview";
 pub const MAX_HTML_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_ENTRIES: usize = 32;
+pub const MAX_TOTAL_BYTES: usize = 32 * 1024 * 1024;
 
 /// Strict CSP applied only to isolated HTML preview responses.
 /// Inline scripts and styles are enabled so self-contained HTML apps/games
@@ -47,6 +48,7 @@ pub struct HtmlPreviewHandle {
 struct Inner {
     order: VecDeque<String>,
     entries: HashMap<String, Vec<u8>>,
+    total_bytes: usize,
 }
 
 #[derive(Default)]
@@ -82,17 +84,25 @@ impl HtmlPreviewStore {
             return Err("HTML preview exceeds the 8 MB limit.".into());
         }
         let id = Uuid::new_v4().to_string();
+        let bytes = html.into_bytes();
+        let incoming = bytes.len();
         let mut inner = self
             .inner
             .lock()
             .map_err(|_| "HTML preview store is unavailable.".to_string())?;
-        while inner.order.len() >= MAX_ENTRIES {
+        while inner.order.len() >= MAX_ENTRIES
+            || (inner.total_bytes.saturating_add(incoming) > MAX_TOTAL_BYTES
+                && !inner.order.is_empty())
+        {
             if let Some(oldest) = inner.order.pop_front() {
-                inner.entries.remove(&oldest);
+                if let Some(removed) = inner.entries.remove(&oldest) {
+                    inner.total_bytes = inner.total_bytes.saturating_sub(removed.len());
+                }
             }
         }
+        inner.total_bytes = inner.total_bytes.saturating_add(incoming);
         inner.order.push_back(id.clone());
-        inner.entries.insert(id.clone(), html.into_bytes());
+        inner.entries.insert(id.clone(), bytes);
         Ok(HtmlPreviewHandle {
             url: preview_url(&id),
             id,
@@ -107,7 +117,9 @@ impl HtmlPreviewStore {
             .inner
             .lock()
             .map_err(|_| "HTML preview store is unavailable.".to_string())?;
-        inner.entries.remove(id);
+        if let Some(removed) = inner.entries.remove(id) {
+            inner.total_bytes = inner.total_bytes.saturating_sub(removed.len());
+        }
         inner.order.retain(|item| item != id);
         Ok(())
     }

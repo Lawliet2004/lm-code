@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from 'react';
+import { memo, useId, useState, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { Message } from '../lib/types';
 import { toolRecord, toolRowKey } from '../lib/toolActivity';
@@ -48,7 +48,7 @@ export function historyRanges(
   return ranges;
 }
 
-export function ActivityHistory({ range, renderRows }: {
+export const ActivityHistory = memo(function ActivityHistory({ range, renderRows }: {
   range: Range; renderRows: (limit: number) => ReactNode;
 }) {
   const id = useId();
@@ -61,14 +61,15 @@ export function ActivityHistory({ range, renderRows }: {
     <button type="button" className="activity-batch-toggle" aria-controls={id}
       aria-expanded={open} onClick={() => { setVisited(true); setOpen(!open); }}>
       <TraceIcon kind="explore" />
-      <span className="activity-history-count">{range.count} steps</span>
-      <span title={detail}>{detail}</span>
-      <ChevronRight size={14} aria-hidden="true" />
+      <span className="activity-row-label" title={detail}><strong>{range.count} steps</strong> <span>{detail}</span></span>
+      <ChevronRight size={14} className="activity-chevron" aria-hidden="true" />
     </button>
-    <div className="activity-history-list" id={id} hidden={!open}>
-      {visited && renderRows(limit)}
-      {open && limit < range.count && <button type="button" className="activity-history-more"
-        onClick={() => setLimit(value => value + 20)}>Show {Math.min(20, range.count - limit)} more steps</button>}
+    <div className="activity-fold" id={id} data-open={open} inert={!open}>
+      <div>{visited && <div className="activity-history-list">
+        {renderRows(limit)}
+        {limit < range.count && <button type="button" className="activity-history-more"
+          onClick={() => setLimit(value => value + 20)}>Show {Math.min(20, range.count - limit)} more steps</button>}
+      </div>}</div>
     </div>
   </div>;
-}
+});

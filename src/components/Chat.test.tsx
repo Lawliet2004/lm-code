@@ -7,33 +7,47 @@ import type { Message, ProviderConnection } from '../lib/types';
 const apiMocks = vi.hoisted(() => ({
   getPresentationMode: vi.fn(async () => ({defaultMode:'auto',overrideMode:null,effectiveMode:'auto'})),
   setPresentationMode: vi.fn(async () => {}),
+  stashPrompt: vi.fn(),
+  listStashedPrompts: vi.fn(),
+  readStashedPrompt: vi.fn(),
+  deleteStashedPrompt: vi.fn(),
   getArtifact: vi.fn(),
   contextPreflight: vi.fn(),
   compactConversation: vi.fn(),
   getTodos: vi.fn<() => Promise<any[]>>(async () => []),
   getSessionEvents: vi.fn<() => Promise<any[]>>(async () => []),
   readClipboardImage: vi.fn<() => Promise<any>>(async () => null),
-  workspaceGit: vi.fn<() => Promise<any>>(async () => ({ repository: false, branch: '', branches: [], upstream: null, status: '', diff: '', files: [] })),
+  findInConversation: vi.fn<(id: string, query: string) => Promise<any[]>>(async () => []),
+  workspaceGitAction: vi.fn<() => Promise<any>>(async () => ({ repository: false, branch: '', branches: [], upstream: null, status: '', diff: '', files: [] })),
 }));
 vi.mock('../lib/api', () => ({
   nativeAvailable: true,
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   api: {
+    stashPrompt: apiMocks.stashPrompt,
+    listStashedPrompts: apiMocks.listStashedPrompts,
+    readStashedPrompt: apiMocks.readStashedPrompt,
+    deleteStashedPrompt: apiMocks.deleteStashedPrompt,
     listInstalledModels: async () => [],
     compactionStatus: async () => ({ keepLast: 10, checkpoint: null }),
     getPresentationMode: apiMocks.getPresentationMode,
     setPresentationMode: apiMocks.setPresentationMode,
     getArtifact: apiMocks.getArtifact,
+    findInConversation: apiMocks.findInConversation,
     contextPreflight: apiMocks.contextPreflight,
     compactConversation: apiMocks.compactConversation,
     getTodos: apiMocks.getTodos,
     getSessionEvents: apiMocks.getSessionEvents,
     readClipboardImage: apiMocks.readClipboardImage,
-    workspaceGit: apiMocks.workspaceGit,
+    workspaceGitAction: apiMocks.workspaceGitAction,
   },
 }));
 
 afterEach(() => {
+  apiMocks.stashPrompt.mockReset();
+  apiMocks.listStashedPrompts.mockReset();
+  apiMocks.readStashedPrompt.mockReset();
+  apiMocks.deleteStashedPrompt.mockReset();
   apiMocks.setPresentationMode.mockReset();
   apiMocks.setPresentationMode.mockResolvedValue(undefined);
   apiMocks.getTodos.mockReset();
@@ -46,12 +60,39 @@ afterEach(() => {
   apiMocks.compactConversation.mockResolvedValue({ note: '', checkpoint: null });
   apiMocks.readClipboardImage.mockReset();
   apiMocks.readClipboardImage.mockResolvedValue(null);
-  apiMocks.workspaceGit.mockReset();
-  apiMocks.workspaceGit.mockResolvedValue({ repository: false, branch: '', branches: [], upstream: null, status: '', diff: '', files: [] });
+  apiMocks.workspaceGitAction.mockReset();
+  apiMocks.workspaceGitAction.mockResolvedValue({ repository: false, branch: '', branches: [], upstream: null, status: '', diff: '', files: [] });
 });
 
 const props = { generating: false, ready: true, loading: false, onSend: vi.fn(), onCancel: vi.fn(), onConfigure: vi.fn() };
 describe('audit regressions', () => {
+  it('mounts the latest page and reveals older turns for jumps, paging and search', async () => {
+    const messages: Message[] = Array.from({ length: 70 }, (_, n) => ({
+      id: 'row-' + n, conversationId: 'long', role: 'user', content: 'Prompt ' + n,
+      reasoning: '', status: 'complete', createdAt: n,
+    }));
+    const { container, rerender } = render(<Chat {...props} conversationKey="long" messages={messages} />);
+    await screen.findByText('Prompt 69');
+    expect(container.querySelectorAll('.message-user').length).toBeLessThan(20);
+    expect(container.querySelector('[data-message-id="row-69"]')).toBeInTheDocument();
+    expect(container.querySelector('[data-message-id="row-10"]')).toBeNull();
+    const original = HTMLElement.prototype.scrollTo;
+    HTMLElement.prototype.scrollTo = vi.fn();
+    try {
+      fireEvent.click(screen.getByLabelText('Turn 6 of 70, Prompt 5'));
+      expect(document.activeElement).toHaveTextContent('Prompt 5');
+      expect(container.querySelectorAll('.message-user').length).toBeLessThan(20);
+      expect(container.querySelector('[data-message-id="row-69"]')).toBeInTheDocument();
+      fireEvent.click(screen.getByText(/Show earlier messages/));
+      expect(container.querySelector('[data-message-id="row-0"]')).toBeInTheDocument();
+      expect(container.querySelectorAll('.message-user').length).toBeLessThan(20);
+      rerender(<Chat {...props} conversationKey="another" messages={messages} searchHit="row-2" />);
+      expect(container.querySelector('[data-message-id="row-2"]')).toBeInTheDocument();
+      expect(container.querySelectorAll('.message-user').length).toBeLessThan(20);
+    } finally { HTMLElement.prototype.scrollTo = original; }
+    await act(async () => {});
+  });
+
   it.each([false, true])('has no response-mode selector (existing conversation: %s)', async existing => {
     const send = vi.fn();
     const { container } = render(<Chat {...props} onSend={send} conversationKey={existing ? 'owned' : 'new'} messages={existing ? [{id:'m',conversationId:'owned',role:'assistant',content:'Ready',reasoning:'',status:'complete',createdAt:1}] : []} draft="Question" />);
@@ -91,7 +132,7 @@ describe('audit regressions', () => {
   });
   it('dismisses the model picker with Escape and outside pointer and restores keyboard focus', () => {
     render(<Chat {...props} messages={[]} providers={[]} onSelectModel={vi.fn()} />);
-    const trigger = screen.getByRole('button', { name: 'Local model' });
+    const trigger = screen.getByRole('button', { name: 'Choose a model' });
     fireEvent.click(trigger);
     expect(screen.getByRole('searchbox', { name: 'Search models or providers' })).toHaveFocus();
     fireEvent.keyDown(document, { key: 'Escape' });
@@ -101,6 +142,19 @@ describe('audit regressions', () => {
     fireEvent.pointerDown(document.body);
     expect(screen.queryByRole('dialog', { name: 'Select model' })).not.toBeInTheDocument();
   });
+  it('queues attached images with Ctrl+Enter and steers with Enter by default', () => {
+    const follow = vi.fn();
+    const imageUrl = 'data:image/png;base64,aGVsbG8=';
+    render(<Chat {...props} messages={[]} generating draft="Inspect" onFollowUp={follow}
+      attachmentDrafts={{ new: [{ id: 'img', name: 'test.png', imageUrl, content: '', size: 5 }] }} />);
+    const input = screen.getByRole('textbox', { name: 'Message' });
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+    expect(follow.mock.calls[0][1]).toBe(false);
+    expect(JSON.parse(follow.mock.calls[0][0]).attachments[0].imageUrl).toBe(imageUrl);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(follow.mock.calls[1][1]).toBe(true);
+  });
+
   it('shows only Stop while generating and clicking it cancels once', () => {
     const onCancel = vi.fn();
     render(<Chat {...props} onCancel={onCancel} messages={[]} generating />);
@@ -179,7 +233,7 @@ describe('home composer surface', () => {
   });
 
   it('shows the Git branch only before the conversation starts and removes the footer bar afterward', async () => {
-    apiMocks.workspaceGit.mockResolvedValue({
+    apiMocks.workspaceGitAction.mockResolvedValue({
       repository: true,
       branch: 'main',
       branches: ['main', 'feature/ui'],
@@ -205,8 +259,9 @@ describe('home composer surface', () => {
       return el!;
     });
     expect(within(branchEl as HTMLElement).getByText('main')).toBeInTheDocument();
+    expect(apiMocks.workspaceGitAction).toHaveBeenCalledWith('/work/lm-code', { action: 'currentBranch' });
 
-    apiMocks.workspaceGit.mockResolvedValueOnce({
+    apiMocks.workspaceGitAction.mockResolvedValueOnce({
       repository: true,
       branch: 'feature/ui',
       branches: ['main', 'feature/ui'],
@@ -248,9 +303,19 @@ describe('home composer surface', () => {
   });
 });
 describe('chat action reporting and submission', () => {
-  it('disables saved-request actions while another operation is busy', () => {
+  it('ignores stale branch reads after a newer checkout event', async () => {
+    let resolve!: (info: { branch: string }) => void;
+    apiMocks.workspaceGitAction.mockReturnValueOnce(new Promise(done => { resolve = done; }))
+      .mockResolvedValueOnce({ branch: 'new/branch' });
+    render(<Chat {...props} conversationKey="new" messages={[]} projectName="repo" projectPath="/repo" />);
+    act(() => notifyGitBranchChanged());
+    expect(await screen.findByText('new/branch')).toBeVisible();
+    await act(async () => resolve({ branch: 'old' }));
+    expect(screen.getByText('new/branch')).toBeVisible();
+  });
+  it('disables saved-request actions while another operation is busy', async () => {
     render(<Chat {...props} messages={[]} pendingTurn={{ id: 'pending', conversationId: 'c1', content: 'Unsent', createdAt: 1 }} recoveryBusy onRecoverPending={vi.fn()} onDiscardPending={vi.fn()} />);
-    expect(screen.getByRole('button', { name: 'Send saved request' })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: 'Send saved request' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Discard saved request' })).toBeDisabled();
   });
   it('labels intermediate commentary as an update and reserves answer actions for the final response', async () => {
@@ -345,8 +410,7 @@ describe('chat action reporting and submission', () => {
     const assistant: Message = {...user,id:'a',role:'assistant',content:'Updated the styles.'};
     const tool: Message = {...user,id:'t',role:'tool',content:JSON.stringify({request:{connector:'Workspace',name:'edit_file',arguments:{path:'styles.css'}},result:{diff:'--- a/styles.css\n+++ b/styles.css\n@@ -1 +1 @@\n-old\n+new'}})};
     render(<Chat {...props} messages={[user,assistant,tool]} />);
-    expect(screen.queryByText('Edited 1 file')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Worked · 1 step' }));
+    expect(screen.getByRole('button', { name: 'Worked · 1 step' })).toHaveAttribute('aria-expanded', 'false');
     expect(screen.getByText('Edited 1 file')).toBeVisible();
     expect(screen.getByRole('button', { name: 'View changes' })).toBeVisible();
   });
@@ -674,7 +738,7 @@ it('hands off the backend tool status to the matching live transcript row', () =
   expect(screen.queryByRole('button', { name: 'Interrupt response' })).toBeNull();
   expect(screen.queryByText('esc to interrupt')).toBeNull();
   expect(screen.queryByLabelText('Transcript status')).toBeNull();
-  fireEvent.keyDown(screen.getByRole('region', { name: 'Conversation transcript' }), { key: 'Escape' });
+  fireEvent.keyDown(screen.getByRole('region', { name: 'Thread transcript' }), { key: 'Escape' });
   expect(onCancel).toHaveBeenCalledOnce();
 });
 
@@ -684,7 +748,7 @@ it('shows a floating jump-to-latest button with running dots only while generati
     { id: 'assistant-1', conversationId: 'chat', role: 'assistant', content: 'Answer', reasoning: '', status: 'complete', createdAt: 1 },
   ];
   const view = render(<Chat {...props} messages={messages} generating={false} />);
-  const scroller = screen.getByRole('region', { name: 'Conversation transcript' });
+  const scroller = screen.getByRole('region', { name: 'Thread transcript' });
   const scrollTo = vi.fn();
   Object.defineProperty(scroller, 'scrollHeight', { value: 1200, configurable: true });
   Object.defineProperty(scroller, 'clientHeight', { value: 400, configurable: true });
@@ -734,6 +798,7 @@ it('shows no writing indicator once answer text is on screen, while keeping tool
   expect(screen.queryByText('Writing the answer')).not.toBeInTheDocument();
   expect(within(answer).queryByRole('button', { name: 'Copy message' })).not.toBeInTheDocument();
   view.rerender(<Chat {...props} messages={messages} generating activeHarness="antigravity" liveActivity={{ state: 'running', activity: 'Running antigravity…' }} />);
+  expect(screen.getByRole('button', { name: 'Stop response' })).toBeInTheDocument();
   expect(screen.queryByRole('status')).not.toBeInTheDocument();
   expect(view.container.querySelector('.activity-live')).toBeNull();
   view.rerender(<Chat {...props} messages={messages} generating liveActivity={{ state: 'ExecutingTools', activity: 'Reading src/App.tsx' }} />);
@@ -1103,7 +1168,7 @@ it('collapses finished turn work behind a single inline toggle, shows copy and f
   );
 
   // Unified inline "Worked for 2m >" disclosure above the answer, with no redundant bottom summary line.
-  const workToggle = await screen.findByRole('button', { name: 'Worked for 2m' });
+  const workToggle = await screen.findByRole('button', { name: 'Worked for 2m · 1 step' });
   expect(workToggle).toHaveAttribute('aria-expanded', 'false');
   expect(screen.queryByLabelText('Recorded work summary')).toBeNull();
   fireEvent.click(workToggle);
@@ -1113,7 +1178,7 @@ it('collapses finished turn work behind a single inline toggle, shows copy and f
   // Post-message Copy + Fork icon duo on the finished assistant answer.
   const answer = screen.getByRole('article', { name: 'assistant message' });
   expect(within(answer).getByRole('button', { name: 'Copy message' })).toBeVisible();
-  const forkBtn = within(answer).getByRole('button', { name: 'Fork conversation from here' });
+  const forkBtn = within(answer).getByRole('button', { name: 'Fork thread from here' });
   expect(forkBtn).toBeVisible();
   fireEvent.click(forkBtn);
   expect(onForkMessage).toHaveBeenCalledWith('a1');
@@ -1253,11 +1318,11 @@ it('keeps image previews and grouped edits in order when a completed turn is reo
   const view = render(<Chat {...props} messages={[user, image('a'), image('b'), edit('one'), edit('two'), assistant]} />);
   expect(screen.getByText('Updated the layout.')).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'Worked · 4 steps' }));
-  expect(screen.getByText('Edited 2 files')).toBeVisible();
+  expect(screen.getByRole('region', { name: 'File changes' })).toHaveTextContent('Edited 2 files');
   expect(screen.getByText('Checking the design')).toBeVisible();
   expect(view.container.querySelector('.trace-icon-thought .lucide-brain')).toBeInTheDocument();
   const images = screen.getByRole('button', { name: 'Viewed 2 images' });
-  const edits = screen.getByRole('button', { name: 'Edited files' });
+  const edits = screen.getByRole('button', { name: /^Edited 2 files/, expanded: false });
   expect(images.compareDocumentPosition(edits) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(apiMocks.getArtifact).not.toHaveBeenCalled();
   fireEvent.click(images);
@@ -1361,7 +1426,7 @@ it('does not pull a reader back down on the next token or a late resize', () => 
   try {
     const answer: Message = { id: 'answer', conversationId: 'c', role: 'assistant', content: 'First', reasoning: '', status: 'streaming', createdAt: 1 };
     const view = render(<Chat {...props} messages={[answer]} generating />);
-    const area = screen.getByRole('region', { name: 'Conversation transcript' });
+    const area = screen.getByRole('region', { name: 'Thread transcript' });
     Object.defineProperties(area, {
       scrollTop: { value: 600, writable: true }, scrollHeight: { value: 1050 }, clientHeight: { value: 400 },
     });
@@ -1373,4 +1438,227 @@ it('does not pull a reader back down on the next token or a late resize', () => 
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+describe('prompt stash', () => {
+  const entry = { id: 'saved', createdAt: 12, preview: 'Review these', quotes: 1, files: 1 };
+  const prompt = {
+    draft: entry.preview,
+    attachments: [{ id: 'file', name: 'item.txt', content: 'data', size: 4 }],
+    quotes: [{ id: 'quote', text: 'quoted code' }],
+  };
+  const input = () => screen.getByLabelText('Message');
+  const shortcut = () => fireEvent.keyDown(input(), { key: 's', ctrlKey: true });
+
+  it('does no eager reads, copies the only saved prompt and can stash the entire composer again', async () => {
+    apiMocks.listStashedPrompts.mockResolvedValue([entry]);
+    apiMocks.readStashedPrompt.mockResolvedValue(prompt);
+    const send = vi.fn();
+    render(<Chat {...props} messages={[]} onSend={send} />);
+    expect(apiMocks.listStashedPrompts).not.toHaveBeenCalled();
+    fireEvent.keyDown(input(), { key: 's', metaKey: true });
+    await screen.findByDisplayValue(entry.preview);
+    expect(screen.getByText('item.txt')).toBeInTheDocument();
+    expect(screen.getByText(/quoted code/)).toBeInTheDocument();
+    expect(apiMocks.deleteStashedPrompt).not.toHaveBeenCalled();
+    shortcut();
+    await screen.findByText('Prompt stashed on this device.');
+    expect(input()).toHaveValue('');
+    expect(screen.queryByText('item.txt')).toBeNull();
+    expect(screen.queryByText(/quoted code/)).toBeNull();
+    expect(apiMocks.stashPrompt).toHaveBeenCalledWith({
+      draft: entry.preview,
+      attachments: [{ ...prompt.attachments[0], id: expect.not.stringMatching(/^file$/) }],
+      quotes: [{ ...prompt.quotes[0], id: expect.not.stringMatching(/^quote$/) }],
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('never clears on failure, an overlapping shortcut or changes during a write', async () => {
+    let finish!: () => void;
+    apiMocks.stashPrompt.mockRejectedValueOnce(new Error('Disk full'))
+      .mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    render(<Chat {...props} messages={[]} />);
+    fireEvent.change(input(), { target: { value: 'Original' } });
+    shortcut();
+    await screen.findByText('Disk full');
+    expect(input()).toHaveValue('Original');
+    shortcut();
+    shortcut();
+    fireEvent.change(input(), { target: { value: 'Updated' } });
+    await act(async () => finish());
+    expect(input()).toHaveValue('Updated');
+    expect(apiMocks.stashPrompt).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(/Saved the earlier draft/)).toBeInTheDocument();
+  });
+
+  it.each(['dismiss', 'navigate'])('ignores a delayed restore after %s', async action => {
+    let finish!: (value: typeof prompt) => void;
+    apiMocks.listStashedPrompts.mockResolvedValue([entry, { ...entry, id: 'b', preview: 'Another' }]);
+    apiMocks.readStashedPrompt.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    const { rerender } = render(<Chat {...props} messages={[]} draftOwner="a" />);
+    shortcut();
+    fireEvent.click(await screen.findByLabelText('Restore Review these'));
+    expect(apiMocks.readStashedPrompt).toHaveBeenCalledWith(entry.id);
+    if (action === 'navigate') rerender(<Chat {...props} messages={[]} draftOwner="b" />);
+    else fireEvent.keyDown(screen.getByRole('dialog', { name: 'Prompt stash' }), { key: 'Escape' });
+    await act(async () => finish(prompt));
+    expect(screen.queryByRole('dialog', { name: 'Prompt stash' })).toBeNull();
+    expect(input()).toHaveValue('');
+    expect(screen.queryByText('item.txt')).toBeNull();
+  });
+
+  it('confirms deletion and appends to existing text without consuming the restored copy', async () => {
+    apiMocks.listStashedPrompts.mockResolvedValue([entry, { ...entry, id: 'b', preview: 'Another' }]);
+    apiMocks.readStashedPrompt.mockResolvedValue(prompt);
+    render(<Chat {...props} messages={[]} />);
+    fireEvent.change(input(), { target: { value: 'Context' } });
+    fireEvent.click(screen.getByLabelText('Add files and tools'));
+    fireEvent.click(screen.getByText('Prompt stash'));
+    fireEvent.click(await screen.findByLabelText('Delete Another'));
+    expect(apiMocks.deleteStashedPrompt).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Delete'));
+    await waitFor(() => expect(screen.queryByLabelText('Append Another')).toBeNull());
+    expect(apiMocks.deleteStashedPrompt).toHaveBeenCalledWith('b');
+    fireEvent.click(screen.getByLabelText('Append Review these'));
+    await waitFor(() => expect(input()).toHaveValue('Context\n\nReview these'));
+    expect(input()).toHaveFocus();
+    expect(apiMocks.deleteStashedPrompt).toHaveBeenCalledTimes(1);
+  });
+});
+
+it('lets the user edit a restored review comment and sends feedback separately from the source', async () => {
+  const send = vi.fn();
+  const quote = { id: 'review', text: 'file.ts:2 (after)\n+run()', comment: 'Old comment' };
+  apiMocks.listStashedPrompts.mockResolvedValue([{ id: 'review-stash' }]);
+  apiMocks.readStashedPrompt.mockResolvedValue({ draft: 'Please fix.', attachments: [], quotes: [quote] });
+  render(<Chat {...props} messages={[]} onSend={send} />);
+  fireEvent.keyDown(screen.getByLabelText('Message'), { key: 's', ctrlKey: true });
+  fireEvent.click(await screen.findByLabelText('Edit comment on file.ts:2 (after)'));
+  fireEvent.change(await screen.findByLabelText('Review comment'), { target: { value: 'Handle errors.' } });
+  fireEvent.click(screen.getByText('Save comment'));
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+  await waitFor(() => expect(send).toHaveBeenCalledWith('> file.ts:2 (after)\n> +run()\n\nHandle errors.\n\nPlease fix.'));
+});
+
+it('reveals the exact edit inside a collapsed turn when jumping from review', async () => {
+  const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+  try {
+    const base: Message = { id: 'question', role: 'user', conversationId: 'chat', status: 'complete', content: 'Change it', reasoning: '', createdAt: 1 };
+    const edit = (id: string): Message => ({ ...base, id, role: 'tool', content: JSON.stringify({
+      request: { name: 'edit_file', arguments: { path: 'foo.ts' } },
+      result: { diff: '-old\n+' + id },
+    }) });
+    const messages: Message[] = [base, edit('first-edit'), edit('second-edit'), { ...base, id: 'end', role: 'assistant', content: 'Done.' }];
+    const shown = vi.fn();
+    const view = render(<Chat {...props} conversationKey="chat" messages={messages} />);
+    view.rerender(<Chat {...props} conversationKey="chat" messages={messages} searchHit="question" sourceToolId="second-edit" onSearchHitShown={shown} />);
+    await waitFor(() => expect(shown).toHaveBeenCalledWith('question'));
+    expect(view.container.querySelector('[data-message-id="second-edit"]')).toHaveClass('search-highlight');
+    expect(view.container.querySelector('[data-message-id="question"]')).not.toHaveClass('search-highlight');
+  } finally {
+    if (original) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', original);
+    else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+  }
+});
+
+describe('editing a message with attachments', () => {
+  const pdf = 'data:application/pdf;base64,JVBERi0x';
+  const content = JSON.stringify({ kind: 'lmcode-attachments-v1', text: 'Read these', attachments: [
+    { name: 'spec.pdf', content: '', mediaUrl: pdf }, { name: 'notes.txt', content: 'old notes' },
+  ] });
+  it('keeps every file, and lets one be removed', () => {
+    const send = vi.fn().mockResolvedValue(undefined);
+    const { container } = render(<Chat {...props} onSend={send}
+      messages={[{ id: 'u1', conversationId: 'chat', role: 'user', status: 'complete', content, reasoning: '', createdAt: 1 }]} />);
+    const user = within(container.querySelector('[data-message-id="u1"]') as HTMLElement);
+    fireEvent.click(user.getByRole('button', { name: 'Edit and resend' }));
+    expect(user.getByRole('textbox', { name: 'Edit message' })).toHaveValue('Read these');
+    fireEvent.click(user.getByRole('button', { name: 'Remove notes.txt' }));
+    fireEvent.click(user.getByRole('button', { name: 'Send edited' }));
+    expect(JSON.parse(send.mock.calls[0][0]).attachments).toEqual([{ name: 'spec.pdf', content: '', mediaUrl: pdf }]);
+  });
+});
+
+describe('an old search result', () => {
+  const failed: Message[] = [
+    { id: 'u1', conversationId: 'chat', role: 'user', content: 'Old prompt', reasoning: '', status: 'complete', createdAt: 1 },
+    { id: 'a1', conversationId: 'chat', role: 'assistant', content: 'Old reply', reasoning: '', status: 'error', createdAt: 2 },
+  ];
+  it('offers no latest-turn action until the newest messages are loaded', async () => {
+    const open = vi.fn(async () => undefined);
+    const view = render(<Chat {...props} conversationKey="chat" messages={failed} loadNewerMessages={async () => {}} openTranscript={open} />);
+    await screen.findByText('Old reply');
+    expect(view.container.querySelector('.conversation-turn')).toHaveAttribute('data-latest', 'false');
+    expect(screen.queryByRole('button', { name: /retry/i })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to latest message' }));
+    expect(open).toHaveBeenCalledWith();
+    view.rerender(<Chat {...props} conversationKey="chat" messages={failed} openTranscript={open} />);
+    expect(view.container.querySelector('.conversation-turn')).toHaveAttribute('data-latest', 'true');
+    expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
+  });
+});
+
+describe('find in thread', () => {
+  const row = (id: string, role: 'user' | 'assistant', content: string, createdAt: number): Message =>
+    ({ id, conversationId: 'chat', role, content, reasoning: '', status: 'complete', createdAt });
+  const loaded = [row('u5', 'user', 'Deploy the app', 5), row('a5', 'assistant', 'Will deploy, then deploy again', 6)];
+  const type = async (text: string) => {
+    fireEvent.change(screen.getByRole('textbox', { name: 'Find in thread' }), { target: { value: text } });
+    await waitFor(() => expect(screen.getByRole('search')).toHaveTextContent(/ of |No matches/));
+  };
+
+  it('counts matches in the whole thread, walks through them, and loads the page of an older one', async () => {
+    apiMocks.findInConversation.mockResolvedValue([{ messageId: 'u1', count: 1 }, { messageId: 'u5', count: 1 }, { messageId: 'a5', count: 2 }]);
+    const open = vi.fn(async () => undefined);
+    const cancel = vi.fn();
+    render(<Chat {...props} onCancel={cancel} conversationKey="chat" messages={loaded} openTranscript={open} />);
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    await type('deploy');
+    const bar = screen.getByRole('search');
+    const input = screen.getByRole('textbox', { name: 'Find in thread' });
+    expect(apiMocks.findInConversation).toHaveBeenLastCalledWith('chat', 'deploy');
+    // Starts at the first match on screen, not at the top of the thread.
+    expect(bar).toHaveTextContent('2 of 4');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(bar).toHaveTextContent('3 of 4');
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Previous match' }));
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    expect(bar).toHaveTextContent('1 of 4');
+    await waitFor(() => expect(open).toHaveBeenCalledWith('u1'));
+    expect(open).toHaveBeenCalledOnce();
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    expect(bar).toHaveTextContent('4 of 4');
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByRole('search')).toBeNull();
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it('goes to the only match again when asked, and retries a page that did not load', async () => {
+    apiMocks.findInConversation.mockResolvedValue([{ messageId: 'u1', count: 1 }]);
+    const open = vi.fn(async () => undefined);
+    render(<Chat {...props} conversationKey="chat" messages={loaded} openTranscript={open} />);
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    await type('old');
+    await waitFor(() => expect(open).toHaveBeenCalledOnce());
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Find in thread' }), { key: 'Enter' });
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(2));
+  });
+
+  it('says when nothing matches, and waits for a reply before moving pages', async () => {
+    apiMocks.findInConversation.mockResolvedValue([]);
+    const open = vi.fn(async () => undefined);
+    const view = render(<Chat {...props} conversationKey="chat" messages={loaded} openTranscript={open} findRequest={0} />);
+    view.rerender(<Chat {...props} conversationKey="chat" messages={loaded} openTranscript={open} findRequest={1} />);
+    await type('missing');
+    expect(screen.getByRole('search')).toHaveTextContent('No matches');
+    expect(screen.getByRole('button', { name: 'Next match' })).toBeDisabled();
+    apiMocks.findInConversation.mockResolvedValue([{ messageId: 'u1', count: 1 }]);
+    view.rerender(<Chat {...props} generating conversationKey="chat" messages={loaded} openTranscript={open} findRequest={1} />);
+    await waitFor(() => expect(screen.getByRole('search')).toHaveTextContent('Opens when the response finishes'));
+    expect(open).not.toHaveBeenCalled();
+  });
 });

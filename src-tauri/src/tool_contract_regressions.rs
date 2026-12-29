@@ -355,7 +355,10 @@ async fn actual_execution_envelopes_gain_explicit_certainty_at_the_shared_bounda
 /// because the IPC boundary is resolved by name at invoke time.
 #[test]
 fn every_frontend_invoke_resolves_to_a_registered_command() {
-    let api = include_str!("../../src/lib/api.ts");
+    let api = concat!(
+        include_str!("../../src/lib/api.ts"),
+        include_str!("../../src/enterprise/native.ts")
+    );
     let lib = include_str!("lib.rs");
 
     // Registered names: every `module::command` pair in the handler list.
@@ -371,7 +374,7 @@ fn every_frontend_invoke_resolves_to_a_registered_command() {
         .0;
     for entry in handler.split(',') {
         let entry = entry.trim();
-        if let Some((module, command)) = entry.split_once("::") {
+        if let Some((module, command)) = entry.rsplit_once("::") {
             registered.push(command.trim().to_string());
             registered.push(format!("{}_{}", module.trim(), command.trim()));
         }

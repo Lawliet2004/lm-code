@@ -73,11 +73,15 @@ enum ConnectorSession {
 impl ConnectorSession {
     async fn cancel(self) -> Result<(), String> {
         match self {
-            Self::Remote(service) => service
-                .cancel()
-                .await
-                .map(|_| ())
-                .map_err(|_| "Could not close the connector session cleanly.".into()),
+            Self::Remote(service) => {
+                match tokio::time::timeout(std::time::Duration::from_secs(5), service.cancel())
+                    .await
+                {
+                    Ok(Ok(_)) => Ok(()),
+                    Ok(Err(_)) => Err("Could not close the connector session cleanly.".into()),
+                    Err(_) => Err("Timed out closing the remote connector session.".into()),
+                }
+            }
             Self::Local(session) => {
                 let report = session.close().await;
                 if report.reaped {
@@ -129,6 +133,7 @@ pub struct McpHub {
     connections: HashMap<String, Connection>,
     vault: Arc<crate::vault::Vault>,
     restore_errors: HashMap<String, String>,
+    restore_lock: Arc<tokio::sync::Mutex<()>>,
     /// Connectors whose shutdown was signalled but whose exit was never
     /// confirmed. A second Disconnect reports this state instead of a false
     /// success: the session is already gone from the map, so there is nothing
@@ -169,34 +174,58 @@ fn remember_connection(
     store.save_setting(CONNECTED_KEY, &ids)
 }
 
-pub async fn restore_connections(state: &crate::AppState) -> Result<(), String> {
+/// Only connector settings request all saved services. API turns request
+/// their selected subset. Opening a CLI chat must never start an MCP process.
+pub async fn restore_connections(
+    state: &crate::AppState,
+    selected: Option<(&[String], &[ToolSelection])>,
+) -> Result<(), String> {
+    if matches!(selected, Some(([], []))) {
+        return Ok(());
+    }
+    let (lock, vault) = {
+        let hub = state.connectors.lock().await;
+        (hub.restore_lock.clone(), hub.vault.clone())
+    };
+    // Coalesce concurrent first turns without holding the hub over a handshake.
+    let _restore = lock.lock().await;
     let ids = remembered_connections(&*state.database()?)?;
-    // The handshake runs **without** the hub lock. That lock is also what a
-    // chat turn needs to read the live connections, so holding it across DNS
-    // resolution, an HTTP request, a process spawn and a tool-catalog read
-    // would stall the first turn of every conversation until every saved
-    // connector had finished.
-    let vault = { state.connectors.lock().await.vault.clone() };
     for id in ids {
+        if let Some((sources, tools)) = selected {
+            if !sources.contains(&id) && !tools.iter().any(|tool| tool.connector_id == id) {
+                continue;
+            }
+        }
+        {
+            let hub = state.connectors.lock().await;
+            if hub.connections.contains_key(&id) || hub.restore_errors.contains_key(&id) {
+                continue;
+            }
+        }
         let established = McpHub::establish(vault.clone(), &id).await;
         let mut hub = state.connectors.lock().await;
+        // A manual connection or disconnect during discovery takes precedence.
+        if hub.connections.contains_key(&id)
+            || !remembered_connections(&*state.database()?)?.contains(&id)
+        {
+            drop(hub);
+            if let Ok((_, connection)) = established {
+                let _ = connection.service.cancel().await;
+            }
+            continue;
+        }
         match established {
-            Ok((_view, connection)) => {
-                if let Some(old) = hub.connections.remove(&id) {
-                    let _ = old.service.cancel().await;
-                }
-                hub.connections.insert(id.clone(), connection);
-                hub.restore_errors.remove(&id);
+            Ok((_, connection)) => {
+                hub.connections.insert(id, connection);
             }
             Err(error) => {
-                hub.restore_errors.insert(id.clone(), error);
+                hub.restore_errors.insert(id, error);
             }
         }
     }
     Ok(())
 }
 
-/// Read a connector's stored API token from the vault.
 fn token_from(vault: &crate::vault::Vault, id: &str) -> Result<Option<String>, String> {
     vault
         .load(&format!("token-{id}"))?
@@ -219,6 +248,7 @@ impl Clone for AgentTool {
             ToolBackend::Skills(reader) => ToolBackend::Skills(reader.clone()),
             ToolBackend::Execution(execution) => ToolBackend::Execution(execution.clone()),
             ToolBackend::Workspace(workspace) => ToolBackend::Workspace(workspace.clone()),
+            ToolBackend::Repositories(set) => ToolBackend::Repositories(set.clone()),
             ToolBackend::Automation(_) | ToolBackend::DetachedAutomation => {
                 ToolBackend::DetachedAutomation
             }
@@ -305,6 +335,7 @@ enum ToolBackend {
         local_name: Option<String>,
     },
     Workspace(Arc<crate::workspace::Workspace>),
+    Repositories(Arc<crate::repositories::Repositories>),
 }
 impl AgentTool {
     pub(crate) fn workspace_permission_roots(
@@ -450,7 +481,9 @@ impl AgentTool {
             ToolBackend::Mcp { .. } | ToolBackend::DetachedMcp { .. } => {
                 crate::tool_envelope::Family::Mcp
             }
-            ToolBackend::Workspace(_) => crate::tool_envelope::Family::Workspace,
+            ToolBackend::Workspace(_) | ToolBackend::Repositories(_) => {
+                crate::tool_envelope::Family::Workspace
+            }
         }
     }
     /// Bookkeeping follows the typed dispatch backend, not an advertised or
@@ -465,6 +498,8 @@ impl AgentTool {
     }
     pub fn trusted_read(&self) -> bool {
         matches!(&self.backend, ToolBackend::System)
+            || (matches!(&self.backend, ToolBackend::Repositories(_))
+                && self.tool.name == crate::repositories::READ)
             || matches!(&self.backend, ToolBackend::Harness { name } if crate::harness::is_trusted_read(name))
             || (matches!(&self.backend, ToolBackend::Workspace(_))
                 && matches!(
@@ -486,13 +521,11 @@ impl AgentTool {
     }
     /// Reads that may overlap inside a bounded concurrent group. Centralized
     /// here so the parent batch, PTC `parallel` blocks and any future
-    /// scheduler share one classification: trusted reads only, never the
-    /// stateful control aliases (`finish`/`update_context` terminate or mutate
-    /// the turn) and never anything behind an approval gate.
+    /// scheduler share one classification: trusted reads only,
+    /// never anything behind an approval gate.
     pub fn concurrent_read(&self) -> bool {
         self.trusted_read()
             && !crate::git_tools::owns(&self.alias)
-            && !matches!(self.alias.as_str(), "finish" | "update_context")
     }
     pub(crate) fn is_package_install(&self) -> bool {
         matches!(self.backend, ToolBackend::Execution(_)) && self.tool.name == "install_package"
@@ -507,11 +540,6 @@ impl AgentTool {
             || matches!(&self.backend, ToolBackend::Execution(execution) if execution.requires_approval(&self.tool.name, arguments))
     }
     pub fn prepare_arguments(&self, arguments: Value) -> Result<Value, String> {
-        let arguments = if matches!(&self.backend, ToolBackend::Harness { .. }) {
-            crate::arex::normalize_arguments(&self.tool.name, arguments)
-        } else {
-            arguments
-        };
         crate::tool_spec::check_argument_bytes(&self.alias, arguments.to_string().len())?;
         let mut arguments = arguments;
         crate::process_tools::align_arguments(&self.alias, &mut arguments);
@@ -544,6 +572,25 @@ impl AgentTool {
             alias: format!("workspace_{}", tool.name),
             tool,
             backend: ToolBackend::Workspace(workspace),
+        }
+    }
+    pub fn repositories(set: Arc<crate::repositories::Repositories>, tool: ToolView) -> Self {
+        Self {
+            connector: "Workspace".into(),
+            alias: format!("workspace_{}", tool.name),
+            tool,
+            backend: ToolBackend::Repositories(set),
+        }
+    }
+    /// The calls that rules have to approve in place of this one, when it
+    /// acts in repositories other than the thread's own checkout.
+    pub(crate) fn repository_calls(
+        &self,
+        args: &Value,
+    ) -> Option<Result<Vec<(&AgentTool, Value)>, String>> {
+        match &self.backend {
+            ToolBackend::Repositories(set) => Some(set.calls(&self.tool.name, args)),
+            _ => None,
         }
     }
     pub fn definition(&self) -> Value {
@@ -600,6 +647,53 @@ impl AgentTool {
         }
         crate::tool_spec::check_argument_bytes(&self.alias, public_arguments.to_string().len())?;
         crate::tool_validation::validate(&self.tool.input_schema, &public_arguments)?;
+        // The organization's rules hold here even if a caller skipped them.
+        let running = match self.repository_calls(&public_arguments) {
+            Some(calls) => calls?
+                .iter()
+                .map(|(tool, args)| crate::enterprise::guard::begin(&tool.managed_call(args)))
+                .collect::<Result<Vec<_>, _>>()?,
+            None => vec![crate::enterprise::guard::begin(
+                &self.managed_call(&public_arguments),
+            )?],
+        };
+        let result = self.dispatch(arguments, on_chunk, input, execution).await;
+        for running in running.into_iter().flatten() {
+            running.finish(result.is_ok());
+        }
+        result
+    }
+
+    /// The call as the organization's rules see it.
+    pub(crate) fn managed_call<'a>(
+        &'a self,
+        args: &'a Value,
+    ) -> crate::enterprise::guard::ToolCall<'a> {
+        use lmcode_enterprise_core::policy::ToolCategory;
+        let automation = matches!(
+            &self.backend,
+            ToolBackend::Automation(_) | ToolBackend::DetachedAutomation
+        );
+        crate::enterprise::guard::ToolCall {
+            name: &self.alias,
+            connector: self.is_mcp().then_some(self.connector.as_str()),
+            automation: automation.then_some(match self.connector.as_str() {
+                "Computer" => ToolCategory::Computer,
+                _ => ToolCategory::Browser,
+            }),
+            trusted_read: self.trusted_read(),
+            args,
+            root: self.workspace_permission_roots().map(|(root, _)| root),
+        }
+    }
+
+    async fn dispatch(
+        &self,
+        arguments: Value,
+        on_chunk: Option<crate::execution::ChunkCallback>,
+        input: Option<crate::mcp_input::CallUi>,
+        execution: Duration,
+    ) -> Result<Value, String> {
         match &self.backend {
             ToolBackend::Automation(executor) => return executor.call(&self.tool.name, arguments).await,
             ToolBackend::DetachedAutomation => Err("Automation belongs to the parent conversation. Ask the parent to perform this action.".into()),
@@ -643,7 +737,7 @@ impl AgentTool {
                     let scope = session.enter(input, &self.tool.name).await?;
                     match protocol {
                         Some(operation) => crate::mcp_protocol::execute(peer, &self.connector, *operation, arguments, &scope).await,
-                        None => mcp_tool_call(peer, &self.tool.name, arguments, &scope).await,
+                        None => mcp_tool_call(peer, &self.connector, &self.tool.name, arguments, &scope).await,
                     }
                 };
                 let expired = async {
@@ -665,6 +759,12 @@ impl AgentTool {
             }
             ToolBackend::DetachedMcp { .. } => {
                 Err("This connector tool was inherited without its live session. Ask the parent for what you need instead.".into())
+            }
+            ToolBackend::Repositories(set) => {
+                let (set, name) = (set.clone(), self.tool.name.clone());
+                tokio::task::spawn_blocking(move || set.call(&name, arguments))
+                    .await
+                    .map_err(|_| "Repository operation failed unexpectedly.")?
             }
             ToolBackend::Workspace(workspace) => {
                 let workspace = workspace.clone();
@@ -764,8 +864,10 @@ fn sse_retry_policy() -> rmcp::transport::common::client_side_sse::ExponentialBa
 /// `request_state` verbatim, and surface `task` results explicitly. The outer
 /// dispatch deadline still applies; a user cancellation is never converted
 /// into a client-side success and the result bound stays at 256 KiB.
+pub(crate) mod tasks;
 async fn mcp_tool_call(
     peer: &rmcp::Peer<RoleClient>,
+    server: &str,
     name: &str,
     arguments: Value,
     scope: &crate::mcp_input::InputScope,
@@ -808,10 +910,7 @@ async fn mcp_tool_call(
                 params.input_responses = Some(scope.fulfill(required.input_requests).await?);
             }
             rmcp::model::CallToolResponse::Task(task) => {
-                return Err(format!(
-                    "The server delegated '{name}' to task '{}', but task polling is not supported; the remote outcome is unknown and the call is not retried.",
-                    task.task.task_id
-                ));
+                return tasks::poll(peer,server,name,task.task,scope).await;
             }
             _ => return Err("The server sent an unsupported tool response type.".into()),
         }
@@ -842,6 +941,10 @@ fn presets() -> Vec<ConnectorView> {
             connection_error: None,
         })
         .collect()
+}
+/// The address of a bundled connector. A local server has none.
+pub(crate) fn preset_url(id: &str) -> String {
+    preset(id).map(|item| item.url).unwrap_or_default()
 }
 fn preset(id: &str) -> Result<ConnectorView, String> {
     presets()
@@ -884,7 +987,7 @@ impl McpHub {
         selections: &[ToolSelection],
     ) -> Result<(Vec<AgentTool>, Vec<String>), String> {
         if ids.len() > 64 || selections.len() > crate::tool_discovery::MAX_CATALOG {
-            return Err("Select at most64 connector sources and4096 tools.".into());
+            return Err("Select at most 64 connector sources and 4096 tools.".into());
         }
         let live = self.active_connector_ids();
         let mut unavailable = Vec::new();
@@ -911,7 +1014,7 @@ impl McpHub {
         selections: &[ToolSelection],
     ) -> Result<Vec<AgentTool>, String> {
         if ids.len() > 64 || selections.len() > crate::tool_discovery::MAX_CATALOG {
-            return Err("Select at most64 connector sources and4096 tools.".into());
+            return Err("Select at most 64 connector sources and 4096 tools.".into());
         }
         let mut tools = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -961,12 +1064,13 @@ impl McpHub {
             connections: HashMap::new(),
             vault,
             restore_errors: HashMap::new(),
+            restore_lock: Default::default(),
             unconfirmed_shutdowns: HashSet::new(),
         }
     }
     /// Reconnect saved connectors.
     ///
-    /// The production startup path establishes the sessions **without** the
+    /// The production on-demand path establishes the sessions **without** the
     /// hub lock (see `restore_connections`), so this helper is only used by
     /// tests that drive the hub directly.
     #[cfg(test)]
@@ -1007,9 +1111,9 @@ impl McpHub {
             item.has_credential = if item.auth_type == "local" {
                 false
             } else if item.auth_type == "oauth" {
-                self.vault.load(&format!("oauth-{}", item.id))?.is_some()
+                self.vault.contains(&format!("oauth-{}", item.id))?
             } else {
-                self.token(&item.id)?.is_some()
+                self.vault.contains(&format!("token-{}", item.id))?
             };
             if let Some(connection) = self.connections.get(&item.id) {
                 item.connected = !connection.service.is_closed();
@@ -1114,6 +1218,8 @@ impl McpHub {
             Some(server) => local_view(server),
             None => preset(id)?,
         };
+        let url = if local.is_some() { "" } else { &item.url };
+        crate::enterprise::guard::connector(id, url)?;
         let credential = preset_credential(id).ok();
         let secret = if local.is_some() {
             None
@@ -1325,12 +1431,15 @@ impl McpHub {
     /// runs and a `Drop`-based shutdown never fires. Without this the MCP
     /// server processes outlive the app.
     pub async fn disconnect_all(&mut self) {
-        let ids: Vec<String> = self.connections.keys().cloned().collect();
-        for id in ids {
-            if let Some(connection) = self.connections.remove(&id) {
-                let _ = connection.service.cancel().await;
-            }
-        }
+        let connections: Vec<Connection> = self
+            .connections
+            .drain()
+            .map(|(_, connection)| connection)
+            .collect();
+        let cancels = connections
+            .into_iter()
+            .map(|connection| connection.service.cancel());
+        let _ = futures_util::future::join_all(cancels).await;
     }
     pub async fn disconnect(&mut self, id: &str, forget: bool) -> Result<(), String> {
         self.restore_errors.remove(id);
@@ -1376,21 +1485,79 @@ impl McpHub {
 pub async fn list_connectors(
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<Vec<ConnectorView>, String> {
-    state.connectors.lock().await.list()
+    restore_connections(&state, None).await?;
+    // Snapshot hub state under the lock, then release before blocking keyring/file reads.
+    let (vault, restore_errors, live_tools) = {
+        let hub = state.connectors.lock().await;
+        let live: HashMap<String, Vec<ToolView>> = hub
+            .connections
+            .iter()
+            .filter(|(_, conn)| !conn.service.is_closed())
+            .map(|(id, conn)| (id.clone(), conn.tools.clone()))
+            .collect();
+        (hub.vault.clone(), hub.restore_errors.clone(), live)
+    };
+    tokio::task::spawn_blocking(move || {
+        let mut items = presets();
+        items.extend(
+            crate::local_mcp_config::load(&vault)?
+                .iter()
+                .map(local_view),
+        );
+        for item in &mut items {
+            item.connection_error = restore_errors.get(&item.id).cloned();
+            item.has_credential = if item.auth_type == "local" {
+                false
+            } else if item.auth_type == "oauth" {
+                vault.contains(&format!("oauth-{}", item.id))?
+            } else {
+                vault.contains(&format!("token-{}", item.id))?
+            };
+            if let Some(tools) = live_tools.get(&item.id) {
+                item.connected = true;
+                item.tools = tools.clone();
+            }
+        }
+        Ok(items)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
 pub async fn list_local_connectors(
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<Vec<crate::local_mcp_config::LocalServerSummary>, String> {
-    state.connectors.lock().await.list_local()
+    let vault = { state.connectors.lock().await.vault.clone() };
+    tokio::task::spawn_blocking(move || {
+        Ok(crate::local_mcp_config::load(&vault)?
+            .iter()
+            .map(Into::into)
+            .collect())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 pub async fn read_local_connector(
     state: tauri::State<'_, crate::AppState>,
     id: String,
 ) -> Result<crate::local_mcp_config::LocalServer, String> {
-    state.connectors.lock().await.read_local(&id)
+    let vault = {
+        let hub = state.connectors.lock().await;
+        if hub.connections.contains_key(&id) {
+            return Err("Disconnect the local server before editing its configuration.".into());
+        }
+        hub.vault.clone()
+    };
+    tokio::task::spawn_blocking(move || {
+        crate::local_mcp_config::load(&vault)?
+            .into_iter()
+            .find(|server| server.id == id)
+            .ok_or_else(|| "Unknown local connector.".to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 pub async fn save_local_connector(
@@ -1401,7 +1568,25 @@ pub async fn save_local_connector(
         .operation
         .try_lock()
         .map_err(|_| "Wait for the current model operation before editing connectors.")?;
-    state.connectors.lock().await.save_local(server)
+    let vault = {
+        let hub = state.connectors.lock().await;
+        if hub.connections.contains_key(&server.id) {
+            return Err("Disconnect the local server before editing its configuration.".into());
+        }
+        hub.vault.clone()
+    };
+    server.validate()?;
+    tokio::task::spawn_blocking(move || {
+        let mut servers = crate::local_mcp_config::load(&vault)?;
+        if let Some(previous) = servers.iter_mut().find(|previous| previous.id == server.id) {
+            *previous = server;
+        } else {
+            servers.push(server);
+        }
+        crate::local_mcp_config::save(&vault, &servers)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 pub async fn remove_local_connector(
@@ -1412,8 +1597,25 @@ pub async fn remove_local_connector(
         .operation
         .try_lock()
         .map_err(|_| "Wait for the current model operation before editing connectors.")?;
-    let hub = state.connectors.lock().await;
-    hub.remove_local(&id)?;
+    let vault = {
+        let hub = state.connectors.lock().await;
+        if hub.connections.contains_key(&id) {
+            return Err("Disconnect the local server before removing its configuration.".into());
+        }
+        hub.vault.clone()
+    };
+    let remove_id = id.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut servers = crate::local_mcp_config::load(&vault)?;
+        let index = servers
+            .iter()
+            .position(|server| server.id == remove_id)
+            .ok_or("Unknown local connector.")?;
+        servers.remove(index);
+        crate::local_mcp_config::save(&vault, &servers)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
     remember_connection(&*state.database()?, &id, false)
 }
 #[tauri::command]
@@ -1426,10 +1628,11 @@ pub async fn connect_connector(
         // The keyring call is a blocking D-Bus round trip: it must not run
         // on a tokio worker thread.
         let vault = { state.connectors.lock().await.vault.clone() };
+        let preset_id = id.clone();
         let credential = format!("token-{id}");
         let secret = secret.into_bytes();
         tokio::task::spawn_blocking(move || {
-            if preset_credential(&credential)? != "header" {
+            if preset_credential(&preset_id)? != "header" {
                 return Err("This connector does not use an API token. Use account sign-in for OAuth connectors.".into());
             }
             validate_token(std::str::from_utf8(&secret).map_err(|_| "Invalid token encoding.")?)?;
@@ -1441,22 +1644,39 @@ pub async fn connect_connector(
     // The handshake runs without the hub lock; only the bookkeeping that
     // records the finished session needs it.
     let vault = { state.connectors.lock().await.vault.clone() };
-    let is_local = crate::local_mcp_config::load(&vault)?
-        .iter()
-        .any(|server| server.id == id);
+    let is_local = {
+        let vault_check = vault.clone();
+        let id_check = id.clone();
+        tokio::task::spawn_blocking(move || {
+            Ok::<_, String>(
+                crate::local_mcp_config::load(&vault_check)?
+                    .iter()
+                    .any(|server| server.id == id_check),
+            )
+        })
+        .await
+        .map_err(|error| error.to_string())??
+    };
     if !is_local && state.database()?.setting::<bool>("offline_mode")? {
         return Err("Offline mode is enabled. Turn off Offline mode in Security settings to connect remote connectors.".into());
     }
     let (connected, connection) = McpHub::establish(vault, &id).await?;
-    let mut hub = state.connectors.lock().await;
-    if let Some(old) = hub.connections.remove(&id) {
+    let previous = {
+        let mut hub = state.connectors.lock().await;
+        let prev = hub.connections.remove(&id);
+        hub.connections.insert(id.clone(), connection);
+        hub.restore_errors.remove(&id);
+        prev
+    };
+    if let Some(old) = previous {
         let _ = old.service.cancel().await;
     }
-    hub.connections.insert(id.clone(), connection);
-    hub.restore_errors.remove(&id);
     let saved = remember_connection(&*state.database()?, &id, true);
     if let Err(error) = saved {
-        let _ = hub.disconnect(&id, false).await;
+        let removed = { state.connectors.lock().await.connections.remove(&id) };
+        if let Some(conn) = removed {
+            let _ = conn.service.cancel().await;
+        }
         return Err(format!("Could not remember this connection: {error}"));
     }
     Ok(connected)
@@ -1467,9 +1687,62 @@ pub async fn disconnect_connector(
     id: String,
     forget: bool,
 ) -> Result<(), String> {
-    let mut hub = state.connectors.lock().await;
     remember_connection(&*state.database()?, &id, false)?;
-    hub.disconnect(&id, forget).await
+    let (vault, previous, had_unconfirmed) = {
+        let mut hub = state.connectors.lock().await;
+        hub.restore_errors.remove(&id);
+        let unconfirmed = hub.unconfirmed_shutdowns.remove(&id);
+        let conn = if unconfirmed {
+            None
+        } else {
+            hub.connections.remove(&id)
+        };
+        (hub.vault.clone(), conn, unconfirmed)
+    };
+    let is_local = {
+        let vault_check = vault.clone();
+        let id_check = id.clone();
+        tokio::task::spawn_blocking(move || {
+            Ok::<_, String>(
+                crate::local_mcp_config::load(&vault_check)?
+                    .iter()
+                    .any(|server| server.id == id_check),
+            )
+        })
+        .await
+        .map_err(|error| error.to_string())??
+    };
+    if !is_local {
+        preset(&id)?;
+    }
+    if had_unconfirmed {
+        return Err(
+            "That connector was already signalled to stop, but its exit was never confirmed. It is no longer reachable through this app; stop it manually if it is still running."
+                .into(),
+        );
+    }
+    if let Some(connection) = previous {
+        if let Err(error) = connection.service.cancel().await {
+            state
+                .connectors
+                .lock()
+                .await
+                .unconfirmed_shutdowns
+                .insert(id.clone());
+            return Err(error);
+        }
+    }
+    if forget && !is_local {
+        let token_id = format!("token-{id}");
+        let oauth_id = format!("oauth-{id}");
+        tokio::task::spawn_blocking(move || {
+            vault.clear(&token_id)?;
+            vault.clear(&oauth_id)
+        })
+        .await
+        .map_err(|error| error.to_string())??;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1501,6 +1774,28 @@ pub fn cancel_connector_sign_in(state: tauri::State<'_, crate::AppState>) {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn lazy_restore_only_probes_saved_services_selected_for_this_turn() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::app_state(root.path());
+        // Missing IDs report discovery errors locally without contacting a service.
+        for id in ["unused", "source", "tool"] {
+            super::remember_connection(&state.database().unwrap(), id, true).unwrap();
+        }
+        super::restore_connections(&state, Some((&[], &[]))).await.unwrap();
+        assert!(state.connectors.lock().await.restore_errors.is_empty());
+        let sources = ["source".to_string(), "disconnected".to_string()];
+        let tools = [super::ToolSelection {
+            connector_id: "tool".into(),
+            tool_name: "lookup".into(),
+        }];
+        super::restore_connections(&state, Some((&sources, &tools))).await.unwrap();
+        let hub = state.connectors.lock().await;
+        assert_eq!(hub.restore_errors.len(), 2);
+        assert!(hub.restore_errors.contains_key("source"));
+        assert!(hub.restore_errors.contains_key("tool"));
+    }
+
     #[test]
     fn sse_reconnects_are_bounded_not_infinite() {
         // rmcp's default ExponentialBackoff has max_times None — a persistent

@@ -151,7 +151,7 @@ describe('ImageLightbox', () => {
     expect(screen.getByText('screenshot.png')).toBeInTheDocument();
   });
 
-  it('supports editing tools, fill/border popovers, highlighter, undo/redo, crop dropdown, and escape handling', () => {
+  it('supports editing tools, fill/border popovers, highlighter, undo/redo, crop dropdown, and escape handling', async () => {
     const onClose = vi.fn();
     render(
       <ImagePreviewDialog
@@ -165,9 +165,9 @@ describe('ImageLightbox', () => {
 
     // Enter edit mode from preview view.
     fireEvent.click(screen.getByRole('button', { name: 'Edit image' }));
+    expect(await screen.findByRole('button', { name: 'Pencil' })).toHaveAttribute('aria-pressed', 'true');
     const shell = document.querySelector('.image-editor-shell')!;
     expect(shell).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Pencil' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('button', { name: 'Highlight' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Line' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Arrow' })).toBeInTheDocument();
@@ -296,7 +296,7 @@ describe('ImageLightbox', () => {
     expect(onRestoreVersion).toHaveBeenCalledWith('original');
   });
 
-  it('labels save button as Attach to reply inside ImageLightboxAttachContext', () => {
+  it('labels save button as Attach to reply inside ImageLightboxAttachContext', async () => {
     const attachFn = vi.fn();
     render(
       <ImageLightboxAttachContext.Provider value={attachFn}>
@@ -305,6 +305,6 @@ describe('ImageLightbox', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit image' }));
-    expect(screen.getByRole('button', { name: 'Attach to reply' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Attach to reply' })).toBeInTheDocument();
   });
 });

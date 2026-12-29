@@ -109,7 +109,7 @@ describe('Chat message selection quoting and side question', () => {
       />,
     );
 
-    const textNode = screen.getByText(/Each style preview uses your active color/i);
+    const textNode = await screen.findByText(/Each style preview uses your active color/i);
     await act(async () => {
       selectElementText(textNode);
       await new Promise(resolve => window.requestAnimationFrame(() => resolve(undefined)));
@@ -152,7 +152,7 @@ describe('Chat message selection quoting and side question', () => {
       />,
     );
 
-    const textNode = screen.getByText(/Each style preview uses your active color/i);
+    const textNode = await screen.findByText(/Each style preview uses your active color/i);
 
     // Trigger Quote via Ctrl+L
     await act(async () => {
@@ -204,6 +204,7 @@ describe('Chat message selection quoting and side question', () => {
         [],
         false,
         undefined,
+        undefined, undefined, undefined, 'lmcode',
       );
     });
   });

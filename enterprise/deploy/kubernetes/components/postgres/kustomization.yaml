@@ -1,0 +1,9 @@
+# One PostgreSQL server inside the cluster. A managed or replicated database is
+# the better choice where you have one: leave this component out and put its
+# address into the secret.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources: [postgres.yaml]
+configMapGenerator:
+  - name: lmcode-postgres-init
+    files: [10-create-role.sh]

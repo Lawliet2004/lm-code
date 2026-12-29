@@ -74,11 +74,6 @@ export interface FileTypeSpec {
   editableText?: boolean;
 }
 
-export interface FileDescriptor extends FileTypeSpec {
-  extension: string;
-  filename: string;
-}
-
 const IMAGE_SPEC: FileTypeSpec = { category: 'image', label: 'Image', icon: 'image', editableText: false };
 const PDF_SPEC: FileTypeSpec = { category: 'pdf', label: 'PDF Document', icon: 'pdf', editableText: false };
 const WORD_SPEC: FileTypeSpec = { category: 'word', label: 'Word Document', icon: 'word', editableText: false };
@@ -513,16 +508,6 @@ export function lookupFileSpec(pathOrName?: string | null, mimeType?: string | n
   if (leaf.startsWith('.prettierrc')) return EXACT_FILENAMES['.prettierrc'];
   const ext = fileExt(pathOrName);
   return (ext && EXT_SPECS[ext]) || DEFAULT_SPEC;
-}
-
-export function describeFile(pathOrName?: string | null, mimeType?: string | null): FileDescriptor {
-  const filename = pathOrName ? fileLeafName(pathOrName) : '';
-  const extension = pathOrName ? fileExt(pathOrName) : '';
-  return {
-    ...lookupFileSpec(pathOrName, mimeType),
-    filename,
-    extension,
-  };
 }
 
 /**

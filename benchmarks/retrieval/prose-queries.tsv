@@ -1,0 +1,34 @@
+f01	Which package manager should I run here?
+f02	How does finance get the invoices data?
+f03	Can I add a cache server for logins?
+f04	Why can't I sign the installer on my laptop?
+f05	Should I combine the database changes into a single commit?
+f06	Let users pick the answer format next to the message box
+f07	What timezone do timestamps use?
+f08	Tests fail with permission denied to create database
+f09	The page looks wrong on a tiny phone
+f10	What should a failure notice tell the user?
+f11	How long can we look back at server output?
+f12	Sending a very large file times out
+f13	Results are missing right after we ship
+f14	Make this button blue
+f15	Track who clicked the button by their name
+f16	Card charges fail now and then, how often do we try again?
+f17	Clean up old toggles in the code
+f18	Build a walkthrough for new users
+f19	Speed up mail sending with more parallel processes
+f20	Create a base class for the views
+f21	The test environment was down on the weekend
+f22	How are credentials stored?
+f23	What must happen before I add a modal?
+f24	Clients get 429 responses
+f25	Where did the uploaded PNG go?
+f26	Why is the app not built with Chromium?
+f27	Add German text to the interface
+f28	Who has to review a login change?
+-	Write a haiku about autumn
+-	What is the capital of Peru?
+-	Reverse a linked list in C
+-	Explain how photosynthesis works
+-	Recommend a pasta recipe
+-	Solve x squared plus 2x equals 8

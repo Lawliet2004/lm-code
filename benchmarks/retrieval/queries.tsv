@@ -1,0 +1,60 @@
+context	Where is space left for the reply?
+context	How to avoid prompts exceeding the context window
+context	fit_response_budget
+memory	What limits the size of recalled facts?
+memory	How does the initial repository survey work?
+memory	recall_block
+document_index	Which project documents can I select?
+document_index	How are relevant excerpts from text files ranked?
+document_index	validate_paths
+history	How are old tool calls replayed?
+history	Restore the assistant message from native provider history
+history	model_history_with_contents
+prompt	Which instructions are stable between turns?
+prompt	Where is the scratchpad appended to a draft?
+prompt	volatile_scratchpad
+tool_spec	How are tool output schemas validated?
+tool_spec	What limits tool argument length?
+tool_spec	check_argument_bytes
+attachments	Can a user attach a PDF?
+attachments	Reject network image attachments
+attachments	exceeds_message_limit
+plans	How are numbered lists converted to todos?
+plans	Determine the current task shown to the user
+plans	parse_plan_steps
+local_only	How to block external retrieval while offline
+local_only	Why are subscription endpoints refused?
+local_only	inference_allowed
+session_runs	How can I stop a running conversation?
+session_runs	How many active conversations exist?
+session_runs	active_count
+tool_discovery	Find a deferred connector tool by name
+tool_discovery	Which tools stay visible for coding?
+tool_discovery	MAX_ADVERTISED
+tool_envelope	What does a successful tool result look like?
+tool_envelope	Where is a failure converted to a normalized error?
+tool_envelope	operation_status
+workspace_search	Where is glob recursion bounded?
+workspace_search	How to continue a text search after a page of results
+workspace_search	glob_engine
+permission_rules	Which paths require user approval?
+permission_rules	How do deny rules apply to folders?
+permission_rules	SearchPermissions
+compaction	How do we prune bulky old tool outputs?
+compaction	Preserve recent turns when summarizing a conversation
+compaction	task_checkpoint
+artifacts	How can a tool return an oversized result?
+artifacts	Open an execution preview artifact
+artifacts	bound_tool_result
+ProjectDocuments	Where do I enable document search in settings?
+ProjectDocuments	What happens after clicking save on project documents?
+ProjectDocuments	saveDocumentIndex
+EditorTree	Filter files by name in explorer
+EditorTree	What controls expanded folders in the file tree?
+EditorTree	expandedPaths
+MemorySettings	Where can I forget a memory from settings?
+MemorySettings	How does a user add a new remembered fact?
+MemorySettings	memoryUpdateFact
+tool_validation	Reject invalid tool arguments before execution
+tool_validation	How do we check required fields of a JSON schema?
+tool_validation	validate

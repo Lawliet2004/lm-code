@@ -1,0 +1,13 @@
+# Copy this folder, change the values and run: kubectl apply -k <folder>
+# Create the secrets first, with ../create-secrets.sh or your secret manager.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: lmcode
+resources: [../base, ingress.yaml]
+components: [../components/postgres, ../components/backup]
+images:
+  - { name: lmcode-enterprise-server, newName: lmcode-enterprise-server, newTag: 0.1.0 }
+patches:
+  - target: { kind: ConfigMap, name: lmcode-server }
+    patch: |
+      - { op: replace, path: /data/LMCODE_PUBLIC_URL, value: https://ai.example.com }

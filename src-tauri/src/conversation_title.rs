@@ -61,12 +61,12 @@ pub(crate) fn normalize_title_prompt(raw: &str) -> Option<String> {
 pub async fn generate(backend: &Backend, prompt: &str) -> Result<String, String> {
     tokio::time::timeout(Duration::from_secs(45), generate_inner(backend, prompt))
         .await
-        .map_err(|_| "Conversation title generation timed out.".to_string())?
+        .map_err(|_| "Thread title generation timed out.".to_string())?
 }
 
 async fn generate_inner(backend: &Backend, prompt: &str) -> Result<String, String> {
     let prompt = normalize_title_prompt(prompt)
-        .ok_or_else(|| "The conversation has no prompt to name.".to_string())?;
+        .ok_or_else(|| "The thread has no prompt to name.".to_string())?;
     let payload = backend.payload(&json!({
         "messages": [
             {
@@ -126,7 +126,7 @@ async fn generate_inner(backend: &Backend, prompt: &str) -> Result<String, Strin
 
 /// Normalize harmless model decoration while keeping the title concise and
 /// Unicode-safe. The first non-empty line is the only model output we expose.
-fn clean_title(raw: &str) -> Option<String> {
+pub(crate) fn clean_title(raw: &str) -> Option<String> {
     let mut filter = crate::chat::ThinkFilter::new();
     let (mut stripped, _) = filter.feed(raw);
     stripped.push_str(&filter.flush().0);
@@ -139,7 +139,10 @@ fn clean_title(raw: &str) -> Option<String> {
     let line = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
     let mut title = line.trim_start_matches(['#', '*', '_', '`', ' ', '\t']);
     for prefix in ["conversation title:", "chat title:", "title:"] {
-        if title.to_lowercase().starts_with(prefix) {
+        if title.len() >= prefix.len()
+            && title.is_char_boundary(prefix.len())
+            && title[..prefix.len()].eq_ignore_ascii_case(prefix)
+        {
             title = title[prefix.len()..].trim_start();
             break;
         }

@@ -303,8 +303,7 @@ fn read_office(bytes: &[u8], format: Format) -> Result<Value, String> {
             let sheets: Vec<String> = names
                 .iter()
                 .filter(|name| name.starts_with("xl/worksheets/sheet") && name.ends_with(".xml"))
-                .cloned()
-                .take(MAX_SLIDES)
+                .take(MAX_SLIDES).cloned()
                 .collect();
             for sheet in sheets {
                 let xml = member_text(&mut archive, &sheet)?;
@@ -318,8 +317,7 @@ fn read_office(bytes: &[u8], format: Format) -> Result<Value, String> {
             let slides: Vec<String> = names
                 .iter()
                 .filter(|name| name.starts_with("ppt/slides/slide") && name.ends_with(".xml"))
-                .cloned()
-                .take(MAX_SLIDES)
+                .take(MAX_SLIDES).cloned()
                 .collect();
             if slides.is_empty() {
                 return Err("This presentation has no readable slides.".into());

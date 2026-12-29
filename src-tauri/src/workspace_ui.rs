@@ -13,23 +13,48 @@ pub struct Project {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskMeta {
+    /// Explicit No Project is different from an older unfiled conversation.
+    #[serde(default)]
+    pub detached: bool,
     pub project_id: Option<String>,
     pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trashed_at: Option<i64>,
     pub pinned: bool,
     #[serde(default)]
     pub side_chat: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_path: Option<String>,
+    /// When the user marked this thread as finished. Later activity reopens it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_at: Option<i64>,
+    /// New activity after this timestamp wakes the thread, even across restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed_at: Option<i64>,
+    /// An absent deadline with a snoozed_at means "until I wake it".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed_until: Option<i64>,
+    /// When the user reopened a settled thread; restarts its inactivity clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_at: Option<i64>,
 }
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceIndex {
     pub projects: Vec<Project>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_projects: Vec<RemovedProject>,
     pub tasks: BTreeMap<String, TaskMeta>,
     #[serde(default)]
     pub last_project_id: Option<String>,
     #[serde(default)]
     pub project_used_at: BTreeMap<String, i64>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct RemovedProject {
+    pub project: Project,
+    pub chats: Vec<String>,
 }
 
 fn touch_project(data: &mut WorkspaceIndex, project_id: &str) {
@@ -108,13 +133,15 @@ pub(crate) fn ensure_project_available(
 }
 
 pub(crate) fn index(store: &crate::store::Store) -> Result<WorkspaceIndex, String> {
+    store.setting("workspace_index_v1")
+}
+
+pub(crate) fn repair_index(store: &crate::store::Store) -> Result<WorkspaceIndex, String> {
     let _guard = WORKSPACE_INDEX_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let mut data: WorkspaceIndex = store.setting("workspace_index_v1")?;
-    // Chats always file under a folder: a conversation whose task meta is
-    // missing or points at a deleted project is healed into the first project
-    // on the next index read (covers script-created and otherwise unfiled rows).
+    // Repair legacy associations only at startup and project changes.
     let reservations = removal_reservations(store)?;
     if let Some(project) = data
         .projects
@@ -122,12 +149,16 @@ pub(crate) fn index(store: &crate::store::Store) -> Result<WorkspaceIndex, Strin
         .find(|project| !path_is_reserved(std::path::Path::new(&project.path), &reservations))
     {
         let mut healed = false;
+        let projects: std::collections::HashSet<_> = data.projects.iter().map(|p| &p.id).collect();
         for conversation in store.list_conversations()? {
+            if data.tasks.get(&conversation.id).is_some_and(|t| t.detached || t.workspace_path.is_some()) {
+                continue;
+            }
             let filed = data
                 .tasks
                 .get(&conversation.id)
                 .and_then(|task| task.project_id.as_ref())
-                .is_some_and(|id| data.projects.iter().any(|p| &p.id == id));
+                .is_some_and(|id| projects.contains(id));
             if !filed {
                 data.tasks.entry(conversation.id).or_default().project_id =
                     Some(project.id.clone());
@@ -147,7 +178,7 @@ pub fn sweep_ephemeral_side_chats(store: &crate::store::Store) -> Result<usize, 
     let _guard = WORKSPACE_INDEX_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let mut data: WorkspaceIndex = store.setting("workspace_index_v1")?;
+    let data: WorkspaceIndex = store.setting("workspace_index_v1")?;
     let stale_ids: Vec<String> = data
         .tasks
         .iter()
@@ -157,14 +188,18 @@ pub fn sweep_ephemeral_side_chats(store: &crate::store::Store) -> Result<usize, 
     if stale_ids.is_empty() {
         return Ok(0);
     }
-    let mut removed = 0usize;
-    for id in &stale_ids {
-        let _ = store.delete_conversation(id);
-        data.tasks.remove(id);
-        removed += 1;
+    // Normally write the index just once. If one row fails, retry each
+    // separately so the others can still be removed.
+    if store.delete_conversations(&stale_ids).is_ok() {
+        return Ok(stale_ids.len());
     }
-    store.save_setting("workspace_index_v1", &data)?;
-    Ok(removed)
+    let mut failure = None;
+    for id in &stale_ids {
+        if let Err(error) = store.delete_conversation(id) {
+            failure = Some(error);
+        }
+    }
+    failure.map_or(Ok(stale_ids.len()), Err)
 }
 
 /// File a conversation under `preferred` when it is still a project, otherwise
@@ -202,7 +237,9 @@ pub fn file_task(
             ensure_workspace_available(store, &folder.path)?;
         }
         let project = project.to_string();
-        data.tasks.entry(id.to_string()).or_default().project_id = Some(project.clone());
+        let task = data.tasks.entry(id.to_string()).or_default();
+        task.detached = false;
+        task.project_id = Some(project.clone());
         touch_project(&mut data, &project);
         data.last_project_id = Some(project);
         store.save_setting("workspace_index_v1", &data)?;
@@ -219,12 +256,13 @@ pub fn inherit_task_meta(
     let mut data = index(store)?;
     let mut meta = data.tasks.get(source_id).cloned().unwrap_or_default();
     meta.archived = false;
+    meta.trashed_at = None;
     meta.side_chat = false;
     let valid = meta
         .project_id
         .as_ref()
         .is_some_and(|id| data.projects.iter().any(|p| &p.id == id));
-    if !valid {
+    if !valid && !meta.detached && meta.workspace_path.is_none() {
         let reservations = removal_reservations(store)?;
         meta.project_id = data
             .projects
@@ -258,7 +296,18 @@ pub fn task_workspace(store: &crate::store::Store, id: &str) -> Result<Option<St
     {
         return Ok(Some(explicit.to_string()));
     }
+    // None allows legacy callers to use the global workspace. An explicit
+    // empty root disables that fallback, just like a folderless draft.
+    if data.tasks.get(id).is_some_and(|t| t.detached && t.project_id.is_none()) {
+        return Ok(Some(String::new()));
+    }
     let project = data.tasks.get(id).and_then(|t| t.project_id.as_ref());
+    if project.is_none() && !data.projects.is_empty() && store.conversation_exists(id)? {
+        let reserved = removal_reservations(store)?;
+        return Ok(data.projects.iter().find(|p| {
+            !path_is_reserved(std::path::Path::new(&p.path), &reserved)
+        }).map(|p| p.path.clone()));
+    }
     Ok(data
         .projects
         .iter()
@@ -288,6 +337,7 @@ pub(crate) fn bind_background_task_workspace(
     let mut data: WorkspaceIndex = store.setting("workspace_index_v1")?;
     if let Some(pid) = project_id.filter(|pid| data.projects.iter().any(|p| p.id == *pid)) {
         let entry = data.tasks.entry(conversation_id.to_string()).or_default();
+        entry.detached = false;
         entry.project_id = Some(pid.to_string());
         entry.workspace_path = None;
     } else if let Some(path) = workspace_path.map(str::trim).filter(|p| !p.is_empty()) {
@@ -316,14 +366,17 @@ pub(crate) fn bind_background_task_workspace(
                     id
                 };
                 let entry = data.tasks.entry(conversation_id.to_string()).or_default();
+                entry.detached = false;
                 entry.project_id = Some(pid);
                 entry.workspace_path = None;
             } else {
                 let entry = data.tasks.entry(conversation_id.to_string()).or_default();
+                entry.detached = false;
                 entry.workspace_path = Some(path.to_string());
             }
         } else {
             let entry = data.tasks.entry(conversation_id.to_string()).or_default();
+            entry.detached = false;
             entry.workspace_path = Some(path.to_string());
         }
     }
@@ -441,6 +494,7 @@ pub(crate) fn prune_isolation_project(
         return Ok(());
     }
     crate::document_index::forget_project(store, path)?;
+    crate::retrieval::service::forget_project(store, path)?;
     data.projects.retain(|project| project.id != id);
     store.save_setting("workspace_index_v1", &data)
 }
@@ -456,23 +510,25 @@ pub async fn project_branches(
     state: tauri::State<'_, crate::AppState>,
     project_ids: std::collections::HashSet<String>,
 ) -> Result<std::collections::HashMap<String, String>, String> {
-    let projects = index(&*state.database()?)?.projects;
-    let mut branches = std::collections::HashMap::new();
-    for project in projects {
-        if project.path.is_empty() || !project_ids.contains(&project.id) {
-            continue;
-        }
-        if let Ok(output) = git(&project.path, &["branch", "--show-current"]).await {
-            let branch = output.trim();
-            let label = if branch.is_empty() {
-                "Detached HEAD"
-            } else {
-                branch
-            };
-            branches.insert(project.id, label.to_owned());
-        }
-    }
-    Ok(branches)
+    use futures_util::stream::{self, StreamExt};
+    let projects: Vec<Project> = index(&*state.database()?)?
+        .projects
+        .into_iter()
+        .filter(|project| !project.path.is_empty() && project_ids.contains(&project.id))
+        .collect();
+    let results = stream::iter(projects.into_iter().map(|project| async move {
+        let branch = current_branch(&project.path).await.ok()?;
+        let label = if branch.is_empty() {
+            "Detached HEAD".to_owned()
+        } else {
+            branch
+        };
+        Some((project.id, label))
+    }))
+    .buffer_unordered(4)
+    .collect::<Vec<_>>()
+    .await;
+    Ok(results.into_iter().flatten().collect())
 }
 
 /// Resolve only registered folders, without loading diffs or changing branches.
@@ -480,17 +536,20 @@ pub async fn project_branches(
 pub async fn project_repositories(
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<std::collections::HashMap<String, String>, String> {
-    let projects = index(&*state.database()?)?.projects;
-    let mut roots = std::collections::HashMap::new();
-    for project in projects {
-        if project.path.is_empty() {
-            continue;
-        }
-        if let Ok(root) = git(&project.path, &["rev-parse", "--show-toplevel"]).await {
-            roots.insert(project.id, root.trim_end().to_owned());
-        }
-    }
-    Ok(roots)
+    use futures_util::stream::{self, StreamExt};
+    let projects: Vec<Project> = index(&*state.database()?)?
+        .projects
+        .into_iter()
+        .filter(|project| !project.path.is_empty())
+        .collect();
+    let results = stream::iter(projects.into_iter().map(|project| async move {
+        let root = git(&project.path, &["rev-parse", "--show-toplevel"]).await.ok()?;
+        Some((project.id, root.trim_end().to_owned()))
+    }))
+    .buffer_unordered(4)
+    .collect::<Vec<_>>()
+    .await;
+    Ok(results.into_iter().flatten().collect())
 }
 
 #[tauri::command]
@@ -541,7 +600,7 @@ fn save_project_record(
     touch_project(&mut data, &project.id);
     data.last_project_id = Some(project.id.clone());
     store.save_setting("workspace_index_v1", &data)?;
-    Ok(data)
+    repair_index(store)
 }
 
 #[derive(Serialize)]
@@ -598,68 +657,188 @@ pub(crate) fn select_task_workspace(
                 .unwrap_or_else(|| "Workspace".into()),
             path: path.clone(),
         });
-    if !data.projects.iter().any(|p| p.id == project.id) {
+    let added = !data.projects.iter().any(|p| p.id == project.id);
+    if added {
         data.projects.push(project.clone());
     }
     if let Some(id) = conversation_id {
-        data.tasks.entry(id.to_string()).or_default().project_id = Some(project.id.clone());
+        let task = data.tasks.entry(id.to_string()).or_default();
+        task.detached = false;
+        task.workspace_path = None;
+        task.project_id = Some(project.id.clone());
     }
     touch_project(&mut data, &project.id);
     data.last_project_id = Some(project.id.clone());
     store.save_setting("workspace_index_v1", &data)?;
     store.save_workspace_path(&path)?;
     Ok(WorkspaceSelection {
-        workspace: data,
+        workspace: if added { repair_index(store)? } else { data },
         project,
     })
 }
 
 #[tauri::command]
 pub async fn remove_project(
+    app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
     id: String,
+    delete_ids: Option<Vec<String>>,
 ) -> Result<WorkspaceIndex, String> {
-    let _guard = state
-        .operation
-        .try_lock()
-        .map_err(|_| "Wait for the active operation.")?;
+    let _guard = state.operation.try_lock().map_err(|_| "Wait for the active operation.")?;
+    let ids = delete_ids.unwrap_or_default();
+    validate_removal(&*state.database()?, &id, &ids)?;
+    let _turns = ids.iter().map(|chat| state.turns.acquire(chat)
+        .map_err(|_| "Stop active responses before removing the project."))
+        .collect::<Result<Vec<_>, _>>()?;
+    for chat in &ids {
+        crate::commands::stop_conversation_resources(&app, &state, chat).await;
+    }
     let store = state.database()?;
-    let mut data = index(&store)?;
-    for (conversation_id, task) in &data.tasks {
-        if task.project_id.as_deref() == Some(&id) {
-            crate::git_tools::ensure_no_conversation_worktree(&store, conversation_id)?;
+    commit_project_removal(&store, &id, &ids)
+}
+
+fn validate_removal(store: &crate::store::Store, id: &str, ids: &[String]) -> Result<WorkspaceIndex, String> {
+    let data = index(store)?;
+    if !data.projects.iter().any(|p| p.id == id) {
+        return Err("Project no longer exists.".into());
+    }
+    let mut members = std::collections::HashSet::new();
+    for (chat, task) in &data.tasks {
+        if task.project_id.as_deref() == Some(id) {
+            crate::git_tools::ensure_no_conversation_worktree(store, chat)?;
+            members.insert(chat.as_str());
         }
     }
+    if !ids.is_empty() && (members.len() != ids.len() || !ids.iter().all(|chat| members.remove(chat.as_str()))) {
+        return Err("Project chats changed. Refresh and confirm removal again.".into());
+    }
+    Ok(data)
+}
+
+fn commit_project_removal(store: &crate::store::Store, id: &str, ids: &[String]) -> Result<WorkspaceIndex, String> {
+    let tx = store.connection.unchecked_transaction().map_err(|e| e.to_string())?;
+    let mut data = validate_removal(store, id, ids)?;
     if let Some(project) = data.projects.iter().find(|project| project.id == id) {
-        crate::document_index::forget_project(&store, &project.path)?;
+        crate::document_index::forget_project(store, &project.path)?;
+        crate::retrieval::service::forget_project(store, &project.path)?;
+        if ids.is_empty() {
+            data.removed_projects.retain(|item| item.project.id != id && item.project.path != project.path);
+            let chats = data.tasks.iter().filter(|(_, task)| task.project_id.as_deref() == Some(id))
+                .map(|(chat, _)| chat.clone()).collect();
+            data.removed_projects.insert(0, RemovedProject { project: project.clone(), chats });
+            data.removed_projects.truncate(20);
+        }
     }
     data.projects.retain(|p| p.id != id);
-    data.project_used_at.remove(&id);
-    if data.last_project_id.as_deref() == Some(&id) {
+    data.project_used_at.remove(id);
+    if data.last_project_id.as_deref() == Some(id) {
         data.last_project_id = None;
     }
     for task in data.tasks.values_mut() {
-        if task.project_id.as_deref() == Some(&id) {
+        if task.project_id.as_deref() == Some(id) {
             task.project_id = None;
+            task.detached = true;
         }
+    }
+    store.save_setting("workspace_index_v1", &data)?;
+    store.delete_chat_rows(ids)?;
+    let result = index(store)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    if !ids.is_empty() { store.cleanup_deleted_chats(); }
+    Ok(result)
+}
+
+#[tauri::command(async)]
+pub fn recover_project(state: tauri::State<'_, crate::AppState>, id: String, forget: bool) -> Result<WorkspaceIndex, String> {
+    let _guard = state.operation.try_lock().map_err(|_| "Wait for active operations to finish.")?;
+    recover_project_record(&*state.database()?, &id, forget)
+}
+
+fn recover_project_record(store: &crate::store::Store, id: &str, forget: bool) -> Result<WorkspaceIndex, String> {
+    let mut data = index(store)?;
+    let pos = data.removed_projects.iter().position(|item| item.project.id == id).ok_or("Project is no longer in recovery.")?;
+    let removed = data.removed_projects.remove(pos);
+    if !forget {
+        let project = removed.project;
+        let path = std::fs::canonicalize(&project.path).map_err(|e| format!("Cannot reopen project: {e}"))?;
+        if path != std::path::Path::new(&project.path) || data.projects.iter().any(|p| p.id == project.id || p.path == project.path) {
+            return Err("The folder has changed or is already registered.".into());
+        }
+        ensure_workspace_available(store, &project.path)?;
+        crate::workspace::Workspace::open(&project.path)?;
+        for chat in removed.chats {
+            if let Some(task) = data.tasks.get_mut(&chat) {
+                if task.detached && task.project_id.is_none() && task.workspace_path.is_none() {
+                    task.project_id = Some(project.id.clone());
+                    task.detached = false;
+                }
+            }
+        }
+        data.projects.push(project);
     }
     store.save_setting("workspace_index_v1", &data)?;
     Ok(data)
 }
 
-pub fn remove_task_meta(store: &crate::store::Store, id: &str) -> Result<(), String> {
+pub(crate) fn remove_task_meta(store: &crate::store::Store, ids: &[String]) -> Result<(), String> {
     let mut data = index(store)?;
-    if data.tasks.remove(id).is_some() {
+    let previous = data.tasks.len();
+    for item in &mut data.removed_projects {
+        item.chats.retain(|chat| !ids.contains(chat));
+    }
+    for id in ids {
+        data.tasks.remove(id);
+    }
+    if data.tasks.len() != previous {
         store.save_setting("workspace_index_v1", &data)?;
     }
     Ok(())
+}
+
+/// Only touch display metadata. Running turns keep their workspace, permissions,
+/// and ownership, so the user can defer a thread without interrupting the agent.
+#[tauri::command(async)]
+pub fn snooze_thread(
+    state: tauri::State<'_, crate::AppState>,
+    id: String,
+    wake: bool,
+    until: Option<i64>,
+) -> Result<WorkspaceIndex, String> {
+    let _guard = state.operation.try_shared().map_err(|_| "Wait for the active operation.")?;
+    set_thread_snooze(&*state.database()?, &id, wake, until, crate::store::now())
+}
+
+fn set_thread_snooze(
+    store: &crate::store::Store,
+    id: &str,
+    wake: bool,
+    until: Option<i64>,
+    now: i64,
+) -> Result<WorkspaceIndex, String> {
+    if !wake && until.is_some_and(|t| t <= now || t > 8_640_000_000_000_000) {
+        return Err("Choose a future time.".into());
+    }
+    if !store.conversation_exists(id)? {
+        return Err("Thread no longer exists.".into());
+    }
+    let mut data = index(store)?;
+    let meta = data.tasks.entry(id.to_owned()).or_default();
+    if meta.archived || meta.trashed_at.is_some() || meta.side_chat {
+        return Err("Restore the thread before snoozing it.".into());
+    }
+    meta.snoozed_at = (!wake).then_some(now);
+    meta.snoozed_until = if wake { None } else { until };
+    meta.active_at = Some(now);
+    meta.settled_at = None;
+    store.save_setting("workspace_index_v1", &data)?;
+    Ok(data)
 }
 
 #[tauri::command]
 pub async fn save_task_meta(
     state: tauri::State<'_, crate::AppState>,
     id: String,
-    meta: TaskMeta,
+    mut meta: TaskMeta,
 ) -> Result<WorkspaceIndex, String> {
     let _guard = state
         .operation
@@ -680,6 +859,10 @@ pub async fn save_task_meta(
         ensure_workspace_available(&store, &folder.path)?;
     }
     let previous_project = data.tasks.get(&id).and_then(|t| t.project_id.clone());
+    if previous_project != meta.project_id {
+        meta.workspace_path = None;
+    }
+    meta.detached = meta.project_id.is_none() && meta.workspace_path.is_none();
     let next_project = meta.project_id.clone();
     data.tasks.insert(id, meta);
     if let Some(project) =
@@ -791,50 +974,82 @@ fn stamp(mut value: Value, id: &str, root: &str, revision: u64) -> Value {
     value
 }
 
-#[tauri::command(async)]
-pub fn workspace_inspect(
+#[tauri::command]
+pub async fn workspace_inspect(
     state: tauri::State<'_, crate::AppState>,
     path: String,
     directory: bool,
     workspace_id: Option<String>,
     root: Option<String>,
 ) -> Result<Value, String> {
-    let store = state.database()?;
-    let saved = store.workspace_path()?;
-    let index = index(&store)?;
-    drop(store);
+    let (saved, index) = {
+        let store = state.database()?;
+        (store.workspace_path()?, index(&store)?)
+    };
     let (id, bound, revision) =
         resolve_search_root(&index, &saved, workspace_id.as_deref(), root.as_deref())?;
-    let value = crate::workspace::Workspace::open(&bound)?.call(
-        if directory { "list_files" } else { "read_file" },
-        if directory {
-            json!({"path": path})
-        } else {
-            json!({"path": path, "line_count": 500})
-        },
-    )?;
+    let bound_for_fs = bound.clone();
+    let value = tokio::task::spawn_blocking(move || {
+        crate::workspace::Workspace::open(&bound_for_fs)?.call(
+            if directory { "list_files" } else { "read_file" },
+            if directory {
+                json!({"path": path})
+            } else {
+                json!({"path": path, "line_count": 500})
+            },
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())??;
     Ok(stamp(value, &id, &bound, revision))
 }
 
-#[tauri::command(async)]
-pub fn workspace_search(
+#[tauri::command]
+pub async fn workspace_search(
     state: tauri::State<'_, crate::AppState>,
     query: String,
     workspace_id: Option<String>,
     root: Option<String>,
 ) -> Result<Value, String> {
-    let store = state.database()?;
-    let saved = store.workspace_path()?;
-    let index = index(&store)?;
-    drop(store);
+    let (saved, index) = {
+        let store = state.database()?;
+        (store.workspace_path()?, index(&store)?)
+    };
     let (id, bound, revision) =
         resolve_search_root(&index, &saved, workspace_id.as_deref(), root.as_deref())?;
-    let value =
-        crate::workspace::Workspace::open(&bound)?.call("search_files", json!({"query": query}))?;
+    let bound_for_fs = bound.clone();
+    let value = tokio::task::spawn_blocking(move || {
+        crate::workspace::Workspace::open(&bound_for_fs)?
+            .call("search_files", json!({"query": query}))
+    })
+    .await
+    .map_err(|error| error.to_string())??;
     Ok(stamp(value, &id, &bound, revision))
 }
 
 pub(crate) async fn git(root: &str, args: &[&str]) -> Result<String, String> {
+    git_with_env(root, args, &[]).await
+}
+
+/// Keeps a background Git command from ever asking the user for a password.
+const UNATTENDED: &[(&str, &str)] = &[
+    ("GIT_ASKPASS", ""),
+    ("SSH_ASKPASS_REQUIRE", "never"),
+    ("GCM_INTERACTIVE", "never"),
+];
+
+async fn git_with_env(
+    root: &str,
+    args: &[&str],
+    environment: &[(&str, &str)],
+) -> Result<String, String> {
+    Ok(git_capture(root,args,environment,false).await?.0)
+}
+
+// Keep a bounded display prefix while hashing every byte of status output.
+pub(crate) async fn git_capture(root:&str,args:&[&str],environment:&[(&str,&str)],digest:bool)
+    -> Result<(String,bool,Vec<u8>),String> {
+    use sha2::{Digest,Sha256};
     use std::process::Stdio;
     use tokio::io::AsyncReadExt;
     const LIMIT: u64 = 800_000;
@@ -858,12 +1073,21 @@ pub(crate) async fn git(root: &str, args: &[&str]) -> Result<String, String> {
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
+        .envs(environment.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
+    // Network transfers and full checkouts legitimately outlast a status query;
+    // killing them midway leaves a half-populated worktree or a failed push.
+    let limit = match args.first() {
+        Some(&"fetch" | &"pull" | &"push") => 180,
+        Some(&"worktree") if args.get(1) != Some(&"list") => 180,
+        Some(&"switch" | &"commit" | &"stash" | &"add" | &"restore") => 60,
+        _ => 15,
+    };
     let operation = async {
         let mut child =
             crate::execution::managed_spawn(cmd).map_err(|e| format!("Cannot run Git: {e}"))?;
@@ -875,7 +1099,10 @@ pub(crate) async fn git(root: &str, args: &[&str]) -> Result<String, String> {
         async fn capture<R: tokio::io::AsyncRead + Unpin>(
             mut reader: R,
             limit: usize,
-        ) -> Result<Vec<u8>, String> {
+            digest: bool,
+        ) -> Result<(Vec<u8>,bool,Vec<u8>), String> {
+            let mut hash=digest.then(Sha256::new);
+            let mut cut=false;
             let mut retained = Vec::new();
             let mut chunk = vec![0u8; 8192];
             loop {
@@ -883,13 +1110,15 @@ pub(crate) async fn git(root: &str, args: &[&str]) -> Result<String, String> {
                 if n == 0 {
                     break;
                 }
+                if let Some(hash)=&mut hash {hash.update(&chunk[..n]);}
+                cut |= retained.len()+n>limit;
                 retained.extend_from_slice(&chunk[..n.min(limit.saturating_sub(retained.len()))]);
             }
-            Ok(retained)
+            Ok((retained,cut,hash.map(|h|h.finalize().to_vec()).unwrap_or_default()))
         }
-        let (output, errors) = tokio::join!(capture(stdout, LIMIT as usize), capture(stderr, 8192));
-        let output = output?;
-        let errors = errors?;
+        let (output, errors) = tokio::join!(capture(stdout, LIMIT as usize,digest), capture(stderr, 8192,false));
+        let (output,cut,hash) = output?;
+        let errors = errors?.0;
         let status = child.wait().await.map_err(|e| e.to_string())?;
         if !status.success() {
             return Err(String::from_utf8_lossy(&errors)
@@ -897,14 +1126,14 @@ pub(crate) async fn git(root: &str, args: &[&str]) -> Result<String, String> {
                 .take(2000)
                 .collect());
         }
-        Ok(String::from_utf8_lossy(&output)
-            .chars()
-            .take(200_000)
-            .collect())
+        let decoded=String::from_utf8_lossy(&output);
+        let mut chars=decoded.chars();
+        let text=chars.by_ref().take(200_000).collect();
+        Ok((text,cut||chars.next().is_some(),hash))
     };
-    tokio::time::timeout(std::time::Duration::from_secs(15), operation)
+    tokio::time::timeout(std::time::Duration::from_secs(limit), operation)
         .await
-        .map_err(|_| "Git timed out.")?
+        .map_err(|_| format!("Git did not finish within {limit} seconds."))?
 }
 
 #[derive(Debug, Deserialize)]
@@ -947,6 +1176,11 @@ pub enum GitAction {
     History,
     CommitDiff {
         id: String,
+    },
+    /// Commits on the current branch since it left `base`.
+    BranchCompare {
+        #[serde(default)]
+        base: Option<String>,
     },
     StashPush {
         #[serde(default)]
@@ -991,21 +1225,96 @@ pub enum GitAction {
         branch: String,
         #[serde(default, rename = "createBranch")]
         create_branch: bool,
+        /// Start a new branch here instead of at the current HEAD.
+        #[serde(default)]
+        base: Option<String>,
     },
     WorktreeRemove {
         path: String,
         confirmed: bool,
+        /// Also discard uncommitted files. Asked for separately in the UI.
+        #[serde(default)]
+        force: bool,
     },
     WorktreePrune,
-    GhPullRequests,
+    WorktreeStatus,
+    /// Read only the current checkout, without walking files or listing refs.
+    CurrentBranch,
+    BranchInfo,
+    /// A short value that changes whenever the repository's state does.
+    SyncToken,
+    /// Update remote-tracking branches in the background, without prompts.
+    AutoFetch,
+    GhPullRequests {
+        #[serde(default)]
+        state: Option<String>,
+        #[serde(default)]
+        search: Option<String>,
+        #[serde(default)]
+        sort: Option<String>,
+        #[serde(default)]
+        after: Option<String>,
+    },
+    GhPullRequestDetail {
+        number: u64,
+    },
+    GhPullRequestDiff {
+        number: u64,
+    },
+    GhPullRequestCheckout {
+        number: u64,
+    },
+    GhPullRequestCreate {
+        title: String,
+        #[serde(default)]
+        body: String,
+        #[serde(default)]
+        base: Option<String>,
+        #[serde(default)]
+        draft: bool,
+    },
+    GhPullRequestComment {
+        number: u64,
+        body: String,
+    },
+    GhPullRequestReview {
+        number: u64,
+        event: String,
+        #[serde(default)]
+        body: String,
+    },
+    GhPullRequestState {
+        number: u64,
+        state: String,
+    },
+    GhPullRequestMerge {
+        number: u64,
+        method: String,
+        /// The commit the user reviewed. GitHub refuses if the head moved.
+        #[serde(rename = "headOid")]
+        head_oid: String,
+        confirmed: bool,
+    },
     GhIssues {
         #[serde(default)]
         state: Option<String>,
+        #[serde(default)]
+        search: Option<String>,
+        #[serde(default)]
+        sort: Option<String>,
+        #[serde(default)]
+        after: Option<String>,
     },
     GhIssueDetail {
         number: u64,
     },
     GhIssueMeta,
+    GhAccounts,
+    /// No account means the GitHub CLI's active one.
+    GhChooseAccount {
+        #[serde(default)]
+        account: Option<accounts::Account>,
+    },
     GhIssueComment {
         number: u64,
         body: String,
@@ -1016,6 +1325,12 @@ pub enum GitAction {
         body: String,
         #[serde(default)]
         labels: Vec<String>,
+    },
+    GhIssueEdit {
+        number: u64,
+        title: String,
+        #[serde(default)]
+        body: String,
     },
     GhIssueState {
         number: u64,
@@ -1045,6 +1360,64 @@ pub enum GitAction {
     Init,
 }
 
+impl GitAction {
+    /// Whether the request can change the index, the working tree or branches.
+    /// Everything else may run while an agent is working.
+    fn changes_workspace(&self) -> bool {
+        !matches!(
+            self,
+            Self::History
+                | Self::CommitDiff { .. }
+                | Self::BranchCompare { .. }
+                | Self::GhAccounts
+                | Self::GhChooseAccount { .. }
+                | Self::WorktreeStatus
+                | Self::CurrentBranch
+                | Self::BranchInfo
+                | Self::SyncToken
+                // Writes only remote-tracking refs, never the user's branches.
+                | Self::AutoFetch
+        ) && !self.github_only()
+    }
+
+    // These actions never change the local checkout, including remote writes.
+    fn github_only(&self) -> bool {
+        matches!(
+            self,
+            Self::GhPullRequests { .. }
+                | Self::GhPullRequestDetail { .. }
+                | Self::GhPullRequestDiff { .. }
+                | Self::GhPullRequestComment { .. }
+                | Self::GhPullRequestReview { .. }
+                | Self::GhPullRequestState { .. }
+                | Self::GhPullRequestMerge { .. }
+                | Self::GhIssues { .. }
+                | Self::GhIssueDetail { .. }
+                | Self::GhIssueMeta
+                | Self::GhIssueComment { .. }
+                | Self::GhIssueCreate { .. }
+                | Self::GhIssueEdit { .. }
+                | Self::GhIssueState { .. }
+                | Self::GhIssueLabels { .. }
+                | Self::GhIssueAssignees { .. }
+                | Self::GhIssueReaction { .. }
+        )
+    }
+
+    fn uses_github(&self) -> bool {
+        self.github_only()
+            || matches!(self, Self::GhAccounts)
+            || matches!(self, Self::GhPullRequestCheckout { .. } | Self::GhPullRequestCreate { .. })
+    }
+
+    fn enforce_github_mode(&self, offline: bool) -> Result<(), String> {
+        if offline && self.uses_github() {
+            return Err("Offline mode is on. Turn it off to access GitHub.".into());
+        }
+        Ok(())
+    }
+}
+
 fn validate_branch_name(name: &str) -> Result<(), String> {
     if name.len() > 240 || name.starts_with('-') || name.trim().is_empty() || name.contains('\0') {
         return Err("Invalid branch name.".into());
@@ -1072,8 +1445,22 @@ fn validate_commit_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+mod accounts;
+mod github;
+
 fn gh_available() -> bool {
-    std::env::var_os("PATH")
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    static CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((at, val)) = *guard {
+            if at.elapsed() < Duration::from_secs(60) {
+                return val;
+            }
+        }
+    }
+    let val = std::env::var_os("PATH")
         .into_iter()
         .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
         .any(|p| {
@@ -1081,7 +1468,11 @@ fn gh_available() -> bool {
                 &p.join(if cfg!(windows) { "gh.exe" } else { "gh" })
                     .to_string_lossy(),
             )
-        })
+        });
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), val));
+    }
+    val
 }
 
 async fn run_gh(root: &str, args: &[&str]) -> Result<String, String> {
@@ -1114,6 +1505,11 @@ async fn run_gh_with_options(
         .kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
+    if let Some((name, token)) = accounts::environment().await? {
+        cmd.env_remove("GITHUB_TOKEN")
+            .env_remove("GITHUB_ENTERPRISE_TOKEN")
+            .env(name, token);
+    }
     let operation = async {
         let mut child =
             crate::execution::managed_spawn(cmd).map_err(|e| format!("Cannot run gh: {e}"))?;
@@ -1142,9 +1538,37 @@ async fn run_gh_with_options(
             .take(max_chars)
             .collect())
     };
-    tokio::time::timeout(std::time::Duration::from_secs(20), operation)
+    // A checkout fetches the branch; everything else is one API call.
+    let limit = if args.starts_with(&["pr", "checkout"]) {
+        180
+    } else {
+        30
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(limit), operation)
         .await
         .map_err(|_| "GitHub CLI timed out.")?
+}
+
+async fn gh_json(root: &str, args: &[&str]) -> Result<Value, String> {
+    let output = run_gh_with_options(root, args, None, 8_000_000).await?;
+    serde_json::from_str(&output).map_err(|e| format!("Could not parse GitHub CLI output: {e}"))
+}
+
+fn validate_pull_number(number: u64) -> Result<String, String> {
+    if number == 0 {
+        return Err("Invalid pull request number.".into());
+    }
+    Ok(number.to_string())
+}
+
+fn validate_gh_body(body: &str, required: bool) -> Result<(), String> {
+    if required && body.trim().is_empty() {
+        return Err("Write a message first.".into());
+    }
+    if body.len() > 65_536 {
+        return Err("The message is too long.".into());
+    }
+    Ok(())
 }
 
 fn validate_issue_state_filter(state: Option<&str>) -> Result<&'static str, String> {
@@ -1269,7 +1693,31 @@ async fn run_gh_graphql(root: &str, query: &str, variables: Value) -> Result<Val
     Ok(parsed)
 }
 
-async fn gh_repo_info(root: &str) -> Result<(String, String, String, String), String> {
+type RepoInfo = (String, String, String, String);
+
+/// The GitHub repository of a folder. Every list and detail request needs it,
+/// and it costs a round trip, so it is remembered for a few minutes.
+async fn gh_repo_info(root: &str) -> Result<RepoInfo, String> {
+    use std::sync::{LazyLock, Mutex};
+    use std::time::{Duration, Instant};
+    static KNOWN: LazyLock<Mutex<std::collections::HashMap<String, (Instant, RepoInfo)>>> =
+        LazyLock::new(Default::default);
+    // A changed remote must not keep answering for the old repository.
+    let remotes = git(root, &["remote", "-v"]).await.unwrap_or_default();
+    let key = format!("{root}\0{remotes}");
+    if let Some((at, info)) = KNOWN.lock().map_err(|e| e.to_string())?.get(&key) {
+        if at.elapsed() < Duration::from_secs(300) {
+            return Ok(info.clone());
+        }
+    }
+    let info = load_repo_info(root).await?;
+    let mut known = KNOWN.lock().map_err(|e| e.to_string())?;
+    known.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(300));
+    known.insert(key, (Instant::now(), info.clone()));
+    Ok(info)
+}
+
+async fn load_repo_info(root: &str) -> Result<RepoInfo, String> {
     let output = run_gh(root, &["repo", "view", "--json", "nameWithOwner,url"]).await?;
     let parsed: Value = serde_json::from_str(&output)
         .map_err(|e| format!("Could not parse GitHub repository info: {e}"))?;
@@ -1289,16 +1737,285 @@ async fn gh_repo_info(root: &str) -> Result<(String, String, String, String), St
     Ok((owner.to_string(), name.to_string(), nwo, url))
 }
 
+/// The user's search words, without qualifiers that would leave this
+/// repository: item numbers are only meaningful inside it.
+fn github_search_text(search: Option<&str>) -> Result<Option<String>, String> {
+    let text = search
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter(|word| {
+            let word = word.trim_start_matches(['-', '(', '"']).to_ascii_lowercase();
+            !["repo:", "org:", "user:", "is:", "state:", "type:", "sort:"]
+                .iter()
+                .any(|qualifier| word.starts_with(qualifier))
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.len() > 200 || text.chars().any(char::is_control) {
+        return Err("Use a shorter search.".into());
+    }
+    Ok((!text.is_empty()).then_some(text))
+}
+
+fn validate_cursor(after: Option<&str>) -> Result<Option<&str>, String> {
+    match after {
+        Some(cursor)
+            if cursor.is_empty()
+                || cursor.len() > 512
+                || !cursor
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '-' | '_')) =>
+        {
+            Err("Invalid page cursor.".into())
+        }
+        other => Ok(other),
+    }
+}
+
+const ISSUE_FIELDS: &str = r#"id number title state stateReason url createdAt updatedAt closedAt
+  author { login avatarUrl }
+  assignees(first: 5) { nodes { login avatarUrl } }
+  labels(first: 20) { nodes { name color description } }
+  comments { totalCount }"#;
+const PULL_FIELDS: &str = r#"id number title state isDraft url createdAt updatedAt additions deletions
+  headRefName baseRefName reviewDecision
+  author { login avatarUrl }
+  labels(first: 20) { nodes { name color description } }
+  comments { totalCount }
+  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }"#;
+
+/// One page of issues or pull requests, with the totals for each state.
+async fn gh_list_page(
+    root: &str,
+    pulls: bool,
+    state: &str,
+    search: Option<&str>,
+    (order, direction, search_order): (&str, &str, &str),
+    after: Option<&str>,
+) -> Result<Value, String> {
+    let (owner, name, nwo, repo_url) = gh_repo_info(root).await?;
+    let (field, kind, fields) = if pulls {
+        ("pullRequests", "PullRequest", PULL_FIELDS)
+    } else {
+        ("issues", "Issue", ISSUE_FIELDS)
+    };
+    let counts = if pulls {
+        "open: pullRequests(states: OPEN) { totalCount } closed: pullRequests(states: CLOSED) { totalCount } merged: pullRequests(states: MERGED) { totalCount }"
+    } else {
+        "open: issues(states: OPEN) { totalCount } closed: issues(states: CLOSED) { totalCount }"
+    };
+    let mut variables = json!({ "owner": owner, "name": name, "after": after });
+    let (query, page) = if let Some(text) = search {
+        let filter = match (pulls, state) {
+            (_, "open") => " is:open",
+            (true, "closed") => " is:closed is:unmerged",
+            (true, "merged") => " is:merged",
+            (false, "closed") => " is:closed",
+            _ => "",
+        };
+        let item = if pulls { "pr" } else { "issue" };
+        variables["query"] = json!(format!("repo:{nwo} is:{item}{filter} sort:{search_order} {text}"));
+        (
+            format!(
+                "query($owner: String!, $name: String!, $after: String, $query: String!) {{
+  repository(owner: $owner, name: $name) {{ {counts} }}
+  search(type: ISSUE, query: $query, first: 50, after: $after) {{
+    pageInfo {{ hasNextPage endCursor }}
+    nodes {{ ... on {kind} {{ {fields} }} }}
+  }}
+}}"
+            ),
+            "/data/search",
+        )
+    } else {
+        variables["states"] = if state == "all" {
+            Value::Null
+        } else {
+            json!([state.to_ascii_uppercase()])
+        };
+        (
+            format!(
+                "query($owner: String!, $name: String!, $after: String, $states: [{kind}State!]) {{
+  repository(owner: $owner, name: $name) {{
+    {counts}
+    page: {field}(first: 50, after: $after, states: $states, orderBy: {{ field: {order}, direction: {direction} }}) {{
+      pageInfo {{ hasNextPage endCursor }}
+      nodes {{ {fields} }}
+    }}
+  }}
+}}"
+            ),
+            "/data/repository/page",
+        )
+    };
+    let reply = run_gh_graphql(root, &query, variables).await?;
+    let page = reply
+        .pointer(page)
+        .filter(|value| !value.is_null())
+        .ok_or("GitHub returned no list for this repository.")?;
+    let items: Vec<Value> = page["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|node| node["number"].is_u64())
+        .map(|node| {
+            let mut item = normalize_graphql_issue_node(node, &nwo);
+            if pulls {
+                for key in [
+                    "isDraft",
+                    "additions",
+                    "deletions",
+                    "headRefName",
+                    "baseRefName",
+                    "reviewDecision",
+                ] {
+                    item[key] = node[key].clone();
+                }
+                item["checks"] = node
+                    .pointer("/commits/nodes/0/commit/statusCheckRollup/state")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+            }
+            item
+        })
+        .collect();
+    let total = |state: &str| reply.pointer(&format!("/data/repository/{state}/totalCount")).cloned();
+    let next = (page["pageInfo"]["hasNextPage"] == true).then(|| page["pageInfo"]["endCursor"].clone());
+    Ok(json!({
+        field: items,
+        "next": next,
+        "counts": { "open": total("open"), "closed": total("closed"), "merged": total("merged") },
+        "repo": { "nameWithOwner": nwo, "url": repo_url, "host": parse_repo_host(&repo_url) },
+    }))
+}
+
+/// A list from GraphQL, or from the plain `gh` listing when that is refused
+/// (an older GitHub Enterprise server, or a token with fewer scopes).
+async fn gh_list(
+    root: &str,
+    pulls: bool,
+    state: &str,
+    search: Option<String>,
+    sort: Option<String>,
+    after: Option<String>,
+) -> Result<Value, String> {
+    let sort = match sort.as_deref().unwrap_or("updated") {
+        "updated" => ("UPDATED_AT", "DESC", "updated-desc"),
+        "newest" => ("CREATED_AT", "DESC", "created-desc"),
+        "oldest" => ("CREATED_AT", "ASC", "created-asc"),
+        _ => return Err("Invalid sort order.".into()),
+    };
+    let search = github_search_text(search.as_deref())?;
+    let after = validate_cursor(after.as_deref())?;
+    let error = match gh_list_page(root, pulls, state, search.as_deref(), sort, after).await {
+        Ok(page) => return Ok(page),
+        Err(error) => error,
+    };
+    if after.is_some() {
+        return Err(error);
+    }
+    let (command, key, fields) = if pulls {
+        ("pr", "pullRequests", "number,title,state,url,headRefName,baseRefName,author,labels,updatedAt,createdAt,additions,deletions,isDraft,reviewDecision")
+    } else {
+        ("issue", "issues", "number,title,state,url,author,labels,assignees,updatedAt,createdAt")
+    };
+    let mut args = vec![command, "list", "--state", state, "--limit", "100", "--json", fields];
+    if let Some(text) = &search {
+        args.extend(["--search", text]);
+    }
+    Ok(json!({ key: gh_json(root, &args).await? }))
+}
+
+/// Changes when HEAD, the index, a changed file, the upstream position or the
+/// stash does, with the current branch name. It must be cheap: open panels ask
+/// every few seconds.
+async fn sync_token(root: &str) -> Result<(String, String,bool), String> {
+    use sha2::{Digest, Sha256};
+    let (status,cut,digest) = match git_capture(
+        root,
+        &[
+            // Never take index.lock: an agent may be running Git right now.
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "--show-stash",
+            "-z",
+            "--untracked-files=all",
+        ], &[],true
+    )
+    .await
+    {
+        Ok(status) => status,
+        Err(error) if error.contains("not a git repository") => return Ok(("none".into(), String::new(),false)),
+        Err(error) => return Err(error),
+    };
+    let branch = status
+        .split('\0')
+        .find_map(|record| record.strip_prefix("# branch.head "))
+        .unwrap_or_default()
+        .to_string();
+    let mut hash = Sha256::new();
+    hash.update(digest);
+    let incomplete=cut||status.split_inclusive('\0').nth(2000).is_some();
+    // Clean checkouts need neither a second Git process nor filesystem reads.
+    let paths = sync_paths(&status);
+    if !paths.is_empty() {
+        let top = cached_git_toplevel(root).await?;
+        hash = tokio::task::spawn_blocking(move || {
+            let top = std::path::Path::new(top.trim_end_matches('\n'));
+            for path in paths {
+                if let Ok(meta) = std::fs::symlink_metadata(top.join(path)) {
+                    hash.update(meta.len().to_le_bytes());
+                    if let Some(age) = meta
+                        .modified()
+                        .ok()
+                        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    {
+                        hash.update(age.as_nanos().to_le_bytes());
+                    }
+                }
+            }
+            hash
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    }
+    Ok((format!("{:x}", hash.finalize()), branch,incomplete))
+}
+
+// Only complete NUL-terminated paths are safe to use from bounded output.
+fn sync_paths(status: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut records = status.split_inclusive('\0').take(2000);
+    while let Some(raw) = records.next() {
+        let Some(record) = raw.strip_suffix('\0') else { break };
+        let fields = match record.as_bytes().first() {
+            Some(b'1') => 9,
+            Some(b'2') => {
+                // The rename source is a literal name, possibly starting with "? ".
+                records.next();
+                10
+            }
+            Some(b'u') => 11,
+            Some(b'?') => 2,
+            _ => continue,
+        };
+        if let Some(path) = record.splitn(fields, ' ').nth(fields - 1) {
+            paths.push(path.to_owned());
+        }
+    }
+    paths
+}
+
 fn normalize_graphql_issue_node(node: &Value, repo_name: &str) -> Value {
     let labels = node
         .pointer("/labels/nodes")
-        .and_then(Value::as_array)
-        .map(|arr| arr.clone())
+        .and_then(Value::as_array).cloned()
         .unwrap_or_default();
     let assignees = node
         .pointer("/assignees/nodes")
-        .and_then(Value::as_array)
-        .map(|arr| arr.clone())
+        .and_then(Value::as_array).cloned()
         .unwrap_or_default();
     let comments_count = node
         .pointer("/comments/totalCount")
@@ -1452,6 +2169,75 @@ fn normalize_graphql_timeline_item(node: &Value) -> Option<Value> {
     }
 }
 
+/// Committed work only. Uncommitted edits belong to the Changes view.
+async fn branch_compare(root: &str, base: Option<String>) -> Result<Value, String> {
+    let refs = git(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)%00%(symref)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )
+    .await?;
+    let current = git(root, &["branch", "--show-current"]).await?;
+    let current = current.trim();
+    let bases: Vec<&str> = refs
+        .lines()
+        .filter_map(|line| line.split_once('\0'))
+        // origin/HEAD only points at another entry.
+        .filter(|(name, target)| target.is_empty() && *name != current)
+        .map(|(name, _)| name)
+        .collect();
+    let default = git(root, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+        .await
+        .unwrap_or_default();
+    let base = match &base {
+        Some(name) => bases
+            .iter()
+            .find(|known| *known == name)
+            .copied()
+            .ok_or("That branch no longer exists.")?,
+        None => match [default.trim(), "main", "master"]
+            .into_iter()
+            .find(|name| bases.contains(name))
+            .or(bases.first().copied())
+        {
+            Some(name) => name,
+            None => return Ok(json!({"bases": [], "commits": 0, "diff": ""})),
+        },
+    };
+    let start = git(root, &["merge-base", base, "HEAD"])
+        .await
+        .map_err(|_| format!("This branch shares no history with {base}."))?;
+    let range = format!("{}..HEAD", start.trim());
+    let commits = git(root, &["rev-list", "--count", &range]).await?;
+    let (diff, truncated, _) = git_capture(
+        root,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--find-renames",
+            &range,
+            "--",
+        ],
+        &[],
+        false,
+    )
+    .await?;
+    Ok(json!({
+        "base": base,
+        "bases": bases,
+        "mergeBase": start.trim(),
+        "commits": commits.trim().parse::<u64>().unwrap_or(0),
+        "diff": diff,
+        "truncated": truncated,
+    }))
+}
+
 fn parse_worktrees(output: &str) -> Vec<Value> {
     let mut result = Vec::new();
     for (idx, block) in output.split("\n\n").enumerate() {
@@ -1464,6 +2250,8 @@ fn parse_worktrees(output: &str) -> Vec<Value> {
         let mut branch = String::new();
         let mut bare = false;
         let mut detached = false;
+        let mut locked = false;
+        let mut prunable = false;
         for line in block.lines() {
             if let Some(p) = line.strip_prefix("worktree ") {
                 path = p.trim().to_string();
@@ -1476,6 +2264,10 @@ fn parse_worktrees(output: &str) -> Vec<Value> {
                 bare = true;
             } else if line == "detached" {
                 detached = true;
+            } else if line == "locked" || line.starts_with("locked ") {
+                locked = true;
+            } else if line == "prunable" || line.starts_with("prunable ") {
+                prunable = true;
             }
         }
         if !path.is_empty() {
@@ -1485,6 +2277,8 @@ fn parse_worktrees(output: &str) -> Vec<Value> {
                 "branch": branch,
                 "bare": bare,
                 "detached": detached,
+                "locked": locked,
+                "prunable": prunable,
                 "main": idx == 0,
             }));
         }
@@ -1554,12 +2348,68 @@ pub async fn workspace_git_action(
     root: String,
     request: GitAction,
 ) -> Result<Value, String> {
-    let _guard = state
-        .operation
-        .try_lock()
-        .map_err(|_| "Wait for the active operation.")?;
+    let _guard = if request.changes_workspace() {
+        Some(
+            state
+                .operation
+                .try_lock()
+                .map_err(|_| "An agent is working. Try again when it finishes.")?,
+        )
+    } else {
+        None
+    };
     let root = bound_root(&state, &root)?;
-    perform_git_action(&root, request).await
+    // Initial loads and manual refreshes bypass the frontend sync timer.
+    if request.uses_github() || matches!(request, GitAction::AutoFetch) {
+        let offline = state.database()?.setting::<bool>("offline_mode")?;
+        if offline && matches!(request, GitAction::AutoFetch) {
+            return Ok(json!({ "fetched": false }));
+        }
+        request.enforce_github_mode(offline)?;
+    }
+    // A conversation may be filed in the worktree being removed.
+    const OWNER: &str = "settings";
+    let reserved = match &request {
+        GitAction::WorktreeRemove {
+            path,
+            confirmed: true,
+            ..
+        } => {
+            let target = std::path::Path::new(&root).join(path.trim());
+            if target.is_dir() {
+                reserve_worktree_removal(&*state.database()?, &target, OWNER)?;
+                Some(
+                    resolve_workspace_path(&target)
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let account = match &request {
+        GitAction::GhChooseAccount { account } => {
+            accounts::choose(&*state.database()?, &root, account.clone())?;
+            return Ok(json!({"chosen": account}));
+        }
+        GitAction::GhAccounts => {
+            let chosen = accounts::chosen(&*state.database()?, &root)?;
+            // The CLI fails when any saved account expired, but still lists all.
+            let status = match run_gh(&root, &["auth", "status"]).await {
+                Ok(text) | Err(text) => text,
+            };
+            return Ok(json!({"accounts": accounts::parse(&status), "chosen": chosen}));
+        }
+        request if request.uses_github() => accounts::chosen(&*state.database()?, &root)?,
+        _ => None,
+    };
+    let result = accounts::scope(account, perform_git_action(&root, request)).await;
+    if let Some(path) = reserved {
+        release_worktree_removal(&*state.database()?, &path, OWNER)?;
+    }
+    result
 }
 
 pub(crate) async fn perform_git_action(root: &str, request: GitAction) -> Result<Value, String> {
@@ -1710,6 +2560,7 @@ pub(crate) async fn perform_git_action(root: &str, request: GitAction) -> Result
                 "diff": diff.chars().take(200_000).collect::<String>(),
             }));
         }
+        GitAction::BranchCompare { base } => return branch_compare(root, base).await,
         GitAction::StashPush {
             message,
             include_untracked,
@@ -1803,6 +2654,7 @@ pub(crate) async fn perform_git_action(root: &str, request: GitAction) -> Result
             path,
             branch,
             create_branch,
+            base,
         } => {
             let trimmed_path = path.trim();
             if trimmed_path.is_empty()
@@ -1815,12 +2667,21 @@ pub(crate) async fn perform_git_action(root: &str, request: GitAction) -> Result
             validate_branch_name(&branch)?;
             git(root, &["check-ref-format", "--branch", &branch]).await?;
             if create_branch {
-                git(root, &["worktree", "add", "-b", &branch, trimmed_path]).await?;
+                let mut args = vec!["worktree", "add", "-b", &branch, trimmed_path];
+                if let Some(base) = base.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+                    validate_branch_name(base)?;
+                    args.push(base);
+                }
+                git(root, &args).await?;
             } else {
                 git(root, &["worktree", "add", trimmed_path, &branch]).await?;
             }
         }
-        GitAction::WorktreeRemove { path, confirmed } => {
+        GitAction::WorktreeRemove {
+            path,
+            confirmed,
+            force,
+        } => {
             if !confirmed {
                 return Err("Confirm worktree removal first.".into());
             }
@@ -1847,451 +2708,61 @@ pub(crate) async fn perform_git_action(root: &str, request: GitAction) -> Result
             if entry["main"].as_bool() == Some(true) {
                 return Err("Cannot remove the main repository worktree.".into());
             }
-            git(root, &["worktree", "remove", trimmed_path]).await?;
+            if entry["locked"].as_bool() == Some(true) {
+                return Err("This worktree is locked. Unlock it before removing it.".into());
+            }
+            if force {
+                git(root, &["worktree", "remove", "--force", trimmed_path]).await?;
+            } else {
+                git(root, &["worktree", "remove", trimmed_path]).await?;
+            }
+        }
+        GitAction::WorktreeStatus => {
+            let entries = parse_worktrees(&git(root, &["worktree", "list", "--porcelain"]).await?);
+            let mut result = Vec::new();
+            for entry in entries.iter().take(40) {
+                let path = entry["path"].as_str().unwrap_or("");
+                if entry["bare"] == true || entry["prunable"] == true {
+                    continue;
+                }
+                // A failure is unknown, never "clean".
+                let changed = git(path, &["status", "--porcelain", "--untracked-files=normal"])
+                    .await
+                    .ok()
+                    .map(|out| out.lines().count());
+                let commit = git(path, &["log", "-1", "--format=%s%x00%cI"])
+                    .await
+                    .unwrap_or_default();
+                let (subject, date) = commit.trim().split_once('\0').unwrap_or(("", ""));
+                result.push(json!({
+                    "path": path, "changed": changed, "subject": subject, "date": date,
+                }));
+            }
+            return Ok(json!({ "worktrees": result }));
         }
         GitAction::WorktreePrune => {
             git(root, &["worktree", "prune"]).await?;
         }
-        GitAction::GhIssues { state } => {
-            let filter = validate_issue_state_filter(state.as_deref())?;
-            if let Ok((owner, name, nwo, repo_url)) = gh_repo_info(root).await {
-                let states = match filter {
-                    "open" => json!(["OPEN"]),
-                    "closed" => json!(["CLOSED"]),
-                    _ => json!(["OPEN", "CLOSED"]),
-                };
-                let query = r#"
-query($owner: String!, $name: String!, $states: [IssueState!], $limit: Int!) {
-  repository(owner: $owner, name: $name) {
-    nameWithOwner
-    url
-    issues(first: $limit, states: $states, orderBy: { field: UPDATED_AT, direction: DESC }) {
-      nodes {
-        id
-        number
-        title
-        state
-        stateReason
-        url
-        createdAt
-        updatedAt
-        closedAt
-        author { login avatarUrl }
-        assignees(first: 5) { nodes { login avatarUrl } }
-        labels(first: 20) { nodes { name color description } }
-        comments { totalCount }
-      }
-    }
-  }
-}"#;
-                if let Ok(parsed) = run_gh_graphql(
-                    root,
-                    query,
-                    json!({ "owner": owner, "name": name, "states": states, "limit": 100 }),
-                )
-                .await
-                {
-                    let nodes = parsed
-                        .pointer("/data/repository/issues/nodes")
-                        .and_then(Value::as_array);
-                    if let Some(arr) = nodes {
-                        let issues: Vec<Value> = arr
-                            .iter()
-                            .filter(|n| !n.is_null())
-                            .map(|n| normalize_graphql_issue_node(n, &nwo))
-                            .collect();
-                        let host = parse_repo_host(&repo_url);
-                        return Ok(json!({
-                            "issues": issues,
-                            "repo": { "nameWithOwner": nwo, "url": repo_url, "host": host },
-                        }));
-                    }
-                }
-            }
-            let output = run_gh(
-                root,
-                &[
-                    "issue",
-                    "list",
-                    "--state",
-                    filter,
-                    "--limit",
-                    "100",
-                    "--json",
-                    "number,title,state,url,author,labels,assignees,updatedAt,createdAt",
-                ],
-            )
-            .await?;
-            let issues: Value = serde_json::from_str(&output)
-                .map_err(|e| format!("Could not parse GitHub CLI output: {e}"))?;
-            return Ok(json!({ "issues": issues }));
+        GitAction::CurrentBranch => {
+            let branch = current_branch(root).await?;
+            return Ok(json!({ "branch": branch }));
         }
-        GitAction::GhIssueDetail { number } => {
-            let _ = validate_issue_number(number)?;
-            let (owner, name, nwo, repo_url) = gh_repo_info(root).await?;
-            let query = r#"
-query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    issue(number: $number) {
-      id
-      number
-      title
-      state
-      stateReason
-      url
-      body
-      createdAt
-      updatedAt
-      closedAt
-      author { login avatarUrl }
-      assignees(first: 10) { nodes { login avatarUrl } }
-      labels(first: 30) { nodes { name color description } }
-      reactionGroups { content viewerHasReacted reactors { totalCount } }
-      comments(first: 100) {
-        totalCount
-        nodes {
-          id
-          author { login avatarUrl }
-          body
-          createdAt
-          updatedAt
-          url
-          reactionGroups { content viewerHasReacted reactors { totalCount } }
+        GitAction::BranchInfo => {
+            let (branch,branches,upstream)=branch_info(root).await?;
+            return Ok(json!({"repository":true,"branch":branch,"branches":branches,"upstream":upstream}));
         }
-      }
-      timelineItems(
-        first: 100,
-        itemTypes: [
-          LABELED_EVENT,
-          UNLABELED_EVENT,
-          ASSIGNED_EVENT,
-          UNASSIGNED_EVENT,
-          CLOSED_EVENT,
-          REOPENED_EVENT,
-          RENAMED_TITLE_EVENT,
-          MILESTONED_EVENT,
-          DEMILESTONED_EVENT,
-          CROSS_REFERENCED_EVENT,
-          REFERENCED_EVENT
-        ]
-      ) {
-        nodes {
-          __typename
-          ... on LabeledEvent { createdAt actor { login avatarUrl } label { name color } }
-          ... on UnlabeledEvent { createdAt actor { login avatarUrl } label { name color } }
-          ... on AssignedEvent {
-            createdAt
-            actor { login avatarUrl }
-            assignee { ... on User { login avatarUrl } }
-          }
-          ... on UnassignedEvent {
-            createdAt
-            actor { login avatarUrl }
-            assignee { ... on User { login avatarUrl } }
-          }
-          ... on ClosedEvent { createdAt actor { login avatarUrl } stateReason }
-          ... on ReopenedEvent { createdAt actor { login avatarUrl } }
-          ... on RenamedTitleEvent { createdAt actor { login avatarUrl } previousTitle currentTitle }
-          ... on MilestonedEvent { createdAt actor { login avatarUrl } milestoneTitle }
-          ... on DemilestonedEvent { createdAt actor { login avatarUrl } milestoneTitle }
-          ... on CrossReferencedEvent {
-            createdAt
-            actor { login avatarUrl }
-            source {
-              __typename
-              ... on Issue { number title url repository { nameWithOwner } }
-              ... on PullRequest { number title url repository { nameWithOwner } }
-            }
-          }
-          ... on ReferencedEvent {
-            createdAt
-            actor { login avatarUrl }
-            commit { messageHeadline abbreviatedOid url }
-          }
+        GitAction::SyncToken => {
+            let (token, branch,incomplete) = sync_token(root).await?;
+            return Ok(json!({ "token": token, "branch": branch,"incomplete":incomplete }));
         }
-      }
-    }
-  }
-}"#;
-            let parsed = run_gh_graphql(
-                root,
-                query,
-                json!({ "owner": owner, "name": name, "number": number }),
-            )
-            .await?;
-            let node = parsed
-                .pointer("/data/repository/issue")
-                .filter(|v| !v.is_null())
-                .ok_or("Issue not found.")?;
-            let labels = node
-                .pointer("/labels/nodes")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let assignees = node
-                .pointer("/assignees/nodes")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let comments_total = node
-                .pointer("/comments/totalCount")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let comments: Vec<Value> = node
-                .pointer("/comments/nodes")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter(|c| !c.is_null())
-                        .map(|c| {
-                            json!({
-                                "id": c.get("id").cloned().unwrap_or(Value::Null),
-                                "author": c.get("author").cloned().unwrap_or(Value::Null),
-                                "body": c.get("body").cloned().unwrap_or(Value::String(String::new())),
-                                "createdAt": c.get("createdAt").cloned().unwrap_or(Value::Null),
-                                "updatedAt": c.get("updatedAt").cloned().unwrap_or(Value::Null),
-                                "url": c.get("url").cloned().unwrap_or(Value::Null),
-                                "reactions": normalize_graphql_reactions(c.get("reactionGroups")),
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let events: Vec<Value> = node
-                .pointer("/timelineItems/nodes")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(normalize_graphql_timeline_item)
-                        .collect()
-                })
-                .unwrap_or_default();
-            return Ok(json!({
-                "issue": {
-                    "id": node.get("id").cloned().unwrap_or(Value::Null),
-                    "number": node.get("number").cloned().unwrap_or(Value::Null),
-                    "title": node.get("title").cloned().unwrap_or(Value::Null),
-                    "state": node.get("state").cloned().unwrap_or(Value::Null),
-                    "stateReason": node.get("stateReason").cloned().unwrap_or(Value::Null),
-                    "url": node.get("url").cloned().unwrap_or(Value::Null),
-                    "body": node.get("body").cloned().unwrap_or(Value::String(String::new())),
-                    "createdAt": node.get("createdAt").cloned().unwrap_or(Value::Null),
-                    "updatedAt": node.get("updatedAt").cloned().unwrap_or(Value::Null),
-                    "closedAt": node.get("closedAt").cloned().unwrap_or(Value::Null),
-                    "author": node.get("author").cloned().unwrap_or(Value::Null),
-                    "assignees": assignees,
-                    "labels": labels,
-                    "commentsCount": comments_total,
-                    "reactions": normalize_graphql_reactions(node.get("reactionGroups")),
-                    "comments": comments,
-                    "events": events,
-                    "repo": nwo,
-                    "repoUrl": repo_url,
-                }
-            }));
+        GitAction::AutoFetch => {
+            if git(root, &["remote"]).await?.trim().is_empty() {
+                return Ok(json!({ "fetched": false }));
+            }
+            git_with_env(root, &["fetch", "--quiet"], UNATTENDED).await?;
+            return Ok(json!({ "fetched": true }));
         }
-        GitAction::GhIssueMeta => {
-            let (owner, name, nwo, repo_url) = gh_repo_info(root).await?;
-            let query = r#"
-query($owner: String!, $name: String!) {
-  repository(owner: $owner, name: $name) {
-    labels(first: 100, orderBy: { field: NAME, direction: ASC }) {
-      nodes { name color description }
-    }
-    assignableUsers(first: 50) {
-      nodes { login avatarUrl }
-    }
-  }
-}"#;
-            let parsed =
-                run_gh_graphql(root, query, json!({ "owner": owner, "name": name })).await?;
-            let labels = parsed
-                .pointer("/data/repository/labels/nodes")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let assignees = parsed
-                .pointer("/data/repository/assignableUsers/nodes")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            return Ok(json!({
-                "labels": labels,
-                "assignableUsers": assignees,
-                "repo": { "nameWithOwner": nwo, "url": repo_url, "host": parse_repo_host(&repo_url) },
-            }));
-        }
-        GitAction::GhIssueComment { number, body } => {
-            let num = validate_issue_number(number)?;
-            if body.trim().is_empty() {
-                return Err("Comment body cannot be empty.".into());
-            }
-            if body.len() > 65_536 {
-                return Err("Comment body is too long.".into());
-            }
-            run_gh_with_options(
-                root,
-                &["issue", "comment", &num, "--body-file", "-"],
-                Some(body.as_bytes()),
-                20_000,
-            )
-            .await?;
-            return Ok(json!({ "ok": true }));
-        }
-        GitAction::GhIssueCreate {
-            title,
-            body,
-            labels,
-        } => {
-            let trimmed_title = title.trim();
-            if trimmed_title.is_empty() || trimmed_title.len() > 256 || trimmed_title.contains('\0')
-            {
-                return Err("Issue title is required.".into());
-            }
-            if body.len() > 65_536 {
-                return Err("Issue body is too long.".into());
-            }
-            let valid_labels: Vec<String> = labels
-                .iter()
-                .map(|l| validate_label_name(l))
-                .collect::<Result<_, _>>()?;
-            let mut args: Vec<String> = vec![
-                "issue".into(),
-                "create".into(),
-                "--title".into(),
-                trimmed_title.into(),
-                "--body-file".into(),
-                "-".into(),
-            ];
-            for label in valid_labels {
-                args.push("--label".into());
-                args.push(label);
-            }
-            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            let output = run_gh_with_options(root, &refs, Some(body.as_bytes()), 20_000).await?;
-            return Ok(json!({ "ok": true, "url": output.trim() }));
-        }
-        GitAction::GhIssueState { number, state } => {
-            let num = validate_issue_number(number)?;
-            match state.trim().to_ascii_lowercase().as_str() {
-                "open" => {
-                    run_gh(root, &["issue", "reopen", &num]).await?;
-                }
-                "closed" | "completed" => {
-                    run_gh(root, &["issue", "close", &num, "--reason", "completed"]).await?;
-                }
-                "not_planned" | "not-planned" => {
-                    run_gh(root, &["issue", "close", &num, "--reason", "not planned"]).await?;
-                }
-                _ => return Err("Invalid target issue state.".into()),
-            }
-            return Ok(json!({ "ok": true }));
-        }
-        GitAction::GhIssueLabels {
-            number,
-            add,
-            remove,
-        } => {
-            let num = validate_issue_number(number)?;
-            let valid_add: Vec<String> = add
-                .iter()
-                .map(|l| validate_label_name(l))
-                .collect::<Result<_, _>>()?;
-            let valid_remove: Vec<String> = remove
-                .iter()
-                .map(|l| validate_label_name(l))
-                .collect::<Result<_, _>>()?;
-            if valid_add.is_empty() && valid_remove.is_empty() {
-                return Ok(json!({ "ok": true }));
-            }
-            let mut args: Vec<String> = vec!["issue".into(), "edit".into(), num];
-            for label in valid_add {
-                args.push("--add-label".into());
-                args.push(label);
-            }
-            for label in valid_remove {
-                args.push("--remove-label".into());
-                args.push(label);
-            }
-            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            run_gh(root, &refs).await?;
-            return Ok(json!({ "ok": true }));
-        }
-        GitAction::GhIssueAssignees {
-            number,
-            add,
-            remove,
-        } => {
-            let num = validate_issue_number(number)?;
-            let valid_add: Vec<String> = add
-                .iter()
-                .map(|l| validate_github_login(l))
-                .collect::<Result<_, _>>()?;
-            let valid_remove: Vec<String> = remove
-                .iter()
-                .map(|l| validate_github_login(l))
-                .collect::<Result<_, _>>()?;
-            if valid_add.is_empty() && valid_remove.is_empty() {
-                return Ok(json!({ "ok": true }));
-            }
-            let mut args: Vec<String> = vec!["issue".into(), "edit".into(), num];
-            for login in valid_add {
-                args.push("--add-assignee".into());
-                args.push(login);
-            }
-            for login in valid_remove {
-                args.push("--remove-assignee".into());
-                args.push(login);
-            }
-            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            run_gh(root, &refs).await?;
-            return Ok(json!({ "ok": true }));
-        }
-        GitAction::GhIssueReaction {
-            subject_id,
-            content,
-            remove,
-        } => {
-            let valid_id = validate_graphql_id(&subject_id)?;
-            let valid_content = validate_reaction_content(&content)?;
-            let query = if remove {
-                r#"mutation($subjectId: ID!, $content: ReactionContent!) {
-  removeReaction(input: { subjectId: $subjectId, content: $content }) {
-    subject { id }
-  }
-}"#
-            } else {
-                r#"mutation($subjectId: ID!, $content: ReactionContent!) {
-  addReaction(input: { subjectId: $subjectId, content: $content }) {
-    subject { id }
-  }
-}"#
-            };
-            run_gh_graphql(
-                root,
-                query,
-                json!({ "subjectId": valid_id, "content": valid_content }),
-            )
-            .await?;
-            return Ok(json!({ "ok": true }));
-        }
-        GitAction::GhPullRequests => {
-            let output = run_gh(
-                root,
-                &[
-                    "pr",
-                    "list",
-                    "--limit",
-                    "100",
-                    "--json",
-                    "number,title,state,url,headRefName,author,labels,updatedAt,createdAt,additions,deletions,isDraft",
-                ],
-            )
-            .await?;
-            let prs: Value = serde_json::from_str(&output)
-                .map_err(|e| format!("Could not parse GitHub CLI output: {e}"))?;
-            return Ok(json!({ "pullRequests": prs }));
-        }
+        request if request.uses_github() => return github::dispatch(root,request).await,
         GitAction::Init => {
             if git(root, &["rev-parse", "--is-inside-work-tree"])
                 .await
@@ -2301,6 +2772,7 @@ query($owner: String!, $name: String!) {
                 git(root, &["init"]).await?;
             }
         }
+        _ => return Err("Unsupported Git action.".into()),
     }
     inspect_git(root, None).await
 }
@@ -2308,7 +2780,7 @@ query($owner: String!, $name: String!) {
 fn status_files(status: &str) -> Vec<Value> {
     // Porcelain -z emits literal paths (including spaces, newlines and quotes).
     // Renames have a second NUL-delimited original path.
-    let mut records = status.split('\0').filter(|part| !part.is_empty());
+    let mut records = status.split_inclusive('\0').filter_map(|part| part.strip_suffix('\0'));
     let mut files = Vec::new();
     while let Some(record) = records.next() {
         if record.len() < 4 || !record.is_char_boundary(3) {
@@ -2352,23 +2824,129 @@ pub async fn workspace_git(
     inspect_git(&root, branch.as_deref()).await
 }
 
-pub(crate) async fn inspect_git(root: &str, branch: Option<&str>) -> Result<Value, String> {
-    // A missing executable/permission failure is an error; a normal folder is
-    // an intentional empty state, not a raw Git stderr banner.
-    match git(root, &["rev-parse", "--is-inside-work-tree"]).await {
-        Ok(value) if value.trim() == "true" => (),
-        Ok(_) => {
-            return Ok(
-                json!({"repository":false,"branch":"","branches":[],"upstream":null,"status":"","diff":"","files":[]}),
-            )
+async fn cached_git_toplevel(root: &str) -> Result<String, String> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, String)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((at, top)) = guard.get(root) {
+            if at.elapsed() < Duration::from_secs(30) {
+                return Ok(top.clone());
+            }
         }
+    }
+    let top = git(root, &["--no-optional-locks", "rev-parse", "--show-toplevel"]).await?;
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 64 {
+            guard.clear();
+        }
+        guard.insert(root.to_string(), (Instant::now(), top.clone()));
+    }
+    Ok(top)
+}
+
+fn format_short_status(files: &[Value]) -> String {
+    let mut out = String::new();
+    for file in files {
+        let Some(code) = file["status"].as_str() else {
+            continue;
+        };
+        let Some(path) = file["path"].as_str() else {
+            continue;
+        };
+        out.push_str(code);
+        out.push(' ');
+        if let Some(prev) = file["previousPath"].as_str() {
+            out.push_str(prev);
+            out.push_str(" -> ");
+        }
+        out.push_str(path);
+        out.push('\n');
+    }
+    out
+}
+
+async fn current_branch(root: &str) -> Result<String, String> {
+    let branch = git(root, &["--no-optional-locks", "branch", "--show-current"]).await?;
+    Ok(branch.trim().to_owned())
+}
+
+async fn branch_info(root: &str) -> Result<(String, Vec<String>, Option<String>), String> {
+    let (branch_res, refs_res, upstream_res) = tokio::join!(
+        current_branch(root),
+        git(
+            root,
+            &[
+                "--no-optional-locks",
+                "for-each-ref",
+                "--format=%(refname:short)",
+                "refs/heads/"
+            ],
+        ),
+        git(
+            root,
+            &[
+                "--no-optional-locks",
+                "rev-parse",
+                "--abbrev-ref",
+                "--symbolic-full-name",
+                "@{u}"
+            ],
+        )
+    );
+    let branch = branch_res?;
+    let mut branches = refs_res?
+        .lines()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    if !branch.is_empty() && !branches.contains(&branch) {
+        branches.push(branch.clone());
+    }
+    let upstream = upstream_res
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    Ok((branch, branches, upstream))
+}
+
+pub(crate) async fn inspect_git(root: &str, branch: Option<&str>) -> Result<Value, String> {
+    // Combine inside-work-tree, prefix, and toplevel into one rev-parse call.
+    let rev = match git(
+        root,
+        &[
+            "--no-optional-locks",
+            "rev-parse",
+            "--is-inside-work-tree",
+            "--show-prefix",
+            "--show-toplevel",
+        ],
+    )
+    .await
+    {
+        Ok(value) => value,
         Err(error) if error.contains("not a git repository") => {
             return Ok(
                 json!({"repository":false,"branch":"","branches":[],"upstream":null,"status":"","diff":"","files":[]}),
             )
         }
         Err(error) => return Err(error),
+    };
+    let mut rev_lines = rev.split('\n');
+    let inside = rev_lines.next().unwrap_or("").trim();
+    if inside != "true" {
+        return Ok(
+            json!({"repository":false,"branch":"","branches":[],"upstream":null,"status":"","diff":"","files":[]}),
+        );
     }
+    let prefix = rev_lines.next().unwrap_or("").trim_end_matches('\r').to_string();
+    let repo_root = rev_lines
+        .next()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| root.to_string());
+
     if let Some(branch) = branch {
         if branch.starts_with('-') || branch.len() > 240 || branch.trim().is_empty() {
             return Err("Invalid branch.".into());
@@ -2377,112 +2955,145 @@ pub(crate) async fn inspect_git(root: &str, branch: Option<&str>) -> Result<Valu
         // Never force checkout, reset, or discard changes.
         git(root, &["switch", branch]).await?;
     }
-    // Working tree versus HEAD covers staged and unstaged edits; a repository
-    // without commits has no HEAD, so combine staged and unstaged diffs.
-    let diff = match git(
-        root,
-        &[
-            "diff",
-            "--relative",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            "HEAD",
-            "--",
-            ".",
-        ],
-    )
-    .await
-    {
-        Ok(diff) => diff,
-        // An unborn repository still has staged changes. Diff against Git's
-        // empty tree as well as the working tree rather than losing the index.
-        Err(_) => {
-            let staged = git(
-                root,
-                &[
-                    "diff",
-                    "--relative",
-                    "--cached",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--no-color",
-                    "--",
-                    ".",
-                ],
-            )
-            .await?;
-            let unstaged = git(
-                root,
-                &[
-                    "diff",
-                    "--relative",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--no-color",
-                    "--",
-                    ".",
-                ],
-            )
-            .await?;
-            format!("{staged}{unstaged}")
-        }
-    };
-    let prefix = git(root, &["rev-parse", "--show-prefix"])
-        .await?
-        .trim_end_matches('\n')
-        .to_string();
-    let files = status_files(
-        &git(
+
+    // Run all independent read-only git inspections concurrently with --no-optional-locks.
+    let diff_fut = async {
+        match git(
             root,
             &[
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--untracked-files=all",
+                "--no-optional-locks",
+                "diff",
+                "--relative",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "HEAD",
                 "--",
                 ".",
             ],
         )
-        .await?,
-    )
-    .into_iter()
-    .filter_map(|mut file| {
-        let path = file["path"].as_str()?.strip_prefix(&prefix)?.to_string();
-        file["path"] = json!(path);
-        if let Some(previous) = file["previousPath"].as_str() {
-            file["previousPath"] = json!(previous.strip_prefix(&prefix).unwrap_or(previous));
+        .await
+        {
+            Ok(diff) => Ok(diff),
+            Err(_) => {
+                let (staged, unstaged) = tokio::join!(
+                    git(
+                        root,
+                        &[
+                            "--no-optional-locks",
+                            "diff",
+                            "--relative",
+                            "--cached",
+                            "--no-ext-diff",
+                            "--no-textconv",
+                            "--no-color",
+                            "--",
+                            ".",
+                        ],
+                    ),
+                    git(
+                        root,
+                        &[
+                            "--no-optional-locks",
+                            "diff",
+                            "--relative",
+                            "--no-ext-diff",
+                            "--no-textconv",
+                            "--no-color",
+                            "--",
+                            ".",
+                        ],
+                    )
+                );
+                Ok::<String, String>(format!("{}{}", staged?, unstaged?))
+            }
         }
-        Some(file)
-    })
-    .collect::<Vec<_>>();
-    let branch = git(root, &["branch", "--show-current"])
-        .await?
-        .trim()
-        .to_string();
-    let mut branches = git(
+    };
+    let status_fut = git_capture(
         root,
-        &["for-each-ref", "--format=%(refname:short)", "refs/heads/"],
-    )
-    .await?
-    .lines()
-    .map(str::to_string)
-    .collect::<Vec<_>>();
-    if !branch.is_empty() && !branches.contains(&branch) {
-        branches.push(branch.clone());
-    }
-    let upstream = git(
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--",
+            ".",
+        ],
+        &[],
+        false,
+    );
+    let branch_fut = branch_info(root);
+    let remotes_fut = git(root, &["--no-optional-locks", "remote", "-v"]);
+    let stashes_fut = git(
         root,
-        &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
-    )
-    .await
-    .ok()
-    .map(|value| value.trim().to_string())
-    .filter(|value| !value.is_empty());
+        &[
+            "--no-optional-locks",
+            "stash",
+            "list",
+            "--format=%gd%x00%gs",
+        ],
+    );
+    let worktrees_fut = git(
+        root,
+        &["--no-optional-locks", "worktree", "list", "--porcelain"],
+    );
+    let identity_fut = git(
+        root,
+        &[
+            "--no-optional-locks",
+            "config",
+            "--get-regexp",
+            "^user\\.(name|email)$",
+        ],
+    );
+    let staged_tree_fut = git(root, &["write-tree"]);
+
+    let (
+        diff_res,
+        status_res,
+        branch_res,
+        remotes_res,
+        stashes_res,
+        worktrees_res,
+        identity_res,
+        staged_tree_res,
+    ) = tokio::join!(
+        diff_fut,
+        status_fut,
+        branch_fut,
+        remotes_fut,
+        stashes_fut,
+        worktrees_fut,
+        identity_fut,
+        staged_tree_fut
+    );
+
+    let diff = diff_res?;
+    let (raw_status, status_cut, _) = status_res?;
+    let files = status_files(&raw_status)
+        .into_iter()
+        .filter_map(|mut file| {
+            let path = file["path"].as_str()?.strip_prefix(&prefix)?.to_string();
+            file["path"] = json!(path);
+            if let Some(previous) = file["previousPath"].as_str() {
+                file["previousPath"] = json!(previous.strip_prefix(&prefix).unwrap_or(previous));
+            }
+            Some(file)
+        })
+        .collect::<Vec<_>>();
+    let short_status = format_short_status(&files);
+    let (branch, branches, upstream) = branch_res?;
     let (ahead, behind) = if upstream.is_some() {
         git(
             root,
-            &["rev-list", "--left-right", "--count", "HEAD...@{u}"],
+            &[
+                "--no-optional-locks",
+                "rev-list",
+                "--left-right",
+                "--count",
+                "HEAD...@{u}",
+            ],
         )
         .await
         .ok()
@@ -2496,36 +3107,39 @@ pub(crate) async fn inspect_git(root: &str, branch: Option<&str>) -> Result<Valu
     } else {
         (0, 0)
     };
-    let remotes = git(root, &["remote", "-v"])
-        .await
+    let remotes = remotes_res
         .ok()
         .map(|out| parse_remotes(&out))
         .unwrap_or_default();
-    let stashes = git(root, &["stash", "list", "--format=%gd%x00%gs"])
-        .await
+    let stashes = stashes_res
         .ok()
         .map(|out| parse_stashes(&out))
         .unwrap_or_default();
-    let worktrees = git(root, &["worktree", "list", "--porcelain"])
-        .await
+    let worktrees = worktrees_res
         .ok()
         .map(|out| parse_worktrees(&out))
         .unwrap_or_default();
-    let user_name = git(root, &["config", "--get", "user.name"])
-        .await
-        .ok()
-        .map(|v| v.trim().to_string())
-        .unwrap_or_default();
-    let user_email = git(root, &["config", "--get", "user.email"])
-        .await
-        .ok()
-        .map(|v| v.trim().to_string())
-        .unwrap_or_default();
-    let repo_root = git(root, &["rev-parse", "--show-toplevel"])
-        .await
-        .ok()
-        .map(|v| v.trim().to_string())
-        .unwrap_or_else(|| root.to_string());
+    let mut user_name = String::new();
+    let mut user_email = String::new();
+    if let Ok(out) = identity_res {
+        for line in out.lines() {
+            if let Some((k, v)) = line.split_once(' ') {
+                if k == "user.name" {
+                    user_name = v.trim().to_string();
+                } else if k == "user.email" {
+                    user_email = v.trim().to_string();
+                }
+            }
+        }
+    }
+    let staged_tree = staged_tree_res.ok().map(|v| v.trim().to_string());
+    let (diff_out, truncated) = match diff.char_indices().nth(200_000) {
+        Some((byte_idx, _)) => (diff[..byte_idx].to_string(), true),
+        None => {
+            let at_cap = diff.len() >= 200_000 && diff.chars().nth(199_999).is_some();
+            (diff, at_cap)
+        }
+    };
     Ok(json!({
         "repository": true,
         "repoRoot": repo_root,
@@ -2538,12 +3152,13 @@ pub(crate) async fn inspect_git(root: &str, branch: Option<&str>) -> Result<Valu
         "worktrees": worktrees,
         "identity": { "name": user_name, "email": user_email },
         "ghAvailable": gh_available(),
-        "stagedTree": git(root, &["write-tree"]).await.ok().map(|v| v.trim().to_string()),
+        "stagedTree": staged_tree,
         "branches": branches,
-        "status": git(root, &["status", "--short", "--untracked-files=all", "--", "."]).await?,
+        "status": short_status,
         "files": files,
-        "truncated": diff.chars().count() >= 200_000,
-        "diff": diff.chars().take(200_000).collect::<String>(),
+        "incomplete": status_cut || raw_status.split_inclusive('\0').nth(2000).is_some(),
+        "truncated": truncated,
+        "diff": diff_out,
     }))
 }
 
@@ -2590,6 +3205,81 @@ pub fn open_workspace_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn snooze_is_durable_preserves_workspace_and_rejects_invalid_deadlines() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("snooze.sqlite");
+        let store = crate::store::Store::open(&path).unwrap();
+        let id = store.create_conversation().unwrap().id;
+        let mut data = index(&store).unwrap();
+        data.tasks.insert(id.clone(), TaskMeta {
+            workspace_path: Some("/test/worktree".into()),
+            pinned: true,
+            settled_at: Some(11),
+            ..Default::default()
+        });
+        store.save_setting("workspace_index_v1", &data).unwrap();
+        assert!(set_thread_snooze(&store, "missing", false, None, 20).is_err());
+        assert!(set_thread_snooze(&store, &id, false, Some(19), 20).is_err());
+        set_thread_snooze(&store, &id, false, Some(100), 20).unwrap();
+        drop(store);
+        let store = crate::store::Store::open(&path).unwrap();
+        let data = index(&store).unwrap();
+        let meta = &data.tasks[&id];
+        assert_eq!(meta.snoozed_until, Some(100));
+        assert_eq!(meta.snoozed_at, Some(20));
+        assert_eq!(meta.settled_at, None);
+        assert!(meta.pinned);
+        assert_eq!(meta.workspace_path.as_deref(), Some("/test/worktree"));
+        let indefinite = set_thread_snooze(&store, &id, false, None, 40).unwrap();
+        assert_eq!(indefinite.tasks[&id].snoozed_until, None);
+        assert_eq!(indefinite.tasks[&id].snoozed_at, Some(40));
+        let awake = set_thread_snooze(&store, &id, true, None, 60).unwrap();
+        assert_eq!(awake.tasks[&id].snoozed_at, None);
+        assert_eq!(awake.tasks[&id].active_at, Some(60));
+    }
+
+    #[tokio::test]
+    async fn composer_branch_is_read_only_and_preserves_slashes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_str().unwrap();
+        let request: GitAction = serde_json::from_value(json!({"action":"currentBranch"})).unwrap();
+        assert!(!request.changes_workspace());
+        git(root, &["init", "-b", "feature/small"]).await.unwrap();
+        let response = perform_git_action(root, request).await.unwrap();
+        assert_eq!(response, json!({"branch":"feature/small"}));
+        assert!(!temp.path().join(".git/index").exists());
+    }
+
+    #[tokio::test]
+    async fn branch_compare_ignores_base_commits_and_uncommitted_edits() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_str().unwrap();
+        let commit = |name: &'static str| async move {
+            std::fs::write(std::path::Path::new(root).join(name), format!("{name}\n")).unwrap();
+            git(root, &["add", "-A"]).await.unwrap();
+            git(root, &["commit", "-m", name]).await.unwrap();
+        };
+        git(root, &["init", "-b", "main"]).await.unwrap();
+        git(root, &["config", "user.name", "LM Code fixture"]).await.unwrap();
+        git(root, &["config", "user.email", "fixture@example.invalid"]).await.unwrap();
+        commit("first").await;
+        git(root, &["switch", "-c", "feature"]).await.unwrap();
+        commit("mine").await;
+        git(root, &["switch", "main"]).await.unwrap();
+        commit("theirs").await;
+        git(root, &["switch", "feature"]).await.unwrap();
+        std::fs::write(temp.path().join("first"), "uncommitted\n").unwrap();
+        let compare = |base: Option<&str>| {
+            perform_git_action(root, GitAction::BranchCompare { base: base.map(Into::into) })
+        };
+        let result = compare(None).await.unwrap();
+        assert_eq!((&result["base"], &result["commits"]), (&json!("main"), &json!(1)));
+        let diff = result["diff"].as_str().unwrap();
+        assert!(diff.contains("+mine") && !diff.contains("theirs") && !diff.contains("uncommitted"));
+        assert!(compare(Some("--output=x")).await.is_err());
+    }
+
     #[tokio::test]
     async fn git_actions_stage_unstage_confirm_commit_and_keep_disk_changes() {
         let temp = tempfile::tempdir().unwrap();
@@ -2734,6 +3424,49 @@ mod tests {
         .is_err());
     }
     #[test]
+    fn kept_project_can_be_restored_without_moving_refiled_chats() {
+        let store = crate::store::Store::open_memory().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let mut project = Project { name: "Example".into(), path: folder.path().to_string_lossy().into_owned(), ..Default::default() };
+        save_project_record(&store, &mut project).unwrap();
+        let chat = store.create_conversation().unwrap().id;
+        let other = store.create_conversation().unwrap().id;
+        for id in [&chat, &other] { file_task(&store, id, Some(&project.id)).unwrap(); }
+        let mut data = commit_project_removal(&store, &project.id, &[]).unwrap();
+        data.tasks.get_mut(&other).unwrap().project_id = Some("elsewhere".into());
+        store.save_setting("workspace_index_v1", &data).unwrap();
+        let restored = recover_project_record(&store, &project.id, false).unwrap();
+        assert_eq!(restored.tasks[&chat].project_id.as_ref(), Some(&project.id));
+        assert_eq!(restored.tasks[&other].project_id.as_deref(), Some("elsewhere"));
+        assert!(restored.removed_projects.is_empty());
+    }
+
+    #[test]
+    fn project_removal_is_atomic_and_preserves_detached_chats() {
+        let store = crate::store::Store::open_memory().unwrap();
+        let chat = store.create_conversation().unwrap().id;
+        let mut data = WorkspaceIndex::default();
+        for id in ["a", "b"] {
+            data.projects.push(Project { id: id.into(), ..Default::default() });
+        }
+        data.tasks.insert(chat.clone(), TaskMeta { project_id: Some("a".into()), ..Default::default() });
+        store.save_setting("workspace_index_v1", &data).unwrap();
+        assert!(commit_project_removal(&store, "a", &["other".into()]).is_err());
+        store.connection.execute_batch("CREATE TRIGGER block_delete BEFORE DELETE ON conversations BEGIN SELECT RAISE(ABORT, 'blocked'); END;").unwrap();
+        assert!(commit_project_removal(&store, "a", std::slice::from_ref(&chat)).is_err());
+        assert_eq!(index(&store).unwrap().tasks[&chat].project_id.as_deref(), Some("a"));
+        assert_eq!(index(&store).unwrap().projects.len(), 2);
+        commit_project_removal(&store, "a", &[]).unwrap();
+        assert!(repair_index(&store).unwrap().tasks[&chat].detached);
+        assert_eq!(store.list_conversations().unwrap().len(), 1);
+        store.connection.execute_batch("DROP TRIGGER block_delete").unwrap();
+        store.save_setting("workspace_index_v1", &data).unwrap();
+        let after = commit_project_removal(&store, "a", &[chat]).unwrap();
+        assert!(after.tasks.is_empty());
+        assert!(store.list_conversations().unwrap().is_empty());
+    }
+
+    #[test]
     fn same_name_projects_keep_ids_paths_and_task_associations() {
         let temp = tempfile::tempdir().unwrap();
         let store = crate::store::Store::open(&temp.path().join("w.sqlite")).unwrap();
@@ -2858,6 +3591,7 @@ mod tests {
                     pinned: true,
                     side_chat: false,
                     workspace_path: None,
+                    ..Default::default()
                 },
             );
             store.save_setting("workspace_index_v1", &data).unwrap();
@@ -2870,6 +3604,26 @@ mod tests {
         assert!(task_workspace(&store, "other").unwrap().is_none());
         assert!(index(&store).unwrap().tasks[&id].archived);
     }
+    #[test]
+    fn detached_chat_survives_index_repair_and_fork() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = temp.path().join("w.sqlite");
+        let store = crate::store::Store::open(&db).unwrap();
+        let id = store.create_conversation().unwrap().id;
+        let fork = store.create_conversation().unwrap().id;
+        let mut data = WorkspaceIndex::default();
+        data.projects.push(Project { id: "p".into(), name: "first".into(), path: "/first".into() });
+        data.tasks.insert(id.clone(), TaskMeta { detached: true, ..Default::default() });
+        store.save_setting("workspace_index_v1", &data).unwrap();
+        drop(store);
+        let store = crate::store::Store::open(&db).unwrap();
+        assert!(repair_index(&store).unwrap().tasks[&id].project_id.is_none());
+        inherit_task_meta(&store, &id, &fork).unwrap();
+        for chat in [id, fork] {
+            assert_eq!(task_workspace(&store, &chat).unwrap().as_deref(), Some(""));
+        }
+    }
+
     #[test]
     fn index_files_unfiled_conversations_under_first_project() {
         let temp = tempfile::tempdir().unwrap();
@@ -2896,6 +3650,7 @@ mod tests {
                 pinned: true,
                 side_chat: false,
                 workspace_path: None,
+                ..Default::default()
             },
         );
         data.tasks.insert(
@@ -2906,10 +3661,11 @@ mod tests {
                 pinned: false,
                 side_chat: false,
                 workspace_path: None,
+                ..Default::default()
             },
         );
         store.save_setting("workspace_index_v1", &data).unwrap();
-        let healed = index(&store).unwrap();
+        let healed = repair_index(&store).unwrap();
         // A stale folder is refiled to the first project; flags are preserved.
         assert_eq!(healed.tasks[&ghost].project_id.as_deref(), Some("p"));
         assert!(healed.tasks[&ghost].archived);
@@ -3251,16 +4007,35 @@ mod tests {
                 path: wt_str.into(),
                 branch: "wt-branch".into(),
                 create_branch: true,
+                base: Some("HEAD".into()),
             },
         )
         .await
         .unwrap();
         assert_eq!(added_wt["worktrees"].as_array().unwrap().len(), 2);
+        // Uncommitted files are reported, block removal, and need `force`.
+        std::fs::write(wt_dir.join("draft.txt"), "wip").unwrap();
+        let status = perform_git_action(work_str, GitAction::WorktreeStatus)
+            .await
+            .unwrap();
+        assert_eq!(status["worktrees"][1]["changed"], 1);
+        assert!(perform_git_action(
+            work_str,
+            GitAction::WorktreeRemove {
+                path: wt_str.into(),
+                confirmed: true,
+                force: false,
+            }
+        )
+        .await
+        .is_err());
+        assert!(wt_dir.join("draft.txt").exists());
         assert!(perform_git_action(
             work_str,
             GitAction::WorktreeRemove {
                 path: work_str.into(),
                 confirmed: true,
+                force: true,
             }
         )
         .await
@@ -3270,6 +4045,7 @@ mod tests {
             GitAction::WorktreeRemove {
                 path: wt_str.into(),
                 confirmed: true,
+                force: true,
             },
         )
         .await
@@ -3278,6 +4054,203 @@ mod tests {
         perform_git_action(work_str, GitAction::WorktreePrune)
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn github_search_stays_inside_the_repository() {
+        let clean = |text| github_search_text(Some(text)).unwrap();
+        assert_eq!(clean("  crash  on start "), Some("crash on start".into()));
+        assert_eq!(
+            clean("repo:other/repo -org:evil crash label:bug is:closed"),
+            Some("crash label:bug".into())
+        );
+        assert_eq!(clean(" repo:a/b "), None);
+        assert_eq!(github_search_text(None).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn status_digest_includes_bytes_after_display_cutoff(){
+        let dir=tempfile::tempdir().unwrap();
+        let root=dir.path().to_str().unwrap();
+        git(root,&["init"]).await.unwrap();
+        let mut outputs=Vec::new();
+        for suffix in ["one","two"]{
+            std::fs::write(dir.path().join("blob"),format!("{}{suffix}","a".repeat(800_001))).unwrap();
+            let oid=git(root,&["hash-object","-w","blob"]).await.unwrap();
+            let (prefix,cut,digest)=git_capture(root,&["cat-file","blob",oid.trim()],&[],true).await.unwrap();
+            assert!(cut);
+            assert_eq!(prefix.len(),200_000);
+            outputs.push(digest);
+        }
+        assert_ne!(outputs[0],outputs[1]);
+    }
+
+    #[test]
+    fn polling_ignores_headers_rename_sources_and_cut_off_paths() {
+        assert!(sync_paths("# branch.head main\0").is_empty());
+        let status = "2 R. N... 100644 100644 100644 a b R100 new name\0? old\0? real\0? partial";
+        assert_eq!(sync_paths(status), ["new name", "real"]);
+        assert_eq!(status_files("?? real\0?? partial").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn sync_token_moves_with_edits_commits_and_fetched_work() {
+        let temp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            sync_token(temp.path().to_str().unwrap()).await.unwrap().0,
+            "none"
+        );
+        let work = temp.path().join("work");
+        let remote = temp.path().join("remote.git");
+        let other = temp.path().join("other");
+        let base = temp.path().to_str().unwrap();
+        git(base, &["init", "--bare", "-b", "main", remote.to_str().unwrap()])
+            .await
+            .unwrap();
+        for clone in [&work, &other] {
+            git(
+                base,
+                &["clone", remote.to_str().unwrap(), clone.to_str().unwrap()],
+            )
+            .await
+            .unwrap();
+            let clone = clone.to_str().unwrap();
+            git(clone, &["config", "user.name", "Fixture"]).await.unwrap();
+            git(clone, &["config", "user.email", "fixture@example.invalid"])
+                .await
+                .unwrap();
+            git(clone, &["config", "commit.gpgsign", "false"]).await.unwrap();
+        }
+        let root = work.to_str().unwrap();
+        let file = work.join("a name.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        let mut seen = vec![sync_token(root).await.unwrap().0];
+        // Nothing changed, so an open panel must not reload.
+        assert_eq!(sync_token(root).await.unwrap().0, seen[0]);
+        // The status text is the same after this edit; only the file differs.
+        std::fs::write(&file, "one two\n").unwrap();
+        seen.push(sync_token(root).await.unwrap().0);
+        git(root, &["add", "-A"]).await.unwrap();
+        seen.push(sync_token(root).await.unwrap().0);
+        git(root, &["commit", "-m", "First"]).await.unwrap();
+        git(root, &["push", "-u", "origin", "HEAD:main"]).await.unwrap();
+        seen.push(sync_token(root).await.unwrap().0);
+
+        let elsewhere = other.to_str().unwrap();
+        git(elsewhere, &["pull", "origin", "main"]).await.unwrap();
+        std::fs::write(other.join("b.txt"), "b\n").unwrap();
+        git(elsewhere, &["add", "-A"]).await.unwrap();
+        git(elsewhere, &["commit", "-m", "Second"]).await.unwrap();
+        git(elsewhere, &["push", "origin", "HEAD:main"]).await.unwrap();
+        // The remote moved, but this checkout does not know until it fetches.
+        assert_eq!(sync_token(root).await.unwrap().0, seen[3]);
+        let fetched = perform_git_action(root, GitAction::AutoFetch).await.unwrap();
+        assert_eq!(fetched["fetched"], true);
+        seen.push(sync_token(root).await.unwrap().0);
+        assert_eq!(inspect_git(root, None).await.unwrap()["behind"], 1);
+        let unique: std::collections::HashSet<_> = seen.iter().collect();
+        assert_eq!(unique.len(), seen.len(), "{seen:?}");
+        // Fetching leaves the user's files and branch alone.
+        assert!(!work.join("b.txt").exists());
+    }
+
+    /// Reads a public repository through the signed-in GitHub CLI.
+    #[tokio::test]
+    #[ignore = "needs network access and a signed-in gh"]
+    async fn live_github_lists_page_and_search() {
+        const SORT: (&str, &str, &str) = ("CREATED_AT", "ASC", "created-asc");
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_str().unwrap();
+        git(root, &["init"]).await.unwrap();
+        git(
+            root,
+            &["remote", "add", "origin", "https://github.com/cli/cli.git"],
+        )
+        .await
+        .unwrap();
+        for (pulls, key, states) in [
+            (true, "pullRequests", ["open", "merged"]),
+            (false, "issues", ["open", "closed"]),
+        ] {
+            for state in states {
+                let first = gh_list_page(root, pulls, state, None, SORT, None).await.unwrap();
+                let items = first[key].as_array().unwrap();
+                assert!(!items.is_empty(), "{key} {state}");
+                assert!(first["counts"]["open"].is_u64());
+                for item in items {
+                    assert_eq!(item["state"], state.to_uppercase());
+                }
+                if let Some(cursor) = first["next"].as_str() {
+                    let cursor = validate_cursor(Some(cursor)).unwrap();
+                    let second = gh_list_page(root, pulls, state, None, SORT, cursor).await.unwrap();
+                    assert_ne!(second[key][0]["number"], items[0]["number"]);
+                }
+                let found = gh_list_page(root, pulls, state, Some("error"), SORT, None)
+                    .await
+                    .unwrap();
+                assert!(!found[key].as_array().unwrap().is_empty(), "{key} {state} search");
+                assert_eq!(found[key][0]["state"], state.to_uppercase());
+            }
+        }
+    }
+
+    #[test]
+    fn offline_mode_blocks_github_including_checkout_but_keeps_local_history() {
+        for request in [
+            json!({"action":"ghIssues"}),
+            json!({"action":"ghPullRequestDetail","number":4}),
+            json!({"action":"ghPullRequestCheckout","number":4}),
+            json!({"action":"ghPullRequestCreate","title":"Fix"}),
+        ] {
+            let action = serde_json::from_value::<GitAction>(request).unwrap();
+            assert!(action.enforce_github_mode(true).is_err());
+            assert!(action.enforce_github_mode(false).is_ok());
+        }
+        assert!(GitAction::History.enforce_github_mode(true).is_ok());
+    }
+
+    #[test]
+    fn github_reads_do_not_wait_for_a_running_agent() {
+        let action = |value| serde_json::from_value::<GitAction>(value).unwrap();
+        for read in [
+            json!({"action":"ghPullRequests"}),
+            json!({"action":"ghPullRequestDetail","number":4}),
+            json!({"action":"ghIssues","state":"closed"}),
+            json!({"action":"history"}),
+            json!({"action":"worktreeStatus"}),
+            json!({"action":"syncToken"}),
+            json!({"action":"autoFetch"}),
+        ] {
+            assert!(!action(read).changes_workspace());
+        }
+        for write in [
+            json!({"action":"ghPullRequestCheckout","number":4}),
+            json!({"action":"ghPullRequestCreate","title":"Fix"}),
+            json!({"action":"worktreeRemove","path":"x","confirmed":true}),
+            json!({"action":"stageAll"}),
+        ] {
+            assert!(action(write).changes_workspace());
+        }
+    }
+
+    #[tokio::test]
+    async fn pull_request_actions_reject_bad_input_before_running_anything() {
+        for (request, expected) in [
+            (json!({"action":"ghPullRequestDetail","number":0}), "number"),
+            (json!({"action":"ghPullRequestMerge","number":1,"method":"squash","headOid":"abcdef12","confirmed":false}), "Confirm"),
+            (json!({"action":"ghPullRequestMerge","number":1,"method":"--admin","headOid":"abcdef12","confirmed":true}), "method"),
+            (json!({"action":"ghPullRequestMerge","number":1,"method":"merge","headOid":"--admin","confirmed":true}), "commit"),
+            (json!({"action":"ghPullRequestReview","number":1,"event":"requestChanges"}), "message"),
+            (json!({"action":"ghPullRequestCreate","title":" "}), "title"),
+            (json!({"action":"ghIssueEdit","number":1,"title":" "}), "title"),
+            (json!({"action":"ghIssues","after":"x\" }"}), "cursor"),
+            (json!({"action":"ghPullRequests","search":"a".repeat(300)}), "shorter"),
+        ] {
+            let error = perform_git_action("/nonexistent", serde_json::from_value(request).unwrap())
+                .await
+                .unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
     }
 
     #[test]
@@ -3339,6 +4312,7 @@ mod tests {
                 pinned: false,
                 side_chat: false,
                 workspace_path: None,
+                ..Default::default()
             },
         );
         idx.tasks.insert(
@@ -3349,6 +4323,7 @@ mod tests {
                 pinned: false,
                 side_chat: true,
                 workspace_path: None,
+                ..Default::default()
             },
         );
         store.save_setting("workspace_index_v1", &idx).unwrap();
@@ -3360,6 +4335,74 @@ mod tests {
         let after = index(&store).unwrap();
         assert!(after.tasks.contains_key(&regular));
         assert!(!after.tasks.contains_key(&side));
+    }
+
+    #[test]
+    fn failed_side_chat_deletion_keeps_retry_marker_for_next_sweep() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(&temp.path().join("sidechat-retry.sqlite")).unwrap();
+        let blocked = store.create_conversation().unwrap().id;
+        let removable = store.create_conversation().unwrap().id;
+        let mut idx = index(&store).unwrap();
+        for id in [&blocked, &removable] {
+            idx.tasks.insert(
+                id.clone(),
+                TaskMeta {
+                    side_chat: true,
+                    ..Default::default()
+                },
+            );
+        }
+        store.save_setting("workspace_index_v1", &idx).unwrap();
+        store
+            .connection
+            .execute_batch(&format!(
+                "CREATE TRIGGER fail_side_delete BEFORE DELETE ON conversations
+                 WHEN OLD.id='{blocked}' BEGIN SELECT RAISE(ABORT, 'locked'); END;"
+            ))
+            .unwrap();
+
+        assert!(sweep_ephemeral_side_chats(&store).is_err());
+        assert!(store.conversation_exists(&blocked).unwrap());
+        assert!(!store.conversation_exists(&removable).unwrap());
+        let after_fail = index(&store).unwrap();
+        assert!(after_fail.tasks.get(&blocked).is_some_and(|t| t.side_chat));
+        assert!(!after_fail.tasks.contains_key(&removable));
+
+        store
+            .connection
+            .execute_batch("DROP TRIGGER fail_side_delete")
+            .unwrap();
+        assert_eq!(sweep_ephemeral_side_chats(&store).unwrap(), 1);
+        assert!(!store.conversation_exists(&blocked).unwrap());
+        assert!(!index(&store).unwrap().tasks.contains_key(&blocked));
+    }
+
+    #[test]
+    fn isolated_worktree_binding_survives_repair_and_detached_flag() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(&temp.path().join("wt.sqlite")).unwrap();
+        let id = store.create_conversation().unwrap().id;
+        let mut data = WorkspaceIndex::default();
+        data.projects.push(Project {
+            id: "p".into(),
+            name: "first".into(),
+            path: "/first".into(),
+        });
+        data.tasks.insert(
+            id.clone(),
+            TaskMeta {
+                detached: true,
+                workspace_path: Some("/isolated/worktree".into()),
+                ..Default::default()
+            },
+        );
+        store.save_setting("workspace_index_v1", &data).unwrap();
+        assert!(repair_index(&store).unwrap().tasks[&id].project_id.is_none());
+        assert_eq!(
+            task_workspace(&store, &id).unwrap().as_deref(),
+            Some("/isolated/worktree")
+        );
     }
 
     #[test]

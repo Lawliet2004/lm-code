@@ -10,13 +10,13 @@ Open **Settings → Appearance**, or use **View → Appearance**. This separate 
 | Conversation font | IBM Plex Sans, System font, IBM Plex Serif | IBM Plex Sans. Applies to message text and the composer; interface labels retain IBM Plex Sans. Plex fonts are bundled locally. |
 | Text size | 12–20 px, whole pixels | 14 px for conversation text and the composer. |
 | Code size | 11–18 px, whole pixels | 13 px for fenced code blocks, the editor, and terminal. Existing editor content and undo history are preserved when the size changes. |
-| Interface density | Comfortable, Compact | Comfortable. Compact reduces spacing in settings, navigation, and conversations. |
+| Interface density | Comfortable, Compact | Comfortable. Compact reduces spacing in settings, navigation, and threads. |
 | Conversation width | Standard, Wide, Full width | Standard. Composer limits are 824 px, 1080 px, and available width respectively; messages use the corresponding reading width with internal spacing. |
 | Animations | Follow system, Reduce motion | Follow system. Either an OS reduced-motion request or Reduce motion suppresses CSS animations/transitions, makes Jump to latest instant, and disables terminal cursor blinking. |
 
 Use **Gloss intensity** to fine-tune a preset. The live preview updates as you drag. Select **Paper** to turn off gloss without resetting other settings. The same level applies in light and dark mode. The editor and code keep solid backgrounds. A separate layer keeps the conversation readable over wallpaper. The system setting for reduced transparency disables the extra blur and translucency.
 
-The reading preview reflects conversation font, text size, and code size. The theme shortcut in the command palette selects a fixed Light or Dark preference, replacing System. Narrow windows stack preference rows and use horizontal settings navigation.
+The reading preview reflects chat font, text size, and code size. The theme shortcut in the command palette selects a fixed Light or Dark preference, replacing System. Narrow windows stack preference rows and use horizontal settings navigation.
 
 **Reset appearance** restores every default above and saves them immediately. It is disabled when all defaults are active and there is no save error. Reset affects appearance preferences; conversations, drafts, model configuration, and permissions keep their existing storage paths.
 

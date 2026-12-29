@@ -20,7 +20,18 @@ pub fn owns(alias: &str) -> bool {
     ALIASES.contains(&alias)
 }
 pub fn available() -> bool {
-    std::env::var_os("PATH")
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    static CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((at, val)) = *guard {
+            if at.elapsed() < Duration::from_secs(60) {
+                return val;
+            }
+        }
+    }
+    let val = std::env::var_os("PATH")
         .into_iter()
         .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
         .any(|p| {
@@ -28,7 +39,11 @@ pub fn available() -> bool {
                 &p.join(if cfg!(windows) { "git.exe" } else { "git" })
                     .to_string_lossy(),
             )
-        })
+        });
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), val));
+    }
+    val
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -234,7 +249,7 @@ pub(crate) fn ensure_no_conversation_worktree(
         .setting::<Option<Value>>(&worktree_key(conversation_id))?
         .is_some()
     {
-        return Err("Return from this conversation's worktree before deleting the conversation; choose whether to keep or remove it in Work.".into());
+        return Err("Return from this thread's worktree before deleting the thread; choose whether to keep or remove it in Work.".into());
     }
     Ok(())
 }
@@ -333,7 +348,7 @@ pub async fn execute_worktree(
             let previous = {
                 let store = state.database()?;
                 if !store.conversation_exists(conversation_id)? {
-                    return Err("Conversation no longer exists.".into());
+                    return Err("Thread no longer exists.".into());
                 }
                 let previous = crate::workspace_ui::task_workspace(&store, conversation_id)?
                     .unwrap_or_else(|| workspace.to_string());
@@ -381,7 +396,7 @@ pub async fn execute_worktree(
             let record: Value = state
                 .database()?
                 .setting::<Option<Value>>(&key)?
-                .ok_or("No active worktree for this conversation.")?;
+                .ok_or("No active worktree for this thread.")?;
             if args.action == "remove" && record["state"] == "creating" {
                 return Err("Worktree creation is not marked complete; return and keep it, then inspect its path before removing anything.".into());
             }
@@ -474,7 +489,7 @@ pub async fn execute_worktree(
 
 /// These commands represent explicit user actions. Model-triggered worktree
 /// operations still go through the separately approved harness dispatcher.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn conversation_worktree(
     state: tauri::State<'_, crate::AppState>,
     conversation_id: String,
@@ -488,7 +503,7 @@ fn worktree_status(
     conversation_id: &str,
 ) -> Result<Option<Value>, String> {
     if !store.conversation_exists(conversation_id)? {
-        return Err("Conversation no longer exists.".into());
+        return Err("Thread no longer exists.".into());
     }
     let mut record: Option<Value> = store.setting(&worktree_key(conversation_id))?;
     if let Some(value) = record.as_mut() {
@@ -533,7 +548,8 @@ pub async fn enter_conversation_worktree(
     let workspace = {
         let store = state.database()?;
         crate::workspace_ui::task_workspace(&store, &conversation_id)?
-            .ok_or("Choose a project folder for this conversation first.")?
+            .filter(|path| !path.is_empty())
+            .ok_or("Choose a project folder for this thread first.")?
     };
     execute_worktree(
         &state,
@@ -559,7 +575,8 @@ pub async fn exit_conversation_worktree(
     let workspace = {
         let store = state.database()?;
         crate::workspace_ui::task_workspace(&store, &conversation_id)?
-            .ok_or("Choose a project folder for this conversation first.")?
+            .filter(|path| !path.is_empty())
+            .ok_or("Choose a project folder for this thread first.")?
     };
     execute_worktree(
         &state,

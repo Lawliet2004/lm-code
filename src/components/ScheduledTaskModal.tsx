@@ -2,11 +2,9 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'rea
 import {
   Check,
   ChevronDown,
-  Copy,
   Folder,
   GitBranch,
   Monitor,
-  RefreshCw,
   Search,
   X,
 } from 'lucide-react';
@@ -27,9 +25,6 @@ import {
   WEEKDAY_OPTIONS,
   createDefaultSchedule,
   formatBaseBranchLabel,
-  formatNextRunLabel,
-  generateWebhookToken,
-  webhookEndpointPreview,
   type IntervalUnit,
   type ScheduleKind,
   type ScheduledTask,
@@ -60,6 +55,7 @@ interface BranchOption {
 export interface ScheduledTaskDraft {
   name: string;
   prompt: string;
+  steps?: string[];
   environmentId: string;
   environmentLabel: string;
   destination: ScheduledTaskDestination;
@@ -80,7 +76,7 @@ export interface ScheduledTaskModalProps {
   providerHub?: ProviderHub;
   providers?: ProviderConnection[];
   preferredModel?: ModelSelection;
-  runtimeModelPath?: string | null;
+  saveError?: string;
   onSave: (draft: ScheduledTaskDraft, existingId: string | null) => void;
   onClose: () => void;
 }
@@ -89,12 +85,10 @@ function buildModelOptions({
   providerHub,
   providers,
   preferredModel,
-  runtimeModelPath,
 }: {
   providerHub?: ProviderHub;
   providers?: ProviderConnection[];
   preferredModel?: ModelSelection;
-  runtimeModelPath?: string | null;
 }): { options: ModelOption[]; badges: Map<string, string> } {
   const snapshot = providerHub?.snapshot;
   const statuses = snapshot?.statuses ?? [];
@@ -125,7 +119,7 @@ function buildModelOptions({
     }
   }
 
-  const builtIns = listBuiltInDefaultModelOptions(providers ?? [], preferredModel, runtimeModelPath);
+  const builtIns = listBuiltInDefaultModelOptions(providers ?? [], preferredModel);
   for (const entry of builtIns) {
     const provider = entry.selection.providerId
       ? (providers ?? []).find(p => p.id === entry.selection.providerId)
@@ -134,7 +128,7 @@ function buildModelOptions({
     options.push({
       key: `lmcode:${entry.selection.providerId ?? 'local'}:${entry.selection.modelId || 'default'}`,
       group: provider ? provider.name : 'LM Code',
-      subtitle: provider ? 'API provider' : 'Local runtime',
+      subtitle: 'API provider',
       model: {
         instanceId: 'lmcode',
         driver: brand,
@@ -154,12 +148,10 @@ function resolveDefaultModel({
   providerHub,
   providers,
   preferredModel,
-  runtimeModelPath,
 }: {
   providerHub?: ProviderHub;
   providers?: ProviderConnection[];
   preferredModel?: ModelSelection;
-  runtimeModelPath?: string | null;
 }): ScheduledTaskModel {
   const snapshot = providerHub?.snapshot;
   const summary = resolveDefaultProviderSummary({
@@ -167,7 +159,6 @@ function resolveDefaultModel({
     statuses: snapshot?.statuses,
     providers,
     preferredModel,
-    runtimeModelPath,
   });
 
   if (summary.isBuiltIn) {
@@ -205,7 +196,7 @@ export function ScheduledTaskModal({
   providerHub,
   providers,
   preferredModel,
-  runtimeModelPath,
+  saveError,
   onSave,
   onClose,
 }: ScheduledTaskModalProps) {
@@ -220,7 +211,6 @@ export function ScheduledTaskModal({
   const intervalInputId = useId();
   const timeInputId = useId();
   const onceInputId = useId();
-  const webhookInputId = useId();
 
   const initialEnv =
     DEFAULT_ENVIRONMENTS.find(e => e.id === (task?.environmentId ?? defaultEnvironmentId)) ??
@@ -233,12 +223,12 @@ export function ScheduledTaskModal({
         : projects[0]?.id ?? null;
 
   const { options: modelOptions, badges: accountBadges } = useMemo(
-    () => buildModelOptions({ providerHub, providers, preferredModel, runtimeModelPath }),
-    [providerHub, providers, preferredModel, runtimeModelPath],
+    () => buildModelOptions({ providerHub, providers, preferredModel }),
+    [providerHub, providers, preferredModel],
   );
   const fallbackModel = useMemo(
-    () => resolveDefaultModel({ providerHub, providers, preferredModel, runtimeModelPath }),
-    [providerHub, providers, preferredModel, runtimeModelPath],
+    () => resolveDefaultModel({ providerHub, providers, preferredModel }),
+    [providerHub, providers, preferredModel],
   );
 
   const [environmentId, setEnvironmentId] = useState(initialEnv.id);
@@ -251,6 +241,7 @@ export function ScheduledTaskModal({
     task?.workspace ?? 'worktree',
   );
   const [baseBranch, setBaseBranch] = useState(task?.baseBranch ?? '');
+  const [steps, setSteps] = useState<string[]>(task?.steps ?? []);
   const [prompt, setPrompt] = useState(task?.prompt ?? '');
   const [selectedModel, setSelectedModel] = useState<ScheduledTaskModel>(
     task?.model ?? fallbackModel,
@@ -262,7 +253,6 @@ export function ScheduledTaskModal({
   const [modelQuery, setModelQuery] = useState('');
   const [branches, setBranches] = useState<BranchOption[]>([]);
   const [loadingBranches, setLoadingBranches] = useState(false);
-  const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [error, setError] = useState('');
 
   const selectedProject = useMemo(
@@ -298,7 +288,9 @@ export function ScheduledTaskModal({
       return;
     }
     setLoadingBranches(true);
-    api.workspaceGit(undefined, selectedProject.path)
+    (api.workspaceGitAction
+      ? api.workspaceGitAction<import('../lib/types').GitReview>(selectedProject.path, {action:'branchInfo'})
+      : api.workspaceGit(undefined, selectedProject.path))
       .then(git => {
         if (cancelled) return;
         if (git.repository === false) {
@@ -316,7 +308,7 @@ export function ScheduledTaskModal({
         if (git.upstream) pushOption(git.upstream, 'Tracking branch');
         if (git.branch) pushOption(git.branch, 'Current local branch');
         for (const branch of git.branches ?? []) {
-          pushOption(branch, branch.includes('/') ? 'Remote branch' : 'Local branch');
+          pushOption(branch, 'Local branch');
         }
         setBranches(options);
         setBaseBranch(prev => (prev && options.some(o => o.value === prev) ? prev : options[0]?.value ?? prev));
@@ -405,7 +397,7 @@ export function ScheduledTaskModal({
     setError('');
     setSchedule(prev => {
       if (prev.kind === kind) return prev;
-      return createDefaultSchedule(kind, prev.kind === 'webhook' ? prev.token : undefined);
+      return createDefaultSchedule(kind);
     });
   }
 
@@ -418,21 +410,15 @@ export function ScheduledTaskModal({
     });
   }
 
-  async function copyWebhookUrl(token: string) {
-    const url = webhookEndpointPreview(token);
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopiedWebhook(true);
-      window.setTimeout(() => setCopiedWebhook(false), 1800);
-    } catch {
-      // Clipboard may be unavailable in restricted contexts.
-    }
-  }
-
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
     const trimmedName = name.trim();
+    if (steps.some(step => !step.trim())) { setError('Describe each additional step or remove it.'); return; }
     const trimmedPrompt = prompt.trim();
+    if (trimmedName.length > 140 || trimmedPrompt.length > 8000) {
+      setError('Use up to 140 characters for the name and 8,000 for the prompt.');
+      return;
+    }
     if (!trimmedName) {
       setError('Enter a name for this task.');
       nameInputRef.current?.focus();
@@ -463,6 +449,7 @@ export function ScheduledTaskModal({
       {
         name: trimmedName,
         prompt: trimmedPrompt,
+        ...(steps.length || task?.steps ? { steps: steps.map(step => step.trim()) } : {}),
         environmentId: selectedEnv.id,
         environmentLabel: selectedEnv.label,
         destination,
@@ -504,7 +491,7 @@ export function ScheduledTaskModal({
             {task ? 'Edit task' : 'New task'}
           </h2>
           <p id={subtitleId} className="st-modal-subtitle">
-            Run a prompt automatically on an interval, at a fixed time, once at a set date, or when a webhook is called.
+            Save this task, then activate it in Scheduled tasks. Timers and webhooks are inactive until you activate it.
           </p>
           <button
             type="button"
@@ -611,12 +598,12 @@ export function ScheduledTaskModal({
                     {
                       value: 'new-thread' as const,
                       label: 'New thread each run',
-                      sub: 'Start a clean conversation for each execution',
+                      sub: 'Start a clean thread for each execution',
                     },
                     {
                       value: 'reuse-thread' as const,
                       label: 'Reuse dedicated thread',
-                      sub: 'Append runs to a single ongoing conversation',
+                      sub: 'Append runs to a single ongoing thread',
                     },
                   ].map(option => {
                     const isSelected = destination === option.value;
@@ -857,6 +844,14 @@ export function ScheduledTaskModal({
             />
           </div>
 
+          {steps.map((step, i) => <div className="st-field" key={i}>
+            <label className="st-field-label" htmlFor={promptInputId + i}>Step {i + 2} · Requires approval</label>
+            <textarea className="st-textarea" id={promptInputId + i} maxLength={8000} value={step}
+              onChange={event => setSteps(steps.map((v, j) => i === j ? event.target.value : v))} />
+            <button type="button" className="secondary" onClick={() => setSteps(steps.filter((_, j) => j !== i))}>Remove step</button>
+          </div>)}
+          {steps.length < 8 && <button type="button" className="secondary" onClick={() => setSteps([...steps, ''])}>Add approval step</button>}
+
           {/* Model pill button */}
           <div className="st-field">
             <span className="st-field-label" id={`${titleId}-model`}>Model</span>
@@ -1052,49 +1047,19 @@ export function ScheduledTaskModal({
 
               {schedule.kind === 'webhook' && (
                 <>
-                  <div className="st-webhook-row">
-                    <input
-                      id={webhookInputId}
-                      type="text"
-                      readOnly
-                      aria-label="Webhook endpoint preview"
-                      className="st-input st-webhook-input"
-                      value={webhookEndpointPreview(schedule.token)}
-                    />
-                    <button
-                      type="button"
-                      className="st-btn st-btn-secondary st-btn-sm"
-                      onClick={() => void copyWebhookUrl(schedule.token)}
-                    >
-                      {copiedWebhook ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-                      <span>{copiedWebhook ? 'Copied' : 'Copy'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="st-icon-btn"
-                      aria-label="Regenerate webhook token"
-                      title="Regenerate webhook token"
-                      onClick={() => setSchedule({ kind: 'webhook', token: generateWebhookToken() })}
-                    >
-                      <RefreshCw size={14} aria-hidden="true" />
-                    </button>
-                  </div>
-                  <p className="st-schedule-preview">
-                    Inbound webhook delivery activates when the local scheduler service is connected.
+                  <p className="st-schedule-preview" aria-label="Webhook endpoint preview">
+                    Activate the saved task to generate a private localhost URL. Pausing revokes it.
                   </p>
                 </>
               )}
 
-              {schedule.kind !== 'webhook' && (
-                <p className="st-schedule-preview">{formatNextRunLabel(schedule, true)}</p>
-              )}
             </div>
           </div>
         </div>
 
-        {error && (
+        {(error || saveError) && (
           <div className="st-modal-error" role="alert">
-            {error}
+            {error || saveError}
           </div>
         )}
 

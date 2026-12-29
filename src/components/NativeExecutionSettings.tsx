@@ -39,7 +39,7 @@ export function NativeExecutionSettings({ kind }: { kind: 'bash' | 'python' }) {
   return <div className="settings-page">
     <div className="page-heading"><h1>{name}</h1><p>{kind === 'bash' ? 'Run commands with your selected native shell.' : 'Run Python snippets and project scripts with your own interpreter and dependencies.'}</p></div>
     {!nativeAvailable && <p className="catalog-notice">Open the desktop application to configure native execution.</p>}
-    <p className="catalog-notice">Commands run with your account’s filesystem and network permissions — workspace checks are not an operating-system sandbox. Every call follows the conversation’s tool selection and permissions.</p>
+    <p className="catalog-notice">Commands run with your account’s filesystem and network permissions — workspace checks are not an operating-system sandbox. Every call follows the thread’s tool selection and permissions.</p>
     <form onSubmit={event => { event.preventDefault(); void action(save); }}>
       <fieldset disabled={busy || !nativeAvailable || !config}>
         <section className="preference-section" aria-labelledby={`${kind}-policy-heading`}>
@@ -48,7 +48,7 @@ export function NativeExecutionSettings({ kind }: { kind: 'bash' | 'python' }) {
             <div className="preference-row preference-toggle">
               <div className="preference-copy">
                 <label htmlFor={`${kind}-enabled`}>{kind === 'bash' ? 'Enable shell commands' : 'Enable Python execution'}</label>
-                <p>Make the tool available when it’s selected for a conversation.</p>
+                <p>Make the tool available when it’s selected for a thread.</p>
               </div>
               <input id={`${kind}-enabled`} className="switch" type="checkbox" aria-label={kind === 'bash' ? 'Enable shell commands' : 'Enable Python execution'} checked={policy.enabled} onChange={event => change({ enabled: event.target.checked })} />
             </div>
@@ -88,7 +88,7 @@ export function NativeExecutionSettings({ kind }: { kind: 'bash' | 'python' }) {
                 <label htmlFor={`${kind}-workdir`}>Default working directory</label>
                 <p>Relative to the workspace, or an absolute directory inside it.</p>
               </div>
-              <input id={`${kind}-workdir`} aria-label="Default working directory" value={policy.workingDirectory} placeholder="Authorized conversation workspace" onChange={event => change({ workingDirectory: event.target.value })} />
+              <input id={`${kind}-workdir`} aria-label="Default working directory" value={policy.workingDirectory} placeholder="Authorized thread workspace" onChange={event => change({ workingDirectory: event.target.value })} />
             </div>
             <div className="preference-row preference-row-block">
               <div className="field-pair">

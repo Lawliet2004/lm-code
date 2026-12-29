@@ -37,43 +37,90 @@ pub fn relevant(path: &str) -> bool {
     ]
     .contains(&path.rsplit('.').next().unwrap_or(""))
 }
-pub fn inventory(root: &str) -> Result<Value, String> {
-    let workspace = crate::workspace::Workspace::open(root)?;
-    let mut cursor = None;
-    let mut paths = Vec::new();
-    let mut warnings = Vec::new();
-    loop {
-        let mut args = json!({"pattern":"**/*","limit":200,"include_hidden":true});
-        if let Some(c) = cursor.take() {
-            args["cursor"] = c;
+const EXCLUDED_DIRS: &[&str] = &[
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    ".git",
+    ".lmcode-transactions",
+    "coverage",
+    "__pycache__",
+];
+
+fn walk_relevant(
+    dir: &cap_std::fs::Dir,
+    prefix: &str,
+    depth: usize,
+    entries_seen: &mut usize,
+    paths: &mut Vec<String>,
+    warnings: &mut Vec<Value>,
+) {
+    use cap_fs_ext::DirExt;
+    const MAX_DEPTH: usize = 32;
+    const MAX_ENTRIES: usize = 20_000;
+    const MAX_FILES: usize = 4096;
+    if depth > MAX_DEPTH || paths.len() >= MAX_FILES {
+        return;
+    }
+    let Ok(read_dir) = dir.entries() else {
+        return;
+    };
+    for entry in read_dir {
+        if paths.len() >= MAX_FILES {
+            warnings.push(json!({"reason": "file_limit"}));
+            return;
         }
-        let page = workspace.call("glob_files", args)?;
-        if page["incomplete"] == true {
-            warnings.push(json!({"reason":"inventory_limit","details":page["warnings"]}));
+        *entries_seen += 1;
+        if *entries_seen > MAX_ENTRIES {
+            warnings.push(json!({"reason": "inventory_limit"}));
+            return;
         }
-        for entry in page["results"].as_array().into_iter().flatten() {
-            if let Some(path) = entry["path"].as_str() {
-                if relevant(path) {
-                    paths.push(json!(path));
-                    if paths.len() >= 4096 {
-                        warnings.push(json!({"reason":"file_limit"}));
-                        break;
-                    }
-                }
+        let Ok(entry) = entry else { continue };
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.is_empty() || name.contains('\0') {
+            continue;
+        }
+        let Ok(meta) = dir.symlink_metadata(&name) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let rel = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if meta.is_dir() {
+            if EXCLUDED_DIRS.contains(&name.as_str()) {
+                continue;
             }
-        }
-        if paths.len() >= 4096 || page["hasMore"] != true {
-            break;
-        }
-        cursor = page.get("nextCursor").cloned();
-        if cursor.is_none() {
-            warnings.push(json!({"reason":"missing_cursor"}));
-            break;
+            if let Ok(child) = dir.open_dir_nofollow(&name) {
+                walk_relevant(&child, &rel, depth + 1, entries_seen, paths, warnings);
+            }
+        } else if meta.is_file() && relevant(&rel) {
+            paths.push(rel);
         }
     }
-    paths.sort_by_key(Value::to_string);
+}
+
+pub fn inventory(root: &str) -> Result<Value, String> {
+    // Validate workspace root using Workspace::open, then perform a single
+    // no-follow pruned directory walk instead of paginating 21 full tree walks.
+    let _workspace = crate::workspace::Workspace::open(root)?;
+    let dir = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())
+        .map_err(|e| format!("Cannot open workspace directory: {e}"))?;
+    let mut paths = Vec::new();
+    let mut warnings = Vec::new();
+    let mut entries_seen = 0usize;
+    walk_relevant(&dir, "", 0, &mut entries_seen, &mut paths, &mut warnings);
+    paths.sort_unstable();
     paths.dedup();
-    Ok(json!({"paths":paths,"warnings":warnings,"complete":warnings.is_empty()}))
+    let values: Vec<Value> = paths.into_iter().map(Value::String).collect();
+    Ok(json!({"paths": values, "warnings": warnings, "complete": warnings.is_empty()}))
 }
 pub fn snapshot(root: &str, paths: &[Value], allow_absent: bool) -> Result<Value, String> {
     let workspace = crate::workspace::Workspace::open(root)?;

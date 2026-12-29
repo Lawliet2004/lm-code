@@ -5,7 +5,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { ChevronRight, RotateCcw, X } from 'lucide-react';
 import type { Page } from './Sidebar';
 import { SettingsNavigation } from './SettingsNavigation';
-import { getSettingsNavItem } from '../settings/registry';
+import { getSettingsNavItem, getSettingsTabs } from '../settings/registry';
 import '../settings/settings.css';
 
 export function SettingsModal({
@@ -52,7 +52,10 @@ export function SettingsModal({
   }, []);
 
   const currentItem = getSettingsNavItem(page);
-  const currentLabel = currentItem?.label ?? 'General';
+  // The organization's pages have their own navigation entries.
+  const tabs = currentItem?.group === 'Organization' ? [] : getSettingsTabs(page);
+  const root = tabs[0] ?? currentItem;
+  const currentLabel = root?.navLabel ?? root?.label ?? 'General';
 
   return (
     <dialog
@@ -106,13 +109,22 @@ export function SettingsModal({
                 type="button"
                 className="icon-button settings-topbar-close"
                 aria-label="Close settings"
-                title="Back to conversation"
+                title="Back to thread"
                 onClick={onClose}
               >
                 <X size={17} />
               </button>
             </div>
           </header>
+          {tabs.length > 0 && (
+            <nav className="settings-tabs" aria-label={`${currentLabel} pages`}>
+              {tabs.map(tab => (
+                <button key={tab.page} type="button" aria-current={tab.page === page ? 'page' : undefined} onClick={() => onPage(tab.page)}>
+                  {tab.label}
+                </button>
+              ))}
+            </nav>
+          )}
           <div className="settings-scroll" ref={scrollRef}>{children}</div>
         </div>
       </div>

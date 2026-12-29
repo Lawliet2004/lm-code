@@ -37,7 +37,7 @@ impl ChildLease {
             settled: false,
             _permit: permit,
         };
-        let store = crate::store::Store::open(&lease.db)?;
+        let store = crate::store::Store::open_secondary(&lease.db)?;
         let tx = store
             .connection
             .unchecked_transaction()
@@ -96,7 +96,7 @@ impl ChildLease {
             }
             Err(error) => ("failed", RunState::Failed, Some(error.as_str())),
         };
-        let store = crate::store::Store::open(&self.db)?;
+        let store = crate::store::Store::open_secondary(&self.db)?;
         // Persist the actual answer before certifying completion; the small
         // background notice is only a projection of this durable result.
         store.append_run_event(&crate::agent_run::RunEvent {
@@ -114,6 +114,7 @@ impl ChildLease {
         store.settle_subagent(&self.id, status, run_status, error)?;
         self.settled = true;
         self.registry.retire(&self.id);
+        let mut secondary_error: Option<String> = None;
         if self.background {
             let result = match result {
                 Ok(answer) => {
@@ -121,20 +122,32 @@ impl ChildLease {
                 }
                 Err(error) => json!({"childRunId":self.id,"status":status,"error":error}),
             };
-            store.append_message(&self.owner, "tool", &json!({
+            if let Err(err) = store.append_message(&self.owner, "tool", &json!({
                 "request":{"connector":"Subagents","name":"subagent","arguments":{},"decision":"allowed","authorization":"background child settled"},
                 "result":result,
-            }).to_string(), "complete")?;
+            }).to_string(), "complete") {
+                eprintln!("Could not append background subagent settlement notice: {err}");
+                secondary_error = Some(err);
+            }
         }
         let mut parent = self.parent.clone();
-        let rows = store.subagent_runs_for_conversation(&self.owner)?;
-        let mut seen = std::collections::HashSet::new();
-        while seen.insert(parent.clone()) {
-            store.refresh_delegated_metrics(&self.owner, &parent)?;
-            let Some(ancestor) = rows.iter().find(|row| row.child_run_id == parent) else {
-                break;
-            };
-            parent = ancestor.parent_run_id.clone();
+        match store.subagent_runs_for_conversation(&self.owner) {
+            Ok(rows) => {
+                let mut seen = std::collections::HashSet::new();
+                while seen.insert(parent.clone()) {
+                    if let Err(err) = store.refresh_delegated_metrics(&self.owner, &parent) {
+                        eprintln!("Could not refresh delegated metrics for {parent}: {err}");
+                        break;
+                    }
+                    let Some(ancestor) = rows.iter().find(|row| row.child_run_id == parent) else {
+                        break;
+                    };
+                    parent = ancestor.parent_run_id.clone();
+                }
+            }
+            Err(err) => {
+                eprintln!("Could not load subagent runs for metrics refresh: {err}");
+            }
         }
         crate::chat::emit_session_event(
             &store,
@@ -146,6 +159,9 @@ impl ChildLease {
             json!({"status":status,"parentRunId":self.parent}),
             false,
         );
+        if let Some(err) = secondary_error {
+            return Err(err);
+        }
         Ok(())
     }
 }
@@ -154,12 +170,29 @@ impl Drop for ChildLease {
     fn drop(&mut self) {
         self.registry.retire(&self.id);
         if !self.settled {
-            let result = crate::store::Store::open(&self.db).and_then(|store| {
-                store.settle_subagent(&self.id, "interrupted", RunState::OutcomeUnknown,
-                    Some("The child worker ended before terminal settlement. Review recorded operations; do not replay uncertain side effects."))
-            });
-            if let Err(error) = result {
-                eprintln!("Could not settle an interrupted child: {error}");
+            let db = self.db.clone();
+            let id = self.id.clone();
+            // Avoid blocking a Tokio worker thread for up to 5s SQLITE_BUSY inside Drop.
+            let settle = move || {
+                let result = crate::store::Store::open_secondary(&db).and_then(|store| {
+                    store.settle_subagent(
+                        &id,
+                        "interrupted",
+                        RunState::OutcomeUnknown,
+                        Some("The child worker ended before terminal settlement. Review recorded operations; do not replay uncertain side effects."),
+                    )
+                });
+                if let Err(error) = result {
+                    eprintln!("Could not settle an interrupted child: {error}");
+                }
+            };
+            match tokio::runtime::Handle::try_current() {
+                Ok(handle)
+                    if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread =>
+                {
+                    tokio::task::block_in_place(settle);
+                }
+                _ => settle(),
             }
         }
     }

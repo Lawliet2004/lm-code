@@ -6,9 +6,9 @@
 .saved-request { border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-block: 16px; }
 .saved-request h2 { margin: 0 0 6px; font-size: 14px; }
 .saved-request p { color: var(--secondary); margin: 0 0 12px; line-height: 1.5; }
-.saved-request summary { cursor: pointer; color: var(--secondary); }
+.saved-request-body { max-height: 280px; overflow: auto; overscroll-behavior: contain; padding: 10px 12px; border-radius: 8px; background: var(--overlay); font-size: 13.5px; }
 .saved-request-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
-.answer-navigation { margin: 0 0 20px; padding-block: 9px; border-block: 1px solid var(--border); font: 12px/1.5 var(--font-sans); }
+.answer-navigation { margin: 0 0 12px; padding-block: 0; font: 12px/1.5 var(--font-sans); }
 .answer-navigation > summary { display: flex; align-items: center; gap: 7px; min-height: 28px; color: var(--secondary); cursor: pointer; }
 .answer-navigation > summary > span { margin-inline-start: auto; font-size: 11px; }
 .answer-navigation ol { list-style: none; margin: 8px 0 0; padding: 0; }

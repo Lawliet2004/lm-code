@@ -1,4 +1,7 @@
+import type { PromptDraft, PromptSummary } from '../hooks/usePromptStash';
+import { clearConversationCache } from './conversationHistory';
 import { terminalInput } from './terminalInput';
+import { notifyThreadAgentChanged } from './threadAgentEvents';
 import { listen } from '@tauri-apps/api/event';
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import type {
@@ -16,8 +19,6 @@ import type {
   Preferences,
   RememberedTools,
   RunRecord,
-  RuntimeConfig,
-  RuntimeStatus,
   SessionEvent,
   Hit,
   SkillDependencyStatus,
@@ -28,7 +29,6 @@ import type {
   Preset,
   CompactionOutcome,
   CompactionStatus,
-  WebSearchConfig,
   ProviderConnection,
   ProviderDraft,
   RemoteModel,
@@ -41,13 +41,79 @@ import type {
   DetectedEditor,
 } from './types';
 
+export interface RetrievalOptions {
+  folder: string;
+  exclude: string[];
+  markdown: boolean;
+}
+export interface RetrievalStatus {
+  installed: boolean;
+  supported: boolean;
+  offline: boolean;
+  installing: boolean;
+  downloaded: number;
+  options: RetrievalOptions | null;
+  bytes: number;
+  progress: {
+    stage: string;
+    notice: string;
+    watching: boolean;
+    stats: { files: number; total: number; skipped: number; chunks: number; partial: boolean };
+  };
+}
+export interface RetrievalResults {
+  lexical: boolean;
+  partial: boolean;
+  hits: { path: string; line: number; last: number; symbol: string; source: string; excerpt: string }[];
+}
+
 export interface MemoryFact {
   id: string;
   scope: string;
   fact: string;
-  source: string;
+  origin: string;
   createdAt: number;
   updatedAt: number;
+}
+export interface FactRecord extends MemoryFact {
+  pinned: boolean;
+  state: 'active' | 'retired' | 'superseded';
+  version: number;
+  source: string | null;
+  supersededBy: string | null;
+}
+export interface MemorySummary {
+  id: string;
+  conversationId: string;
+  conversationTitle: string;
+  title: string;
+  body: string;
+  symbols: string[];
+  stale: boolean;
+  updatedAt: number;
+}
+export type FactAction = 'pin' | 'unpin' | 'retire' | 'restore' | 'edit' | 'supersede';
+export interface RetrievalShares { code: boolean; facts: boolean; summaries: boolean; notes: boolean }
+export interface SharingProvider { id: string; name: string; baseUrl: string; local: boolean; shares: RetrievalShares }
+export interface NoteFolder {
+  id: string;
+  path: string;
+  label: string;
+  exclude: string[];
+  paused: boolean;
+  exports: boolean;
+  progress: RetrievalStatus['progress'] & { bytes: number };
+}
+export interface NoteLink { label: string; path: string }
+export interface NoteHit {
+  folder: string; label: string; path: string; heading: string; line: number; last: number;
+  excerpt: string; source: string; links: NoteLink[]; partial: boolean; lexical: boolean;
+}
+export interface RecallPreview {
+  tokens: number;
+  considered: number;
+  omittedPins: number;
+  items: { kind: 'fact' | 'note' | 'summary'; id: string; source: string; text: string; reason: string; tokens: number }[];
 }
 
 export const nativeAvailable = isTauri();
@@ -106,25 +172,23 @@ export interface LocalServerConfig {
   workingDirectory: string;
   environment: Record<string, string>;
 }
-export interface ModelInstallStatus {
-  busy: boolean;
-  phase: string;
-  received: number;
-  total: number;
-  path: string | null;
-  error: string | null;
-}
-export interface ModelDownloadInfo {
-  filename: string;
-  bytes: number;
-  sha256: string;
-  destination: string;
-  availableBytes: number;
-  requiredBytes: number;
-  destinationExists: boolean;
-}
-
 export const api = {
+  stashPrompt: (prompt: PromptDraft) => invoke<void>('stash_prompt', { prompt }),
+  listStashedPrompts: () => invoke<PromptSummary[]>('list_stashed_prompts'),
+  readStashedPrompt: (id: string) => invoke<PromptDraft>('read_stashed_prompt', { id }),
+  deleteStashedPrompt: (id: string) => invoke<void>('delete_stashed_prompt', { id }),
+  connectorTask: (action:string,server?:string,id?:string) =>
+    invoke<unknown>('connector_task',{action,server,id}),
+  scheduledTasks: (action:string,id?:string,task?:import('./scheduledTasks').ScheduledTask | { step: number }) =>
+    invoke<import('../hooks/useScheduler').SchedulerState>('scheduled_tasks',{action,id,task}),
+  onScheduler: async (refresh:()=>void, fail:(error:string)=>void) => {
+    const off=await listen('scheduler-changed',refresh);
+    const error=await listen<string>('scheduler-error',e=>fail(e.payload));
+    return ()=>{off();error();};
+  },
+  onQuitRequested: (handler: () => void) => listen('lmcode://quit-requested', handler),
+  finishQuit: () => invoke<void>('finish_quit'),
+  hideToTray: () => invoke<boolean>('hide_to_tray'),
   getOwnedProcess: (conversationId: string, id: string, cursor: number) => invoke<import('./ownedProcess').ProcessSnapshot>('get_owned_process', { conversationId, id, cursor }),
   stopOwnedProcess: (conversationId: string, id: string) => invoke<import('./ownedProcess').ProcessSnapshot>('stop_owned_process', { conversationId, id }),
   rejectPresentation: (conversationId:string,messageId:string,program:string) => invoke<void>('reject_presentation',{conversationId,messageId,program}),
@@ -140,7 +204,14 @@ export const api = {
   projectBranches: (projectIds: string[]) => invoke<Record<string, string>>('project_branches', { projectIds }),
   projectRepositories: () => invoke<Record<string, string>>('project_repositories'),
   saveProject: (project: Project) => invoke<WorkspaceIndex>('save_project', { project }),
-  removeProject: (id: string) => invoke<WorkspaceIndex>('remove_project', { id }),
+  recoverProject: (id: string, forget: boolean) => invoke<WorkspaceIndex>('recover_project', { id, forget }),
+  removeProject: async (id: string, deleteIds?: string[]) => {
+    const index = await invoke<WorkspaceIndex>('remove_project', { id, deleteIds });
+    if (deleteIds?.length) clearConversationCache(deleteIds);
+    return index;
+  },
+  snoozeThread: (id: string, until: number | null, wake = false) =>
+    invoke<WorkspaceIndex>('snooze_thread', { id, until, wake }),
   saveTaskMeta: (id: string, meta: TaskMeta) => invoke<WorkspaceIndex>('save_task_meta', { id, meta }),
   workspaceInspect: (path: string, directory: boolean, root?: string) => invoke<{ entries?: {name: string; kind: string}[]; content?: string; truncated?: boolean; totalLines?: number; workspaceId?: string; root?: string }>('workspace_inspect', { path, directory, root }),
   workspaceSearch: (query: string, root?: string) => invoke<{ results: { path: string; kind: string }[]; truncated: boolean; truncation?: 'result' | 'scan' | 'depth' | null; workspaceId?: string; root?: string }>('workspace_search', { query, root }),
@@ -227,12 +298,20 @@ export const api = {
   cancelConnectorSignIn: () => invoke<void>('cancel_connector_sign_in'),
   bootstrap: () => invoke<Bootstrap>('bootstrap'),
   createConversation: (projectId?: string | null, agent?: { harness: string; model?: string | null; reasoningEffort?: string | null; approvalMode?: string | null }) =>
-    invoke<Conversation>('create_conversation', { projectId, agent }),
+    invoke<Conversation>('create_conversation', { projectId, agent, detached: projectId === null }),
   forkConversation: (conversationId: string, throughMessageId: string) =>
     invoke<{ conversation: Conversation; workspace: WorkspaceIndex }>('fork_conversation', { conversationId, throughMessageId }),
   renameConversation: (id: string, title: string) => invoke<void>('rename_conversation', { id, title }),
   generateConversationTitle: (id: string, expectedTitle: string) => invoke<string | null>('generate_conversation_title', { id, expectedTitle }),
-  deleteConversation: (id: string) => invoke<void>('delete_conversation', { id }),
+  deleteConversations: async (ids: string[]) => {
+    const result = await invoke<{ deleted: string[]; error: string | null }>('delete_conversations', { ids });
+    if (result.deleted.length) clearConversationCache(result.deleted);
+    return result;
+  },
+  deleteConversation: async (id: string) => {
+    await invoke<void>('delete_conversation', { id });
+    clearConversationCache(id);
+  },
   conversationTools: (id: string) => invoke<ConversationTools>('get_conversation_tools', { id }),
   saveConversationTools: (id: string, tools: ConversationTools) => invoke<void>('save_conversation_tools', { id, tools }),
   rememberedTools: () => invoke<RememberedTools>('get_remembered_tools'),
@@ -240,16 +319,27 @@ export const api = {
   preferredModel: () => invoke<ModelSelection>('preferred_model'),
   savePreferredModel: (selection: ModelSelection) => invoke<void>('save_preferred_model', { selection }),
   saveConversationModel: (id: string, selection: ModelSelection) => invoke<void>('save_conversation_model', { id, selection }),
-  exportConversation: (id: string, path: string) => invoke<void>('export_conversation', { id, path }),
+  exportConversation: (id: string, path: string, messageIds?: string[]) => invoke<void>('export_conversation', { id, path, messageIds }),
+  exportProject: (id: string, path: string) => invoke<void>('export_project', { id, path }),
   usageHistory: (since: number) => invoke<import('./usage').UsageRow[]>('usage_history', { since }),
   antigravityUsageLimits: (instanceId: string) =>
     invoke<import('./usage').QuotaWindow[]>('antigravity_usage_limits', { instanceId }),
+  recoverTranscript: (id: string, since: number | undefined, finished: boolean) =>
+    invoke<import('../hooks/useRunRecovery').TranscriptDelta>('recover_transcript', { id, since, finished }),
+  transcriptPage: async (id: string, before?: string, anchor?:string,after?:string) => {
+    const page = await invoke<{ messages: Message[]; presentations: import('./types').PresentationRecord[]; hasMore: boolean; hasNewer?: boolean; firstPrompt: string | null }>('transcript_page', { id, before,anchor,after });
+    const visuals = new Map(page.presentations.map(p => [p.messageId, p]));
+    return { ...page, messages: page.messages.map(m => ({ ...m, presentation: visuals.get(m.id) })) };
+  },
   messages: async (id: string) => {
     const [messages, presentations] = await Promise.all([
       invoke<Message[]>('get_messages', { id }),
       invoke<import('./types').PresentationRecord[]>('get_presentations', { conversationId: id }).catch(() => []),
     ]);
-    return messages.map(message => ({ ...message, presentation: presentations?.find(p => p.messageId === message.id) }));
+    const presentationMap = presentations?.length
+      ? new Map(presentations.map(p => [p.messageId, p]))
+      : null;
+    return messages.map(message => ({ ...message, presentation: presentationMap?.get(message.id) }));
   },
   getConversationRun: (conversationId: string) => invoke<RunRecord | null>('get_conversation_run', { conversationId }),
   listActiveRuns: () => invoke<import('./types').ActiveRunSnapshot[]>('list_active_runs'),
@@ -267,18 +357,50 @@ export const api = {
   saveArtifactCopy: (path: string, content: string, mimeType: string) => invoke<void>('save_artifact_copy', { path, content, mimeType }),
   getArtifact: (id: string) => invoke<ArtifactRecord | null>('get_artifact', { id }),
   previewExecutionArtifact: (root: string, path: string, sha256: string) => invoke<{ content: string; mimeType: string }>('preview_execution_artifact', { root, path, sha256 }),
-  saveConfig: (config: RuntimeConfig) => invoke<void>('save_runtime_config', { config }),
   savePreferences: (preferences: Preferences) => invoke<void>('save_preferences', { preferences }),
-  loadModel: () => invoke<RuntimeStatus>('load_model'),
-  unloadModel: () => invoke<RuntimeStatus>('unload_model'),
+  retrievalStatus: (root: string) => invoke<RetrievalStatus>('retrieval_status', { root }),
+  retrievalModel: (action: 'download' | 'cancel' | 'import' | 'remove' | 'verify') =>
+    invoke<void>('retrieval_model', { action }),
+  retrievalIndexAction: (root: string, action: 'enable' | 'rebuild' | 'pause' | 'resume' | 'refresh' | 'clear', options?: RetrievalOptions) =>
+    invoke<void>('retrieval_index_action', { root, action, options }),
+  retrievalSearch: (root: string, query: string) => invoke<RetrievalResults>('retrieval_search', { root, query }),
+  retrievalSharing: (root: string) => invoke<SharingProvider[]>('retrieval_sharing', { root }),
+  retrievalConfigure: (root: string, provider: string, shares: RetrievalShares) =>
+    invoke<void>('retrieval_configure', { root, provider, shares }),
+  retrievalRecallPreview: (root: string, provider: string, draft: string) =>
+    invoke<RecallPreview>('retrieval_recall_preview', { root, provider, draft }),
+  retrievalFolders: (root: string) => invoke<NoteFolder[]>('retrieval_folders', { root }),
+  retrievalPickFolder: (root: string) => invoke<boolean>('retrieval_pick_folder', { root }),
+  retrievalFolderAction: (root: string, id: string, action: 'refresh' | 'pause' | 'resume' | 'allowExports' | 'blockExports' | 'exclude', exclude?: string[]) =>
+    invoke<void>('retrieval_folder_action', { root, id, action, exclude }),
+  retrievalDisconnectFolder: (root: string, id: string) => invoke<void>('retrieval_disconnect_folder', { root, id }),
+  retrievalSearchNotes: (root: string, query: string) => invoke<NoteHit[]>('retrieval_search_notes', { root, query }),
+  retrievalReadNote: (root: string, id: string, path: string) =>
+    invoke<{ path: string; label: string; text: string; links: NoteLink[] }>('retrieval_read_note', { root, id, path }),
+  retrievalOpenNote: (root: string, id: string, path: string, obsidian: boolean) =>
+    invoke<void>('retrieval_open_note', { root, id, path, obsidian }),
+  /** Without `confirmed` this only returns the note that would be written. */
+  retrievalExportNote: (root: string, folder: string, source: string, title: string, confirmed?: string) =>
+    invoke<{ file: string; content: string }>('retrieval_export_note', { root, folder, source, title, confirmed }),
+  memoryFactsPage: (scope: string, query: string, inactive: boolean, offset: number) =>
+    invoke<{ facts: FactRecord[]; total: number }>('memory_facts_page', { scope, query, inactive, offset }),
+  memoryUpdateFact: (id: string, action: FactAction, text?: string) =>
+    invoke<FactRecord>('memory_update_fact', { id, action, text }),
+  memorySaveSummary: (conversationId: string, title: string, body: string, messages: string[], symbols: string[]) =>
+    invoke<string>('memory_save_summary', { conversationId, title, body, messages, symbols }),
+  memorySummaries: (root: string, query: string) => invoke<MemorySummary[]>('memory_summaries', { root, query }),
+  memoryUpdateSummary: (root: string, id: string, action: 'forget' | 'detach') =>
+    invoke<void>('memory_update_summary', { root, id, action }),
   documentIndexStatus: (root: string) => invoke<{ enabled: boolean; paths: string[]; updatedAt: number }>('document_index_status', { root }),
   saveDocumentIndex: (root: string, enabled: boolean, paths: string[]) => invoke<{ enabled: boolean; paths: string[]; updatedAt: number }>('save_document_index', { root, enabled, paths }),
   searchDocumentIndex: (root: string, query: string) => invoke<{ path: string; line: number; excerpt: string }[]>('search_document_index', { root, query }),
-  sendMessage: (conversationId: string, content: string, onEvent: (event: ChatEvent) => void, connectorIds: string[] = [], connectorTools: ToolSelection[] = [], planMode = false, reasoningMode?: Preferences['reasoningMode'], recoveryId?: string, resumeFailedMessageId?: string, resumeTaskId?: string) => {
+  sendMessage: (conversationId: string, content: string, onEvent: (event: ChatEvent) => void, connectorIds: string[] = [], connectorTools: ToolSelection[] = [], planMode = false, reasoningMode?: Preferences['reasoningMode'], recoveryId?: string, resumeFailedMessageId?: string, resumeTaskId?: string, expectedHarness?: string) => {
     const channel = new Channel<ChatEvent>();
     channel.onmessage = onEvent;
-    return invoke<void>('send_message', { conversationId, content, channel, connectorIds, connectorTools, planMode, reasoningMode, recoveryId, resumeFailedMessageId, resumeTaskId });
+    return invoke<void>('send_message', { conversationId, content, channel, connectorIds, connectorTools, planMode, reasoningMode, recoveryId, resumeFailedMessageId, resumeTaskId, expectedHarness });
   },
+  steerGeneration: (conversationId: string, runId: string, content: string) =>
+    invoke<void>('steer_generation', { conversationId, runId, content }),
   cancelGeneration: (conversationId?: string) => invoke<void>('cancel_generation', { conversationId }),
   resumeGeneration: (conversationId: string, taskId?: string) => invoke<{ taskId: string; question: string; pending: string[]; completed: string[]; checkpoint: string }>('resume_generation', { conversationId, taskId }),
   resolveToolApproval: (id: string, allow: boolean) => invoke<void>('resolve_tool_approval', { id, allow }),
@@ -286,34 +408,54 @@ export const api = {
   resolveMcpInput: (id: string, action: 'accept' | 'decline' | 'cancel', content?: Record<string, unknown>) => invoke<void>('resolve_mcp_input', { requestId: id, action, content }),
   getTodos: (conversationId: string) => invoke<TodoItem[]>('get_todos', { conversationId }),
   clearTodos: (conversationId: string) => invoke<void>('clear_todos', { conversationId }),
+  inspectSubagent: (conversationId: string, childRunId: string) =>
+    invoke<{ model?: string; answer?: string; truncated: boolean }>('inspect_subagent', { conversationId, childRunId }),
   listSubagentRuns: (conversationId: string) => invoke<import('./types').SubagentRun[]>('list_subagent_runs', { conversationId }),
+  messageSubagent: (conversationId: string, childRunId: string, message: string) =>
+    invoke<void>('message_subagent', { conversationId, childRunId, message }),
+  pendingSubagentApprovals: () => invoke<{ conversationId: string; request: import('./types').ToolApproval }[]>('pending_subagent_approvals'),
+  /** Names only. A value adds or replaces one; a name alone removes it. */
+  privateValues: (conversationId: string, name?: string, value?: string) =>
+    invoke<{ name: string; minutesLeft: number }[]>('private_values', { conversationId, name, value }),
+  turnTreeChanges: (conversationId: string, messageId: string) =>
+    invoke<import('./types').TurnTree>('turn_tree_changes', { conversationId, messageId }),
+  rewindPreview: (conversationId: string, messageId: string) =>
+    invoke<import('./types').RewindPlan>('turn_rewind_preview', { conversationId, messageId }),
+  rewindApply: (conversationId: string, messageId: string, token: string) =>
+    invoke<{ changed: number; failed: { path: string; reason: string }[] }>('turn_rewind_apply', { conversationId, messageId, token }),
+  /** Lists the thread's other repositories. `paths` replaces the list. */
+  threadRepositories: (conversationId: string, paths?: string[]) =>
+    invoke<import('./types').LinkedRepository[]>('thread_repositories', { conversationId, paths }),
+  threadWindows: () => invoke<string[]>('thread_windows'),
+  onThreadWindows: (onChange: (ids: string[]) => void) =>
+    listen<string[]>('lmcode://thread-windows', event => onChange(event.payload)),
+  openThreadWindow: (conversationId: string) => invoke<void>('open_thread_window', { conversationId }),
+  closeThreadWindow: (conversationId: string) => invoke<void>('close_thread_window', { conversationId }),
+  /** `edited` names the message whose text is the opened thread's draft. */
+  showInMainWindow: (target: { conversationId?: string; page?: string; edited?: { conversationId: string; messageId: string } }) => invoke<void>('show_in_main_window', target),
+  onMainNavigate: (onOpen: (target: { conversationId?: string | null; page?: string | null; edited?: { conversationId: string; messageId: string } | null }) => void) =>
+    listen<Parameters<typeof onOpen>[0]>('lmcode://main-navigate', event => onOpen(event.payload)),
   interruptSubagent: (childRunId: string) => invoke<boolean>('interrupt_subagent', { childRunId }),
   listFacts: (scope: string, limit?: number) => invoke<MemoryFact[]>('list_facts', { scope, limit }),
   teachFact: (scope: string, fact: string) => invoke<MemoryFact>('teach_fact_cmd', { scope, fact }),
   forgetFact: (id: string) => invoke<boolean>('forget_fact', { id }),
+  onRunsChanged: (refresh:()=>void) => listen('lmcode://runs-changed',refresh),
   onSessionActivity: (conversationId: string, onActivity: (seq: number) => void) =>
     listen<{ conversationId: string; seq: number }>('lmcode://session-activity', event => {
       if (event.payload.conversationId === conversationId && Number.isSafeInteger(event.payload.seq)) onActivity(event.payload.seq);
     }),
   getSessionEvents: (conversationId: string, fromSeq?: number | null, limit?: number | null, page?: { beforeSeq?: number; latest?: boolean }) =>
     invoke<SessionEvent[]>('get_session_events', { conversationId, fromSeq, limit, ...page }),
-  searchSessions: (query: string, limit?: number | null) =>
-    invoke<Hit[]>('search_sessions', { query, limit }),
-  getWebSearchConfig: () => invoke<WebSearchConfig>('get_web_search_config'),
-  clearWebCache: () => invoke<{ cleared: boolean }>('clear_web_cache'),
+  searchSessions: (query: string, limit?: number | null, conversationIds?: string[], offset?: number, role?: string) =>
+    invoke<Hit[]>('search_sessions', { query, limit, conversationIds, offset, role }),
+  /** Messages of one thread that contain the text, oldest first, with how often. */
+  findInConversation: (conversationId: string, query: string) =>
+    invoke<{ messageId: string; count: number }[]>('find_in_conversation', { conversationId, query }),
+  /** The opening message and the last few, without loading the thread. */
+  conversationExcerpts: (conversationId: string) =>
+    invoke<Pick<Message, 'role' | 'content'>[]>('conversation_excerpts', { conversationId }),
   getOfflineMode: () => invoke<boolean>('get_offline_mode'),
   setOfflineMode: (enabled: boolean) => invoke<void>('set_offline_mode', { enabled }),
-  saveWebSearchConfig: (config: WebSearchConfig) => invoke<void>('save_web_search_config', {
-    enabled: config.enabled,
-    mode: config.mode,
-    provider: config.provider,
-    searxngBaseUrl: config.searxngBaseUrl,
-    googleApiKey: config.googleApiKey ?? '',
-    googleCxId: config.googleCxId,
-    searchFallbackEnabled: config.searchFallbackEnabled,
-    clearGoogleApiKey: config.clearGoogleApiKey ?? false,
-  }),
-  webSearchHealth: (config?: WebSearchConfig) => invoke<Record<string, unknown>>('web_search_health', { config }),
   // The backend resolves the path inside the selected workspace before it
   // hands it to the operating system; the renderer cannot open an arbitrary
   // absolute path.
@@ -323,11 +465,22 @@ export const api = {
     invoke<void>('open_in_editor', { editorId, path, root: root ?? null }),
   listPermissionRules: () => invoke<PermissionRuleView[]>('list_permission_rules'),
   savePermissionRules: (rules: PermissionRuleView[]) => invoke<void>('save_permission_rules', { rules }),
+  runtimeDiagnostics: () => invoke<import('./types').RuntimeDiagnostics>('runtime_diagnostics'),
+  clearSearchCache: () => invoke<void>('clear_search_cache'),
+  storageUsage: (preview?: number) => invoke<import('./types').StorageReport>('storage_usage', { preview }),
+  saveSnapshotRetention: (keep: number) => invoke<void>('save_snapshot_retention', { keep }),
+  saveArtifactRetention: (mib: number) => invoke<void>('save_artifact_retention', { mib }),
+  cleanSnapshots: (id: string, keep: number, expected: string[]) =>
+    invoke<number>('clean_snapshots', { id, keep, expected }),
+  retrySnapshotCleanup: () => invoke<number>('retry_snapshot_cleanup'),
   listSnapshots: (conversationId: string) => invoke<SnapshotView[]>('list_snapshots', { conversationId }),
   getStagedRevert: (conversationId: string) => invoke<StagedRevertView | null>('get_staged_revert', { conversationId }),
   stageRevert: (conversationId: string, snapshotId: string) => invoke<StagedRevertView>('stage_revert', { conversationId, snapshotId }),
   discardRevert: (stagedId: string) => invoke<void>('discard_revert', { stagedId }),
   commitRevert: (stagedId: string) => invoke<RevertReportView>('commit_revert', { stagedId }),
+  listPluginBundles: () => invoke<import('./types').PluginBundle[]>('list_plugin_bundles'),
+  installPluginBundle: (id: string) => invoke<void>('install_plugin_bundle', { id }),
+  removePluginBundle: (id: string) => invoke<void>('remove_plugin_bundle', { id }),
   listPlugins: () => invoke<PluginView[]>('list_plugins'),
   savePlugin: (plugin: PluginView) => invoke<PluginView>('save_plugin', { plugin }),
   removePlugin: (name: string) => invoke<void>('remove_plugin', { name }),
@@ -340,9 +493,9 @@ export const api = {
     invoke<import('./types').KnowledgeArtifactRecord>('save_knowledge_artifact', { artifact }),
   deleteKnowledgeArtifact: (id: string) =>
     invoke<void>('delete_knowledge_artifact', { id }),
-  getLearningProgress: (conversationId: string | null = null) =>
+  getLearningProgress: (conversationId: string | null = null, target?: { artifactKey: string; kind: string; messageId: string | null }) =>
     invoke<import('./types').LearningProgressRecord[]>('get_learning_progress', {
-      conversationId,
+      conversationId, ...target,
     }),
   saveLearningProgress: (progress: import('./types').LearningProgressInput) =>
     invoke<import('./types').LearningProgressRecord>('save_learning_progress', { progress }),
@@ -350,18 +503,22 @@ export const api = {
     invoke<import('./types').ExternalHarnessConfig>('save_external_harness_config', { config }),
   getConversationHarness: (conversationId: string | null = null) =>
     invoke<import('./types').ConversationHarnessState>('get_conversation_harness', { conversationId }),
-  setConversationHarness: (
+  setConversationHarness: async (
     conversationId: string,
     harness: string | null,
     options?: { model?: string | null; reasoningEffort?: string | null; approvalMode?: string | null },
-  ) =>
-    invoke<import('./types').ConversationHarnessState>('set_conversation_harness', {
+  ) => {
+    const state = await invoke<import('./types').ConversationHarnessState>('set_conversation_harness', {
       conversationId,
       harness,
       model: options?.model ?? null,
       reasoningEffort: options?.reasoningEffort ?? null,
       approvalMode: options?.approvalMode ?? null,
-    }),
+    });
+    notifyThreadAgentChanged();
+    return state;
+  },
+  threadAgents: () => invoke<import('./types').ThreadAgents>('thread_agents'),
   getProviderHubSnapshot: (onUpdate?: (value: ProviderHubSnapshot | ProviderInstanceStatus) => void) => {
     const updates = new Channel<ProviderHubSnapshot | ProviderInstanceStatus>();
     if (onUpdate) updates.onmessage = onUpdate;
@@ -444,6 +601,9 @@ export const api = {
     listen<{ page: string }>('lmcode://open-settings', event => {
       if (event.payload?.page) onOpen(event.payload.page);
     }),
+  // Organization management. The backend answers `managed: false` in personal use.
+  // The other commands are in `src/enterprise/native.ts`, which loads on demand.
+  enterpriseStatus: () => invoke<import('../enterprise/status').EnterpriseStatus>('enterprise_status'),
 };
 
 export function errorMessage(error: unknown): string {

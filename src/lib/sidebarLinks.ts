@@ -2,7 +2,6 @@ import type { MouseEvent } from 'react';
 import {
   lookupFileSpec,
   registryHasCodeMirror,
-  type FileCategory,
 } from './fileRegistry';
 import { safeSourceUrl } from './sources';
 
@@ -50,39 +49,6 @@ export function isImagePath(pathOrName?: string | null, mimeType?: string | null
   return lookupFileSpec(pathOrName, mimeType).category === 'image';
 }
 
-export function isWordPath(pathOrName?: string | null, mimeType?: string | null): boolean {
-  return lookupFileSpec(pathOrName, mimeType).category === 'word';
-}
-
-export function isSpreadsheetPath(pathOrName?: string | null, mimeType?: string | null): boolean {
-  return lookupFileSpec(pathOrName, mimeType).category === 'spreadsheet';
-}
-
-export function isPresentationPath(pathOrName?: string | null, mimeType?: string | null): boolean {
-  return lookupFileSpec(pathOrName, mimeType).category === 'presentation';
-}
-
-export function isAudioPath(pathOrName?: string | null, mimeType?: string | null): boolean {
-  return lookupFileSpec(pathOrName, mimeType).category === 'audio';
-}
-
-export function isVideoPath(pathOrName?: string | null, mimeType?: string | null): boolean {
-  return lookupFileSpec(pathOrName, mimeType).category === 'video';
-}
-
-export function isArchivePath(pathOrName?: string | null, mimeType?: string | null): boolean {
-  return lookupFileSpec(pathOrName, mimeType).category === 'archive';
-}
-
-export function isMarkdownPath(pathOrName?: string | null, mimeType?: string | null): boolean {
-  return lookupFileSpec(pathOrName, mimeType).category === 'markdown';
-}
-
-export function isHtmlPath(pathOrName?: string | null, mimeType?: string | null): boolean {
-  const category: FileCategory = lookupFileSpec(pathOrName, mimeType).category;
-  return category === 'html' || category === 'svg';
-}
-
 export function isSvgPreview(pathOrName?: string | null, mimeType?: string | null, language?: string | null): boolean {
   const lang = (language ?? '').trim().toLowerCase();
   if (lang === 'svg' || lang === 'svgz') return true;
@@ -92,25 +58,8 @@ export function isSvgPreview(pathOrName?: string | null, mimeType?: string | nul
   return ext === 'svg' || ext === 'svgz';
 }
 
-export function isJsonPath(pathOrName?: string | null, mimeType?: string | null): boolean {
-  return lookupFileSpec(pathOrName, mimeType).category === 'json';
-}
-
-export function isDiffPath(pathOrName?: string | null): boolean {
-  return lookupFileSpec(pathOrName).category === 'diff';
-}
-
-export function isTablePath(pathOrName?: string | null, mimeType?: string | null): boolean {
-  return lookupFileSpec(pathOrName, mimeType).category === 'table';
-}
-
 export function hasCodeMirrorGrammar(pathOrName: string): boolean {
   return registryHasCodeMirror(pathOrName);
-}
-
-export function isCodePath(pathOrName?: string | null): boolean {
-  if (!pathOrName) return false;
-  return lookupFileSpec(pathOrName).category === 'code';
 }
 
 export function detectPreviewKind(

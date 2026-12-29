@@ -14,31 +14,7 @@ type EChartsInstance = import('echarts/core').ECharts;
 let echartsPromise: Promise<typeof import('echarts/core')> | null = null;
 
 function loadECharts() {
-  echartsPromise ??= Promise.all([
-    import('echarts/core'),
-    import('echarts/charts'),
-    import('echarts/components'),
-    import('echarts/renderers'),
-  ]).then(([core, charts, components, renderers]) => {
-    core.use([
-      charts.BarChart,
-      charts.LineChart,
-      charts.PieChart,
-      charts.ScatterChart,
-      charts.RadarChart,
-      charts.HeatmapChart,
-      charts.TreemapChart,
-      charts.BoxplotChart,
-      components.TitleComponent,
-      components.TooltipComponent,
-      components.LegendComponent,
-      components.GridComponent,
-      components.DataZoomComponent,
-      components.VisualMapComponent,
-      renderers.CanvasRenderer,
-    ]);
-    return core;
-  });
+  echartsPromise ??= import('./echartsRuntime').then(m => m.default);
   return echartsPromise;
 }
 

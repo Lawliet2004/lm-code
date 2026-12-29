@@ -70,7 +70,7 @@ names or missing training data should trigger retrieval. A response that claims
 live access is unavailable before trying any lookup gets one correction with
 tools still available. This retry respects explicit no-browsing requests and
 does not repeat failed or denied lookups. Session events record the complete
-rendered system instructions and any `web_lookup_retry`.
+rendered system instructions.
 
 Research tool output carries one `evidence` field, with source URLs and saved
 session/document IDs. When it exceeds the per-result context budget, the harness

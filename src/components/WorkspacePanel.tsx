@@ -1,4 +1,9 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { windowThread } from '../lib/threadWindow';
+import type { TurnReviewData } from './TurnReview';
+import type { PeekRequest } from './FilePeek';
+import type { AttachContext } from '../lib/quotes';
+import { listenRestore, readEditors, saveEditors } from '../lib/workspaceSession';
+import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -21,7 +26,9 @@ import {
   type TerminalMeta,
 } from '../lib/tabLabels';
 import type { SidebarDocumentPayload, SidebarOpenLinkOptions } from '../lib/sidebarContext';
+import { discardEditorCopy, moveEditorCopies, recoveryFiles } from '../lib/editorRecovery';
 import { FileTypeIcon } from './FileTypeIcon';
+import { Section } from './Section';
 import { WorkspaceTree } from './EditorTree';
 import type { TreeAction } from './EditorTree';
 import type { EditorHandle } from './FileEditor';
@@ -31,8 +38,10 @@ import type { SideChatContext, SideChatHandle } from './SideChatPanel';
 
 const TerminalPanel = lazy(() => import('./TerminalPanel').then(m => ({ default: m.TerminalPanel })));
 const BrowserPanel = lazy(() => import('./BrowserPanel').then(m => ({ default: m.BrowserPanel })));
+const FilePeek = lazy(() => import('./FilePeek').then(m => ({ default: m.FilePeek })));
 const FileEditor = lazy(() => import('./FileEditor').then(m => ({ default: m.FileEditor })));
 const ReviewPanel = lazy(() => import('./ReviewPanel').then(m => ({ default: m.ReviewPanel })));
+const TurnReview = lazy(() => import('./TurnReview').then(m => ({ default: m.TurnReview })));
 const SideChatPanel = lazy(() => import('./SideChatPanel').then(m => ({ default: m.SideChatPanel })));
 const PdfSidebarViewer = lazy(() => import('./PdfSidebarViewer').then(m => ({ default: m.PdfSidebarViewer })));
 const DocumentSidebarViewer = lazy(() => import('./DocumentSidebarViewer').then(m => ({ default: m.DocumentSidebarViewer })));
@@ -61,7 +70,7 @@ const SideChatTab = memo(function SideChatTab({
   const register = useCallback((handle: SideChatHandle | null) => onRegister(tab.id, handle), [onRegister, tab.id]);
   return (
     <div className="sidechat-tab-content" hidden={!active} id={`workspace-content-${tab.id}`} role="tabpanel" aria-labelledby={`tab-${tab.id}`}>
-      <Suspense fallback={null}>
+      <Section name={tab.title}>
         <SideChatPanel
           tabKey={tab.id}
           active={active}
@@ -71,7 +80,7 @@ const SideChatTab = memo(function SideChatTab({
           onCloseSelf={onCloseSelf}
           register={register}
         />
-      </Suspense>
+      </Section>
     </div>
   );
 });
@@ -99,8 +108,8 @@ interface WorkspaceTab {
   focusLine?: { line: number; seq: number } | null;
 }
 export type WorkspacePanelRequest =
-  | { kind: 'review' | 'terminal' | 'files' | 'sidechat'; seq: number; command?: string; quote?: string }
-  | { kind: 'file'; seq: number; path: string; line?: number }
+  | { kind: 'review' | 'terminal' | 'files' | 'sidechat'; seq: number; command?: string; quote?: string; turn?: TurnReviewData }
+  | { kind: 'file'; preview?: boolean; seq: number; path: string; line?: number }
   | { kind: 'browser'; seq: number; url: string; title?: string; linkKind?: ExternalLinkKind; reuse?: boolean }
   | { kind: 'document'; seq: number; doc: SidebarDocumentPayload };
 const LAUNCHERS = [
@@ -378,7 +387,7 @@ function FloatingBrowserPreview({
         </div>
       </header>
       <div className="floating-preview-body">
-        <Suspense fallback={null}>
+        <Section name={tab.title}>
           <BrowserPanel
             tabId={tab.id}
             initialUrl={tab.url}
@@ -390,13 +399,13 @@ function FloatingBrowserPreview({
             onStateChange={onStateChange}
             onAttachImage={onAttachImage}
           />
-        </Suspense>
+        </Section>
       </div>
     </section>
   );
 }
 
-export function WorkspacePanel({ busy, revision, visible = true, onReveal, onChooseWorkspace, reviewRequest = 0, panelRequest = null, host, toggleHost, floatingHost, workspacePath, sideChat, onAttachImage, onOpenWorkspaceImage: _onOpenWorkspaceImage, onFollowUp, onTopRightChange, onWindowControlsHostChange }: { host?: HTMLElement | null; toggleHost?: HTMLElement | null; floatingHost?: HTMLElement | null; onChooseWorkspace?: (path: string) => Promise<string>; workspacePath?: string; busy: boolean; revision: string; visible?: boolean; onReveal?: () => void; reviewRequest?: number; panelRequest?: WorkspacePanelRequest | null; sideChat?: SideChatContext; onAttachImage?: (attachment: { name: string; dataUrl: string }) => void; onOpenWorkspaceImage?: (root: string, path: string) => void; onFollowUp?: (text: string) => void; onTopRightChange?: (occupies: boolean) => void; onWindowControlsHostChange?: (el: HTMLElement | null) => void }) {
+export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onReviewSource, onAttachContext, draftOwner, visible = true, onReveal, onChooseWorkspace, reviewRequest = 0, panelRequest = null, host, toggleHost, floatingHost, workspacePath, sideChat, onAttachImage, onOpenWorkspaceImage: _onOpenWorkspaceImage, onFollowUp, onTopRightChange, onWindowControlsHostChange }: { host?: HTMLElement | null; toggleHost?: HTMLElement | null; floatingHost?: HTMLElement | null; onChooseWorkspace?: (path: string) => Promise<string>; workspacePath?: string; busy: boolean; revision: string; draftOwner?: string; onAttachContext?: AttachContext; visible?: boolean; onReveal?: () => void; reviewRequest?: number; onReviewSource?: (turnId: string, toolId: string) => void; panelRequest?: WorkspacePanelRequest | null; sideChat?: SideChatContext; onAttachImage?: (attachment: { name: string; dataUrl: string }) => void; onOpenWorkspaceImage?: (root: string, path: string) => void; onFollowUp?: (text: string) => void; onTopRightChange?: (occupies: boolean) => void; onWindowControlsHostChange?: (el: HTMLElement | null) => void }) {
   const [open, setOpen] = useState(false);
   const [size, setSize] = useState(readPanelSize);
   const [resizing, setResizing] = useState(false);
@@ -420,8 +429,10 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
   const [floatingBrowserId, setFloatingBrowserId] = useState<string | null>(null);
   const [floatingReloadSeq, setFloatingReloadSeq] = useState(0);
   const [tabOverflow, setTabOverflow] = useState({ needed: false, left: false, right: false });
+  const [peek, setPeek] = useState<PeekRequest>();
+  const [turnReview, setTurnReview] = useState<TurnReviewData>();
   const fileRequestSeq = useRef(0);
-  const [pendingTerminalCmd, setPendingTerminalCmd] = useState<{ tabId: string; command: string; seq: number } | null>(null);
+  const [pendingTerminalCmd, setPendingTerminalCmd] = useState<{ tabId: string; command: string; seq: number; request: object } | null>(null);
   const [pendingSideChatQuote, setPendingSideChatQuote] = useState<{ tabId: string; text: string; seq: number } | null>(null);
   const [fetchedRoot, setFetchedRoot] = useState('');
   const root = workspacePath !== undefined ? workspacePath : fetchedRoot;
@@ -440,6 +451,32 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
   const treeRoot = active?.kind === 'file' ? active.root ?? root : root;
   const fileContext = active?.kind === 'files' || (active?.kind === 'file' && explorerVisible);
   const dirty = tabs.some(tab => tab.dirty);
+
+  const restoredRoot = useRef(false);
+  useEffect(() => {
+    if (!root || restoredRoot.current) return;
+    restoredRoot.current = true;
+    if (panelRequest || tabsRef.current.length) return;
+    const layout = readEditors(root);
+    if (!layout) return;
+    const editors = layout.paths.map(path => makeTab('file', { root, path, title: pathBaseName(path) }));
+    setTabs(editors);
+    setActiveId(editors.find(tab => tab.path === layout.active)?.id ?? null);
+    setOpen(layout.open);
+  }, [root, panelRequest]);
+
+  const editorPaths = JSON.stringify(tabs.filter(tab => tab.kind === 'file' && tab.root === root).map(tab => tab.path));
+  const selectedPath = active?.kind === 'file' && active.root === root ? active.path : undefined;
+  useEffect(() => {
+    function save() {
+      try { saveEditors({ root, paths: JSON.parse(editorPaths), active: selectedPath, open: open && !!selectedPath }); }
+      catch { setError('Unable to remember open editors on this device.'); }
+    }
+    const timer = setTimeout(save, 300);
+    const stop = listenRestore(save);
+    window.addEventListener('pagehide', save);
+    return () => { clearTimeout(timer); stop(); window.removeEventListener('pagehide', save); };
+  }, [root, editorPaths, selectedPath, open]);
 
   const requestDialog = useCallback((options: DialogOptions): Promise<DialogResult> => {
     if (dialogPending.current) return Promise.resolve({ action: 'cancel', value: '' });
@@ -632,6 +669,7 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
 
   function openKind(kind: TabKind, fresh: boolean): string | null {
     if (dialogPending.current) return null;
+    if (kind === 'review') setTurnReview(undefined);
     setError(''); setOpen(true);
     if (kind === 'files') setExplorerVisible(true);
     const existing = !fresh || SINGLETONS.has(kind)
@@ -835,9 +873,16 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [root]);
 
+  useEffect(() => {
+    setPeek(undefined);
+    setTurnReview(undefined);
+    fileRequestSeq.current++;
+  }, [root, draftOwner, visible]);
   useEffect(() => { if (reviewRequest) openKind('review', false); }, [reviewRequest]);
   useEffect(() => {
     if (!panelRequest?.seq) return;
+    const requestId = ++fileRequestSeq.current;
+    setPeek(undefined);
     if (panelRequest.kind === 'browser') {
       openBrowserUrl(panelRequest.url, {
         title: panelRequest.title,
@@ -852,7 +897,6 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
       return;
     }
     if (panelRequest.kind === 'file') {
-      const requestId = ++fileRequestSeq.current;
       const targetRoot = root;
       let normalized = panelRequest.path.replace(/\\/g, '/').replace(/^\/([A-Za-z]:\/)/, '$1');
       if (targetRoot) {
@@ -862,7 +906,16 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
         }
       }
       normalized = normalized.replace(/^\.\//, '');
-      setExplorerVisible(false);
+      const show = (path: string) => {
+        if (fileRequestSeq.current !== requestId) return;
+        if (panelRequest.preview && nativeAvailable && !isPdfPath(path) && !shouldOpenInUniversalViewer(path)
+          && !tabsRef.current.some(t => t.root === targetRoot && t.path === path && t.dirty)) {
+          setPeek({ path, root: targetRoot, line: panelRequest.line, seq: panelRequest.seq });
+        } else {
+          setExplorerVisible(false);
+          openFile(path, targetRoot, panelRequest.line, panelRequest.seq);
+        }
+      };
       if (!normalized) return;
       if (!targetRoot) {
         setOpen(true);
@@ -881,19 +934,20 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
             const ciLeaf = results
               .filter(item => (item.path.split('/').pop() ?? '').toLowerCase() === normalized.toLowerCase())
               .sort((a, b) => a.path.split('/').length - b.path.split('/').length)[0];
-            openFile((exactRoot ?? exactLeaf ?? ciLeaf)?.path ?? normalized, targetRoot, panelRequest.line, panelRequest.seq);
+            show((exactRoot ?? exactLeaf ?? ciLeaf)?.path ?? normalized);
           })
           .catch(() => {
-            if (fileRequestSeq.current === requestId) openFile(normalized, targetRoot, panelRequest.line, panelRequest.seq);
+            show(normalized);
           });
       } else {
-        openFile(normalized, targetRoot, panelRequest.line, panelRequest.seq);
+        show(normalized);
       }
       return;
     }
     const tabId = openKind(panelRequest.kind, false);
+    if (panelRequest.kind === 'review' && tabId) setTurnReview(panelRequest.turn);
     if (panelRequest.kind === 'terminal' && panelRequest.command && tabId) {
-      setPendingTerminalCmd({ tabId, command: panelRequest.command, seq: panelRequest.seq });
+      setPendingTerminalCmd({ tabId, request: panelRequest, command: panelRequest.command, seq: panelRequest.seq });
     }
     if (panelRequest.kind === 'sidechat' && panelRequest.quote && tabId) {
       setPendingSideChatQuote({ tabId, text: panelRequest.quote, seq: panelRequest.seq });
@@ -901,24 +955,34 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [panelRequest]);
 
-  async function resolveEdits(affected: WorkspaceTab[]) {
+  function discardCopies(discard: WorkspaceTab[]) {
+    for (const tab of discard) if (tab.root && tab.path) discardEditorCopy(tab.root, tab.path);
+  }
+
+  // Null cancels the action. Discard only after the requested operation
+  // succeeds so a failed rename or workspace switch leaves copies intact.
+  async function resolveEdits(affected: WorkspaceTab[]): Promise<WorkspaceTab[] | null> {
     if (affected.some(tab => handles.current.get(tab.id)?.saving())) {
-      setError('Wait for the file to finish saving.'); return false;
+      setOpen(true); onReveal?.(); setError('Wait for the file to finish saving.'); return null;
     }
     const modified = affected.filter(tab => handles.current.get(tab.id)?.dirty());
-    if (!modified.length) return true;
+    if (!modified.length) return [];
     const result = await requestDialog({
       title: 'Save your changes?', message: `${modified.map(tab => tab.path).join(', ')} ${modified.length === 1 ? 'has' : 'have'} unsaved changes.`,
       confirm: modified.length === 1 ? 'Save' : 'Save all', alternate: 'Discard changes',
     });
-    if (result.action === 'cancel') return false;
-    if (result.action === 'alternate') return true;
+    if (result.action === 'cancel') return null;
+    if (result.action === 'alternate') return modified;
     for (const tab of modified) {
       if (!await handles.current.get(tab.id)?.save()) {
-        setActiveId(tab.id); setOpen(true); onReveal?.(); setError(`Could not save ${tab.path}. Your edits are still open.`); return false;
+        setActiveId(tab.id); setOpen(true); onReveal?.(); setError(`Could not save ${tab.path}. Your edits are still open.`); return null;
       }
     }
-    return true;
+    if (affected.some(tab => handles.current.get(tab.id)?.dirty() || handles.current.get(tab.id)?.saving())) {
+      setError('A file changed while saving. Review the remaining edits before closing.');
+      return null;
+    }
+    return [];
   }
 
   const removeTabs = useCallback((removed: WorkspaceTab[]) => {
@@ -957,7 +1021,8 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
       removeTabs([tab]);
       return;
     }
-    if (await resolveEdits([tab])) removeTabs([tab]);
+    const discard = await resolveEdits([tab]);
+    if (discard) { discardCopies(discard); removeTabs([tab]); }
   }
 
   async function choose() {
@@ -966,8 +1031,10 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
       const selected = await openDialog({ directory: true, title: 'Choose workspace' });
       if (typeof selected !== 'string' || selected === root) return;
       const files = tabs.filter(tab => tab.kind === 'file');
-      if (!await resolveEdits(files)) return;
+      const discard = await resolveEdits(files);
+      if (!discard) return;
       const nextRoot = onChooseWorkspace ? await onChooseWorkspace(selected) : (await api.setWorkspace(selected), selected);
+      discardCopies(discard);
       removeTabs(files); if (workspacePath === undefined) setFetchedRoot(nextRoot); setError(''); setFileRevision(n => n + 1);
     } catch (e) { setError(errorMessage(e)); }
   }
@@ -976,6 +1043,7 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
     if (mutating || dialogPending.current) return;
     const issuedRoot = treeRoot;
     const affected = tabs.filter(tab => (tab.kind === 'file' || tab.kind === 'pdf' || tab.kind === 'viewer' || tab.kind === 'image') && tab.root === issuedRoot && (tab.path === path || (directory && tab.path?.startsWith(`${path}/`))));
+    let discard: WorkspaceTab[] | null = [];
     let mutation: EditorMutation;
     if (action === 'delete') {
       if (affected.some(tab => handles.current.get(tab.id)?.saving())) { setError('Wait for the file to finish saving.'); return; }
@@ -991,12 +1059,22 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
       });
       if (result.action !== 'confirm') return;
       mutation = action === 'rename' ? { kind: 'rename', path, name: result.value } : { kind: action, path: path ? `${path}/${result.value}` : result.value };
-      if (action === 'rename' && !await resolveEdits(affected)) return;
+      if (action === 'rename') discard = await resolveEdits(affected);
+      if (!discard) return;
     }
     setMutating(true); setError('');
     try {
       const nextPath = await api.editorMutate(issuedRoot, mutation);
-      if (mutation.kind === 'delete') removeTabs(affected);
+      discardCopies(discard);
+      if (mutation.kind === 'rename' && !moveEditorCopies(issuedRoot, path, nextPath, directory)) {
+        setError('Renamed on disk. Some unsaved recovery copies are still listed at their old paths.');
+      }
+      if (mutation.kind === 'delete') {
+        for (const name of recoveryFiles(issuedRoot)) {
+          if (name === path || (directory && name.startsWith(path + '/'))) discardEditorCopy(issuedRoot, name);
+        }
+        removeTabs(affected);
+      }
       if (mutation.kind === 'rename') setTabs(current => current.map(tab => affected.some(item => item.id === tab.id)
         ? { ...tab, path: nextPath + tab.path!.slice(path.length), title: (nextPath + tab.path!.slice(path.length)).split('/').pop()!, dirty: false } : tab));
       setFileRevision(n => n + 1);
@@ -1044,17 +1122,49 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
     if (!dirty) return;
     const onUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
     window.addEventListener('beforeunload', onUnload);
-    let disposed = false;
-    let stop: (() => void) | undefined;
-    if (nativeAvailable) void getCurrentWindow().onCloseRequested(async event => {
-      event.preventDefault();
-      if (await resolveEdits(tabsRef.current)) await getCurrentWindow().destroy();
-    }).then(unlisten => { if (disposed) unlisten(); else stop = unlisten; }).catch(e => setError(errorMessage(e)));
-    return () => { disposed = true; stop?.(); window.removeEventListener('beforeunload', onUnload); };
-    // resolveEdits reads current handles; tab changes must not introduce a gap
-    // in the native close handler.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => window.removeEventListener('beforeunload', onUnload);
   }, [dirty]);
+
+  const closePending = useRef(false);
+  const resolveClose = useRef(resolveEdits);
+  resolveClose.current = resolveEdits;
+  useEffect(() => {
+    if (!nativeAvailable) return;
+    let disposed = false;
+    const listeners: Array<() => void> = [];
+    const listen = (subscription: Promise<() => void>) => {
+      void subscription.then(stop => { if (disposed) stop(); else listeners.push(stop); })
+        .catch(e => setError(errorMessage(e)));
+    };
+    async function close(quit: boolean) {
+      if (disposed || closePending.current || dialogPending.current) return;
+      closePending.current = true;
+      try {
+        if (!windowThread && !quit && api.hideToTray && await api.hideToTray()) return;
+        const discard = await resolveClose.current(tabsRef.current);
+        if (!discard || disposed) return;
+        if (tabsRef.current.some(tab => {
+          const handle = handles.current.get(tab.id);
+          return handle?.saving() || (handle?.dirty() && !discard.some(item => item.id === tab.id));
+        })) {
+          setError('An editor changed while closing. Review its edits and try again.');
+          return;
+        }
+        discardCopies(discard);
+        if (windowThread) { await getCurrentWindow().destroy(); return; }
+        // A hidden voice window may outlive the main window. Finish all
+        // windows together after a confirmed non-background close.
+        await api.finishQuit();
+      } catch (e) { setError(errorMessage(e)); }
+      finally { closePending.current = false; }
+    }
+    listen(getCurrentWindow().onCloseRequested(event => {
+      event.preventDefault();
+      return close(false);
+    }));
+    if (!windowThread && api.onQuitRequested) listen(api.onQuitRequested(() => void close(true)));
+    return () => { disposed = true; listeners.forEach(stop => stop()); };
+  }, []);
 
   useEffect(() => {
     const split = host?.parentElement;
@@ -1122,7 +1232,12 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
   );
   const clampSize = (value: number) => Math.min(70, Math.max(25, value));
   const dragBoundsRef = useRef<DOMRect | null>(null);
+  const resizeRafRef = useRef<number | null>(null);
   const finishResize = () => {
+    if (resizeRafRef.current !== null) {
+      cancelAnimationFrame(resizeRafRef.current);
+      resizeRafRef.current = null;
+    }
     resizePointer.current = null;
     dragBoundsRef.current = null;
     setResizing(false);
@@ -1132,6 +1247,8 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
       setSize(committed);
     }
   };
+  const recovered = useMemo(() => active?.kind === 'files' && root ? recoveryFiles(root) : [],
+    [root, active?.kind, fileRevision]);
   const panel = <aside ref={panelRef} hidden={!open || !visible} style={{ '--workspace-panel-size': `${size}%` } as React.CSSProperties} className={`workspace-panel ${expanded ? 'panel-expanded' : ''} ${resizing ? 'panel-resizing' : ''}`} data-dock={dock} data-empty={tabs.length === 0 || undefined} data-native-browser={nativeAvailable && active?.kind === 'browser' || undefined} aria-label="Workspace inspector">
       {!expanded && <div className="workspace-resize-handle" role="separator" tabIndex={0} aria-label="Resize workspace panel" aria-orientation={isBottom ? 'horizontal' : 'vertical'} aria-valuemin={25} aria-valuemax={70} aria-valuenow={size} aria-valuetext={`${Math.round(size)} percent`} title="Drag to resize · Arrow keys to adjust" onDoubleClick={() => setSize(45)} onKeyDown={event => {
         const increase = isBottom ? 'ArrowUp' : 'ArrowLeft';
@@ -1158,9 +1275,20 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
           dragSizeRef.current = next;
           event.currentTarget.setAttribute('aria-valuenow', String(next));
           event.currentTarget.setAttribute('aria-valuetext', Math.round(next) + ' percent');
-          panelRef.current?.style.setProperty('--workspace-panel-size', `${next}%`);
+          if (resizeRafRef.current === null) {
+            resizeRafRef.current = requestAnimationFrame(() => {
+              resizeRafRef.current = null;
+              const value = dragSizeRef.current;
+              if (value === null) return;
+              panelRef.current?.style.setProperty('--workspace-panel-size', `${value}%`);
+            });
+          }
         }
       }} onPointerUp={event => {
+        if (resizeRafRef.current !== null) {
+          cancelAnimationFrame(resizeRafRef.current);
+          resizeRafRef.current = null;
+        }
         finishResize();
         if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
       }} onLostPointerCapture={finishResize} onPointerCancel={finishResize} />}
@@ -1273,7 +1401,7 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
         <div className="workspace-tab-content">
           {tabs.length === 0 && <nav className="workspace-empty" aria-label="Workspace shortcuts"><h2>Workspace tools</h2><div className="workspace-surface-list">{LAUNCHERS.map(item => <button key={item.kind} title={`${item.label} (${item.key} or ${item.shortcut})`} onClick={() => openKind(item.kind, false)}><item.icon size={16} strokeWidth={1.75} /><span>{item.label}</span><kbd>{item.key}</kbd></button>)}</div></nav>}
           {active && active.kind !== 'file' && active.kind !== 'sidechat' && active.kind !== 'pdf' && active.kind !== 'image' && active.kind !== 'viewer' && active.kind !== 'document' && <div className="workspace-feature-content" role="tabpanel" id={`workspace-content-${active.id}`} aria-labelledby={`tab-${active.id}`}>
-          <Suspense fallback={null}>
+          <Section key={active.id} name={active.title}>
             {open && visible && active?.kind === 'terminal' && (
               <div className="terminal-pane-wrap">
                 <div className="terminal-floating-actions" role="toolbar" aria-label="Terminal actions">
@@ -1283,6 +1411,7 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
                 <TerminalPanel
                   key={active.id}
                   tabKey={active.id}
+                  onAttachContext={onAttachContext}
                   root={active.root}
                   queuedCommand={pendingTerminalCmd?.tabId === active.id ? pendingTerminalCmd : null}
                   onMetaChange={meta => applyTerminalMeta(active.id, meta)}
@@ -1301,9 +1430,15 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
               onStateChange={meta => applyBrowserMeta(active.id, meta)}
               onNavigate={url => applyBrowserMeta(active.id, { url })}
             />}
-            {open && visible && active?.kind === 'review' && <ReviewPanel root={root} revision={`${revision}:${fileRevision}`} busy={busy} onChoose={() => void choose()} onOpenFile={path => openFile(path, root)} />}
-          </Suspense>
-          {active?.kind === 'files' && <div className="file-open-empty"><Files size={32} /><h2>Files</h2><p>{nativeAvailable ? root ? 'Select a file in the explorer, or create something new.' : 'Choose a workspace to start editing.' : 'Open the desktop application to edit local files.'}</p><div className="editor-empty-actions">{root ? <><button className="file-open" onClick={() => void treeAction('createFile', '', false)}>New file</button><button className="file-open" onClick={() => void treeAction('createDirectory', '', true)}>New folder</button></> : <button className="file-open" disabled={!nativeAvailable || busy} onClick={() => void choose()}>Choose workspace</button>}</div><p className="muted">Ctrl+S save · Ctrl+F find · Ctrl+Z undo</p></div>}
+            {open && visible && active?.kind === 'review' && turnReview && turnReview.conversationId === draftOwner && <TurnReview key={turnReview.turnId} turn={turnReview}
+              onSource={onReviewSource && ((turnId, toolId) => { setExpanded(false); onReviewSource(turnId, toolId); })}
+              onAttachContext={onAttachContext} onLive={() => setTurnReview(undefined)} />}
+            {open && visible && active?.kind === 'review' && (!turnReview || turnReview.conversationId !== draftOwner) && <ReviewPanel key={`${root}:${draftOwner}`} onAttachContext={onAttachContext} root={root} revision={`${revision}:${fileRevision}`} busy={busy} onChoose={() => void choose()} onOpenFile={path => openFile(path, root)} />}
+          </Section>
+          {active?.kind === 'files' && <div className="file-open-empty"><Files size={32} /><h2>Files</h2>
+            {root && recovered.map(path => <button type="button" className="file-open" key={path}
+              onClick={() => openFile(path, root)}>Review unsaved edits in {path}</button>)}
+            <p>{nativeAvailable ? root ? 'Select a file in the explorer, or create something new.' : 'Choose a workspace to start editing.' : 'Open the desktop application to edit local files.'}</p><div className="editor-empty-actions">{root ? <><button className="file-open" onClick={() => void treeAction('createFile', '', false)}>New file</button><button className="file-open" onClick={() => void treeAction('createDirectory', '', true)}>New folder</button></> : <button className="file-open" disabled={!nativeAvailable || busy} onClick={() => void choose()}>Choose workspace</button>}</div><p className="muted">Ctrl+S save · Ctrl+F find · Ctrl+Z undo</p></div>}
           </div>}
           {tabs.filter(tab => tab.kind === 'sidechat').map(tab => (
             <SideChatTab
@@ -1317,28 +1452,28 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
               onRegister={registerSideChatHandle}
             />
           ))}
-          {tabs.filter(tab => tab.kind === 'pdf' && tab.doc?.kind === 'pdf').map(tab => {
+          {tabs.filter(tab => tab.kind === 'pdf' && tab.doc?.kind === 'pdf' && open && visible && activeId === tab.id).map(tab => {
             const pdfDoc = tab.doc as Extract<SidebarDocumentPayload, { kind: 'pdf' }>;
-            return <div key={tab.id} className="editor-tab-content" hidden={!open || !visible || activeId !== tab.id} id={`workspace-content-${tab.id}`} role="tabpanel" aria-labelledby={`tab-${tab.id}`}>
-              <Suspense fallback={null}>
+            return <div key={tab.id} className="editor-tab-content" id={`workspace-content-${tab.id}`} role="tabpanel" aria-labelledby={`tab-${tab.id}`}>
+              <Section name={tab.title}>
                 <PdfSidebarViewer
                   title={pdfDoc.title}
                   mediaUrl={pdfDoc.mediaUrl}
                   root={pdfDoc.root}
                   path={pdfDoc.path}
                   bytes={pdfDoc.bytes}
-                  active={open && visible && activeId === tab.id}
+                  active
                 />
-              </Suspense>
+              </Section>
             </div>;
           })}
-          {tabs.filter(tab => tab.kind === 'document' && tab.doc?.kind === 'document').map(tab => {
+          {tabs.filter(tab => tab.kind === 'document' && tab.doc?.kind === 'document' && open && visible && activeId === tab.id).map(tab => {
             const textDoc = tab.doc as Extract<SidebarDocumentPayload, { kind: 'document' }>;
-            return <div key={tab.id} className="editor-tab-content" hidden={!open || !visible || activeId !== tab.id} id={`workspace-content-${tab.id}`} role="tabpanel" aria-labelledby={`tab-${tab.id}`}>
-              <Suspense fallback={null}>
+            return <div key={tab.id} className="editor-tab-content" id={`workspace-content-${tab.id}`} role="tabpanel" aria-labelledby={`tab-${tab.id}`}>
+              <Section name={tab.title}>
                 <DocumentSidebarViewer
                   doc={textDoc}
-                  active={open && visible && activeId === tab.id}
+                  active
                   workspacePath={root}
                   onOpenFile={openWorkspaceFileFromDoc}
                   onOpenLink={openLinkInSidebar}
@@ -1358,13 +1493,13 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
                     });
                   }}
                 />
-              </Suspense>
+              </Section>
             </div>;
           })}
-          {tabs.filter(tab => tab.kind === 'image' && tab.doc?.kind === 'image' && tab.doc.mediaUrl).map(tab => {
+          {tabs.filter(tab => tab.kind === 'image' && tab.doc?.kind === 'image' && tab.doc.mediaUrl && open && visible && activeId === tab.id).map(tab => {
             const imgDoc = tab.doc as Extract<SidebarDocumentPayload, { kind: 'image' }>;
-            return <div key={tab.id} className="editor-tab-content" hidden={!open || !visible || activeId !== tab.id} id={`workspace-content-${tab.id}`} role="tabpanel" aria-labelledby={`tab-${tab.id}`}>
-              <Suspense fallback={null}>
+            return <div key={tab.id} className="editor-tab-content" id={`workspace-content-${tab.id}`} role="tabpanel" aria-labelledby={`tab-${tab.id}`}>
+              <Section name={tab.title}>
                 <ImageSidebarViewer
                   title={imgDoc.title}
                   src={imgDoc.mediaUrl!}
@@ -1372,29 +1507,29 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
                   sizeBytes={imgDoc.bytes}
                   root={imgDoc.root}
                   path={imgDoc.path}
-                  active={open && visible && activeId === tab.id}
+                  active
                 />
-              </Suspense>
+              </Section>
             </div>;
           })}
-          {tabs.filter(tab => tab.kind === 'viewer' && tab.path && tab.root).map(tab => (
-            <div key={tab.id} className="editor-tab-content" hidden={!open || !visible || activeId !== tab.id} id={`workspace-content-${tab.id}`} role="tabpanel" aria-labelledby={`tab-${tab.id}`}>
-              <Suspense fallback={null}>
+          {tabs.filter(tab => tab.kind === 'viewer' && tab.path && tab.root && open && visible && activeId === tab.id).map(tab => (
+            <div key={tab.id} className="editor-tab-content" id={`workspace-content-${tab.id}`} role="tabpanel" aria-labelledby={`tab-${tab.id}`}>
+              <Section name={tab.title}>
                 <UniversalFileViewer
                   root={tab.root!}
                   path={tab.path!}
-                  active={open && visible && activeId === tab.id}
+                  active
                   onOpenFile={(nextPath, line) => openFile(nextPath, tab.root!, line, Date.now())}
                   onOpenLink={openLinkInSidebar}
                   onSwitchToEditor={() => updateTab(tab.id, { kind: 'file' })}
                 />
-              </Suspense>
+              </Section>
             </div>
           ))}
-          {tabs.filter(tab => tab.kind === 'file' && tab.path && tab.root).map(tab => <div key={tab.id} className="editor-tab-content" hidden={!open || !visible || activeId !== tab.id} id={`workspace-content-${tab.id}`} role="tabpanel" aria-labelledby={`tab-${tab.id}`}>
-            <Suspense fallback={null}>
-              <FileEditor root={tab.root!} path={tab.path!} active={open && visible && activeId === tab.id} focusLine={tab.focusLine} onDirty={value => updateTab(tab.id, { dirty: value })} onSaved={() => setFileRevision(n => n + 1)} register={handle => { if (handle) handles.current.set(tab.id, handle); else handles.current.delete(tab.id); }} requestDialog={requestDialog} onOpenFile={(nextPath, line) => openFile(nextPath, tab.root!, line, Date.now())} onOpenLink={openLinkInSidebar} />
-            </Suspense>
+          {tabs.filter(tab => tab.kind === 'file' && tab.path && tab.root && (tab.dirty || (open && visible && activeId === tab.id))).map(tab => <div key={tab.id} className="editor-tab-content" hidden={!open || !visible || activeId !== tab.id} id={`workspace-content-${tab.id}`} role="tabpanel" aria-labelledby={`tab-${tab.id}`}>
+            <Section name={tab.title}>
+              <FileEditor onAttachContext={onAttachContext} root={tab.root!} path={tab.path!} active={open && visible && activeId === tab.id} focusLine={tab.focusLine} onDirty={value => updateTab(tab.id, { dirty: value })} onSaved={() => setFileRevision(n => n + 1)} register={handle => { if (handle) handles.current.set(tab.id, handle); else handles.current.delete(tab.id); }} requestDialog={requestDialog} onOpenFile={(nextPath, line) => openFile(nextPath, tab.root!, line, Date.now())} onOpenLink={openLinkInSidebar} />
+            </Section>
           </div>)}
         </div>
       </div>
@@ -1420,6 +1555,8 @@ export function WorkspacePanel({ busy, revision, visible = true, onReveal, onCho
     {host ? createPortal(panel, host) : panel}
     {floatingPreview && (floatingHost ? createPortal(floatingPreview, floatingHost) : floatingPreview)}
 
+    {peek && visible && peek.root === root && <Suspense fallback={<p role="status">Opening preview…</p>}><FilePeek key={peek.seq} file={peek} onClose={() => setPeek(undefined)}
+      onOpen={() => { setPeek(undefined); openFile(peek.path, peek.root, peek.line, peek.seq); }} /></Suspense>}
     {dialog && <WorkspaceDialog key={dialog.id} options={dialog.options} onResult={result => { dialogPending.current = false; setDialog(null); dialog.resolve(result); }} />}
   </div>;
-}
+});

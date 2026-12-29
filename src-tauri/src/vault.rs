@@ -7,13 +7,30 @@ use std::{io::Write, path::PathBuf, sync::Mutex};
 pub struct Vault {
     directory: PathBuf,
     lock: Mutex<()>,
+    /// In-memory cache of the 32-byte encryption key so repeated `load`/`save`
+    /// calls do not repeat synchronous OS keyring/D-Bus round-trips. Zeroized on Drop.
+    cached_key: Mutex<Option<[u8; 32]>>,
     pub refresh: std::sync::Arc<tokio::sync::Mutex<()>>,
+}
+impl Drop for Vault {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.cached_key.lock() {
+            if let Some(mut key) = guard.take() {
+                for byte in &mut key {
+                    // Best-effort zeroization before drop.
+                    unsafe { std::ptr::write_volatile(byte, 0) };
+                }
+                std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
 }
 impl Vault {
     pub fn new(directory: PathBuf) -> Self {
         Self {
             directory,
             lock: Mutex::new(()),
+            cached_key: Mutex::new(None),
             refresh: std::sync::Arc::new(tokio::sync::Mutex::new(())),
         }
     }
@@ -43,7 +60,7 @@ impl Vault {
         Aes256Gcm::new_from_slice(key).map_err(|e| e.to_string())
     }
     #[cfg(not(test))]
-    fn cipher(&self) -> Result<Aes256Gcm, String> {
+    fn fetch_keyring_key(&self) -> Result<[u8; 32], String> {
         use base64::Engine as _;
         if !cfg!(any(
             target_os = "linux",
@@ -89,9 +106,43 @@ impl Vault {
                 return Err("Could not access the protected credential encryption key. On Linux, start and unlock GNOME Keyring or KWallet (Secret Service).".into())
             }
         };
+        let fixed: [u8; 32] = key
+            .as_slice()
+            .try_into()
+            .map_err(|_| "The protected credential encryption key is invalid.".to_string())?;
+        Ok(fixed)
+    }
+
+    #[cfg(not(test))]
+    fn cipher(&self) -> Result<Aes256Gcm, String> {
+        if let Ok(guard) = self.cached_key.lock() {
+            if let Some(key) = guard.as_ref() {
+                return Aes256Gcm::new_from_slice(key)
+                    .map_err(|_| "The protected credential encryption key is invalid.".into());
+            }
+        }
+        let key = self.fetch_keyring_key()?;
+        if let Ok(mut guard) = self.cached_key.lock() {
+            *guard = Some(key);
+        }
         Aes256Gcm::new_from_slice(&key)
             .map_err(|_| "The protected credential encryption key is invalid.".into())
     }
+
+    #[cfg(not(test))]
+    fn invalidate_cached_key(&self) {
+        if let Ok(mut guard) = self.cached_key.lock() {
+            if let Some(mut key) = guard.take() {
+                for byte in &mut key {
+                    unsafe { std::ptr::write_volatile(byte, 0) };
+                }
+                std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn invalidate_cached_key(&self) {}
     pub fn load(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
         validate_id(id)?;
         let _guard = self
@@ -112,7 +163,17 @@ impl Vault {
             return Err("Stored credential exceeds its size limit.".into());
         }
         let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
-        Ok(Some(unseal(&self.cipher()?, id, &bytes)?))
+        match unseal(&self.cipher()?, id, &bytes) {
+            Ok(plain) => Ok(Some(plain)),
+            Err(first_err) => {
+                // If the OS keyring key rotated while cached, refresh once and retry.
+                self.invalidate_cached_key();
+                match self.cipher().and_then(|c| unseal(&c, id, &bytes)) {
+                    Ok(plain) => Ok(Some(plain)),
+                    Err(_) => Err(first_err),
+                }
+            }
+        }
     }
     pub fn save(&self, id: &str, secret: &[u8]) -> Result<(), String> {
         validate_id(id)?;

@@ -25,7 +25,12 @@ use crate::provider_hub::{
     },
 };
 use serde_json::{json, Value};
-use std::{collections::HashSet, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, SystemTime},
+};
 use tokio::process::Command;
 
 pub struct CodexDriver;
@@ -87,6 +92,50 @@ fn inherited_codex_home(resolved_env: &[(String, String)]) -> Option<String> {
         .find(|(k, _)| k == "CODEX_HOME")
         .map(|(_, v)| v.clone())
         .or_else(|| std::env::var("CODEX_HOME").ok())
+}
+
+/// A saved Codex sign-in, compared with the last one that passed a check.
+///
+/// `account/read` asks OpenAI about the account and takes over a second. A turn
+/// repeats it only when the answer could differ: the sign-in file changed or is
+/// missing, or the previous turn failed. The model list is still read each turn.
+struct SignIn {
+    key: SignInKey,
+    saved: Option<SignInStamp>,
+}
+
+/// The sign-in file and the launch arguments used with it.
+type SignInKey = (PathBuf, Vec<String>);
+/// When that file last changed, and its size.
+type SignInStamp = (SystemTime, u64);
+
+static CHECKED_SIGN_INS: Mutex<BTreeMap<SignInKey, SignInStamp>> = Mutex::new(BTreeMap::new());
+
+impl SignIn {
+    fn read(env: &[(String, String)], launch_args: &[String]) -> Self {
+        let home = resolve_codex_home_layout("", "", inherited_codex_home(env).as_deref());
+        let file = home.shared_home.join("auth.json");
+        let saved = std::fs::metadata(&file)
+            .and_then(|meta| Ok((meta.modified()?, meta.len())))
+            .ok();
+        Self {
+            key: (file, launch_args.to_vec()),
+            saved,
+        }
+    }
+
+    fn already_checked(&self) -> bool {
+        let checked = CHECKED_SIGN_INS.lock().unwrap_or_else(|e| e.into_inner());
+        self.saved.is_some() && checked.get(&self.key) == self.saved.as_ref()
+    }
+
+    fn record(&self, passed: bool) {
+        let mut checked = CHECKED_SIGN_INS.lock().unwrap_or_else(|e| e.into_inner());
+        match self.saved.filter(|_| passed) {
+            Some(saved) => checked.insert(self.key.clone(), saved),
+            None => checked.remove(&self.key),
+        };
+    }
 }
 
 fn build_codex_env(
@@ -180,6 +229,7 @@ pub fn parse_codex_account_read(result: &Value) -> ProviderAuthStatus {
         return ProviderAuthStatus {
             status: "unauthenticated".into(),
             usage_label: None,
+            usage_windows: Vec::new(),
             email: None,
             plan_label: None,
             method: None,
@@ -207,6 +257,7 @@ pub fn parse_codex_account_read(result: &Value) -> ProviderAuthStatus {
     ProviderAuthStatus {
         status: "authenticated".into(),
         usage_label: None,
+        usage_windows: Vec::new(),
         email,
         plan_label: Some(plan_label.clone()),
         method: (!kind.is_empty()).then_some(kind),
@@ -240,25 +291,38 @@ async fn live_models(rpc: &mut Rpc) -> Result<Vec<ProviderModelInfo>, String> {
 
 /// Only label windows the app-server actually returned. Plan duration and
 /// usage are account data and can vary independently of the plan name.
-fn usage_label(response: &Value) -> Option<String> {
-    let limits = response
+fn usage_windows(response: &Value) -> Vec<crate::provider_hub::types::UsageWindow> {
+    let Some(limits) = response
         .pointer("/rateLimitsByLimitId/codex")
         .filter(|v| v.is_object())
-        .or_else(|| response.get("rateLimits"))?;
-    let labels = [("primary", "Primary"), ("secondary", "Secondary")]
+        .or_else(|| response.get("rateLimits"))
+    else {
+        return Vec::new();
+    };
+    [("primary", "Primary"), ("secondary", "Secondary")]
         .into_iter()
         .filter_map(|(window, fallback)| {
             let limit = limits.get(window)?;
-            let used = limit.get("usedPercent")?.as_u64()?;
-            let period = match limit.get("windowDurationMins").and_then(Value::as_u64) {
+            let label = match limit.get("windowDurationMins").and_then(Value::as_u64) {
                 None | Some(0) => fallback.to_owned(),
                 Some(n) if n % 1440 == 0 => format!("{}d", n / 1440),
                 Some(n) if n % 60 == 0 => format!("{}h", n / 60),
                 Some(n) => format!("{n}m"),
             };
-            Some(format!("{period} {used}% used"))
+            Some(crate::provider_hub::types::UsageWindow {
+                label,
+                used_percent: limit.get("usedPercent")?.as_u64()?,
+                resets_at: limit.get("resetsAt").and_then(Value::as_i64),
+            })
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+fn usage_label(windows: &[crate::provider_hub::types::UsageWindow]) -> Option<String> {
+    let labels: Vec<_> = windows
+        .iter()
+        .map(|w| format!("{} {}% used", w.label, w.used_percent))
+        .collect();
     (!labels.is_empty()).then(|| labels.join(" · "))
 }
 
@@ -274,6 +338,7 @@ async fn probe_codex_app_server(
         cmd.env_remove(key);
     }
     cmd.envs(env.iter().map(|(k, v)| (k, v)));
+    let sign_in = SignIn::read(env, launch_args);
     let mut rpc = Rpc::spawn(cmd, "ChatGPT")?;
     let probe = async {
         let init = rpc.call("initialize", json!({
@@ -288,6 +353,7 @@ async fn probe_codex_app_server(
             .await?;
         let account = rpc.call("account/read", json!({})).await?;
         let auth = parse_codex_account_read(&account);
+        sign_in.record(auth.is_authenticated());
         let mut models = Vec::new();
         if auth.is_authenticated() {
             models = live_models(&mut rpc).await?;
@@ -304,7 +370,8 @@ async fn probe_codex_app_server(
             )
             .await
             {
-                auth.usage_label = usage_label(&limits);
+                auth.usage_windows = usage_windows(&limits);
+                auth.usage_label = usage_label(&auth.usage_windows);
             }
         }
     }
@@ -315,6 +382,8 @@ async fn probe_codex_app_server(
 pub(crate) fn thread_policy(mode: &str) -> (&'static str, &'static str) {
     match mode {
         "plan" | "read-only" => ("never", "read-only"),
+        // Set by an organization's policy: every change needs an approval.
+        "managed-ask" => ("on-request", "read-only"),
         "full-auto" | "danger-full-access" | "bypassPermissions" => ("never", "danger-full-access"),
         "auto-edit" | "workspace-write" | "accept-edits" | "acceptEdits" | "auto" => {
             ("never", "workspace-write")
@@ -362,14 +431,29 @@ fn request_usage(
 async fn run_codex_app_server_turn(
     ctx: NativeTurnContext<'_>,
 ) -> Result<ProtocolTurnResult, String> {
+    let sign_in = SignIn::read(&ctx.invocation.env_vars, &ctx.instance.launch_args);
+    let result = run_checked_turn(ctx, &sign_in).await;
+    if !matches!(&result, Ok(turn) if turn.error.is_none()) {
+        sign_in.record(false);
+    }
+    result
+}
+
+async fn run_checked_turn(
+    ctx: NativeTurnContext<'_>,
+    sign_in: &SignIn,
+) -> Result<ProtocolTurnResult, String> {
     let input = input(&ctx)?;
     let mut rpc = Rpc::launch(&ctx)?;
     initialize(&mut rpc).await?;
 
     if let Some(model) = ctx.model {
-        let account = rpc.call("account/read", json!({})).await?;
-        if !parse_codex_account_read(&account).is_authenticated() {
-            return Err("Sign in to ChatGPT to use this account.".into());
+        if !sign_in.already_checked() {
+            let account = rpc.call("account/read", json!({})).await?;
+            if !parse_codex_account_read(&account).is_authenticated() {
+                return Err("Sign in to ChatGPT to use this account.".into());
+            }
+            sign_in.record(true);
         }
         let models = tokio::time::timeout(DEFAULT_PROBE_TIMEOUT, live_models(&mut rpc))
             .await
@@ -394,9 +478,13 @@ async fn run_codex_app_server_turn(
         "threadId":id,"input":input,"cwd":turn.ctx.cwd,"model":turn.ctx.model,"effort":turn.ctx.effort,
         "approvalPolicy":approval,"approvalsReviewer":"user"
     })).await?;
-    let mut turn_id = None;
+    let mut turn_id: Option<String> = None;
+    let mut route = crate::provider_hub::steering::Route::new(turn.ctx.conversation_id, &turn.ctx.run.id);
+    let mut pending: Option<(u64, crate::provider_hub::steering::Correction)> = None;
     let mut last_total = None;
     let mut current_message = None;
+    const RPC_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+    let loop_result: Result<(), String> = async {
     loop {
         if turn.result.cancelled || *turn.ctx.cancellation.borrow() {
             turn.result.cancelled = true;
@@ -407,9 +495,23 @@ async fn run_codex_app_server_turn(
             }
             break;
         }
+        let idle_deadline = tokio::time::Instant::now() + RPC_IDLE_TIMEOUT;
         let msg = tokio::select! {
             biased;
             _=turn.ctx.cancellation.changed()=>{turn.result.cancelled=true;continue;},
+            Some(correction) = route.inbox.recv(), if pending.is_none() && turn_id.is_some() => {
+                if correction.receipt.is_closed() { continue; }
+                let request_id = rpc.request("turn/steer", json!({
+                    "threadId": id, "expectedTurnId": turn_id,
+                    "input": [{"type":"text","text":correction.text,"text_elements":[]}]
+                })).await?;
+                pending = Some((request_id, correction));
+                continue;
+            },
+            _=tokio::time::sleep_until(idle_deadline)=>{
+                turn.result.error = Some("ChatGPT stopped responding for 10 minutes.".into());
+                break;
+            },
             result=rpc.next()=>match result {
                 Ok(msg)=>msg,
                 Err(e)=>{turn.result.error=Some(e);break;}
@@ -417,6 +519,20 @@ async fn run_codex_app_server_turn(
         };
         let method = msg["method"].as_str().unwrap_or_default();
         let params = &msg["params"];
+        if method.is_empty() && pending.as_ref().is_some_and(|(key,_)| msg["id"] == *key) {
+            let (_, correction) = pending.take().unwrap();
+            let result = if msg.get("error").is_some() || msg.pointer("/result/turnId").and_then(Value::as_str) != turn_id.as_deref() {
+                Err("The agent did not confirm the correction for this turn.".into())
+            } else {
+                if let Ok(store) = turn.ctx.state.database() {
+                    crate::chat::emit_session_event(&store, turn.ctx.conversation_id, Some(&turn.ctx.run.id),
+                        Some("external_harness"), None, "turn_steered", json!({"content": correction.text}), false);
+                }
+                Ok(())
+            };
+            let _ = correction.receipt.send(result);
+            continue;
+        }
         if method.is_empty() && msg["id"] == start_id {
             if msg.get("error").is_some() {
                 turn.result.error = Some(
@@ -430,7 +546,10 @@ async fn run_codex_app_server_turn(
         }
         if params["threadId"].as_str().is_some_and(|s| s != id) {
             if let Some(key) = msg.get("id") {
-                rpc.unsupported(key).await?;
+                if let Err(e) = rpc.unsupported(key).await {
+                    turn.result.error = Some(e);
+                    break;
+                }
             }
             continue;
         }
@@ -441,7 +560,13 @@ async fn run_codex_app_server_turn(
                 | "item/permissions/requestApproval" => {
                     let item = params["itemId"].as_str().unwrap_or("approval");
                     let name = method.split('/').nth(1).unwrap_or("approval");
-                    let allowed = turn.approve(item, name, params).await?;
+                    let allowed = match turn.approve(item, name, params).await {
+                        Ok(v) => v,
+                        Err(e) => {
+                            turn.result.error = Some(e);
+                            break;
+                        }
+                    };
                     if name == "permissions" {
                         let permissions = if allowed {
                             params["permissions"].clone()
@@ -453,16 +578,25 @@ async fn run_codex_app_server_turn(
                         json!({"decision":if allowed{"accept"}else{"decline"}})
                     }
                 }
-                "item/tool/requestUserInput" => {
-                    codex_questions(&mut turn, &params["questions"]).await?
-                }
+                "item/tool/requestUserInput" => match codex_questions(&mut turn, &params["questions"]).await {
+                    Ok(ans) => ans,
+                    Err(e) => {
+                        turn.result.error = Some(e);
+                        break;
+                    }
+                },
                 _ => {
-                    rpc.unsupported(key).await?;
+                    if let Err(e) = rpc.unsupported(key).await {
+                        turn.result.error = Some(e);
+                        break;
+                    }
                     continue;
                 }
             };
-            rpc.send(json!({"jsonrpc":"2.0","id":key,"result":result}))
-                .await?;
+            if let Err(e) = rpc.send(json!({"jsonrpc":"2.0","id":key,"result":result})).await {
+                turn.result.error = Some(e);
+                break;
+            }
             continue;
         }
         match method {
@@ -507,8 +641,10 @@ async fn run_codex_app_server_turn(
                         | "imageView"
                 ) {
                     let mut args = item.clone();
-                    for field in ["aggregatedOutput", "result", "results", "contentItems"] {
-                        args.as_object_mut().unwrap().remove(field);
+                    if let Some(obj) = args.as_object_mut() {
+                        for field in ["aggregatedOutput", "result", "results", "contentItems"] {
+                            obj.remove(field);
+                        }
                     }
                     turn.start(call, kind, non_empty_str(item.get("command")), args);
                     if finished {
@@ -522,8 +658,11 @@ async fn run_codex_app_server_turn(
                         let exit = item["exitCode"].as_i64().map(|n| n as i32);
                         let error = non_empty_str(item.pointer("/error/message")).or_else(|| {
                             match item["status"].as_str() {
-                                Some(status @ ("failed" | "declined" | "cancelled")) => {
-                                    Some(format!("{kind} {status}."))
+                                // The exit code and output already explain a failed command.
+                                Some("failed") if exit.is_some() => None,
+                                Some("declined") => Some("Permission denied.".into()),
+                                Some(status @ ("failed" | "cancelled")) => {
+                                    Some(super::native::failure_reason(&output, status))
                                 }
                                 _ => None,
                             }
@@ -583,7 +722,14 @@ async fn run_codex_app_server_turn(
             _ => {}
         }
     }
+    Ok(())
+    }.await;
     rpc.stop().await;
+    if let Err(e) = loop_result {
+        if turn.result.error.is_none() {
+            turn.result.error = Some(e);
+        }
+    }
     Ok(turn.complete())
 }
 
@@ -603,30 +749,7 @@ async fn codex_questions(turn: &mut Turn<'_>, questions: &Value) -> Result<Value
             .flatten()
             .filter_map(|o| o["label"].as_str())
             .collect();
-        let ctx = &mut turn.ctx;
-        let (id, decision) = ctx.state.ask_user.request_choice()?;
-        let _guard = ctx.state.ask_user.guard(&id);
-        let prompt = json!({"kind":"ask_user","id":id,"connector":"ChatGPT","name":"ask_user","arguments":{"question":text,"options":options}});
-        ctx.channel
-            .send(crate::chat::ChatEvent::progress(
-                &ctx.run.id,
-                "external_tool",
-                ctx.assistant_id,
-                "Awaiting answer",
-                Some(prompt),
-            ))
-            .map_err(|e| e.to_string())?;
-        let answer = tokio::select! {
-            _=ctx.cancellation.changed()=>None,
-            result=tokio::time::timeout(crate::approval::CHOICE_WAIT,decision)=>result.ok().and_then(Result::ok).flatten(),
-        };
-        let _ = ctx.channel.send(crate::chat::ChatEvent::progress(
-            &ctx.run.id,
-            "external_tool",
-            ctx.assistant_id,
-            "Question closed",
-            Some(json!({"id":id,"closed":true})),
-        ));
+        let answer = turn.ask(text, &options).await?;
         if let Some(choice) = answer {
             answers[key] = json!({"answers":[choice]});
         }
@@ -812,6 +935,8 @@ impl ProviderDriver for CodexDriver {
         let mut args = vec!["app-server".to_string()];
         args.extend(instance.launch_args.iter().cloned());
         Ok(CliInvocation {
+            interactive: false,
+            temp_files: Vec::new(),
             executable,
             args,
             env_vars,
@@ -995,7 +1120,120 @@ done
         assert!(require_model("private", &status.models, &[]).is_err());
         assert!(require_model("second", &status.models, &[]).is_ok());
         assert!(require_model("second", &status.models, &["second".into()]).is_err());
-        assert!(usage_label(&json!({"rateLimits":{}})).is_none());
+        assert_eq!(status.auth.usage_windows.len(), 2);
+        assert_eq!(status.auth.usage_windows[1].used_percent, 80);
+        assert!(usage_windows(&json!({"rateLimits":{}})).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn turns_recheck_the_account_only_when_the_answer_could_change() {
+        use crate::provider_hub::{
+            config::save_config, runner::run_provider_turn, types::ProviderHubConfig,
+        };
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let state = crate::test_support::app_state(temp.path());
+        let binary = temp.path().join("codex");
+        std::fs::write(
+            &binary,
+            r#"#!/bin/sh
+cd "$(dirname "$0")"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) echo '{"id":'$id',"result":{}}';;
+    *'"method":"account/read"'*) echo check >> checks; echo '{"id":'$id',"result":{"account":{"type":"chatgpt"}}}';;
+    *'"method":"model/list"'*) echo list >> lists; echo '{"id":'$id',"result":{"data":[{"id":"live"}]}}';;
+    *'"method":"account/rateLimits/read"'*) echo '{"id":'$id',"result":{}}';;
+    *'"method":"thread/'*) echo '{"id":'$id',"result":{"thread":{"id":"t"}}}';;
+    *'"method":"turn/start"'*)
+      echo '{"id":'$id',"result":{"turn":{"id":"one"}}}'
+      echo '{"method":"item/agentMessage/delta","params":{"threadId":"t","itemId":"a","delta":"Hello"}}'
+      if [ -e fail ]; then status=failed; else status=completed; fi
+      echo '{"method":"turn/completed","params":{"threadId":"t","turn":{"status":"'$status'"}}}';;
+  esac
+done
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let home = temp.path().join("account");
+        std::fs::create_dir(&home).unwrap();
+        let auth = home.join("auth.json");
+        std::fs::write(&auth, "one").unwrap();
+        let mut instance = ProviderInstanceConfig::default_for(ProviderDriverKind::Codex, true);
+        instance.model = "live".into();
+        instance.binary_path = binary.to_string_lossy().into_owned();
+        instance.home_path = home.to_string_lossy().into_owned();
+        let chat = {
+            let store = state.database().unwrap();
+            store
+                .save_workspace_path(temp.path().to_str().unwrap())
+                .unwrap();
+            save_config(
+                &store,
+                Some(&state.vault),
+                &ProviderHubConfig {
+                    default_instance_id: "codex".into(),
+                    instances: vec![instance.clone()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            store.create_conversation().unwrap().id
+        };
+        let count = |name: &str| {
+            std::fs::read_to_string(temp.path().join(name))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let turn = || async {
+            let (_sender, mut cancel) = tokio::sync::watch::channel(false);
+            let channel = tauri::ipc::Channel::new(|_| Ok(()));
+            run_provider_turn(
+                &state,
+                "codex",
+                &chat,
+                "Hi",
+                None,
+                false,
+                &channel,
+                &mut cancel,
+            )
+            .await
+            .map(|outcome| outcome.answer)
+        };
+
+        assert_eq!(turn().await.unwrap(), "Hello");
+        assert_eq!(turn().await.unwrap(), "Hello");
+        assert_eq!(count("checks"), 1, "an unchanged sign-in is not rechecked");
+
+        std::fs::write(&auth, "another account").unwrap();
+        turn().await.unwrap();
+        turn().await.unwrap();
+        assert_eq!(count("checks"), 2, "a changed sign-in is checked once");
+
+        std::fs::write(temp.path().join("fail"), "").unwrap();
+        turn().await.unwrap_err();
+        std::fs::remove_file(temp.path().join("fail")).unwrap();
+        turn().await.unwrap();
+        assert_eq!(count("checks"), 3, "a failed turn is followed by a check");
+
+        // Signed out, or the sign-in lives in the system keyring.
+        std::fs::remove_file(&auth).unwrap();
+        turn().await.unwrap();
+        turn().await.unwrap();
+        assert_eq!(count("checks"), 5, "without a file every turn checks");
+        assert_eq!(count("lists"), 8, "the model list is read on every turn");
+
+        // The app checks each account when it opens, so the first turn is quick.
+        std::fs::write(&auth, "a third account").unwrap();
+        let status = CodexDriver.probe(&instance, &[], temp.path()).await;
+        assert!(status.auth.is_authenticated(), "{:?}", status.error);
+        turn().await.unwrap();
+        assert_eq!(count("checks"), 6, "an account check covers the next turn");
     }
 
     #[tokio::test]

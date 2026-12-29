@@ -51,6 +51,23 @@ A commit with failures stays staged so it can be retried; a clean commit
 clears the staged revert. Discarding a staged revert leaves the workspace
 exactly as it was.
 
+## Rewinding to an earlier message
+
+**Rewind files to before this message**, on a user message, undoes what that
+turn and every later one changed in a Git project. This includes shell writes
+and the work of connected agents. The dialog lists each file first.
+
+- A file that also changed between turns, or after the last one, is left alone.
+- Edits the user makes while a turn runs count as part of that turn.
+- The replaced versions are saved as a snapshot, listed as **Saved version** in
+  Thread details, so the rewind can be undone.
+- Commits, branches, ignored files and the conversation do not change.
+- Files above 2 MiB, protected paths, links and submodules are left alone.
+
+A rewind is refused when a turn was cut off by a crash, another thread worked in
+the folder during a turn, or the thread moved to another folder. The records come from `turn_trees.rs` and
+are kept for 30 days after the thread was last used.
+
 ## Commands
 
 | Command | Purpose |
@@ -58,6 +75,8 @@ exactly as it was.
 | `list_snapshots` | The conversation's snapshots, newest first. |
 | `stage_revert` | Stage a revert of one snapshot. |
 | `discard_revert` | Forget a staged revert. |
+| `turn_rewind_preview` | List what a rewind would change. |
+| `turn_rewind_apply` | Rewind the files that were reviewed. |
 | `commit_revert` | Restore the staged snapshot. |
 | `capture_snapshot` | Capture an explicit set of paths. |
 

@@ -10,6 +10,16 @@ Each conversation has a **Permissions** selector above the chat:
 
 Denying a request blocks further tool use for the remainder of that turn, including other calls in the same batch. The model may still give a written response. A new message starts a fresh turn.
 
+## Local code search
+
+[Search by meaning](LOCAL_CODE_SEARCH.md) runs from the desktop file explorer. Only **Enable local index** grants permission to scan that project. Installing Jina alone leaves indexing off. The worker checks workspace file access, organization policy and permission rules for `workspace_read_file`, `workspace_search_content` and `workspace_semantic_search`. The last name identifies a permission check and is unavailable to agents. Background scans skip paths that require approval. Search rereads files before returning snippets and omits changed, missing and restricted content.
+
+Use **Disable and clear** in General settings to revoke the grant and remove cached terms and vectors. Pausing updates leaves the index available for local searches. Keep the app data directory private.
+
+Sharing with a model is a separate permission under **Settings → General → Share with a model**. Code search, ranked facts, summaries and notes are each off until you turn them on for one project and one provider. Changing the provider's address or replacing the project folder turns them off. If a failed request already contains notes or summaries you have since stopped sharing, retrying it is refused.
+
+A connected notes folder is read-only and is never added to the agent's workspace. Workspace permission rules and organization policy also apply to it. Writing a note needs **Allow exports from memory** for that folder and a confirmation for each note.
+
 ## Permission rules
 
 The access mode decides the calls that no rule matched. A rule is your explicit instruction and is evaluated **first**:
@@ -35,7 +45,9 @@ Rules can only ever come from your saved settings. Model output can never create
 
 New conversations inherit your last explicitly selected permission mode and tools, including after restarting the app. A saved conversation keeps its own mode. With no saved preference, the default is Ask for approval. On upgrade, older remembered tool defaults inherit the most recently saved conversation's mode once. Changing modes during generation is disabled: stop the response before changing permissions.
 
-Successfully connected services are remembered and reconnected at startup. Disconnecting keeps a service off on later restarts. Reconnection uses existing credentials without opening a sign-in flow; expired authorization or an unavailable service leaves it disconnected with an explanation in Connectors. Active skill selections also persist across chats and restarts.
+Connected agents use their own CLI sessions, tools and approval settings. LM Code checks that the requested account matches the conversation before staging a turn and again after queueing. A mismatch stops the request.
+
+LM Code remembers connected services across restarts. Opening Tools or Connectors reconnects saved services. Sending an API request reconnects only the saved services selected for that request. Opening a connected agent chat or typing a draft does not start these services. Disconnecting keeps a service off on later restarts. Reconnection uses existing credentials without opening a sign-in flow; expired authorization or an unavailable service leaves it disconnected with an explanation in Connectors. Active skill selections also persist across chats and restarts.
 
 Full access changes approval behavior, not tool selection. It does not install tools, enable connectors, supply account credentials, or remove schema checks, workspace file boundaries, output limits, cancellation and timeouts. Local execution runs with your account's filesystem and network permissions and is not sandboxed. Bash and Python each have an optional “always ask” policy that requires code review even in Full access. Python file approval snapshots the exact source; a changed file is rejected before execution. Approval shows the effective working directory. Unix memory limits bound each process's address space, not its permissions or total descendant memory.
 

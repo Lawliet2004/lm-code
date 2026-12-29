@@ -6,7 +6,7 @@
 
 use crate::provider_hub::{
     process::{
-        non_empty_str, probe_cli_version, probe_models_command, probe_models_command_with_args,
+        non_empty_str, plain_prompt, probe_cli_version, probe_models_command, probe_models_command_with_args,
         resolve_binary, strip_ansi, user_home_dir,
     },
     registry::{BoxFuture, DriverAuthCommand, DriverProbeOutput, ProviderDriver},
@@ -167,6 +167,8 @@ pub fn parse_opencode_json_event(line: &str) -> Vec<ExternalEvent> {
             if let Some(text) =
                 non_empty_str(val.pointer("/part/text")).or_else(|| non_empty_str(val.get("text")))
             {
+                // Each event carries one finished part, never a fragment.
+                events.push(ExternalEvent::BlockStart);
                 events.push(ExternalEvent::TextDelta(text));
             }
         }
@@ -174,6 +176,7 @@ pub fn parse_opencode_json_event(line: &str) -> Vec<ExternalEvent> {
             if let Some(text) =
                 non_empty_str(val.pointer("/part/text")).or_else(|| non_empty_str(val.get("text")))
             {
+                events.push(ExternalEvent::BlockStart);
                 events.push(ExternalEvent::ReasoningDelta(text));
             }
         }
@@ -190,13 +193,36 @@ pub fn parse_opencode_json_event(line: &str) -> Vec<ExternalEvent> {
                 command: non_empty_str(input.get("command")),
                 arguments: input,
             });
-            if state.get("status").and_then(Value::as_str) == Some("completed") {
-                events.push(ExternalEvent::ToolFinished {
-                    call_id,
-                    exit_code: Some(0),
-                    output: non_empty_str(state.get("output")),
-                    error: None,
-                });
+            match state.get("status").and_then(Value::as_str) {
+                Some("completed") => {
+                    if let (Some(diff), Some(path)) = (
+                        non_empty_str(state.pointer("/metadata/diff")),
+                        non_empty_str(state.pointer("/input/filePath")),
+                    ) {
+                        events.push(ExternalEvent::ToolChanges {
+                            call_id: call_id.clone(),
+                            changes: json!([{"path":path,"kind":"update","diff":diff}]),
+                        });
+                    }
+                    events.push(ExternalEvent::ToolFinished {
+                        call_id,
+                        exit_code: Some(0),
+                        output: non_empty_str(state.get("output")),
+                        error: None,
+                    });
+                }
+                Some(status @ ("error" | "failed" | "cancelled" | "canceled" | "timeout")) => {
+                    let err_msg = non_empty_str(state.get("error"))
+                        .or_else(|| non_empty_str(state.pointer("/error/message")))
+                        .or_else(|| Some(format!("Tool {status}.")));
+                    events.push(ExternalEvent::ToolFinished {
+                        call_id,
+                        exit_code: Some(1),
+                        output: non_empty_str(state.get("output")),
+                        error: err_msg,
+                    });
+                }
+                _ => {}
             }
         }
         "step_finish" => {
@@ -218,7 +244,9 @@ pub fn parse_opencode_json_event(line: &str) -> Vec<ExternalEvent> {
             events.push(ExternalEvent::Done);
         }
         "error" => {
-            let msg = non_empty_str(val.pointer("/error/message"))
+            let msg = non_empty_str(val.pointer("/error/data/message"))
+                .or_else(|| non_empty_str(val.pointer("/error/message")))
+                .or_else(|| non_empty_str(val.pointer("/error/name")))
                 .or_else(|| non_empty_str(val.get("message")))
                 .unwrap_or_else(|| "OpenCode error.".into());
             events.push(ExternalEvent::Error(msg));
@@ -417,15 +445,30 @@ impl ProviderDriver for OpenCodeDriver {
             args.push("--auto".into());
         }
         args.extend(instance.launch_args.iter().cloned());
-        args.push("--".into());
-        args.push(prompt.to_string());
+        // Keep prompts safely below Linux's 128 KiB MAX_ARG_STRLEN (E2BIG) by
+        // piping oversized prompts on stdin instead of argv.
+        const MAX_ARGV_PROMPT_BYTES: usize = 64 * 1024;
+        let (prompt, temp_files) = plain_prompt(prompt)?;
+        for file in &temp_files {
+            args.push("--file".into());
+            args.push(file.to_string_lossy().into_owned());
+        }
+        let stdin_prompt = if prompt.len() > MAX_ARGV_PROMPT_BYTES {
+            Some(prompt)
+        } else {
+            args.push("--".into());
+            args.push(prompt);
+            None
+        };
 
         Ok(CliInvocation {
+            interactive: false,
+            temp_files,
             executable,
             args,
             env_vars: effective_env,
             env_removals: Vec::new(),
-            stdin_prompt: None,
+            stdin_prompt,
             cwd: cwd.to_path_buf(),
         })
     }
@@ -511,6 +554,22 @@ mod tests {
         assert_eq!(
             parse_opencode_json_event(r#"{"type":"step_finish"}"#),
             vec![ExternalEvent::Done]
+        );
+    }
+
+    #[test]
+    fn edits_and_api_errors_keep_their_detail() {
+        let events = parse_opencode_json_event(
+            r#"{"type":"tool_use","part":{"callID":"c","tool":"edit","state":{"status":"completed",
+            "input":{"filePath":"a.rs"},"output":"ok","metadata":{"diff":"-a\n+b"}}}}"#,
+        );
+        assert!(events.iter().any(|event| matches!(event,
+            ExternalEvent::ToolChanges { changes, .. } if changes[0]["diff"] == "-a\n+b")));
+        assert_eq!(
+            parse_opencode_json_event(
+                r#"{"type":"error","error":{"name":"APIError","data":{"message":"Quota reached"}}}"#
+            ),
+            vec![ExternalEvent::Error("Quota reached".into())]
         );
     }
 

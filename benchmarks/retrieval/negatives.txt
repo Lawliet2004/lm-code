@@ -1,0 +1,5 @@
+rotateAeroplaneAilerons
+calculateMortgageAmortization
+convertKelvinToFahrenheit
+chessGrandmasterElo
+bakeSourdoughBaguette

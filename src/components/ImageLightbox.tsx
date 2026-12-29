@@ -1,5 +1,7 @@
 import {
+  Suspense,
   createContext,
+  lazy,
   useCallback,
   useContext,
   useEffect,
@@ -18,7 +20,9 @@ import {
   type ImageEditHistory,
   type ImageEditState,
 } from '../lib/imageEditor';
-import { ImageEditor, type ImageEditorSavePayload } from './ImageEditor';
+import type { ImageEditorSavePayload } from './ImageEditor';
+
+const ImageEditor = lazy(() => import('./ImageEditor').then(m => ({ default: m.ImageEditor })));
 
 export const ZOOM_LEVELS = [1, 2, 3.5] as const;
 
@@ -458,16 +462,18 @@ export function ImagePreviewDialog({
       onKeyDown={handleKeyDown}
     >
       {editing ? (
-        <ImageEditor
-          key={`${editorRevision}-${src.slice(-24)}`}
-          src={src}
-          alt={label}
-          editHistory={editHistory}
-          saveLabel={saveLabel}
-          onSave={handleEditorSave}
-          onRestoreVersion={onRestoreVersion ? handleRestore : undefined}
-          onCancel={() => setEditing(false)}
-        />
+        <Suspense fallback={<div className="image-lightbox-stage"><p>Loading editor…</p></div>}>
+          <ImageEditor
+            key={`${editorRevision}-${src.slice(-24)}`}
+            src={src}
+            alt={label}
+            editHistory={editHistory}
+            saveLabel={saveLabel}
+            onSave={handleEditorSave}
+            onRestoreVersion={onRestoreVersion ? handleRestore : undefined}
+            onCancel={() => setEditing(false)}
+          />
+        </Suspense>
       ) : (
         <>
           <div

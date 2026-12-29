@@ -15,6 +15,7 @@ const apiMocks = vi.hoisted(() => ({
   savePlugin: vi.fn(),
   removePlugin: vi.fn(),
   listConnectors: vi.fn(),
+  connectorTask: vi.fn(),
   disconnectConnector: vi.fn(),
   removeLocalConnector: vi.fn(),
   listSkills: vi.fn(),
@@ -46,6 +47,7 @@ import { KeybindingsSettings, MaintenanceSettings, SnapshotsSettings } from './W
 describe('audit remediation regressions', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    apiMocks.connectorTask.mockResolvedValue([]);
     window.localStorage.clear();
     apiMocks.getPresentationDefault.mockResolvedValue('auto');
     apiMocks.setPresentationDefault.mockResolvedValue('visual');
@@ -55,6 +57,38 @@ describe('audit remediation regressions', () => {
     apiMocks.workspaceGit.mockResolvedValue({ isRepo: false, branch: '', files: [], ahead: 0, behind: 0, stashes: 0 });
     apiMocks.worktreeStatus.mockResolvedValue(null);
     apiMocks.listSubagents.mockResolvedValue([]);
+  });
+
+  it('checks cancellation by ID and clears a confirmed MCP task', async () => {
+    const task = { server: 'local-qa', id: 'job-1', tool: 'echo' };
+    apiMocks.listConnectors.mockResolvedValue([]);
+    apiMocks.connectorTask.mockResolvedValueOnce([task])
+      .mockResolvedValueOnce({ status: 'Cancellation requested' })
+      .mockResolvedValueOnce({ status: 'Cancelled' });
+    render(<Connectors />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel task' }));
+    await waitFor(() => expect(screen.queryByText('Delegated tasks')).toBeNull());
+    expect(screen.getByRole('status')).toHaveTextContent('Cancelled');
+    expect(apiMocks.connectorTask.mock.calls).toEqual([
+      ['list'], ['cancel', task.server, task.id], ['check', task.server, task.id], ['list'],
+    ]);
+  });
+
+  it('keeps a working MCP task and clears stale results on a failed check', async () => {
+    const task = { server: 'local-qa', id: 'job-1', tool: 'echo' };
+    apiMocks.listConnectors.mockResolvedValue([]);
+    apiMocks.connectorTask.mockResolvedValueOnce([task])
+      .mockResolvedValueOnce({ status: 'Cancellation requested' })
+      .mockResolvedValueOnce({ status: 'Working' })
+      .mockResolvedValueOnce([task])
+      .mockRejectedValueOnce(new Error('No longer pending'));
+    render(<Connectors />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel task' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Cancellation requested');
+    await userEvent.click(screen.getByRole('button', { name: 'Check result' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('No longer pending');
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByText('Delegated tasks')).toBeNull();
   });
 
   it('removes dead settings pages and keeps Chat, Voice Agent, and Diagnostics registered', () => {
@@ -167,7 +201,7 @@ describe('audit remediation regressions', () => {
 
     await userEvent.type(screen.getByLabelText('Name'), 'deploy');
     await userEvent.type(screen.getByLabelText('Command (argument list)'), 'bash "My Scripts/deploy now.sh" --env prod');
-    await userEvent.click(screen.getByRole('button', { name: /Save plugin/ }));
+    await userEvent.click(screen.getByRole('button', { name: /Save command tool/ }));
     await waitFor(() =>
       expect(apiMocks.savePlugin).toHaveBeenCalledWith(
         expect.objectContaining({

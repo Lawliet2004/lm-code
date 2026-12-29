@@ -97,64 +97,77 @@ pub async fn sign_in(
         .open_url(authorization_url.as_str(), None::<&str>)
         .map_err(|_| "Could not open the browser for sign-in.")?;
     let wait = async {
-        loop {
-            let (mut socket, _) = listener
-                .accept()
-                .await
-                .map_err(|_| "Local callback listener failed.")?;
-            let mut bytes = Vec::new();
-            let mut chunk = [0u8; 1024];
-            loop {
-                let count = tokio::time::timeout(Duration::from_secs(5), socket.read(&mut chunk))
-                    .await
-                    .map_err(|_| "Sign-in callback timed out.")?
-                    .map_err(|_| "Could not read sign-in callback.")?;
-                if count == 0 {
-                    break;
-                }
-                bytes.extend_from_slice(&chunk[..count]);
-                if bytes.len() > 16384 {
-                    return Err("Sign-in callback exceeded the size limit.".to_string());
-                }
-                if bytes.windows(4).any(|part| part == b"\r\n\r\n") {
-                    break;
-                }
-            }
-            let request =
-                std::str::from_utf8(&bytes).map_err(|_| "Invalid sign-in callback encoding.")?;
-            let target = match callback_target(request) {
-                Ok(target) => target,
-                Err(_) => {
-                    let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
-                    continue;
-                }
-            };
-            let result = session
-                .handle_callback_url(&format!("http://127.0.0.1:{port}{target}"))
-                .await;
-            let (status, body) = if result.is_ok() {
-                (
-                    "200 OK",
-                    "Sign-in complete. Return to LM Code. You can close this tab.",
-                )
-            } else {
-                (
-                    "400 Bad Request",
-                    "Sign-in could not be verified. Return to LM Code and try again.",
-                )
-            };
-            let response = format!("HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
-            let _ = socket.write_all(response.as_bytes()).await;
-            return result.map(|_| ()).map_err(|_| {
-                "The authorization callback was rejected. Sign in again.".to_string()
-            });
-        }
+        let (mut socket, target) = receive_callback(&listener).await?;
+        let result = session
+            .handle_callback_url(&format!("http://127.0.0.1:{port}{target}"))
+            .await;
+        let (status, body) = if result.is_ok() {
+            (
+                "200 OK",
+                "Sign-in complete. Return to LM Code. You can close this tab.",
+            )
+        } else {
+            (
+                "400 Bad Request",
+                "Sign-in could not be verified. Return to LM Code and try again.",
+            )
+        };
+        let response = page(status, body);
+        let _ = socket.write_all(response.as_bytes()).await;
+        result.map(|_| ()).map_err(|_| "The authorization callback was rejected. Sign in again.".to_string())
     };
     tokio::select! {
         _ = cancel.changed() => Err("Sign-in cancelled.".into()),
         result = tokio::time::timeout(Duration::from_secs(300),wait) => result.map_err(|_| "Sign-in expired after five minutes. Try again.".to_string())?,
     }
 }
+/// Wait for the browser to open the callback address. Other requests get a
+/// plain "not found" and do not end the wait.
+pub(crate) async fn receive_callback(
+    listener: &TcpListener,
+) -> Result<(tokio::net::TcpStream, String), String> {
+    loop {
+        let (mut socket, _) = listener
+            .accept()
+            .await
+            .map_err(|_| "Local callback listener failed.")?;
+        let mut bytes = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            let count = tokio::time::timeout(Duration::from_secs(5), socket.read(&mut chunk))
+                .await
+                .map_err(|_| "Sign-in callback timed out.")?
+                .map_err(|_| "Could not read sign-in callback.")?;
+            if count == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&chunk[..count]);
+            if bytes.len() > 16384 {
+                return Err("Sign-in callback exceeded the size limit.".to_string());
+            }
+            if bytes.windows(4).any(|part| part == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let request =
+            std::str::from_utf8(&bytes).map_err(|_| "Invalid sign-in callback encoding.")?;
+        match callback_target(request) {
+            Ok(target) => {
+                let target = target.to_string();
+                return Ok((socket, target));
+            }
+            Err(_) => {
+                let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+            }
+        }
+    }
+}
+
+/// The plain page the browser shows after a sign-in.
+pub(crate) fn page(status: &str, body: &str) -> String {
+    format!("HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+}
+
 fn callback_target(request: &str) -> Result<&str, String> {
     let mut parts = request
         .lines()

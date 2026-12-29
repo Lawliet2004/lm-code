@@ -1,5 +1,7 @@
+import { ImportActions } from './ImportActions';
+import { removeProject, type DeleteChats } from '../lib/removeProject';
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { confirm, open } from '@tauri-apps/plugin-dialog';
+import { open } from '@tauri-apps/plugin-dialog';
 import {
   Check,
   ChevronDown,
@@ -14,15 +16,13 @@ import {
 } from 'lucide-react';
 import type { ProviderHub } from '../hooks/useProviderHub';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
-import { conversationProjectId } from '../lib/projects';
 import {
   PROJECT_ICON_PRESETS,
   PROJECT_ICON_TONES,
   PROJECT_SCRIPTS_CHANGED_EVENT,
   loadProjectActions,
   readProjectIconFile,
-  removeProjectActions,
-  removeProjectSettings,
+  resolveProjectIconTone,
   saveProjectActions,
   updateProjectSettings,
   useProjectSettings,
@@ -31,7 +31,6 @@ import {
   type ProjectGroupingRule,
   type ProjectIconConfig,
   type ProjectIconPreset,
-  type ProjectIconTone,
   type ProjectWorkspaceMode,
 } from '../lib/projectSettings';
 import {
@@ -51,6 +50,7 @@ import type {
   WorkspaceIndex,
 } from '../lib/types';
 import { ProjectIconBadge, ProjectPresetGlyph } from './ProjectIconBadge';
+import { ProjectRepository, type RepositoryPage } from './ProjectRepository';
 import { ProviderIcon } from '../settings/providers/ProviderIcon';
 import './ProjectsSettings.css';
 
@@ -91,13 +91,13 @@ export interface ProjectsSettingsProps {
   activeProjectPath?: string;
   workspaceIndex?: WorkspaceIndex;
   onWorkspaceChange?: (index: WorkspaceIndex) => void;
-  onDeleteConversations?: (ids: string[]) => Promise<void> | void;
+  onDeleteConversations?: DeleteChats;
   onChooseWorkspace: (path: string) => Promise<string>;
-  onOpenGit?: () => void;
+  /** Open a Git page for this project's folder. */
+  onOpenGit?: (page: RepositoryPage, root: string) => void;
   providerHub?: ProviderHub;
   providers?: ProviderConnection[];
   preferredModel?: ModelSelection;
-  runtimeModelPath?: string | null;
 }
 
 export function ProjectsSettings({
@@ -108,10 +108,10 @@ export function ProjectsSettings({
   onWorkspaceChange,
   onDeleteConversations,
   onChooseWorkspace,
+  onOpenGit,
   providerHub,
   providers,
   preferredModel,
-  runtimeModelPath,
 }: ProjectsSettingsProps) {
   const settingsMap = useProjectSettings();
 
@@ -164,6 +164,7 @@ export function ProjectsSettings({
 
   const pageRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const leavingName = useRef(false);
 
   useEffect(() => {
     setNameDraft(selectedProject?.name ?? '');
@@ -250,8 +251,8 @@ export function ProjectsSettings({
   );
 
   const builtInModelOptions = useMemo(
-    () => listBuiltInDefaultModelOptions(providers, preferredModel, runtimeModelPath),
-    [providers, preferredModel, runtimeModelPath],
+    () => listBuiltInDefaultModelOptions(providers, preferredModel),
+    [providers, preferredModel],
   );
 
   const globalDefaultSummary = useMemo(
@@ -261,9 +262,8 @@ export function ProjectsSettings({
         statuses: snapshot?.statuses,
         providers,
         preferredModel,
-        runtimeModelPath,
       }),
-    [snapshot?.config, snapshot?.statuses, providers, preferredModel, runtimeModelPath],
+    [snapshot?.config, snapshot?.statuses, providers, preferredModel],
   );
 
   const effectiveModelDisplay = useMemo(() => {
@@ -274,7 +274,7 @@ export function ProjectsSettings({
           ? providers?.find(p => p.id === override.providerId)
           : undefined;
         const driver = override.providerId ? resolveApiProviderBrand(provider) : 'lmcode';
-        const fallbackLabel = override.modelId || override.label || 'Local model';
+        const fallbackLabel = override.modelId || override.label || 'Choose a model';
         return {
           label: formatCompactModelName(override.label || fallbackLabel),
           driver,
@@ -489,41 +489,14 @@ export function ProjectsSettings({
   async function handleRemoveProject() {
     if (!selectedProject || removing) return;
     const project = selectedProject;
-    const chatIds = workspaceIndex
-      ? Object.keys(workspaceIndex.tasks).filter(
-          convId => conversationProjectId(workspaceIndex, convId) === project.id,
-        )
-      : [];
-    const message = `Remove "${project.name}"?\n\nDeletes the project entry${chatIds.length ? ` and its ${chatIds.length} thread${chatIds.length === 1 ? '' : 's'}` : ''}. Files on disk are not touched.`;
-    const approved = nativeAvailable
-      ? await confirm(message, { title: 'Remove project?', kind: 'warning' })
-      : window.confirm(message);
-    if (!approved) return;
-
+    if (!workspaceIndex) return;
     setRemoving(true);
     setError('');
     try {
-      if (nativeAvailable && typeof api.removeProject === 'function') {
-        const nextIndex = await api.removeProject(project.id);
-        await onDeleteConversations?.(chatIds);
-        onWorkspaceChange?.(nextIndex);
-        const remaining = nextIndex.projects[0]?.id ?? null;
-        setSelectedProjectId(remaining);
-      } else if (workspaceIndex && onWorkspaceChange) {
-        await onDeleteConversations?.(chatIds);
-        const nextProjects = workspaceIndex.projects.filter(p => p.id !== project.id);
-        const nextTasks = { ...workspaceIndex.tasks };
-        for (const id of chatIds) delete nextTasks[id];
-        onWorkspaceChange({
-          ...workspaceIndex,
-          projects: nextProjects,
-          tasks: nextTasks,
-          lastProjectId: workspaceIndex.lastProjectId === project.id ? null : workspaceIndex.lastProjectId,
-        });
-        setSelectedProjectId(nextProjects[0]?.id ?? null);
-      }
-      removeProjectSettings(project.id);
-      removeProjectActions(project.path);
+      const next = await removeProject(project, workspaceIndex, onDeleteConversations);
+      if (!next) return;
+      onWorkspaceChange?.(next);
+      setSelectedProjectId(next.projects[0]?.id ?? null);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -532,10 +505,7 @@ export function ProjectsSettings({
   }
 
   const currentIcon = projectSettings.icon;
-  const currentTone: ProjectIconTone =
-    currentIcon && (currentIcon.kind === 'auto' || currentIcon.kind === 'icon') && currentIcon.tone
-      ? currentIcon.tone
-      : 'reasoning';
+  const currentTone = resolveProjectIconTone(selectedProject?.id ?? '', currentIcon);
   const currentPreset: ProjectIconPreset | null =
     currentIcon?.kind === 'icon' ? currentIcon.icon : null;
   const isPinned = Boolean(projectSettings.pinned);
@@ -724,16 +694,23 @@ export function ProjectsSettings({
                   disabled={savingName}
                   maxLength={120}
                   onChange={e => setNameDraft(e.target.value)}
-                  onBlur={() => void commitProjectName()}
+                  onBlur={() => {
+                    if (!leavingName.current) void commitProjectName();
+                  }}
                   onKeyDown={e => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      void commitProjectName();
-                      e.currentTarget.blur();
-                    } else if (e.key === 'Escape') {
+                    if (e.key !== 'Enter' && e.key !== 'Escape') return;
+                    e.preventDefault();
+                    if (e.key === 'Enter') void commitProjectName();
+                    else {
+                      // Undo the edit without also closing settings.
+                      e.stopPropagation();
                       setNameDraft(selectedProject.name);
-                      e.currentTarget.blur();
                     }
+                    // Blurring normally saves. Its handler would run now, with
+                    // the text as typed, and save again or save what Escape undid.
+                    leavingName.current = true;
+                    e.currentTarget.blur();
+                    leavingName.current = false;
                   }}
                 />
               </div>
@@ -874,6 +851,8 @@ export function ProjectsSettings({
               </div>
             </div>
           </div>
+
+          {onOpenGit && <ProjectRepository key={selectedProject.path} root={selectedProject.path} onOpen={onOpenGit} />}
 
           {/* New threads */}
           <section className="projects-section" aria-labelledby="projects-new-threads-heading">
@@ -1180,6 +1159,16 @@ export function ProjectsSettings({
                 </form>
               )}
 
+              {selectedProject && nativeAvailable && <ImportActions key={selectedProject.path} root={selectedProject.path} actions={actions} onImport={chosen => {
+                const names = new Set(chosen.map(action => action.name));
+                const next = [
+                  ...actions.map(item => names.has(item.name) ? { ...item, command: chosen.find(action => action.name === item.name)!.command } : item),
+                  ...chosen.filter(action => !actions.some(item => item.name === action.name))
+                    .map(({ name, command }) => ({ id: newId('action'), name, command })),
+                ];
+                setActions(next);
+                saveProjectActions(selectedProject.path, next);
+              }} />}
               {actions.length === 0 && !actionEditorOpen ? (
                 <div className="projects-empty-row">No actions configured.</div>
               ) : (

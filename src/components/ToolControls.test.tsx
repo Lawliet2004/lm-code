@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { ApprovalDialog, PermissionSelector, ToolsSettings } from './ToolControls';
+import { ToolsSettings } from './ToolsSettings';
+import { ApprovalDialog, PermissionSelector } from './ToolControls';
 import type { ToolSelection } from '../lib/types';
 const fixtures = vi.hoisted(() => {
   const example = { id: 'example', connected: true, hasCredential: true, description: '', url: '', authType: 'apiKey', tools: Array.from({ length: 40 }, (_, index) => ({ name: `tool_${index}`, description: `Action ${index}`, inputSchema: {} })) };
@@ -94,7 +95,7 @@ describe('tool controls', () => {
   it('explains that choices are remembered for new chats and shows the workspace name and path', async () => {
     render(<Picker />);
     await userEvent.click(await screen.findByText('Tools · No sources selected'));
-    expect(screen.getByText(/Changes save automatically and become the defaults for new chats./)).toBeInTheDocument();
+    expect(screen.getByText(/Changes save automatically and become the defaults for new threads./)).toBeInTheDocument();
     expect(screen.getByText('Workspace', { selector: 'h2' })).toBeInTheDocument();
     expect(screen.getByText('Code execution', { selector: 'h2' })).toBeInTheDocument();
     expect(screen.getByText('Connected services', { selector: 'h2' })).toBeInTheDocument();

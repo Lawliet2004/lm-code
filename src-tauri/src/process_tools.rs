@@ -328,6 +328,11 @@ impl Drop for ShellWait {
 }
 
 impl ProcessRegistry {
+    pub(crate) fn running_count(&self) -> Option<usize> {
+        self.processes.lock().ok().map(|entries| entries.values()
+            .filter(|process| !*process.terminated.borrow()).count())
+    }
+
     /// Terminate every process this registry owns.
     ///
     /// Tauri ends the application with `std::process::exit`, so no destructor
@@ -503,8 +508,7 @@ impl ProcessRegistry {
         let lifetime = config
             .bash
             .timeout_seconds
-            .min(crate::execution::MAX_MANAGED_SHELL_SECONDS)
-            .max(1);
+            .clamp(1, crate::execution::MAX_MANAGED_SHELL_SECONDS);
         let requested = args.timeout_seconds.unwrap_or(lifetime);
         let timeout = requested.clamp(1, lifetime);
         if owner.is_empty() || workspace.is_empty() {
@@ -752,13 +756,13 @@ impl ProcessRegistry {
             let notified = process.changed.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if {
+            let res = {
                 let output = process
                     .output
                     .lock()
                     .map_err(|_| "Process output is unavailable.")?;
                 output.phase != "running" && !output.observation_pending
-            } {
+            }; if res {
                 return Ok(());
             }
             if tokio::time::timeout_at(deadline, notified).await.is_err() {
@@ -1068,7 +1072,7 @@ async fn supervise(
                 Err(error) => ("unknown", None, Some(error)),
             },
             status = child.wait() => break match status {
-                Ok(status) => ("exited", status.code(), if status.success() { None } else { Some(format!("Process exited with status {status}.")) }),
+                Ok(status) => ("exited", status.code(), if status.success() { None } else { Some(match status.code() { Some(code) => format!("Process exited with code {code}."), None => format!("Process stopped ({status}).") }) }),
                 Err(error) => ("failed", None, Some(format!("Process wait failed: {error}"))),
             },
             _ = &mut deadline => break match terminate(&mut child).await {

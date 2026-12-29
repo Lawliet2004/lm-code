@@ -159,6 +159,24 @@ impl StreamContent {
     }
 }
 
+pub(crate) fn user_content(content: Value) -> Value {
+    if let Some(parts) = content.as_array() {
+        Value::Array(parts.iter().filter_map(|part| {
+            if part["type"] == "file" {
+                let data = part["file"]["file_data"].as_str()?.strip_prefix("data:application/pdf;base64,")?;
+                return Some(json!({"type":"document","source":{"type":"base64","media_type":"application/pdf","data":data}}));
+            }
+            if part["type"] != "image_url" { return Some(part.clone()); }
+            let url = part["image_url"]["url"].as_str()?;
+            let (media, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
+            if !["image/png", "image/jpeg", "image/webp", "image/gif"].contains(&media) { return None; }
+            Some(json!({"type":"image","source":{"type":"base64","media_type":media,"data":data}}))
+        }).collect())
+    } else {
+        content
+    }
+}
+
 /// Convert the internal OpenAI-style payload
 /// (`{messages, tools, tool_choice, max_tokens, temperature, top_p, model}`)
 /// into a native Messages request. The internal `system` message becomes the
@@ -211,8 +229,8 @@ pub fn to_messages_request(
     for message in internal
         .get("messages")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
     {
         let role = message
             .get("role")
@@ -289,21 +307,7 @@ pub fn to_messages_request(
             continue;
         }
         let content = message.get("content").cloned().unwrap_or(Value::Null);
-        let content = if let Some(parts) = content.as_array() {
-            Value::Array(parts.iter().filter_map(|part| {
-                if part["type"] == "file" {
-                    let data = part["file"]["file_data"].as_str()?.strip_prefix("data:application/pdf;base64,")?;
-                    return Some(json!({"type":"document","source":{"type":"base64","media_type":"application/pdf","data":data}}));
-                }
-                if part["type"] != "image_url" { return Some(part.clone()); }
-                let url = part["image_url"]["url"].as_str()?;
-                let (media, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
-                if !["image/png", "image/jpeg", "image/webp"].contains(&media) { return None; }
-                Some(json!({"type":"image","source":{"type":"base64","media_type":media,"data":data}}))
-            }).collect())
-        } else {
-            content
-        };
+        let content = user_content(content);
         messages.push(json!({"role": "user", "content": content}));
     }
     let mut request = json!({
@@ -327,8 +331,8 @@ pub fn to_messages_request(
     if let Some(tools) = internal.get("tools") {
         let converted: Vec<Value> = tools
             .as_array()
-            .cloned()
-            .unwrap_or_default()
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
             .iter()
             .filter_map(|tool| {
                 let function = tool.get("function")?;
@@ -393,10 +397,21 @@ pub fn to_messages_request(
             last_tool.insert("cache_control".into(), json!({"type":"ephemeral"}));
         }
     }
-    // Parallel tool results must arrive together in the next user message.
+    // Parallel tool results must arrive together in the next user message, and
+    // adjacent assistant turns (e.g. compaction handoff before tool calls) or
+    // adjacent plain user turns must merge to preserve strict role alternation.
+    let to_blocks = |content: Value| -> Vec<Value> {
+        match content {
+            Value::Array(arr) => arr,
+            Value::String(text) if !text.is_empty() => vec![json!({"type": "text", "text": text})],
+            _ => Vec::new(),
+        }
+    };
     let mut merged: Vec<Value> = Vec::new();
     for mut message in request["messages"].as_array().cloned().unwrap_or_default() {
-        if message["role"] == "user" && message["content"][0]["type"] == "tool_result" {
+        let is_tool_result =
+            message["role"] == "user" && message["content"][0]["type"] == "tool_result";
+        if is_tool_result {
             if let Some(previous) = merged.last_mut().filter(|previous| {
                 previous["role"] == "user" && previous["content"][0]["type"] == "tool_result"
             }) {
@@ -404,6 +419,22 @@ pub fn to_messages_request(
                     .as_array_mut()
                     .unwrap()
                     .append(message["content"].as_array_mut().unwrap());
+                continue;
+            }
+        } else if message["role"] == "assistant" {
+            if let Some(previous) = merged.last_mut().filter(|p| p["role"] == "assistant") {
+                let mut blocks = to_blocks(previous["content"].take());
+                blocks.extend(to_blocks(message["content"].take()));
+                previous["content"] = Value::Array(blocks);
+                continue;
+            }
+        } else if message["role"] == "user" {
+            if let Some(previous) = merged.last_mut().filter(|previous| {
+                previous["role"] == "user" && previous["content"][0]["type"] != "tool_result"
+            }) {
+                let mut blocks = to_blocks(previous["content"].take());
+                blocks.extend(to_blocks(message["content"].take()));
+                previous["content"] = Value::Array(blocks);
                 continue;
             }
         }
@@ -417,6 +448,7 @@ pub fn to_messages_request(
 /// OpenAI-style delta events (`{choices:[{delta, finish_reason}]}`).
 /// Returns `None` for protocol events that carry no model-visible content.
 /// Called by the chat streaming loop for `claude-messages` backends.
+#[cfg(test)]
 pub fn normalize_sse_event(data: &str) -> Result<Option<Value>, String> {
     if data.trim() == "[DONE]" {
         return Ok(Some(

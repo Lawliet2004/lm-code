@@ -149,8 +149,6 @@ pub fn harness_detached_supported(alias: &str) -> bool {
                 | "list_subagent_models"
                 | "preset_guide"
                 | "artifact_read"
-                | "update_context"
-                | "finish"
         )
 }
 
@@ -169,7 +167,7 @@ pub async fn harness_detached(
             "Harness tool '{alias}' needs the foreground dispatcher (approval, terminals, or orchestration). Ask the parent for what you need instead."
         ));
     }
-    let store = crate::store::Store::open(&snapshot.db_path)?;
+    let store = crate::store::Store::open_secondary(&snapshot.db_path)?;
     if let Some(reason) = crate::capabilities::ToolPolicy::resolve(&store).denial_for_alias(alias) {
         return Err(reason);
     }
@@ -196,14 +194,6 @@ pub async fn harness_detached(
                 args,
             )
             .await
-        }
-        "update_context" | "finish" => {
-            crate::arex::validate(alias, &args)?;
-            Ok(if alias == "finish" {
-                serde_json::json!({"answer":crate::arex::finish_answer(&args)})
-            } else {
-                serde_json::json!({"context":args["context"]})
-            })
         }
         "todo_write" => {
             let todos = crate::plans::parse_todo_write(&args)?;
@@ -594,6 +584,8 @@ pub fn max_depth(store: &crate::store::Store) -> i64 {
 }
 
 /// The interrupted error string; settle paths map it to RunState::Cancelled.
+const UNANSWERED: &str =
+    "\n\n(A later message arrived after this subagent's last allowed round and was not answered.)";
 pub const INTERRUPTED: &str = "Subagent was interrupted.";
 
 /// Per-child async cancellation: the interrupt flag (cheap synchronous
@@ -681,6 +673,9 @@ pub struct SubagentRegistry {
     flags: Mutex<HashMap<String, Arc<AtomicBool>>>,
     cancels: Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
     mailbox: Mutex<HashMap<String, Vec<String>>>,
+    /// Requests from background children, which have no response of their own
+    /// to show them in: request ID to conversation and request.
+    asks: Mutex<std::collections::BTreeMap<String, (String, serde_json::Value)>>,
     slots: Mutex<HashMap<std::path::PathBuf, std::sync::Weak<tokio::sync::Semaphore>>>,
 }
 
@@ -690,6 +685,7 @@ impl SubagentRegistry {
             flags: Mutex::new(HashMap::new()),
             cancels: Mutex::new(HashMap::new()),
             mailbox: Mutex::new(HashMap::new()),
+            asks: Mutex::new(Default::default()),
             slots: Mutex::new(HashMap::new()),
         }
     }
@@ -758,6 +754,18 @@ impl SubagentRegistry {
         }
         live
     }
+    pub fn interrupt_all(&self) {
+        let ids: Vec<String> = self
+            .flags
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .keys()
+            .cloned()
+            .collect();
+        for id in ids {
+            self.interrupt(&id);
+        }
+    }
     pub fn take_mail(&self, child_run_id: &str) -> Vec<String> {
         self.mailbox
             .lock()
@@ -765,7 +773,28 @@ impl SubagentRegistry {
             .remove(child_run_id)
             .unwrap_or_default()
     }
+    /// Stop taking mail if none is waiting. Checked in one step with `deliver`,
+    /// so an accepted message always gets another model round.
+    fn close_mail_if_empty(&self, child_run_id: &str) -> bool {
+        let mut flags = self
+            .flags
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let waiting = self
+            .mailbox
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(child_run_id)
+            .is_some_and(|mail| !mail.is_empty());
+        if !waiting {
+            flags.remove(child_run_id);
+        }
+        !waiting
+    }
     pub fn deliver(&self, child_run_id: &str, message: &str) -> bool {
+        self.post(child_run_id, format!("[parent followup] {message}"))
+    }
+    fn post(&self, child_run_id: &str, message: String) -> bool {
         let flags = self
             .flags
             .lock()
@@ -778,7 +807,7 @@ impl SubagentRegistry {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .entry(child_run_id.to_string())
             .or_default()
-            .push(message.to_string());
+            .push(message);
         drop(flags);
         true
     }
@@ -907,16 +936,22 @@ fn child_system_prompt(
     } else {
         crate::instructions::chain(std::path::Path::new(&snapshot.workspace_path)).render()
     };
-    let policy = match crate::store::Store::open(&snapshot.db_path) {
-        Ok(store) => crate::capabilities::ToolPolicy::resolve(&store),
-        Err(error) => crate::capabilities::ToolPolicy::closed(error),
+    let (policy, rules) = match crate::store::Store::open_secondary(&snapshot.db_path) {
+        Ok(store) => (
+            crate::capabilities::ToolPolicy::resolve(&store),
+            crate::plugin_bundles::rules(&store)?,
+        ),
+        Err(error) => (
+            crate::capabilities::ToolPolicy::closed(error),
+            String::new(),
+        ),
     };
     let skills = if snapshot.active_skills.is_empty() || policy.denial("skills_reader").is_some() {
         String::new()
     } else {
         crate::skills::Skills::new(snapshot.data_dir.join("skills"))
             .instructions(&snapshot.active_skills)?
-    };
+    } + &rules;
     let aliases = tools
         .iter()
         .map(|tool| tool.alias.as_str())
@@ -985,7 +1020,12 @@ const COMMAND_ALIASES: &[&str] = &["local_execute_command", "execute_command"];
 /// Aliases that can be rebuilt from a snapshot without the parent's live
 /// session: workspace, local execution, detached-safe harness, skills, clock.
 fn detached_reconstructable(alias: &str) -> bool {
-    if alias == "workspace_open_preview" {
+    // A detached child has no live grant to check a search against.
+    if matches!(
+        alias,
+        "workspace_open_preview" | crate::retrieval::tool::ALIAS
+    ) || alias.starts_with("workspace_repositories_")
+    {
         return false;
     }
     alias.starts_with("workspace_")
@@ -1254,7 +1294,9 @@ async fn run_child_model_round(
     };
     let outcome =
         collect_measured_stream(backend, response, answer, cancel, &mut measurement).await;
-    measurement.finish(outcome.is_ok())?;
+    if let Err(err) = measurement.finish(outcome.is_ok()) {
+        eprintln!("Could not persist subagent round metrics: {err}");
+    }
     let outcome = outcome?;
     if outcome.finish == "length" {
         if *output_recoveries < 2 && round + 1 < max_rounds {
@@ -1341,7 +1383,7 @@ pub async fn drive_child(
         // Mailbox: followup messages from send_message continue the loop.
         if let Some(registry) = &registry {
             for note in registry.take_mail(child_run_id) {
-                messages.push(serde_json::json!({"role": "user", "content": format!("[parent followup] {note}")}));
+                messages.push(serde_json::json!({"role": "user", "content": note}));
             }
         }
         let (outcome, tokens) = match run_child_model_round(
@@ -1364,14 +1406,27 @@ pub async fn drive_child(
             None => continue,
         };
         let calls = outcome.calls;
-        crate::arex::validate_batch(&calls)?;
         if calls.is_empty() {
             if answer.trim().is_empty() {
                 return Err("Subagent returned no visible final answer.".into());
             }
+            if let Some(registry) = &registry {
+                if !registry.close_mail_if_empty(child_run_id) {
+                    if round + 1 >= max_rounds {
+                        // Structured output has no place for a note.
+                        if request.output_schema.is_none() {
+                            answer.push_str(UNANSWERED);
+                        }
+                        break;
+                    }
+                    messages.push(outcome.assistant_message);
+                    answer.clear();
+                    continue;
+                }
+            }
             break;
         }
-        if round + 1 >= max_rounds && !calls.iter().any(|c| c.name == "finish") {
+        if round + 1 >= max_rounds {
             return Err("Subagent round limit reached.".into());
         }
         messages.push(outcome.assistant_message);
@@ -1457,13 +1512,6 @@ pub async fn drive_child(
                 }
             };
             file_tracker.observe_result(&result);
-            let control = if tool.harness_name().is_some()
-                && matches!(call.name.as_str(), "finish" | "update_context")
-            {
-                Some(result.clone())
-            } else {
-                None
-            };
             let (bounded, _) = crate::artifacts::capture_tool_result(
                 result,
                 &tool.tool.name,
@@ -1488,21 +1536,6 @@ pub async fn drive_child(
                 });
             }
             messages.push(serde_json::json!({"role": "tool", "tool_call_id": call.id, "content": bounded.to_string()}));
-            if let Some(control) = control {
-                if let Some(final_answer) = crate::arex::apply_control(
-                    &call.name,
-                    &control,
-                    &*state.database()?,
-                    &request.conversation_id,
-                    child_run_id,
-                    &mut messages,
-                )? {
-                    if let Some(schema) = &request.output_schema {
-                        check_output_schema(schema, &final_answer)?;
-                    }
-                    return Ok(final_answer);
-                }
-            }
         }
     }
     if let Some(schema) = &request.output_schema {
@@ -1894,6 +1927,78 @@ async fn request_approval_for_child(
     allow
 }
 
+/// Removes a background child's request however its wait ends.
+struct DetachedAsk<'a> {
+    registry: &'a SubagentRegistry,
+    id: String,
+}
+impl<'a> DetachedAsk<'a> {
+    fn new(
+        registry: &'a SubagentRegistry,
+        id: String,
+        request: &ChildRequest,
+        child_run_id: &str,
+        call: &crate::tool_calls::ToolCall,
+    ) -> Self {
+        let payload = serde_json::json!({
+            "id": id, "connector": "Background subagent", "name": call.name,
+            "arguments": call.arguments, "subagentLabel": request.label,
+            "childRunId": child_run_id,
+        });
+        registry
+            .asks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(id.clone(), (request.conversation_id.clone(), payload));
+        crate::sessions::runs_changed();
+        Self { registry, id }
+    }
+}
+impl Drop for DetachedAsk<'_> {
+    fn drop(&mut self) {
+        self.registry
+            .asks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.id);
+        crate::sessions::runs_changed();
+    }
+}
+
+/// Without a window nobody can answer, so the call is refused at once.
+async fn ask_user_for_detached(
+    registry: Option<&SubagentRegistry>,
+    request: &ChildRequest,
+    child_run_id: &str,
+    call: &crate::tool_calls::ToolCall,
+) -> Result<(), &'static str> {
+    use tauri::Manager;
+    let (Some(registry), Some(app)) = (registry, crate::sessions::ACTIVITY_TARGET.get()) else {
+        return Err("This background subagent cannot request approval. Ask the parent for what you need instead.");
+    };
+    let state = app.state::<crate::AppState>();
+    wait_for_detached(&state.approvals, registry, request, child_run_id, call).await
+}
+
+async fn wait_for_detached(
+    approvals: &crate::approval::Approvals,
+    registry: &SubagentRegistry,
+    request: &ChildRequest,
+    child_run_id: &str,
+    call: &crate::tool_calls::ToolCall,
+) -> Result<(), &'static str> {
+    let (id, decision) = approvals
+        .request()
+        .map_err(|_| "Approval is unavailable. Ask the parent for what you need instead.")?;
+    let _pending = approvals.guard(&id);
+    let _shown = DetachedAsk::new(registry, id, request, child_run_id, call);
+    match tokio::time::timeout(crate::approval::CHOICE_WAIT, decision).await {
+        Ok(Ok(true)) => Ok(()),
+        Ok(_) => Err("The user denied this request. Continue without it."),
+        Err(_) => Err("Nobody answered the approval request. Continue without it and report what is missing."),
+    }
+}
+
 use std::time::Duration;
 
 /// Foreground child: runs inline with the caller's reconstructed local tools
@@ -2015,8 +2120,14 @@ pub fn spawn_background(
     let child_run_id = lease.id.clone();
     let cancel = lease.cancellation(None);
     let task_child = child_run_id.clone();
+    let context = crate::enterprise::guard::Context {
+        conversation: Some(request.conversation_id.clone()),
+        workspace: Some(snapshot.workspace_path.clone()),
+        path: Some("subagent"),
+    };
     tauri::async_runtime::spawn(async move {
-        let outcome = run_background_core(snapshot, request, cancel, registry, task_child).await;
+        let work = run_background_core(snapshot, request, cancel, registry, task_child);
+        let outcome = crate::enterprise::guard::scope(context, work).await;
         if let Err(error) = lease.finish(&outcome) {
             eprintln!("Could not persist a background child outcome: {error}");
         }
@@ -2031,7 +2142,7 @@ async fn run_background_core(
     registry: Arc<SubagentRegistry>,
     child_run_id: String,
 ) -> Result<String, String> {
-    let store = Arc::new(Mutex::new(crate::store::Store::open(&snapshot.db_path)?));
+    let store = Arc::new(Mutex::new(crate::store::Store::open_secondary(&snapshot.db_path)?));
     let capability_policy = match store.lock() {
         Ok(store) => crate::capabilities::ToolPolicy::resolve(&store),
         Err(_) => {
@@ -2150,7 +2261,7 @@ pub async fn drive_detached(
         }
         if let Some(registry) = &registry {
             for note in registry.take_mail(child_run_id) {
-                messages.push(serde_json::json!({"role": "user", "content": format!("[parent followup] {note}")}));
+                messages.push(serde_json::json!({"role": "user", "content": note}));
             }
         }
         let (outcome, tokens) = match run_child_model_round(
@@ -2172,14 +2283,27 @@ pub async fn drive_detached(
             Some(pair) => pair,
             None => continue,
         };
-        crate::arex::validate_batch(&outcome.calls)?;
         if outcome.calls.is_empty() {
             if answer.trim().is_empty() {
                 return Err("Subagent returned no visible final answer.".into());
             }
+            if let Some(registry) = &registry {
+                if !registry.close_mail_if_empty(child_run_id) {
+                    if round + 1 >= max_rounds {
+                        // Structured output has no place for a note.
+                        if request.output_schema.is_none() {
+                            answer.push_str(UNANSWERED);
+                        }
+                        break;
+                    }
+                    messages.push(outcome.assistant_message);
+                    answer.clear();
+                    continue;
+                }
+            }
             break;
         }
-        if round + 1 >= max_rounds && !outcome.calls.iter().any(|c| c.name == "finish") {
+        if round + 1 >= max_rounds {
             return Err("Subagent round limit reached.".into());
         }
         messages.push(outcome.assistant_message);
@@ -2249,16 +2373,45 @@ pub async fn drive_detached(
             };
             let result = if let crate::permission_rules::Decision::Deny(reason) = rule_decision {
                 child_permission_failure(&reason)
-            } else if !request.policy.allows(tool.trusted_read())
-                || !matches!(rule_decision, crate::permission_rules::Decision::Allow(_))
-            {
-                crate::tool_envelope::failure_notice(
-                    "denied",
-                    "This background subagent cannot request approval. Ask the parent for what you need instead.",
-                    false,
-                    crate::tool_envelope::SIDE_NONE,
-                    &serde_json::json!({"denied":true}),
-                )
+            } else if let Some(refusal) = {
+                let allowed = request.policy.allows(tool.trusted_read())
+                    && matches!(rule_decision, crate::permission_rules::Decision::Allow(_));
+                if allowed {
+                    None
+                } else {
+                    let decision = tokio::select! {
+                        _ = cancel.cancelled() => return Err(INTERRUPTED.into()),
+                        decision = ask_user_for_detached(registry.as_deref(), request, child_run_id, &call) => decision,
+                    };
+                    // Settings can change while the request waits.
+                    let now = match store.lock() {
+                        Ok(store) => child_rule_decision(&store, request.policy, tool, &call),
+                        Err(_) => crate::permission_rules::Decision::Deny(
+                            "Permission settings are unreachable.".into(),
+                        ),
+                    };
+                    let killed = match store.lock() {
+                        Ok(store) => crate::capabilities::ToolPolicy::resolve(&store),
+                        Err(_) => crate::capabilities::ToolPolicy::closed(
+                            "Capability settings are unreachable.".into(),
+                        ),
+                    }
+                    .denial_for_tool(tool);
+                    match (decision, now, killed) {
+                        (_, crate::permission_rules::Decision::Deny(reason), _)
+                        | (_, _, Some(reason)) => Some(child_permission_failure(&reason)),
+                        (Ok(()), _, _) => None,
+                        (Err(reason), _, _) => Some(crate::tool_envelope::failure_notice(
+                            "denied",
+                            reason,
+                            false,
+                            crate::tool_envelope::SIDE_NONE,
+                            &serde_json::json!({"denied":true}),
+                        )),
+                    }
+                }
+            } {
+                refusal
             } else if tool.harness_name() == Some(crate::tool_discovery::SEARCH) {
                 let policy = store
                     .lock()
@@ -2299,13 +2452,6 @@ pub async fn drive_detached(
                 }
             };
             file_tracker.observe_result(&result);
-            let control = if tool.harness_name().is_some()
-                && matches!(call.name.as_str(), "finish" | "update_context")
-            {
-                Some(result.clone())
-            } else {
-                None
-            };
             let (bounded, _) = crate::artifacts::capture_tool_result(
                 result,
                 &tool.tool.name,
@@ -2335,21 +2481,6 @@ pub async fn drive_detached(
                 });
             }
             messages.push(serde_json::json!({"role": "tool", "tool_call_id": call.id, "content": bounded.to_string()}));
-            if let Some(control) = control {
-                if let Some(final_answer) = crate::arex::apply_control(
-                    &call.name,
-                    &control,
-                    &*store.lock().map_err(|_| "Store lock poisoned")?,
-                    &request.conversation_id,
-                    child_run_id,
-                    &mut messages,
-                )? {
-                    if let Some(schema) = &request.output_schema {
-                        check_output_schema(schema, &final_answer)?;
-                    }
-                    return Ok(final_answer);
-                }
-            }
         }
     }
     if let Some(schema) = &request.output_schema {
@@ -2630,16 +2761,25 @@ pub async fn run_workflow(
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
     let mut global_cancel = state.cancel_signal().subscribe();
+    let interrupt_all = || {
+        for id in &ids {
+            state.subagents.interrupt(id);
+        }
+    };
     loop {
         if state.cancel_requested() {
-            for id in &ids {
-                state.subagents.interrupt(id);
-            }
+            interrupt_all();
             return Err("Workflow was cancelled.".into());
         }
-        let rows = {
-            let store = state.database()?;
-            store.subagent_runs_for_conversation(conversation_id)?
+        let rows = match state
+            .database()
+            .and_then(|store| store.subagent_runs_for_conversation(conversation_id))
+        {
+            Ok(rows) => rows,
+            Err(error) => {
+                interrupt_all();
+                return Err(error);
+            }
         };
         let mut settled = 0;
         for id in &ids {
@@ -2649,7 +2789,11 @@ pub async fn run_workflow(
                 }
             }
         }
-        if settled >= ids.len() || tokio::time::Instant::now() > deadline {
+        let timed_out = tokio::time::Instant::now() > deadline;
+        if settled >= ids.len() || timed_out {
+            if timed_out {
+                interrupt_all();
+            }
             let mut results = Vec::new();
             for id in &ids {
                 let row = rows.iter().find(|row| &row.child_run_id == id);
@@ -2783,7 +2927,27 @@ pub async fn run_ralph(
 
 // ---- Model-facing + UI IPC ----
 
-#[tauri::command]
+#[tauri::command(async)]
+pub fn inspect_subagent(
+    state: tauri::State<'_, crate::AppState>,
+    conversation_id: String,
+    child_run_id: String,
+) -> Result<serde_json::Value, String> {
+    use rusqlite::OptionalExtension;
+    let db = state.database()?;
+    let run = db.run(&child_run_id)?
+        .filter(|r| r.conversation_id == conversation_id && r.checkpoint.as_deref() == Some("subagent"))
+        .ok_or("Subagent not found in this thread.")?;
+    let answer: Option<String> = db.connection.query_row(
+        "SELECT json_extract(payload, '$.answer') FROM run_events
+         WHERE run_id=?1 AND event_type='subagent_result' ORDER BY seq DESC LIMIT 1",
+        [&child_run_id], |row| row.get(0),
+    ).optional().map_err(|error| error.to_string())?.flatten();
+    let excerpt = answer.as_deref().map(|s| s.chars().take(16000).collect::<String>());
+    Ok(serde_json::json!({"model":run.model_id, "answer":excerpt, "truncated":excerpt != answer}))
+}
+
+#[tauri::command(async)]
 pub fn list_subagent_runs(
     state: tauri::State<'_, crate::AppState>,
     conversation_id: String,
@@ -2793,7 +2957,70 @@ pub fn list_subagent_runs(
         .subagent_runs_for_conversation(&conversation_id)
 }
 
+/// Requests that are waiting for the user, by conversation.
+#[tauri::command(async)]
+pub fn pending_subagent_approvals(
+    state: tauri::State<'_, crate::AppState>,
+) -> Vec<serde_json::Value> {
+    state
+        .subagents
+        .asks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .values()
+        .map(|(conversation, request)| {
+            serde_json::json!({"conversationId": conversation, "request": request})
+        })
+        .collect()
+}
+
+/// The user's own message to a running child. It joins the next model round,
+/// where the usual request checks apply to it.
 #[tauri::command]
+pub async fn message_subagent(
+    state: tauri::State<'_, crate::AppState>,
+    conversation_id: String,
+    child_run_id: String,
+    message: String,
+) -> Result<(), String> {
+    let message = message.trim();
+    if message.is_empty() || message.len() > 4000 {
+        return Err("Write a message of up to 4,000 bytes.".into());
+    }
+    let workspace = {
+        let store = state.database()?;
+        let rows = store.subagent_runs_for_conversation(&conversation_id)?;
+        let row = rows
+            .iter()
+            .find(|row| row.child_run_id == child_run_id)
+            .ok_or("Subagent not found in this thread.")?;
+        if row.status != "running" {
+            return Err("This subagent has already finished.".into());
+        }
+        crate::workspace_ui::task_workspace(&store, &conversation_id)?
+            .unwrap_or(store.workspace_path()?)
+    };
+    let context = crate::enterprise::guard::Context {
+        conversation: Some(conversation_id),
+        workspace: Some(workspace),
+        path: Some("subagent"),
+    };
+    crate::enterprise::guard::scope(context, async {
+        crate::enterprise::guard::feature(
+            lmcode_enterprise_core::policy::ToolCategory::Subagent,
+        )
+    })
+    .await?;
+    if !state
+        .subagents
+        .post(&child_run_id, format!("[message from the user] {message}"))
+    {
+        return Err("This subagent has already finished.".into());
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
 pub fn interrupt_subagent(
     state: tauri::State<'_, crate::AppState>,
     child_run_id: String,
@@ -2804,7 +3031,7 @@ pub fn interrupt_subagent(
     Ok(state.subagents.interrupt(&child_run_id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_subagent_models(
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<Vec<serde_json::Value>, String> {
@@ -4064,8 +4291,6 @@ mod tests {
             "file_write",
             "file_search",
             "todo_write",
-            "finish",
-            "update_context",
             "list_agents",
             "subagent",
             "send_message",
@@ -4084,8 +4309,6 @@ mod tests {
             "file_write",
             "file_search",
             "todo_write",
-            "finish",
-            "update_context",
             "list_agents",
         ] {
             let tool = tools

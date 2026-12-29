@@ -269,7 +269,8 @@ pub fn harness_alias_capability(alias: &str) -> Option<&'static str> {
                 "workspace_files"
             })
         }
-        "file_search" | "file_read" | "file_write" | "format_paths" => Some("workspace_files"),
+        "file_search" | "file_read" | "file_write" | "format_paths"
+        | crate::retrieval::tool::ALIAS => Some("workspace_files"),
         "skill_list" | "skill_load" => Some("skills_reader"),
         "git_status" | "git_diff" | "git_stage" | "git_unstage" | "git_commit" | "git_branch"
         | "git_history" | "worktree_enter" | "worktree_exit" | "worktree_list" => Some("git_tools"),
@@ -686,9 +687,7 @@ mod tests {
         for alias in [
             "todo_write",
             "artifact_read",
-            "finish",
             "ask_user",
-            "web_search",
         ] {
             assert!(harness_alias_capability(alias).is_none(), "{alias}");
         }

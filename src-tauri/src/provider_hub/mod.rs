@@ -5,18 +5,20 @@
 pub mod auth;
 pub mod config;
 pub mod drivers;
+mod edits;
 pub mod process;
 pub mod registry;
 pub mod runner;
 pub mod shadow_home;
 pub mod types;
+pub mod steering;
 
 use crate::{
     provider_hub::{
         auth::{launch_in_terminal, run_logout_command},
         config::{
-            create_instance, load_config, remove_instance, resolve_instance_env, save_config,
-            upsert_instance,
+            create_instance_async, load_config, remove_instance_async, resolve_instance_env_async,
+            save_config, save_config_async, upsert_instance_async,
         },
         drivers::registry as driver_registry,
         process::user_home_dir,
@@ -84,7 +86,7 @@ pub async fn probe_instance(
     };
 
     let descriptor = driver.descriptor();
-    let resolved_env = resolve_instance_env(instance, Some(&state.vault));
+    let resolved_env = resolve_instance_env_async(instance, Some(state.vault.clone())).await;
     let mut probe = instance.clone();
     probe.enabled = config.should_probe(instance);
     if probe.enabled {
@@ -174,7 +176,7 @@ pub async fn probe_instance(
 #[serde(untagged)]
 pub enum ProviderUpdate {
     Directory(ProviderHubSnapshot),
-    Account(ProviderInstanceStatus),
+    Account(Box<ProviderInstanceStatus>),
 }
 
 /// Probe all configured provider instances concurrently.
@@ -194,7 +196,7 @@ async fn probe_with_updates(
     join_all(config.instances.iter().map(|inst| async {
         let status = probe_instance(state, inst, config, &cwd).await;
         if let Some(channel) = updates {
-            let _ = channel.send(ProviderUpdate::Account(status.clone()));
+            let _ = channel.send(ProviderUpdate::Account(Box::new(status.clone())));
         }
         status
     }))
@@ -260,15 +262,12 @@ async fn changed_account(
 }
 
 #[tauri::command]
-pub fn save_provider_hub_config(
+pub async fn save_provider_hub_config(
     app: AppHandle,
     state: State<'_, AppState>,
     config: ProviderHubConfig,
 ) -> Result<ProviderHubConfig, String> {
-    let saved = {
-        let store = state.database()?;
-        save_config(&store, Some(&state.vault), &config)?
-    };
+    let saved = save_config_async(&state, &config).await?;
     sync_voice_harness_from_default(&app, &state, &saved);
     Ok(saved)
 }
@@ -279,7 +278,7 @@ pub async fn create_provider_instance(
     state: State<'_, AppState>,
     input: CreateProviderInstanceInput,
 ) -> Result<ProviderHubSnapshot, String> {
-    let (config, created) = create_instance(&*state.database()?, Some(&state.vault), input)?;
+    let (config, created) = create_instance_async(&state, input).await?;
     changed_account(&state, &app, config, &created.id).await
 }
 
@@ -290,10 +289,7 @@ pub async fn upsert_provider_instance(
     instance: ProviderInstanceConfig,
 ) -> Result<ProviderHubSnapshot, String> {
     let id = instance.id.clone();
-    let config = {
-        let store = state.database()?;
-        upsert_instance(&store, Some(&state.vault), instance)?
-    };
+    let config = upsert_instance_async(&state, instance).await?;
     changed_account(&state, &app, config, &id).await
 }
 
@@ -304,43 +300,46 @@ pub async fn remove_provider_instance(
     instance_id: String,
 ) -> Result<ProviderHubSnapshot, String> {
     state.provider_auth.cancel(Some(&app), &instance_id);
-    let config = {
-        let store = state.database()?;
-        remove_instance(&store, Some(&state.vault), &instance_id)?
-    };
+    let config = remove_instance_async(&state, &instance_id).await?;
     changed_account(&state, &app, config, &instance_id).await
 }
 
 #[tauri::command]
-pub fn set_project_provider_override(
+pub async fn set_project_provider_override(
     state: State<'_, AppState>,
     project_id: String,
     instance_id: String,
     enabled: Option<bool>,
 ) -> Result<ProviderHubConfig, String> {
-    let store = state.database()?;
-    let mut cfg = load_config(&store, Some(&state.vault))?;
-    if cfg.instance(&instance_id).is_none() {
-        return Err(format!("Provider instance '{instance_id}' not found."));
-    }
-    let pid = project_id.trim();
-    if pid.is_empty() {
-        return Err("Project ID is required.".into());
-    }
-    match enabled {
-        Some(flag) => {
-            cfg.project_overrides
-                .entry(pid.to_string())
-                .or_default()
-                .insert(instance_id, flag);
+    let db_path = state.db_path.clone();
+    let vault = state.vault.clone();
+    tokio::task::spawn_blocking(move || {
+        let store = crate::store::Store::open_secondary(&db_path)?;
+        let mut cfg = load_config(&store, Some(&vault))?;
+        if cfg.instance(&instance_id).is_none() {
+            return Err(format!("Provider instance '{instance_id}' not found."));
         }
-        None => {
-            if let Some(map) = cfg.project_overrides.get_mut(pid) {
-                map.remove(&instance_id);
+        let pid = project_id.trim();
+        if pid.is_empty() {
+            return Err("Project ID is required.".into());
+        }
+        match enabled {
+            Some(flag) => {
+                cfg.project_overrides
+                    .entry(pid.to_string())
+                    .or_default()
+                    .insert(instance_id, flag);
+            }
+            None => {
+                if let Some(map) = cfg.project_overrides.get_mut(pid) {
+                    map.remove(&instance_id);
+                }
             }
         }
-    }
-    save_config(&store, Some(&state.vault), &cfg)
+        save_config(&store, Some(&vault), &cfg)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -358,7 +357,7 @@ pub async fn antigravity_usage_limits(
     if state.provider_auth.is_active(&instance_id) {
         return Err("Sign-in in progress.".into());
     }
-    let env = resolve_instance_env(instance, Some(&state.vault));
+    let env = resolve_instance_env_async(instance, Some(state.vault.clone())).await;
     drivers::antigravity::account_quota(instance, &env).await
 }
 
@@ -466,7 +465,7 @@ pub(crate) async fn login_command(
         .ok_or_else(|| format!("Driver '{}' is not registered.", instance.driver.id()))?;
     // Desktop terminal launchers pass env assignments in argv. Never put
     // values decrypted from the vault into those arguments.
-    let env = resolve_instance_env(instance, (!terminal).then_some(state.vault.as_ref()));
+    let env = resolve_instance_env_async(instance, (!terminal).then(|| state.vault.clone())).await;
     let cmd = driver.build_login_command(instance, &env)?;
     if (terminal || cmd.requires_tty) && instance.env.iter().any(|v| v.sensitive && v.has_value) {
         return Err("Use in-app sign-in to keep saved secrets private.".into());
@@ -556,7 +555,7 @@ pub async fn logout_provider_instance(
     let driver = driver_registry()
         .get(instance.driver)
         .ok_or_else(|| format!("Driver '{}' is not registered.", instance.driver.id()))?;
-    let resolved_env = resolve_instance_env(&instance, Some(&state.vault));
+    let resolved_env = resolve_instance_env_async(&instance, Some(state.vault.clone())).await;
     if let Some(logout_fut) = driver.run_logout(&instance, &resolved_env) {
         let _ = logout_fut.await?;
     } else if let Some(cmd_res) = driver.build_logout_command(&instance, &resolved_env) {

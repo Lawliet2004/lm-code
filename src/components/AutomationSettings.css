@@ -1,6 +1,6 @@
 .automation-settings { min-width: 0; }
 .automation-settings .automation-notice { margin: 0 0 24px; padding: 12px 14px; background: var(--hover); border-radius: 8px; }
-.automation-settings > p, .automation-settings .automation-help, .automation-diagnostics p { color: var(--secondary); line-height: 1.65; font-size: 12px; }
+.automation-settings > p, .automation-diagnostics p { color: var(--secondary); line-height: 1.65; font-size: 12px; }
 .automation-settings .preference-copy label { display: block; margin: 0; font-weight: 500; }
 .automation-settings .execution-path { display: flex; gap: 8px; min-width: 0; }
 .automation-settings .execution-path input { min-width: 0; flex: 1; }

@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, ChevronRight, SlidersHorizontal } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, ListFilter } from 'lucide-react';
 import { SessionRunIndicator } from './SessionRunIndicator';
 import './ProjectViewMenu.css';
 
 const choices = {
-  'Group By': ['Project', 'Repo', 'Environment', 'Status', 'None'],
+  'Group By': ['Project', 'Repo', 'Environment', 'Status', 'Thread group', 'None'],
   'Sort By': ['Recently Used', 'Last Updated', 'Title', 'Manual Order'],
   'Running Indicator': ['Match Chat', 'Orbit', 'Spinner', 'Four Dots', 'Off'],
   Filters: ['All', 'Unread', 'Pinned', 'Working', 'Input needed'],
@@ -17,9 +17,10 @@ export type ProjectView = { [K in Field]: typeof choices[K][number] } & {
   archived: boolean;
   autoPin: boolean;
   order: string[];
+  pinnedGroups: string[];
 };
 const defaults: ProjectView = {
-  'Group By': 'Project',
+  'Group By': 'None',
   'Sort By': 'Recently Used',
   'Running Indicator': 'Orbit',
   Filters: 'All',
@@ -28,6 +29,7 @@ const defaults: ProjectView = {
   archived: false,
   autoPin: false,
   order: [],
+  pinnedGroups: [],
 };
 const key = 'lmcode-project-view-v2';
 const legacyKey = 'lmcode-project-view-v1';
@@ -44,8 +46,12 @@ function parseStoredView(raw: string | null, isLegacy = false): ProjectView | nu
   if (!data.indicatorVersion && view['Running Indicator'] !== 'Off') {
     view['Running Indicator'] = defaults['Running Indicator'];
   }
+  // Project folders used to be the default and were saved on mount. Move those
+  // profiles to the single thread list once; choosing Project again is kept.
+  if (!data.layoutVersion && view['Group By'] === 'Project') view['Group By'] = defaults['Group By'];
   view.archived = data.archived === true;
   view.autoPin = data.autoPin === true;
+  if (Array.isArray(data.pinnedGroups)) view.pinnedGroups = data.pinnedGroups.filter((id: unknown) => typeof id === 'string');
   if (Array.isArray(data.order)) view.order = data.order.filter((id: unknown) => typeof id === 'string');
   // Legacy v1 defaulted to Manual Order with an empty order array; upgrade untouched
   // profiles to Recently Used so newly created/active folders move to the top.
@@ -66,7 +72,7 @@ function readView(): ProjectView {
 export function useProjectView() {
   const [view, setView] = useState(readView);
   useEffect(() => {
-    try { localStorage.setItem(key, JSON.stringify({ ...view, indicatorVersion: 2 })); } catch { /* Session only. */ }
+    try { localStorage.setItem(key, JSON.stringify({ ...view, indicatorVersion: 2, layoutVersion: 1 })); } catch { /* Session only. */ }
   }, [view]);
   return [view, (patch: Partial<ProjectView>) => setView(prev => ({ ...prev, ...patch }))] as const;
 }
@@ -208,7 +214,7 @@ export function ProjectViewMenu({ view, change, markRead }: Props) {
   function toggle(name: 'archived' | 'autoPin', label: string) {
     return <button role="switch" aria-label={label} aria-checked={view[name]} onMouseEnter={() => hover(null)}
       onClick={() => { clearTimeout(timer.current); setField(null); change({ [name]: !view[name] }); }}>
-      <span>{label}{name === 'autoPin' && <small>Show active tasks in Pinned until they finish.</small>}</span>
+      <span>{label}{name === 'autoPin' && <small>Show active threads in Pinned until they finish.</small>}</span>
       <span className="pv-track"/>
     </button>;
   }
@@ -216,7 +222,7 @@ export function ProjectViewMenu({ view, change, markRead }: Props) {
   return <>
     <button ref={trigger} className="add-project-btn pv-trigger" aria-label="Project view options"
       title="Customize sidebar" aria-expanded={open} onClick={() => open ? close() : setOpen(true)}>
-      <SlidersHorizontal size={15}/>
+      <ListFilter size={16}/>
     </button>
     {open && createPortal(<>
       <div ref={panel} role="group" aria-label="Project view options" className="pv-panel" onKeyDown={keyboard}>

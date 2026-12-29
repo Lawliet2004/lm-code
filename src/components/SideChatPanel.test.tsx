@@ -172,6 +172,28 @@ describe('SideChatPanel', () => {
     expect(mocks.deleteConversation).toHaveBeenCalledWith('side-conv-1');
   });
 
+  it('shows tool steps with the same rows as the main chat', async () => {
+    const user = userEvent.setup();
+    mocks.sendMessage.mockResolvedValue(undefined);
+    const base = { conversationId: 'side-conv-1', reasoning: '', status: 'complete' as const };
+    mocks.messages.mockResolvedValue([
+      { ...base, id: 'u1', role: 'user', content: 'Fix it', createdAt: 1 },
+      { ...base, id: 't1', role: 'tool', createdAt: 2, content: JSON.stringify({
+        request: { name: 'workspace_edit_file', connector: 'Workspace', arguments: { path: 'src/a.ts' } },
+        result: { path: 'src/a.ts', diff: '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-old\n+new\n' },
+      }) },
+      { ...base, id: 'a1', role: 'assistant', content: 'Fixed.', createdAt: 3 },
+    ]);
+    const { container } = render(<SideChatPanel tabKey="t" active context={{ ready: true, modelLabel: 'Test' }} />);
+    await user.type(screen.getByRole('textbox', { name: 'Side chat message' }), 'Fix it{Enter}');
+    expect(await screen.findByText('Fixed.')).toBeVisible();
+    const row = container.querySelector('.chat-transcript .activity-feed .command-run-card > summary')!;
+    expect(row).toHaveTextContent('a.ts');
+    expect(row).not.toHaveTextContent('workspace_edit_file');
+    await user.click(row);
+    expect(container.querySelector('.diff-line.add')).toHaveTextContent('new');
+  });
+
   it('shows a model notice when not ready and disables sending', () => {
     const onConfigureModel = vi.fn();
     render(
@@ -281,6 +303,8 @@ describe('SideChatPanel', () => {
           modelLabel: 'ChatGPT · GPT-6-Luna',
           projectId: 'proj-1',
           activeHarness: 'codex',
+          connectorIds: ['api-only'],
+          connectorTools: [{ connectorId: 'api-only', toolName: 'lookup' }],
           activeHarnessModel: 'gpt-6-luna',
           activeHarnessEffort: 'medium',
           externalHarnesses: harnesses,
@@ -312,6 +336,11 @@ describe('SideChatPanel', () => {
         approvalMode: undefined,
       }),
     );
+
+    await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalled());
+    expect(mocks.saveConversationTools).not.toHaveBeenCalled();
+    expect(mocks.sendMessage.mock.lastCall?.slice(3, 5)).toEqual([[], []]);
+    expect(mocks.sendMessage.mock.lastCall?.[10]).toBe('antigravity');
 
     // After conversation exists, changing thinking level updates this side chat's harness directly
     await user.click(updatedTrigger);

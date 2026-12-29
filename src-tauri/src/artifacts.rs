@@ -783,7 +783,7 @@ fn artifact_page_excerpt(result: &Value, tool: &str, budget: usize) -> Option<Va
     // result rather than subtracting an estimated number of text bytes.
     let (mut low, mut high) = (0, chars);
     while low < high {
-        let mid = low + (high - low + 1) / 2;
+        let mid = low + (high - low).div_ceil(2);
         set_page(&mut out, mid);
         if serialized_len(&out) <= budget {
             low = mid;
@@ -807,6 +807,7 @@ pub(crate) fn capture_tool_result(
     budget: usize,
     save: impl FnOnce(&ArtifactRecord) -> Result<(), String>,
 ) -> (Value, Option<String>) {
+    crate::private_values::redact(owner, &mut result);
     // Keep one copy of large canonical payload fields in new model history
     // and captured artifacts. The legacy readers still accept either shape.
     if crate::tool_envelope::is_envelope(&result) {
@@ -931,6 +932,13 @@ fn file_read_excerpt(
         ("totalLines", json!(total)),
         ("path", json!(path)),
     ] {
+        // At the context floor, keep room for file text ahead of duplicate
+        // path and line-count fields. Preserve the top-level edit hash.
+        if envelope && key != "sha256" && source["content"].is_string()
+            && budget.saturating_sub(serialized_len(&out)) < 160
+        {
+            continue;
+        }
         let mut candidate = out.clone();
         candidate[key] = value;
         if key == "sha256" {
@@ -969,21 +977,20 @@ pub fn bound_tool_result(
     run_id: Option<&str>,
     max_chars: usize,
 ) -> (Value, Option<ArtifactRecord>) {
-    let raw = result.to_string();
-    let size_bytes = raw.len();
-    if size_bytes <= max_chars {
-        return (result, None);
-    }
-    // The enforced cap is a serialized UTF-8 byte bound. Below the supported
-    // floor, fall back to the smallest useful envelope instead of emitting
-    // an unbounded or dishonest result.
     let budget = max_chars.max(MIN_RESULT_BUDGET);
+    let size_bytes = serialized_len(&result);
     if size_bytes <= budget {
         return (result, None);
     }
 
     if let Some(page) = artifact_page_excerpt(&result, tool_name, budget) {
         return (page, None);
+    }
+
+    let raw = result.to_string();
+    let size_bytes = raw.len();
+    if size_bytes <= budget {
+        return (result, None);
     }
 
     let id = format!("art_{}", uuid::Uuid::new_v4().simple());
@@ -1003,7 +1010,7 @@ pub fn bound_tool_result(
         },
         size_bytes,
         sha256: sha256.clone(),
-        content: raw.clone(),
+        content: raw,
         created_at: crate::store::now(),
     };
 
@@ -1290,7 +1297,7 @@ pub fn bound_tool_result(
                 let slice: String = body_str.chars().take(take_len).collect();
                 bounded_obj.insert("body_excerpt".into(), Value::String(slice));
             } else {
-                let fallback: String = result.to_string().chars().take(1200).collect();
+                let fallback: String = artifact.content.chars().take(1200).collect();
                 bounded_obj.insert("preview".into(), Value::String(fallback));
             }
         }
@@ -1399,32 +1406,60 @@ pub fn bound_tool_result(
             );
             if serialized_len(&minimal) > budget {
                 // The envelope overhead alone is larger than the budget. Shrink
-                // the *inner* object until the whole envelope fits, so the
-                // model-visible value never exceeds the documented bound.
-                let mut inner = minimal_envelope(&result, &id, size_bytes, &sha256, budget);
-                let mut wrapped_minimal = minimal.clone();
+                // variable fields inside `wrapped_minimal` (both inside `data`
+                // and top-level fields) until the envelope fits or cannot shrink further.
+                let mut wrapped_minimal = minimal;
                 while serialized_len(&wrapped_minimal) > budget {
-                    let Some(data) = inner.get("data").and_then(Value::as_object).cloned() else {
+                    let mut made_progress = false;
+                    let has_data = wrapped_minimal.get("data").is_some_and(Value::is_object);
+                    let target = if has_data {
+                        wrapped_minimal.get_mut("data").and_then(Value::as_object_mut)
+                    } else {
+                        wrapped_minimal.as_object_mut()
+                    };
+                    let Some(map) = target else {
                         break;
                     };
-                    if data.is_empty() {
-                        break;
-                    }
-                    let mut shrunk = data;
-                    shrunk.remove("excerpt");
-                    shrunk.remove("preview");
-                    for key in ["stdout", "stderr", "content", "text", "output"] {
-                        if let Some(value) = shrunk.get(key).and_then(Value::as_str) {
-                            let keep = value.chars().count() / 2;
-                            shrunk.insert(
-                                key.into(),
-                                Value::String(value.chars().take(keep).collect()),
-                            );
+                    for drop_key in ["excerpt", "preview"] {
+                        if map.remove(drop_key).is_some() {
+                            made_progress = true;
                         }
                     }
-                    inner = json!({"data": shrunk});
-                    wrapped_minimal =
-                        rewrap_envelope(&result, inner.clone(), &id, size_bytes, &sha256);
+                    if !made_progress {
+                        let longest = ["stdout", "stderr", "content", "text", "output", "error", "_notice"]
+                            .iter()
+                            .filter_map(|key| {
+                                map.get(*key)
+                                    .and_then(Value::as_str)
+                                    .filter(|s| !s.is_empty())
+                                    .map(|s| (*key, s.len()))
+                            })
+                            .max_by_key(|(_, len)| *len);
+                        if let Some((key, len)) = longest {
+                            if len > 24 {
+                                let trimmed =
+                                    truncate_utf8(map[key].as_str().unwrap_or_default(), len / 2);
+                                map.insert(key.into(), Value::String(trimmed));
+                            } else {
+                                map.remove(key);
+                            }
+                            made_progress = true;
+                        }
+                    }
+                    if !made_progress {
+                        // Last resort: drop non-essential envelope keys outside `data` if still over budget.
+                        if let Some(root) = wrapped_minimal.as_object_mut() {
+                            if root.remove("error").is_some()
+                                || root.remove("_notice").is_some()
+                                || root.remove("_sha256").is_some()
+                            {
+                                made_progress = true;
+                            }
+                        }
+                    }
+                    if !made_progress {
+                        break;
+                    }
                 }
                 wrapped_minimal
             } else {
@@ -1434,7 +1469,7 @@ pub fn bound_tool_result(
             wrapped
         }
     } else {
-        let text = result.as_str().unwrap_or(&raw);
+        let text = result.as_str().unwrap_or(artifact.content.as_str());
         // Reserve room for the fixed pointer fields before excerpting.
         let preview_cap = budget.saturating_sub(400).min(1500);
         let preview: String = text.chars().take(preview_cap).collect();
@@ -1475,10 +1510,32 @@ pub fn read_window(record: &ArtifactRecord, offset: usize, limit: usize) -> Valu
             "_screenshotArtifactIds":[record.id],"message":"Image artifact. The image is supplied separately to vision models; use View screenshot in tool history for a preview."});
     }
     let limit = limit.clamp(1, 20000);
-    let total: usize = record.content.chars().count();
+    // Single-pass scan over char boundaries instead of triple O(N) `.chars()` walks.
+    let mut total = 0usize;
+    let mut start_byte = record.content.len();
+    let mut end_byte = record.content.len();
+    let mut taken = 0usize;
+    for (byte_idx, _) in record.content.char_indices() {
+        if total == offset {
+            start_byte = byte_idx;
+        }
+        if total >= offset && taken < limit {
+            taken += 1;
+            if taken == limit {
+                // end_byte will be updated on the next char_indices step or stays content.len()
+            }
+        } else if total == offset + limit {
+            end_byte = byte_idx;
+        }
+        total += 1;
+    }
     let offset = offset.min(total);
-    let excerpt: String = record.content.chars().skip(offset).take(limit).collect();
-    let end = offset + excerpt.chars().count();
+    let excerpt = if offset >= total {
+        String::new()
+    } else {
+        record.content[start_byte..end_byte].to_string()
+    };
+    let end = offset + taken;
     json!({
         "id": record.id,
         "tool": record.tool_name,
@@ -2256,6 +2313,8 @@ mod copy_tests {
         );
         let (bounded, artifact) = bound_tool_result(input.clone(), "read_file", "owner", None, 512);
         assert_eq!(bounded["data"]["path"], "src/main.rs");
+        assert!(bounded["content_excerpt"].as_str().unwrap().starts_with("data "));
+        assert!(serialized_len(&bounded) <= 512);
         assert_eq!(bounded["data"]["sha256"], sha);
         assert_eq!(bounded["sha256"], sha);
         assert_ne!(bounded["_sha256"], bounded["sha256"]);

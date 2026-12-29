@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseAnsi, parseAnsiLine } from './ansi';
+import { parseAnsi } from './ansi';
 
 const text = (lines: { spans: { text: string }[] }[]) => lines.map(l => l.spans.map(s => s.text).join(''));
 
@@ -100,13 +100,6 @@ describe('parseAnsi', () => {
     expect(lines[0].spans[1]).toMatchObject({ text: 'colored', color: 'var(--terminal-red, #ef4444)' });
     expect(lines[1].spans[0]).toMatchObject({ text: 'more colored', color: 'var(--terminal-red, #ef4444)' });
     expect(lines[1].spans[1]).toMatchObject({ text: ' tail', color: undefined });
-  });
-});
-
-describe('parseAnsiLine', () => {
-  it('returns spans for a single line and a fallback for empty input', () => {
-    expect(parseAnsiLine('\x1b[32mok')[0]).toMatchObject({ text: 'ok', color: 'var(--terminal-green, #10b981)' });
-    expect(parseAnsiLine('')).toEqual([{ text: '' }]);
   });
 });
 

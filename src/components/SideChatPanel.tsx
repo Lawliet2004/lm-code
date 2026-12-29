@@ -1,3 +1,4 @@
+import { protectPaste, maskSecrets } from '../lib/contextTransfer';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
@@ -43,7 +44,7 @@ import {
   resolveModelInfo,
   transientAgentError,
 } from '../lib/providerHub';
-import { toolFailed, toolKindOf, toolOperationId, toolRecord } from '../lib/toolActivity';
+import { createMessageStream } from '../lib/messageStream';
 import { toolOutput } from '../lib/toolOutput';
 import { publishTurnItem } from '../lib/turnItems';
 import type {
@@ -68,12 +69,12 @@ import { MessageRenderer } from '../genui/MessageRenderer';
 import { ProviderIcon } from '../settings/providers/ProviderIcon';
 import { ActivityMarker, isModelActivity, ThinkingIndicator } from './ActivityIndicator';
 import { ChatMark } from './ChatMark';
+import { ToolMessage } from './ConversationTurn';
 import { HarnessModelPicker } from './HarnessModelPicker';
 import { ReasoningDisclosure } from './ReasoningDisclosure';
 import { ResponseMetrics } from './ResponseMetrics';
 import { ApprovalDialog } from './ToolControls';
 import { MessageCopyIcon } from './MessageCopyIcon';
-import { TraceIcon } from './TraceIcon';
 import { appendQuote, prependQuotesToDraft, quotePreviewText, type QuotedSelection } from '../lib/quotes';
 
 export interface SideChatContext {
@@ -100,8 +101,6 @@ export interface SideChatContext {
   activeHarnessEffort?: string | null;
   activeHarnessApprovalMode?: string | null;
   providers?: ProviderConnection[];
-  runtimeReady?: boolean;
-  runtimeModelPath?: string | null;
   onToggleFavoriteModel?: (fav: FavoriteModel) => Promise<void>;
   onSetDefaultProvider?: (
     instanceId: string,
@@ -113,6 +112,7 @@ export interface SideChatContext {
   onConfigureApi?: () => void;
   onConfigureModel?: () => void;
   onTaskMetaChanged?: (index: WorkspaceIndex) => void;
+  onBringBack?: (text: string) => void;
   onPromoteConversation?: (conversationId: string) => Promise<void> | void;
 }
 
@@ -144,67 +144,15 @@ function summarizeTitle(prompt: string): string {
   return firstLine.length > 28 ? `${firstLine.slice(0, 27)}…` : firstLine;
 }
 
+/** Tool rows look and open exactly like those of the main transcript, whose
+ * class names carry the row design. */
+const SideChatTool = memo(function SideChatTool({ message }: { message: Message }) {
+  return <div className="chat-transcript sidechat-tool"><div className="activity-feed"><ToolMessage message={message} /></div></div>;
+});
+
 const SideChatMessage = memo(function SideChatMessage({ message, active }: { message: Message; active: boolean }) {
   const { copied, copyText } = useCopyFeedback();
   const sidebar = useSidebarRouter();
-
-  if (message.role === 'tool') {
-    const record = toolRecord(message);
-    const request = record.request && typeof record.request === 'object' ? (record.request as Record<string, unknown>) : record;
-    const name = typeof request.name === 'string' ? request.name : 'Tool';
-    const args = (request.arguments && typeof request.arguments === 'object' ? request.arguments : {}) as Record<string, unknown>;
-    const result = (record.result && typeof record.result === 'object' ? record.result : {}) as Record<string, unknown>;
-    const kind = toolKindOf(name, args, result);
-    const streaming = message.status === 'streaming';
-    const icon = streaming && kind !== 'command' ? <ActivityMarker active /> : <TraceIcon kind={kind} size={16} live={streaming} />;
-    const failed = message.status === 'error' || toolFailed(record);
-
-    const errorText = typeof result.error === 'string'
-      ? result.error
-      : result.error && typeof result.error === 'object' && typeof (result.error as { message?: unknown }).message === 'string'
-        ? (result.error as { message: string }).message
-        : '';
-    const dataObj = result.data && typeof result.data === 'object' ? (result.data as Record<string, unknown>) : result;
-    const outputPreview = typeof dataObj.stdout === 'string' && dataObj.stdout.trim()
-      ? dataObj.stdout.trim()
-      : typeof dataObj.diff === 'string' && dataObj.diff.trim()
-        ? dataObj.diff.trim()
-        : typeof dataObj.output === 'string' && dataObj.output.trim()
-          ? dataObj.output.trim()
-          : typeof dataObj.content === 'string' && dataObj.content.trim()
-            ? dataObj.content.trim()
-            : '';
-    const hasDetails = Object.keys(args).length > 0 || Boolean(errorText) || Boolean(outputPreview);
-
-    if (!hasDetails) {
-      return (
-        <div className="sidechat-tool-row" data-status={failed ? 'error' : streaming ? 'running' : 'done'}>
-          {icon}
-          <span className="sidechat-tool-name">{name}</span>
-          <span className="sidechat-tool-status">{streaming ? 'Running…' : failed ? 'Failed' : 'Done'}</span>
-        </div>
-      );
-    }
-
-    return (
-      <details className="sidechat-tool-row sidechat-tool-details" data-status={failed ? 'error' : streaming ? 'running' : 'done'}>
-        <summary className="sidechat-tool-summary">
-          {icon}
-          <span className="sidechat-tool-name">{name}</span>
-          <span className="sidechat-tool-status">{streaming ? 'Running…' : failed ? 'Failed' : 'Done'}</span>
-        </summary>
-        <div className="sidechat-tool-body">
-          {errorText && <p role="alert" className="sidechat-tool-error">{errorText}</p>}
-          {Object.keys(args).length > 0 && (
-            <pre className="sidechat-tool-pre">{JSON.stringify(args, null, 2).slice(0, 1500)}</pre>
-          )}
-          {outputPreview && (
-            <pre className="sidechat-tool-pre">{outputPreview.slice(0, 3000)}</pre>
-          )}
-        </div>
-      </details>
-    );
-  }
 
   const { text: displayContent, attachments: attached } = useMemo(
     () => (message.role === 'user' ? userMessageParts(message.content) : { text: message.content, attachments: [] }),
@@ -515,7 +463,7 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
       ? nativeAvailable && activeAccount?.connected === true && Boolean(resolvedExternalModel)
       : effectiveModelSelection.providerId
         ? Boolean(selectedApiProvider && selectedApiModel && remoteModelReady(selectedApiProvider, selectedApiModel))
-        : nativeAvailable && Boolean(context?.runtimeReady)
+        : false
     : context?.ready ?? true;
 
   const modelLabel = modelOverride
@@ -525,9 +473,7 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
         : formatInstanceDisplayName(effectiveHarness, externalHarnesses)
       : effectiveModelSelection.providerId
         ? `${selectedApiProvider?.name ?? effectiveModelSelection.providerId} · ${effectiveModelSelection.modelId || 'Choose a model'}`
-        : context?.runtimeReady
-          ? `Local · ${context.runtimeModelPath?.split(/[\\/]/).pop() || 'llama.cpp'}`
-          : 'Local model'
+        : 'Choose a model'
     : context?.modelLabel || (nativeAvailable ? 'Active model' : 'Preview mode');
 
   const railHarnesses = useMemo(
@@ -748,7 +694,7 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
                 harness: modelOverride.harness,
                 model: modelOverride.harnessModel ?? undefined,
                 reasoningEffort: modelOverride.harnessEffort ?? undefined,
-                approvalMode: context?.activeHarnessApprovalMode ?? undefined,
+                approvalMode: effectiveHarness === context?.activeHarness ? context?.activeHarnessApprovalMode ?? undefined : undefined,
               }
             : { harness: 'lmcode' }
           : context?.agentForNewChat?.();
@@ -756,7 +702,16 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
         id = conversation.id;
         convIdRef.current = id;
         createdNew = true;
-        if (mountedRef.current) setConversationId(id);
+        if (mountedRef.current) {
+          setConversationId(id);
+          // Keep this chat on its own account when the main picker changes.
+          if (!modelOverride && (usingExternal || effectiveModelSelection.providerId)) setModelOverride({
+            harness: effectiveHarness,
+            harnessModel: effectiveHarnessModel,
+            harnessEffort: effectiveHarnessEffort,
+            modelSelection: effectiveModelSelection,
+          });
+        }
         onTitleChange?.(summarizeTitle(draft.trim() || originalQuotes[0]?.text || originalAttachments[0]?.name || 'Side chat'));
 
         if (api.saveTaskMeta) {
@@ -788,7 +743,7 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
       }
 
       ensurePending();
-      if (api.saveConversationTools) {
+      if (!usingExternal && api.saveConversationTools) {
         await api.saveConversationTools(id, {
           sources: context?.connectorIds ?? [],
           tools: context?.connectorTools ?? [],
@@ -807,33 +762,9 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
       }
 
       request.backendStarted = true;
-      const pendingDeltas = new Map<string, { content: string; reasoning: string }>();
-      let deltaFrame: number | null = null;
-      const flushPendingDeltas = () => {
-        if (deltaFrame !== null) {
-          cancelAnimationFrame(deltaFrame);
-          deltaFrame = null;
-        }
-        if (pendingDeltas.size === 0 || !mountedRef.current) return;
-        const batch = Array.from(pendingDeltas.entries());
-        pendingDeltas.clear();
-        setMessages(current => {
-          let next = current;
-          let changed = false;
-          for (const [messageId, delta] of batch) {
-            const idx = next.findIndex(message => message.id === messageId);
-            if (idx >= 0) {
-              if (!changed) { next = next.slice(); changed = true; }
-              const message = next[idx];
-              next[idx] = { ...message, content: message.content + delta.content, reasoning: message.reasoning + delta.reasoning };
-            } else if (delta.content || delta.reasoning) {
-              if (!changed) { next = next.slice(); changed = true; }
-              next.push({ id: messageId, conversationId: activeId, role: 'assistant', content: delta.content, reasoning: delta.reasoning, status: 'streaming', createdAt: Date.now() });
-            }
-          }
-          return next;
-        });
-      };
+      const { accept, flushPendingDeltas } = createMessageStream(activeId, change => {
+        if (mountedRef.current) setMessages(change);
+      }, streamedTools);
       try {
       await api.sendMessage(
         activeId,
@@ -872,107 +803,13 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
           if (event.state || event.activity) {
             setLiveActivity({ state: event.state, activity: event.activity });
           }
-          if (event.toolStream) {
-            const stream = event.toolStream;
-            const toolMsgId = toolOperationId(stream.toolCallId, event.runId, event.stepId);
-            streamedTools.add(toolMsgId);
-            if (stream.type === 'started') {
-              flushPendingDeltas();
-              setMessages(current => {
-                if (current.some(m => m.id === toolMsgId)) return current;
-                return [
-                  ...current,
-                  {
-                    id: toolMsgId,
-                    conversationId: activeId,
-                    role: 'tool',
-                    content: JSON.stringify({
-                      request: {
-                        callId: stream.toolCallId,
-                        runId: event.runId,
-                        stepId: event.stepId,
-                        name: stream.toolName,
-                        arguments: {
-                          ...stream.arguments,
-                          ...(stream.command != null && { command: stream.command }),
-                          ...(stream.language != null && { language: stream.language }),
-                          ...(stream.cwd != null && { cwd: stream.cwd }),
-                        },
-                        decision: 'allowed',
-                      },
-                      result: { stderr: '', exitCode: null },
-                    }),
-                    reasoning: '',
-                    status: 'streaming',
-                    createdAt: Date.now(),
-                  },
-                ];
-              });
-              return;
-            }
-            if (stream.type === 'outputChunk') {
-              toolOutput.append(activeId, toolMsgId, stream.stream === 'stderr' ? 'stderr' : 'stdout', stream.chunk ?? '');
-              return;
-            }
-            if (stream.type === 'finished') {
-              flushPendingDeltas();
-              const output = toolOutput.read(activeId, toolMsgId);
-              setMessages(current =>
-                current.map(m => {
-                  if (m.id !== toolMsgId) return m;
-                  let record: Record<string, unknown> = {};
-                  try { record = JSON.parse(m.content); } catch { /* ignore */ }
-                  const res = record.result && typeof record.result === 'object' && !Array.isArray(record.result)
-                    ? { ...(record.result as Record<string, unknown>) }
-                    : {};
-                  res.stdout = output.stdout;
-                  res.stderr = output.stderr;
-                  res.exitCode = stream.exitCode;
-                  res.durationMs = stream.durationMs;
-                  if (stream.error) res.error = stream.error;
-                  record.result = res;
-                  const isErr = (stream.exitCode !== null && stream.exitCode !== undefined && stream.exitCode !== 0) || Boolean(stream.error);
-                  return { ...m, content: JSON.stringify(record), status: isErr ? 'error' : 'complete' };
-                }),
-              );
-              return;
-            }
-          }
-
-          if (!event.messageId || (!event.replaceDraft && !event.content && !event.reasoning)) return;
-          if (event.replaceDraft) {
-            pendingDeltas.delete(event.messageId);
-            flushPendingDeltas();
-            setMessages(current => {
-              const existing = current.find(message => message.id === event.messageId);
-              if (existing) {
-                return current.map(message =>
-                  message.id === event.messageId
-                    ? { ...message, content: event.content, reasoning: event.reasoning }
-                    : message,
-                );
-              }
-              if (!event.content && !event.reasoning) return current;
-              return [
-                ...current,
-                { id: event.messageId, conversationId: activeId, role: 'assistant', content: event.content, reasoning: event.reasoning, status: 'streaming', createdAt: Date.now() },
-              ];
-            });
-            return;
-          }
-          const entry = pendingDeltas.get(event.messageId);
-          if (entry) {
-            entry.content += event.content;
-            entry.reasoning += event.reasoning;
-          } else {
-            pendingDeltas.set(event.messageId, { content: event.content, reasoning: event.reasoning });
-          }
-          if (deltaFrame === null) deltaFrame = requestAnimationFrame(flushPendingDeltas);
+          accept(event);
         },
-        context?.connectorIds ?? [],
-        context?.connectorTools ?? [],
+        usingExternal ? [] : context?.connectorIds ?? [],
+        usingExternal ? [] : context?.connectorTools ?? [],
         false,
-        context?.reasoningMode,
+        usingExternal ? undefined : context?.reasoningMode,
+        undefined, undefined, undefined, effectiveHarness,
       );
       } finally {
         flushPendingDeltas();
@@ -1015,7 +852,7 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
         setLiveActivity(null);
       }
     }
-  }, [attachments, busy, context, draft, modelOverride, onTitleChange, promoting, quotes, readingFiles, ready]);
+  }, [attachments, busy, context, draft, effectiveHarness, effectiveHarnessModel, effectiveHarnessEffort, effectiveModelSelection, usingExternal, modelOverride, onTitleChange, promoting, quotes, readingFiles, ready]);
 
   const waiting = approvals.length > 0 || liveActivity?.state === 'awaiting_approval' || liveActivity?.state === 'queued';
   const modelActivity = !waiting && isModelActivity(liveActivity?.activity, usingExternal ? activeAccount?.name || effectiveHarness : undefined);
@@ -1087,6 +924,10 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
                 ? 'Auto'
                 : 'Ask'}
           </span>
+          {context?.onBringBack && !generating && last?.role === 'assistant' && last.content && (
+            <button type="button" className="icon-button" title="Add last answer to main draft" aria-label="Add last answer to main draft"
+              onClick={() => context.onBringBack?.(maskSecrets(last.content))}><MessagesSquare size={14} /></button>
+          )}
           {context?.onPromoteConversation && (
             <button
               type="button"
@@ -1134,9 +975,9 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
         ) : (
           <div className="sidechat-messages">
             <ImageLightboxAttachContext.Provider value={attachEditedImage}>
-            {messages.map(message => (
-              <SideChatMessage key={message.id} message={message} active={generating && !waiting && message === last} />
-            ))}
+            {messages.map(message => message.role === 'tool'
+              ? <SideChatTool key={message.id} message={message} />
+              : <SideChatMessage key={message.id} message={message} active={generating && !waiting && message === last} />)}
             </ImageLightboxAttachContext.Provider>
             {generating && !(modelActivity && (hasReplyCue || (last?.role === 'tool' && last.status === 'streaming'))) && (
               <div className="activity-live" role="status">
@@ -1223,7 +1064,6 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
               onRefreshHarnesses={context?.onRefreshHarnesses}
               refreshingHarnesses={context?.refreshingHarnesses}
               providers={providers}
-              downloadedModels={[]}
               onSelectModel={handleSelectBuiltInModel}
               onConfigureHarnesses={context?.onConfigureHarnesses}
               onConfigureApi={context?.onConfigureApi}
@@ -1333,6 +1173,8 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
           disabled={promoting}
           onChange={event => setDraft(event.target.value)}
           onPaste={event => {
+            protectPaste(event, setDraft, setError);
+            if (event.defaultPrevented) return;
             const pastedFiles = extractClipboardFiles(event.clipboardData);
             if (pastedFiles.length > 0) {
               event.preventDefault();

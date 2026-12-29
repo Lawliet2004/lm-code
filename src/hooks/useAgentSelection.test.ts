@@ -107,3 +107,15 @@ it('allows sending with the active session model even if reading historical conv
   expect(result.current.harness).toBe('codex-work');
   expect(result.current.model).toBe('work-only');
 });
+
+it('uses a project default without changing the selected model in other projects', async () => {
+  const { result, rerender } = renderHook((scoped: boolean) =>
+    useAgentSelection(null, 'new:1', config, error, scoped ? { harness: 'work', model: 'small' } : undefined),
+    { initialProps: true });
+  expect(result.current.forNewChat()).toMatchObject({ harness: 'work', model: 'small' });
+  rerender(false);
+  expect(result.current.harness).toBe('codex');
+  await act(async () => { await result.current.select({ harness: 'explicit' }); });
+  rerender(true);
+  expect(result.current.harness).toBe('explicit');
+});

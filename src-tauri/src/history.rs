@@ -96,7 +96,7 @@ pub fn remember_native_round(
 /// Audits that store `callId` + `stepId` replay as the live shape: one assistant
 /// tool-call message per model round, original ids, and that round's content.
 /// Legacy rows without those fields keep one assistant+tool pair per audit.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn model_history(history: &[Message]) -> Result<Vec<Value>, String> {
     model_history_with_cutoff(history, None)
 }
@@ -111,6 +111,7 @@ struct PendingCall {
     native_message: Option<Value>,
 }
 
+#[cfg(test)]
 pub fn model_history_with_cutoff(
     history: &[Message],
     cutoff: Option<(i64, &str)>,

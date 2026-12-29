@@ -159,7 +159,7 @@ function SessionContextControl({ conversationId, usage, preview, busy, onCompact
               className="context-breakdown"
               aria-label={preview.exact ? 'Draft token breakdown' : 'Estimated draft token breakdown'}
             >
-              <dt>Chat history</dt><dd>{fmt(preview.history)}</dd>
+              <dt>Thread history</dt><dd>{fmt(preview.history)}</dd>
               <dt>Instructions</dt><dd>{fmt(preview.instructions)}</dd>
               <dt>Tool definitions</dt><dd>{fmt(preview.tools)}</dd>
               {!!preview.scratchpad && (
@@ -179,7 +179,7 @@ function SessionContextControl({ conversationId, usage, preview, busy, onCompact
               {fmt(usage.inputTokens)} input + {fmt(usage.responseReserve)} reserved / {fmt(usage.contextLength)} tokens
             </p>
             <p className="context-note">
-              The response reserve is an output allowance, not stored conversation history.
+              The response reserve is an output allowance, not stored thread history.
             </p>
           </>
         ) : (
@@ -206,7 +206,7 @@ function SessionContextControl({ conversationId, usage, preview, busy, onCompact
               className="context-compact"
               disabled={busy || compacting}
               onClick={onCompact}
-              title="Archive older conversation history into a checkpoint artifact"
+              title="Archive older thread history into a checkpoint artifact"
             >
               <Minimize2 size={13} aria-hidden="true" />
               <span>{compacting ? 'Compacting…' : 'Compact history'}</span>

@@ -55,54 +55,66 @@ pub async fn execute(
     let run = &ctx.run_id;
     match alias {
         "verification_run" => {
-            let mode = args["mode"].as_str().unwrap_or("explicit");
-            let pending = crate::verification_observer::Registry::begin(root);
-            let (snap, selection) = match mode {
-                "explicit" => {
-                    let snapshot = dev::snapshot(
-                        root,
-                        args["source_paths"]
-                            .as_array()
-                            .ok_or("Explicit verification requires source_paths.")?,
-                    )?;
-                    (snapshot, json!({"complete":true,"mode":"explicit"}))
-                }
-                "workspace" => {
-                    let inventory = crate::source_inventory::inventory(root)?;
-                    let snap = crate::source_inventory::snapshot(
-                        root,
-                        inventory["paths"]
-                            .as_array()
-                            .ok_or("Invalid workspace inventory.")?,
-                        false,
-                    )?;
-                    (snap, inventory)
-                }
-                "affected" => {
-                    let mut paths = args["source_paths"].as_array().cloned().unwrap_or_default();
-                    let inventory = crate::source_inventory::inventory(root)?;
-                    paths.extend(
-                        inventory["paths"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter(|p| {
-                                p.as_str().is_some_and(|p| {
-                                    p.ends_with(".toml")
-                                        || p.ends_with(".json")
-                                        || p.ends_with(".lock")
-                                        || p.ends_with(".yaml")
+            let mode = args["mode"].as_str().unwrap_or("explicit").to_string();
+            let mode_for_blocking = mode.clone();
+            let is_workspace = mode == "workspace";
+            let root_owned = root.to_string();
+            let source_paths_arg = args.get("source_paths").cloned();
+            let (pending, (snap, selection)) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+                let pending = crate::verification_observer::Registry::begin(&root_owned);
+                let result = match mode_for_blocking.as_str() {
+                    "explicit" => {
+                        let arr = source_paths_arg
+                            .as_ref()
+                            .and_then(Value::as_array)
+                            .ok_or("Explicit verification requires source_paths.")?;
+                        let snapshot = dev::snapshot(&root_owned, arr)?;
+                        (snapshot, json!({"complete":true,"mode":"explicit"}))
+                    }
+                    "workspace" => {
+                        let inventory = crate::source_inventory::inventory(&root_owned)?;
+                        let snap = crate::source_inventory::snapshot(
+                            &root_owned,
+                            inventory["paths"]
+                                .as_array()
+                                .ok_or("Invalid workspace inventory.")?,
+                            false,
+                        )?;
+                        (snap, inventory)
+                    }
+                    "affected" => {
+                        let mut paths = source_paths_arg
+                            .as_ref()
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        let inventory = crate::source_inventory::inventory(&root_owned)?;
+                        paths.extend(
+                            inventory["paths"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter(|p| {
+                                    p.as_str().is_some_and(|p| {
+                                        p.ends_with(".toml")
+                                            || p.ends_with(".json")
+                                            || p.ends_with(".lock")
+                                            || p.ends_with(".yaml")
+                                    })
                                 })
-                            })
-                            .cloned(),
-                    );
-                    paths.sort_by_key(Value::to_string);
-                    paths.dedup();
-                    let snap = crate::source_inventory::snapshot(root, &paths, true)?;
-                    (snap, json!({"complete": false, "graph": null}))
-                }
-                _ => return Err("Unknown verification selection mode.".into()),
-            };
+                                .cloned(),
+                        );
+                        paths.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+                        paths.dedup();
+                        let snap = crate::source_inventory::snapshot(&root_owned, &paths, true)?;
+                        (snap, json!({"complete": false, "graph": null}))
+                    }
+                    _ => return Err("Unknown verification selection mode.".into()),
+                };
+                Ok((pending, result))
+            })
+            .await
+            .map_err(|e| e.to_string())??;
             let config = crate::check_tools::effective_config(
                 ctx.state.database()?.execution_config()?,
                 args["cwd"].as_str(),
@@ -126,7 +138,7 @@ pub async fn execute(
                     pending,
                     root: root.clone(),
                     sources: snap.clone(),
-                    membership: if mode == "workspace" {
+                    membership: if is_workspace {
                         Some(selection.clone())
                     } else {
                         None

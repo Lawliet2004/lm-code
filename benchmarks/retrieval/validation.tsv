@@ -1,0 +1,30 @@
+context	Estimate the size of a request to a hosted language model
+memory	Where can a user teach the assistant something permanently?
+context	estimate_remote_tokens
+document_index	Detach hand-picked reference files when removing a workspace
+history	Reconstruct the assistant response from a saved message
+history	reserve_native_read_round
+prompt	How is the cached prefix fingerprint made?
+tool_spec	Which operations advertise an output contract?
+prompt	sort_tools_by_alias
+attachments	Convert a picture into multimodal content for the assistant
+plans	Validate the user's objective before creating a checklist
+plans	current_task_line
+local_only	Does a loopback server count as local?
+session_runs	Where can the user interrupt pending generation?
+session_runs	begin_pending_generation
+tool_discovery	How are connectors attached just for this turn?
+tool_envelope	Identify a failed operation from its normalized response
+tool_envelope	is_envelope
+workspace_search	Turn a pagination cursor back into the previous position
+permission_rules	Load the workspace access rules and report a parsing error
+permission_rules	with_canonical_root
+compaction	Recover the handoff after trimming long conversations
+artifacts	How are previews cut off at a valid Unicode boundary?
+artifacts	truncate_utf8
+ProjectDocuments	Select individual paths to use as extra project references
+EditorTree	How can I collapse a directory?
+compaction	restore_handoff
+PresentationDefaults	Where does the user control response presentation?
+tool_validation	Prevent expensive recursive validation of cyclic schemas
+tool_validation	validation_work

@@ -1,12 +1,19 @@
+mod artifact_store;
+mod memory;
+pub(crate) mod memory_records;
+mod findings;
+mod planning;
+pub(crate) mod prompt_stash;
+mod runs;
+pub(crate) mod transcript;
+pub(crate) mod search;
 use crate::providers::{ModelSelection, ProviderConnection, RemoteModel};
-use crate::runtime_config::RuntimeConfig;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, String>;
-const LOCAL_TOOL_CALLING_SUPPORT_KEY: &str = "local_tool_calling_support";
 const TOOL_COMPATIBILITY_KEY: &str = "tool_compatibility_v2";
 
 fn db_error(error: rusqlite::Error) -> String {
@@ -17,18 +24,6 @@ pub fn now() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
-}
-
-#[derive(Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PersistedResearch {
-    pub id: String,
-    pub conversation_id: Option<String>,
-    pub question: String,
-    pub answer: Option<String>,
-    pub sources_json: String,
-    pub trace_json: Option<String>,
-    pub created_at: i64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -97,21 +92,10 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self { runtime_path: String::new(), model_path: String::new(), projector_path: String::new(), temperature: 1.0,
-            top_p: 0.95, max_tokens: 2048, reasoning_mode: ReasoningMode::Auto, generative_ui: false, system_prompt: "You are a helpful local assistant. Be clear and accurate. If you do not know something, say so.".into() }
+            top_p: 0.95, max_tokens: 2048, reasoning_mode: ReasoningMode::Auto, generative_ui: false, system_prompt: "You are LM Code, a coding assistant. Be clear and accurate. If you do not know something, say so.".into() }
     }
 }
 impl Preferences {
-    /// AREX answers arrive inside a `finish` call — the JSON envelope plus the
-    /// evidences list need headroom beyond a chat-sized budget, and report-
-    /// style answers visibly splice when they hit a small cap mid-sentence.
-    /// Upgrade older saved defaults without lowering an explicit larger budget.
-    pub fn apply_model_defaults(mut self) -> Self {
-        if crate::arex::is_arex_model(&self.model_path) && self.max_tokens < 8192 {
-            self.max_tokens = 8192;
-        }
-        self
-    }
-
     pub fn validate(&self) -> Result<()> {
         self.validate_generation_controls()?;
         if !(1..=32768).contains(&self.max_tokens) {
@@ -151,6 +135,8 @@ pub struct Store {
     /// the store exists. It is only held, never read.
     #[allow(dead_code)]
     scratch: Option<tempfile::TempDir>,
+    /// Per-connection cache indicating `message_search` FTS5 table exists.
+    pub(crate) fts_initialized: std::cell::Cell<bool>,
 }
 
 /// Copy only references reachable from the selected branch prefix.
@@ -191,7 +177,7 @@ impl ForkArtifacts<'_> {
                         record.size_bytes = record.content.len();
                         record.sha256 = format!("{:x}", Sha256::digest(record.content.as_bytes()));
                     }
-                    self.store.save_artifact(&record)?;
+                    self.store.save_artifact_deferred(&record)?;
                 }
             }
             result.push_str(&text[end..matched.start()]);
@@ -305,6 +291,24 @@ fn manual_title_key(conversation_id: &str) -> String {
     format!("manual_conversation_title:{conversation_id}")
 }
 
+const SESSION_EVENT_COLUMNS: &str = "id, conversation_id, run_id, seq, step_id, tool_call_id, event_type, payload, ignorable, created_at";
+
+fn session_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::sessions::SessionEvent> {
+    let payload: String = row.get(7)?;
+    Ok(crate::sessions::SessionEvent {
+        id: row.get(0)?,
+        conversation_id: row.get(1)?,
+        run_id: row.get(2)?,
+        seq: row.get::<_, i64>(3)? as u64,
+        step_id: row.get(4)?,
+        tool_call_id: row.get(5)?,
+        event_type: row.get(6)?,
+        payload: serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null),
+        ignorable: row.get::<_, i64>(8)? != 0,
+        created_at: row.get(9)?,
+    })
+}
+
 impl Store {
     /// Open the live database.
     ///
@@ -326,7 +330,28 @@ impl Store {
             .filter(|parent| !parent.as_os_str().is_empty())
             .map(|parent| parent.to_path_buf())
             .unwrap_or_else(|| PathBuf::from("."));
-        Self::initialize(Connection::open(path).map_err(db_error)?, data_dir, None)
+        Self::initialize(
+            Connection::open(path).map_err(db_error)?,
+            data_dir,
+            None,
+            false,
+        )
+    }
+    /// Lightweight secondary connection for short-lived background tasks
+    /// (snapshots, subagent lifecycle, verification observers) that avoids
+    /// allocating a 256 MiB mmap + 16 MiB page cache per transient open.
+    pub fn open_secondary(path: &Path) -> Result<Self> {
+        let data_dir = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(|parent| parent.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."));
+        Self::initialize(
+            Connection::open(path).map_err(db_error)?,
+            data_dir,
+            None,
+            true,
+        )
     }
     #[cfg(test)]
     pub(crate) fn open_memory() -> Result<Self> {
@@ -339,6 +364,7 @@ impl Store {
             Connection::open_in_memory().map_err(db_error)?,
             data_dir,
             Some(scratch),
+            false,
         )
     }
     /// Directory that holds the database file. Private snapshot blobs are
@@ -381,7 +407,7 @@ impl Store {
     /// The version lives in SQLite's `PRAGMA user_version`, so the store can
     /// tell which additive steps have already run and can refuse to open a
     /// database written by a **newer** build instead of corrupting it.
-    const SCHEMA_VERSION: u32 = 3;
+    const SCHEMA_VERSION: u32 = 6;
 
     /// The schema version recorded in the database.
     fn schema_version(connection: &Connection) -> Result<u32> {
@@ -403,6 +429,7 @@ impl Store {
         connection: Connection,
         data_dir: PathBuf,
         scratch: Option<tempfile::TempDir>,
+        lightweight: bool,
     ) -> Result<Self> {
         connection
             .busy_timeout(std::time::Duration::from_secs(5))
@@ -416,21 +443,35 @@ impl Store {
                 Self::SCHEMA_VERSION
             ));
         }
-        connection
-            .execute_batch(
-                "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
-                 PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000; PRAGMA mmap_size=268435456;",
-            )
-            .map_err(db_error)?;
+        let pragmas = if lightweight {
+            // Secondary connections attach to an already-initialized WAL database.
+            // Skipping `PRAGMA journal_mode=WAL` avoids re-checking the DB header
+            // write lock on every transient open.
+            "PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;
+             PRAGMA temp_store=MEMORY; PRAGMA cache_size=-4000; PRAGMA mmap_size=0;"
+        } else {
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+             PRAGMA journal_size_limit=67108864;
+             PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000; PRAGMA mmap_size=268435456;"
+        };
+        connection.execute_batch(pragmas).map_err(db_error)?;
         if version == Self::SCHEMA_VERSION {
             let store = Self {
                 connection,
                 data_dir,
                 scratch,
+                fts_initialized: std::cell::Cell::new(false),
             };
-            store.seed_remembered_tools()?;
-            store.migrate_default_full_access()?;
+            if !lightweight {
+                store.seed_remembered_tools()?;
+                store.migrate_default_full_access()?;
+            }
             return Ok(store);
+        }
+        if version == 0 && !lightweight {
+            // Enable incremental auto-vacuum on newly created databases so
+            // freed pages from bulk deletions can be returned without full VACUUM.
+            let _ = connection.execute_batch("PRAGMA auto_vacuum=INCREMENTAL;");
         }
         connection.execute_batch("
             CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY, title TEXT NOT NULL, updated_at INTEGER NOT NULL);
@@ -462,7 +503,8 @@ impl Store {
                 messages_json TEXT NOT NULL
             );
             CREATE TRIGGER IF NOT EXISTS invalidate_model_history_on_message_update
-                AFTER UPDATE OF content,reasoning,status ON messages BEGIN
+                AFTER UPDATE OF content,reasoning,status ON messages
+                WHEN OLD.status!='streaming' OR NEW.status!='streaming' BEGIN
                 DELETE FROM conversation_model_history WHERE conversation_id=NEW.conversation_id;
                 DELETE FROM model_message_contents WHERE message_id=NEW.id AND OLD.content!=NEW.content;
             END;
@@ -495,7 +537,6 @@ impl Store {
                 created_at INTEGER NOT NULL,
                 PRIMARY KEY (run_id, seq)
             );
-            CREATE INDEX IF NOT EXISTS run_events_run ON run_events(run_id, seq);
             CREATE TABLE IF NOT EXISTS artifacts(
                 id TEXT PRIMARY KEY,
                 conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -507,7 +548,6 @@ impl Store {
                 content TEXT NOT NULL,
                 created_at INTEGER NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS artifacts_conversation ON artifacts(conversation_id);
             CREATE INDEX IF NOT EXISTS artifacts_conversation_created ON artifacts(conversation_id, created_at);
             CREATE TABLE IF NOT EXISTS conversation_presets(conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, preset TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS subagent_runs(id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -583,15 +623,6 @@ impl Store {
                 ignorable INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS research_sessions (
-                id TEXT PRIMARY KEY,
-                conversation_id TEXT REFERENCES conversations(id) ON DELETE CASCADE,
-                question TEXT NOT NULL,
-                answer TEXT,
-                sources_json TEXT NOT NULL DEFAULT '[]',
-                trace_json TEXT,
-                created_at INTEGER NOT NULL
-            );
             CREATE TABLE IF NOT EXISTS research_tasks(
                 id TEXT PRIMARY KEY,
                 conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -632,6 +663,11 @@ impl Store {
                 PRIMARY KEY (snapshot_id, path)
             );
             CREATE INDEX IF NOT EXISTS snapshot_files_sha256 ON snapshot_files(sha256);
+            CREATE TABLE IF NOT EXISTS snapshot_cleanup(sha256 TEXT PRIMARY KEY);
+            CREATE TRIGGER IF NOT EXISTS queue_snapshot_cleanup AFTER DELETE ON snapshot_files
+              WHEN OLD.deleted=0 BEGIN
+                INSERT OR IGNORE INTO snapshot_cleanup(sha256) VALUES (OLD.sha256);
+              END;
             CREATE TABLE IF NOT EXISTS staged_reverts(
                 id TEXT PRIMARY KEY,
                 conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -641,7 +677,11 @@ impl Store {
             CREATE INDEX IF NOT EXISTS staged_reverts_conversation ON staged_reverts(conversation_id);
             CREATE INDEX IF NOT EXISTS session_events_conv_seq ON session_events(conversation_id, seq);
             CREATE INDEX IF NOT EXISTS session_events_run ON session_events(run_id);
-            CREATE INDEX IF NOT EXISTS session_events_type ON session_events(event_type);").map_err(db_error)?;
+            CREATE INDEX IF NOT EXISTS session_events_type_created ON session_events(event_type, created_at);
+            CREATE INDEX IF NOT EXISTS artifacts_conv_size ON artifacts(conversation_id, size_bytes);
+            CREATE INDEX IF NOT EXISTS messages_streaming ON messages(conversation_id) WHERE status='streaming';
+            CREATE INDEX IF NOT EXISTS runs_active_status ON runs(conversation_id) WHERE status IN ('preparing','generating','awaiting_approval','executing_tools','preparing_next_round');
+            CREATE INDEX IF NOT EXISTS subagent_runs_running ON subagent_runs(child_run_id) WHERE status='running';").map_err(db_error)?;
         if version < 2 {
             connection
                 .execute_batch(
@@ -692,10 +732,61 @@ impl Store {
         }
         crate::presentation::initialize(&connection)?;
         crate::knowledge::initialize(&connection)?;
+        memory_records::initialize(&connection)?;
+        crate::transcript::initialize(&connection)?;
+        if version < 4 {
+            connection.execute(
+                "UPDATE knowledge_learning_progress SET id=json_array(conversation_id,message_id,kind,artifact_key)",
+                [],
+            ).map_err(db_error)?;
+        }
+        if version < 5 {
+            connection
+                .execute_batch(
+                    "DROP TRIGGER IF EXISTS invalidate_model_history_on_message_update;
+                     CREATE TRIGGER IF NOT EXISTS invalidate_model_history_on_message_update
+                         AFTER UPDATE OF content,reasoning,status ON messages
+                         WHEN OLD.status!='streaming' OR NEW.status!='streaming' BEGIN
+                         DELETE FROM conversation_model_history WHERE conversation_id=NEW.conversation_id;
+                         DELETE FROM model_message_contents WHERE message_id=NEW.id AND OLD.content!=NEW.content;
+                     END;
+                     DROP INDEX IF EXISTS run_events_run;
+                     DROP INDEX IF EXISTS artifacts_conversation;
+                     DROP INDEX IF EXISTS session_events_type;
+                     DROP INDEX IF EXISTS messages_streaming;
+                     DROP INDEX IF EXISTS runs_active_status;
+                     DROP INDEX IF EXISTS subagent_runs_running;
+                     CREATE INDEX IF NOT EXISTS messages_streaming ON messages(conversation_id) WHERE status='streaming';
+                     CREATE INDEX IF NOT EXISTS runs_active_status ON runs(conversation_id) WHERE status IN ('preparing','generating','awaiting_approval','executing_tools','preparing_next_round');
+                     CREATE INDEX IF NOT EXISTS subagent_runs_running ON subagent_runs(child_run_id) WHERE status='running';
+                     CREATE INDEX IF NOT EXISTS session_events_type_created ON session_events(event_type, created_at);
+                     CREATE INDEX IF NOT EXISTS session_events_run_type_seq ON session_events(run_id, event_type, seq DESC);
+                     CREATE INDEX IF NOT EXISTS artifacts_conv_size ON artifacts(conversation_id, size_bytes);
+                     CREATE INDEX IF NOT EXISTS messages_created_at ON messages(created_at);
+                     CREATE INDEX IF NOT EXISTS conversation_model_history_msg ON conversation_model_history(through_message_id);
+                     CREATE INDEX IF NOT EXISTS staged_reverts_snapshot ON staged_reverts(snapshot_id);
+                     CREATE INDEX IF NOT EXISTS research_task_runs_run ON research_task_runs(run_id);
+                     CREATE INDEX IF NOT EXISTS research_task_segments_run ON research_task_segments(run_id);
+                     CREATE INDEX IF NOT EXISTS task_dependencies_dep ON task_dependencies(depends_on);
+                     CREATE INDEX IF NOT EXISTS research_tasks_active ON research_tasks(updated_at DESC) WHERE status IN ('running','paused','budget_exhausted');
+                     CREATE INDEX IF NOT EXISTS research_tasks_conv_updated ON research_tasks(conversation_id, updated_at DESC);
+                     CREATE INDEX IF NOT EXISTS knowledge_artifacts_updated ON knowledge_artifacts(updated_at DESC);
+                     CREATE INDEX IF NOT EXISTS knowledge_artifacts_conv_updated ON knowledge_artifacts(conversation_id, updated_at DESC);
+                     CREATE INDEX IF NOT EXISTS knowledge_learning_updated ON knowledge_learning_progress(updated_at DESC);
+                     CREATE INDEX IF NOT EXISTS knowledge_templates_updated ON knowledge_templates(updated_at DESC);
+                     CREATE INDEX IF NOT EXISTS message_presentations_streaming ON message_presentations(message_id)
+                         WHERE CASE WHEN json_valid(record_json) THEN json_extract(record_json,'$.generationStatus')='streaming' ELSE 0 END;",
+                )
+                .map_err(db_error)?;
+        }
+        if version < 6 {
+            Self::drop_unused_tables(&connection)?;
+        }
         let store = Self {
             connection,
             data_dir,
             scratch,
+            fts_initialized: std::cell::Cell::new(false),
         };
         store.seed_remembered_tools()?;
         store.migrate_default_full_access()?;
@@ -703,6 +794,22 @@ impl Store {
         Self::migrate_historical_to_session_events(&store.connection)?;
         Self::set_schema_version(&store.connection, Self::SCHEMA_VERSION)?;
         Ok(store)
+    }
+    /// Earlier builds indexed Base64 attachments. The next search rebuilds the
+    /// index from readable text. They also saved web research in
+    /// `research_sessions`, which nothing reads any more. A table that still
+    /// holds answers stays, because it is the only copy of them.
+    fn drop_unused_tables(connection: &Connection) -> Result<()> {
+        let tx = connection.unchecked_transaction().map_err(db_error)?;
+        tx.execute_batch(search::DROP_INDEX).map_err(db_error)?;
+        if tx.table_exists(None, "research_sessions").map_err(db_error)?
+            && !tx
+                .query_row("SELECT EXISTS(SELECT 1 FROM research_sessions)", [], |row| row.get(0))
+                .map_err(db_error)?
+        {
+            tx.execute_batch("DROP TABLE research_sessions;").map_err(db_error)?;
+        }
+        tx.commit().map_err(db_error)
     }
     /// One-shot crash recovery. Call this **once**, at startup, on the
     /// authoritative connection.
@@ -847,284 +954,26 @@ impl Store {
         status: &str,
         error: Option<&str>,
     ) -> Result<()> {
-        self.connection
-            .execute(
+        let mut stmt = self
+            .connection
+            .prepare_cached(
                 "UPDATE messages SET content=?1,reasoning=?2,status=?3,error=?4 WHERE id=?5",
-                params![content, reasoning, status, error, id],
             )
+            .map_err(db_error)?;
+        stmt.execute(params![content, reasoning, status, error, id])
             .map_err(db_error)?;
         Ok(())
     }
-    pub fn save_run(&self, run: &crate::agent_run::RunRecord) -> Result<()> {
-        self.connection
-            .execute(
-                "INSERT INTO runs(id, conversation_id, status, model_provider, model_id, checkpoint, error, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                 ON CONFLICT(id) DO UPDATE SET
-                    status=excluded.status,
-                    checkpoint=excluded.checkpoint,
-                    error=excluded.error,
-                    updated_at=excluded.updated_at",
-                params![
-                    run.id,
-                    run.conversation_id,
-                    run.status.as_str(),
-                    run.model_provider,
-                    run.model_id,
-                    run.checkpoint,
-                    run.error,
-                    run.created_at,
-                    run.updated_at
-                ],
-            )
-            .map_err(db_error)?;
-        Ok(())
-    }
-    pub fn update_run_status(
-        &self,
-        id: &str,
-        status: crate::agent_run::RunState,
-        error: Option<&str>,
-        checkpoint: Option<&str>,
-    ) -> Result<()> {
-        self.connection
-            .execute(
-                "UPDATE runs SET status=?1, error=?2, checkpoint=COALESCE(?3, checkpoint), updated_at=?4 WHERE id=?5",
-                params![status.as_str(), error, checkpoint, now(), id],
-            )
-            .map_err(db_error)?;
-        Ok(())
-    }
-    pub fn run(&self, id: &str) -> Result<Option<crate::agent_run::RunRecord>> {
-        self.connection
-            .query_row(
-                "SELECT id, conversation_id, status, model_provider, model_id, checkpoint, error, created_at, updated_at
-                 FROM runs WHERE id=?1",
-                [id],
-                |row| {
-                    let status_str: String = row.get(2)?;
-                    let status = crate::agent_run::RunState::from_str(&status_str)
-                        .unwrap_or(crate::agent_run::RunState::OutcomeUnknown);
-                    Ok(crate::agent_run::RunRecord {
-                        id: row.get(0)?,
-                        conversation_id: row.get(1)?,
-                        status,
-                        model_provider: row.get(3)?,
-                        model_id: row.get(4)?,
-                        checkpoint: row.get(5)?,
-                        error: row.get(6)?,
-                        created_at: row.get(7)?,
-                        updated_at: row.get(8)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(db_error)
-    }
-    pub fn latest_run(&self, conversation_id: &str) -> Result<Option<crate::agent_run::RunRecord>> {
-        // Subagent child runs (checkpoint='subagent') never hijack the
-        // user-visible active run, even while still executing.
-        let mut latest = self.connection
-            .query_row(
-                "SELECT id, conversation_id, status, model_provider, model_id, checkpoint, error, created_at, updated_at
-                 FROM runs WHERE conversation_id=?1
-                 AND (checkpoint IS NULL OR checkpoint != 'subagent')
-                 ORDER BY created_at DESC, rowid DESC LIMIT 1",
-                [conversation_id],
-                |row| {
-                    let status_str: String = row.get(2)?;
-                    let status = crate::agent_run::RunState::from_str(&status_str)
-                        .unwrap_or(crate::agent_run::RunState::OutcomeUnknown);
-                    Ok(crate::agent_run::RunRecord {
-                        id: row.get(0)?,
-                        conversation_id: row.get(1)?,
-                        status,
-                        model_provider: row.get(3)?,
-                        model_id: row.get(4)?,
-                        checkpoint: row.get(5)?,
-                        error: row.get(6)?,
-                        created_at: row.get(7)?,
-                        updated_at: row.get(8)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(db_error)?;
-        // Older builds represented a settled pause as preparing_next_round.
-        // Only expose Resume when its durable task checkpoint still exists.
-        if let Some(run) = latest.as_mut() {
-            if run.status == crate::agent_run::RunState::PreparingNextRound
-                && run.error.as_deref() == Some(crate::agent_run::pause_notice(false))
-                && self
-                    .recoverable_research_tasks(conversation_id)?
-                    .iter()
-                    .any(|task| task.status == crate::research_tasks::TaskStatus::Paused)
-            {
-                run.status = crate::agent_run::RunState::Paused;
-            }
-        }
-        Ok(latest)
-    }
-    pub fn append_run_event(&self, event: &crate::agent_run::RunEvent) -> Result<()> {
-        let payload = serde_json::to_string(&event.payload).map_err(|e| e.to_string())?;
-        // Allocate and insert under the same SQLite write lock. Independent
-        // child connections must not observe and claim the same next number.
-        self.connection
-            .execute(
-                "INSERT INTO run_events(run_id, seq, step_id, tool_call_id, event_type, payload, created_at)
-                 VALUES (?1, CASE WHEN ?2>0 THEN ?2 ELSE
-                   (SELECT COALESCE(MAX(seq), -1) + 1 FROM run_events WHERE run_id=?1)
-                 END, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    event.run_id,
-                    event.seq as i64,
-                    event.step_id,
-                    event.tool_call_id,
-                    event.event_type,
-                    payload,
-                    event.created_at
-                ],
-            )
-            .map_err(db_error)?;
-        Ok(())
-    }
-    pub fn run_events(&self, run_id: &str) -> Result<Vec<crate::agent_run::RunEvent>> {
-        let mut statement = self
+    /// Mark a still-streaming message interrupted without wiping partial
+    /// content or reasoning already persisted during the stream.
+    pub fn mark_message_interrupted(&self, id: &str, error: Option<&str>) -> Result<()> {
+        let mut stmt = self
             .connection
-            .prepare(
-                "SELECT run_id, seq, step_id, tool_call_id, event_type, payload, created_at
-                 FROM run_events WHERE run_id=?1 ORDER BY seq",
+            .prepare_cached(
+                "UPDATE messages SET status='interrupted',error=?1 WHERE id=?2 AND status='streaming'",
             )
             .map_err(db_error)?;
-        let rows = statement
-            .query_map([run_id], |row| {
-                let payload_text: String = row.get(5)?;
-                let payload: serde_json::Value =
-                    serde_json::from_str(&payload_text).unwrap_or(serde_json::Value::Null);
-                let seq_i64: i64 = row.get(1)?;
-                Ok(crate::agent_run::RunEvent {
-                    run_id: row.get(0)?,
-                    seq: seq_i64 as u64,
-                    step_id: row.get(2)?,
-                    tool_call_id: row.get(3)?,
-                    event_type: row.get(4)?,
-                    payload,
-                    created_at: row.get(6)?,
-                })
-            })
-            .map_err(db_error)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(db_error)
-    }
-    pub fn save_artifact(&self, artifact: &crate::artifacts::ArtifactRecord) -> Result<()> {
-        if artifact.tool_name == "compact_conversation" {
-            let archived: i64 = self
-                .connection
-                .query_row(
-                    "SELECT COALESCE(SUM(size_bytes),0) FROM artifacts
-                 WHERE conversation_id=?1 AND tool_name='compact_conversation' AND id<>?2",
-                    params![artifact.conversation_id, artifact.id],
-                    |row| row.get(0),
-                )
-                .map_err(db_error)?;
-            if archived.saturating_add(artifact.size_bytes as i64) > Self::ARTIFACT_BUDGET_BYTES {
-                return Err(
-                    "This conversation reached its durable compaction archive limit.".into(),
-                );
-            }
-        }
-        self.connection
-            .execute(
-                "INSERT INTO artifacts(id, conversation_id, run_id, tool_name, mime_type, size_bytes, sha256, content, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                 ON CONFLICT(id) DO NOTHING",
-                params![
-                    artifact.id,
-                    artifact.conversation_id,
-                    artifact.run_id,
-                    artifact.tool_name,
-                    artifact.mime_type,
-                    artifact.size_bytes as i64,
-                    artifact.sha256,
-                    artifact.content,
-                    artifact.created_at
-                ],
-            )
-            .map_err(db_error)?;
-        // Artifacts hold the **full** tool output, so an unbounded table grows
-        // the database for the lifetime of the conversation. Evict the oldest
-        // rows of this conversation once its share passes the budget.
-        self.evict_artifacts_over_budget(&artifact.conversation_id)?;
-        Ok(())
-    }
-    /// Total artifact bytes a single conversation may keep.
-    const ARTIFACT_BUDGET_BYTES: i64 = 256 * 1024 * 1024;
-
-    /// Drop the oldest artifacts of a conversation until it fits its budget.
-    ///
-    /// The newest artifact is never evicted: it is the one the model was just
-    /// told to read back.
-    fn evict_artifacts_over_budget(&self, conversation_id: &str) -> Result<()> {
-        let total: i64 = self
-            .connection
-            .query_row(
-                "SELECT COALESCE(SUM(size_bytes),0) FROM artifacts WHERE conversation_id=?1",
-                [conversation_id],
-                |row| row.get(0),
-            )
-            .map_err(db_error)?;
-        if total <= Self::ARTIFACT_BUDGET_BYTES {
-            return Ok(());
-        }
-        // Evict the oldest artifacts until the conversation fits its budget.
-        // The newest artifact is never evicted: it is the one the model was
-        // just told to read back.
-        let newest: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT id FROM artifacts WHERE conversation_id=?1
-                 ORDER BY created_at DESC, rowid DESC LIMIT 1",
-                [conversation_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(db_error)?;
-        // Single ordered scan picks all doomed artifacts in memory instead of
-        // re-summing and sorting the table once per deleted row.
-        let mut remaining = total;
-        let mut doomed = Vec::new();
-        {
-            let mut stmt = self
-                .connection
-                .prepare_cached(
-                    "SELECT id, size_bytes FROM artifacts
-                     WHERE conversation_id=?1 AND id IS NOT ?2 AND tool_name<>'compact_conversation'
-                     ORDER BY created_at ASC, rowid ASC",
-                )
-                .map_err(db_error)?;
-            let rows = stmt
-                .query_map(params![conversation_id, newest], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-                })
-                .map_err(db_error)?;
-            for row in rows {
-                let (id, size_bytes) = row.map_err(db_error)?;
-                doomed.push(id);
-                remaining = remaining.saturating_sub(size_bytes.max(0));
-                if remaining <= Self::ARTIFACT_BUDGET_BYTES {
-                    break;
-                }
-            }
-        }
-        if !doomed.is_empty() {
-            let mut del = self
-                .connection
-                .prepare_cached("DELETE FROM artifacts WHERE id=?1")
-                .map_err(db_error)?;
-            for id in doomed {
-                del.execute([id]).map_err(db_error)?;
-            }
-        }
+        stmt.execute(params![error, id]).map_err(db_error)?;
         Ok(())
     }
     // ---- Harness extensions (presets, subagents, plans, memory) ----
@@ -1140,7 +989,7 @@ impl Store {
             .map_err(db_error)?
             .flatten();
         match preset {
-            None => Err("Conversation no longer exists.".into()),
+            None => Err("Thread no longer exists.".into()),
             Some(value) => {
                 crate::presets::validate(&value)?;
                 Ok(value)
@@ -1158,7 +1007,7 @@ impl Store {
             )
             .map_err(db_error)?;
         if changed == 0 {
-            return Err("Conversation no longer exists.".into());
+            return Err("Thread no longer exists.".into());
         }
         // INSERT..ON CONFLICT on a missing parent would violate FK; verify parent exists.
         let exists: bool = self
@@ -1170,691 +1019,9 @@ impl Store {
             )
             .map_err(db_error)?;
         if !exists {
-            return Err("Conversation no longer exists.".into());
+            return Err("Thread no longer exists.".into());
         }
         Ok(())
-    }
-    pub fn runs_for_conversation(
-        &self,
-        conversation_id: &str,
-    ) -> Result<Vec<crate::agent_run::RunRecord>> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT id, conversation_id, status, model_provider, model_id, checkpoint, error, created_at, updated_at
-                 FROM runs WHERE conversation_id=?1 ORDER BY created_at",
-            )
-            .map_err(db_error)?;
-        let rows = statement
-            .query_map([conversation_id], |row| {
-                let status_str: String = row.get(2)?;
-                let status = crate::agent_run::RunState::from_str(&status_str)
-                    .unwrap_or(crate::agent_run::RunState::OutcomeUnknown);
-                Ok(crate::agent_run::RunRecord {
-                    id: row.get(0)?,
-                    conversation_id: row.get(1)?,
-                    status,
-                    model_provider: row.get(3)?,
-                    model_id: row.get(4)?,
-                    checkpoint: row.get(5)?,
-                    error: row.get(6)?,
-                    created_at: row.get(7)?,
-                    updated_at: row.get(8)?,
-                })
-            })
-            .map_err(db_error)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(db_error)
-    }
-    pub fn insert_subagent_run(&self, run: &crate::subagents::SubagentRun) -> Result<()> {
-        self.connection
-            .execute(
-                "INSERT INTO subagent_runs(id, conversation_id, parent_run_id, child_run_id, depth, status, label, prompt, error, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                params![run.id, run.conversation_id, run.parent_run_id, run.child_run_id, run.depth, run.status, run.label, run.prompt, run.error, run.created_at, run.updated_at],
-            )
-            .map_err(db_error)?;
-        Ok(())
-    }
-    pub fn update_subagent_run(&self, id: &str, status: &str, error: Option<&str>) -> Result<()> {
-        let changed = self
-            .connection
-            .execute(
-                "UPDATE subagent_runs SET status=?1, error=?2, updated_at=?3 WHERE id=?4",
-                params![status, error, now(), id],
-            )
-            .map_err(db_error)?;
-        if changed == 0 {
-            return Err("Subagent run no longer exists.".into());
-        }
-        Ok(())
-    }
-    /// A child has one terminal fact shared by lineage and run history.
-    pub(crate) fn settle_subagent(
-        &self,
-        child: &str,
-        status: &str,
-        run_status: crate::agent_run::RunState,
-        error: Option<&str>,
-    ) -> Result<()> {
-        // Reserve the writer before reading unmatched calls. A deferred WAL
-        // read transaction cannot upgrade after another child has committed.
-        let tx = rusqlite::Transaction::new_unchecked(
-            &self.connection,
-            rusqlite::TransactionBehavior::Immediate,
-        )
-        .map_err(db_error)?;
-        if matches!(
-            run_status,
-            crate::agent_run::RunState::OutcomeUnknown | crate::agent_run::RunState::Cancelled
-        ) {
-            let events = self.run_events(child)?;
-            for call in events
-                .iter()
-                .filter(|event| event.event_type == "tool_call" && event.tool_call_id.is_some())
-            {
-                if events.iter().any(|event| {
-                    event.event_type == "tool_result" && event.tool_call_id == call.tool_call_id
-                }) {
-                    continue;
-                }
-                self.append_run_event(&crate::agent_run::RunEvent {
-                    run_id: child.into(), seq: 0, step_id: call.step_id.clone(), tool_call_id: call.tool_call_id.clone(),
-                    event_type: "tool_result".into(),
-                    payload: serde_json::json!({"result":crate::tool_envelope::failure_notice(
-                        "child-interrupted", "The worker ended before this dispatched call settled. Its outcome is unknown; do not automatically retry.",
-                        false, crate::tool_envelope::SIDE_UNKNOWN, &serde_json::json!({}))}),
-                    created_at: now(),
-                })?;
-            }
-        }
-        tx.execute("UPDATE subagent_runs SET status=?2,error=?3,updated_at=?4 WHERE child_run_id=?1 AND status='running'",
-            params![child, status, error, now()]).map_err(db_error)?;
-        tx.execute("UPDATE runs SET status=?2,error=?3,updated_at=?4 WHERE id=?1 AND status IN ('preparing','generating','awaiting_approval','executing_tools','preparing_next_round')",
-            params![child, run_status.as_str(), error, now()]).map_err(db_error)?;
-        tx.commit().map_err(db_error)
-    }
-    pub fn subagent_runs_for_conversation(
-        &self,
-        conversation_id: &str,
-    ) -> Result<Vec<crate::subagents::SubagentRun>> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT id, conversation_id, parent_run_id, child_run_id, depth, status, label, prompt, error, created_at, updated_at
-                 FROM subagent_runs WHERE conversation_id=?1 ORDER BY created_at",
-            )
-            .map_err(db_error)?;
-        let rows = statement
-            .query_map([conversation_id], |row| {
-                Ok(crate::subagents::SubagentRun {
-                    id: row.get(0)?,
-                    conversation_id: row.get(1)?,
-                    parent_run_id: row.get(2)?,
-                    child_run_id: row.get(3)?,
-                    depth: row.get(4)?,
-                    status: row.get(5)?,
-                    label: row.get(6)?,
-                    prompt: row.get(7)?,
-                    error: row.get(8)?,
-                    created_at: row.get(9)?,
-                    updated_at: row.get(10)?,
-                })
-            })
-            .map_err(db_error)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(db_error)
-    }
-    pub fn todos(&self, conversation_id: &str) -> Result<Vec<crate::plans::Todo>> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT idx, text, status, updated_at FROM todos WHERE conversation_id=?1 ORDER BY idx")
-            .map_err(db_error)?;
-        let rows = statement
-            .query_map([conversation_id], |row| {
-                Ok(crate::plans::Todo {
-                    text: row.get(1)?,
-                    status: row.get(2)?,
-                    updated_at: row.get(3)?,
-                })
-            })
-            .map_err(db_error)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(db_error)
-    }
-    pub fn save_todos(&self, conversation_id: &str, todos: &[crate::plans::Todo]) -> Result<()> {
-        crate::plans::validate_todos(todos)?;
-        // The replace is atomic: a failure part-way through the insert would
-        // otherwise leave the conversation with a half-written checklist.
-        let transaction = rusqlite::Transaction::new_unchecked(
-            &self.connection,
-            rusqlite::TransactionBehavior::Immediate,
-        )
-        .map_err(db_error)?;
-        self.replace_todos(conversation_id, todos)?;
-        self.record_plan_state(conversation_id, json!({"todos":todos}))?;
-        transaction.commit().map_err(db_error)?;
-        Ok(())
-    }
-
-    fn replace_todos(&self, conversation_id: &str, todos: &[crate::plans::Todo]) -> Result<()> {
-        self.connection
-            .execute(
-                "DELETE FROM todos WHERE conversation_id=?1",
-                [conversation_id],
-            )
-            .map_err(db_error)?;
-        for (index, todo) in todos.iter().enumerate() {
-            self.connection
-                .execute(
-                    "INSERT INTO todos(conversation_id, idx, text, status, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![conversation_id, index as i64, todo.text, todo.status, todo.updated_at],
-                )
-                .map_err(db_error)?;
-        }
-        Ok(())
-    }
-    /// Append one todo item without re-emitting the full list (~30 tokens).
-    pub fn add_todo(&self, conversation_id: &str, text: &str) -> Result<crate::plans::Todo> {
-        let mut todos = self.todos(conversation_id)?;
-        if todos.len() >= 50 {
-            return Err("At most 50 todo items are kept per conversation.".into());
-        }
-        if text.trim().is_empty() || text.len() > 500 {
-            return Err("Each todo needs 1-500 characters of text.".into());
-        }
-        let todo = crate::plans::Todo {
-            text: text.to_string(),
-            status: crate::plans::PENDING.to_string(),
-            updated_at: now(),
-        };
-        todos.push(todo.clone());
-        self.save_todos(conversation_id, &todos)?;
-        Ok(todo)
-    }
-    /// Update one todo by 0-based index without re-emitting the full list.
-    pub fn update_todo(
-        &self,
-        conversation_id: &str,
-        index: usize,
-        status: Option<&str>,
-        text: Option<&str>,
-    ) -> Result<Vec<crate::plans::Todo>> {
-        let mut todos = self.todos(conversation_id)?;
-        let todo = todos.get_mut(index).ok_or("Unknown todo index.")?;
-        if let Some(status) = status {
-            if ![
-                crate::plans::PENDING,
-                crate::plans::IN_PROGRESS,
-                crate::plans::COMPLETED,
-            ]
-            .contains(&status)
-            {
-                return Err(format!(
-                    "Unknown todo status '{status}'. Use pending, in_progress, or completed."
-                ));
-            }
-            todo.status = status.to_string();
-        }
-        if let Some(text) = text {
-            if text.trim().is_empty() || text.len() > 500 {
-                return Err("Each todo needs 1-500 characters of text.".into());
-            }
-            todo.text = text.to_string();
-        }
-        todo.updated_at = now();
-        self.save_todos(conversation_id, &todos)?;
-        Ok(todos)
-    }
-    pub fn goal(&self, conversation_id: &str) -> Result<Option<String>> {
-        self.connection
-            .query_row(
-                "SELECT objective FROM goals WHERE conversation_id=?1",
-                [conversation_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(db_error)
-    }
-    pub fn save_goal(&self, conversation_id: &str, objective: &str) -> Result<()> {
-        crate::plans::validate_objective(objective)?;
-        let tx = self.connection.unchecked_transaction().map_err(db_error)?;
-        self.set_goal_row(conversation_id, objective)?;
-        self.record_plan_state(conversation_id, json!({"goal":objective}))?;
-        tx.commit().map_err(db_error)
-    }
-
-    fn set_goal_row(&self, conversation_id: &str, objective: &str) -> Result<()> {
-        self.connection.execute(
-            "INSERT INTO goals(conversation_id, objective, updated_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT(conversation_id) DO UPDATE SET objective=excluded.objective, updated_at=excluded.updated_at",
-            params![conversation_id, objective, now()],
-        ).map_err(db_error)?;
-        Ok(())
-    }
-
-    pub fn clear_goal(&self, conversation_id: &str) -> Result<()> {
-        let tx = self.connection.unchecked_transaction().map_err(db_error)?;
-        self.connection
-            .execute(
-                "DELETE FROM goals WHERE conversation_id=?1",
-                [conversation_id],
-            )
-            .map_err(db_error)?;
-        self.record_plan_state(conversation_id, json!({"goal":null}))?;
-        tx.commit().map_err(db_error)
-    }
-
-    fn record_plan_state(&self, conversation_id: &str, payload: serde_json::Value) -> Result<()> {
-        let event = crate::sessions::SessionEvent {
-            id: uuid::Uuid::new_v4().to_string(),
-            conversation_id: conversation_id.into(),
-            run_id: None,
-            seq: self.next_session_event_seq(conversation_id)?,
-            step_id: None,
-            tool_call_id: None,
-            event_type: "plan_state".into(),
-            payload,
-            ignorable: true,
-            created_at: now(),
-        };
-        let payload_str = serde_json::to_string(&event.payload).map_err(|e| e.to_string())?;
-        self.insert_session_event(&event, event.seq, &payload_str)?;
-        Ok(())
-    }
-    /// Store one code-review finding. Findings are durable per conversation,
-    /// so a later turn can read back the verdict the model handed over.
-    pub fn insert_finding(&self, finding: &crate::findings::Finding) -> Result<()> {
-        self.connection
-            .execute(
-                "INSERT INTO findings(id,conversation_id,file,line,summary,failure_scenario,category,state,note,created_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-                params![
-                    finding.id,
-                    finding.conversation_id,
-                    finding.file,
-                    finding.line,
-                    finding.summary,
-                    finding.failure_scenario,
-                    finding.category,
-                    finding.state,
-                    finding.note,
-                    finding.created_at
-                ],
-            )
-            .map_err(db_error)?;
-        Ok(())
-    }
-    /// The findings of one conversation, oldest first. A `None` state lists
-    /// every finding; otherwise only the findings in that state.
-    pub fn list_findings(
-        &self,
-        conversation_id: &str,
-        state: Option<&str>,
-    ) -> Result<Vec<crate::findings::Finding>> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT id, conversation_id, file, line, summary, failure_scenario, category, state, note, created_at
-                 FROM findings WHERE conversation_id=?1 AND (?2 IS NULL OR state=?2) ORDER BY created_at, rowid",
-            )
-            .map_err(db_error)?;
-        let rows = statement
-            .query_map(params![conversation_id, state], |row| {
-                Ok(crate::findings::Finding {
-                    id: row.get(0)?,
-                    conversation_id: row.get(1)?,
-                    file: row.get(2)?,
-                    line: row.get(3)?,
-                    summary: row.get(4)?,
-                    failure_scenario: row.get(5)?,
-                    category: row.get(6)?,
-                    state: row.get(7)?,
-                    note: row.get(8)?,
-                    created_at: row.get(9)?,
-                })
-            })
-            .map_err(db_error)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(db_error)
-    }
-    /// One finding of one conversation.
-    pub fn finding(
-        &self,
-        conversation_id: &str,
-        id: &str,
-    ) -> Result<Option<crate::findings::Finding>> {
-        self.connection
-            .query_row(
-                "SELECT id, conversation_id, file, line, summary, failure_scenario, category, state, note, created_at
-                 FROM findings WHERE id=?1 AND conversation_id=?2",
-                params![id, conversation_id],
-                |row| {
-                    Ok(crate::findings::Finding {
-                        id: row.get(0)?,
-                        conversation_id: row.get(1)?,
-                        file: row.get(2)?,
-                        line: row.get(3)?,
-                        summary: row.get(4)?,
-                        failure_scenario: row.get(5)?,
-                        category: row.get(6)?,
-                        state: row.get(7)?,
-                        note: row.get(8)?,
-                        created_at: row.get(9)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(db_error)
-    }
-    /// Mark one finding resolved and record what was done about it.
-    pub fn resolve_finding(
-        &self,
-        conversation_id: &str,
-        id: &str,
-        note: Option<&str>,
-    ) -> Result<crate::findings::Finding> {
-        // The row has to belong to this conversation: a finding of another
-        // conversation is not addressable from here.
-        self.finding(conversation_id, id)?
-            .ok_or("Unknown finding for this conversation.")?;
-        self.connection
-            .execute(
-                "UPDATE findings SET state='resolved', note=?2 WHERE id=?1 AND conversation_id=?3",
-                params![id, note, conversation_id],
-            )
-            .map_err(db_error)?;
-        self.finding(conversation_id, id)?
-            .ok_or("Unknown finding for this conversation.".into())
-    }
-    /// Store one task of a conversation's task graph.
-    pub fn insert_task(&self, task: &crate::tasks::Task) -> Result<()> {
-        self.connection
-            .execute(
-                "INSERT INTO tasks(id,conversation_id,title,detail,owner,state,note,created_at,updated_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                params![
-                    task.id,
-                    task.conversation_id,
-                    task.title,
-                    task.detail,
-                    task.owner,
-                    task.state,
-                    task.note,
-                    task.created_at,
-                    task.updated_at
-                ],
-            )
-            .map_err(db_error)?;
-        Ok(())
-    }
-    /// Update the mutable fields of one task. Dependencies live in their own
-    /// table and are replaced through `set_task_dependencies`.
-    pub fn save_task(&self, task: &crate::tasks::Task) -> Result<()> {
-        let changed = self
-            .connection
-            .execute(
-                "UPDATE tasks SET title=?1, detail=?2, owner=?3, state=?4, note=?5, updated_at=?6
-                 WHERE id=?7 AND conversation_id=?8",
-                params![
-                    task.title,
-                    task.detail,
-                    task.owner,
-                    task.state,
-                    task.note,
-                    task.updated_at,
-                    task.id,
-                    task.conversation_id
-                ],
-            )
-            .map_err(db_error)?;
-        if changed == 0 {
-            return Err("Unknown task for this conversation.".into());
-        }
-        Ok(())
-    }
-    /// One task of one conversation.
-    pub fn task(&self, conversation_id: &str, id: &str) -> Result<Option<crate::tasks::Task>> {
-        self.connection
-            .query_row(
-                "SELECT id, conversation_id, title, detail, owner, state, note, created_at, updated_at
-                 FROM tasks WHERE id=?1 AND conversation_id=?2",
-                params![id, conversation_id],
-                |row| {
-                    Ok(crate::tasks::Task {
-                        id: row.get(0)?,
-                        conversation_id: row.get(1)?,
-                        title: row.get(2)?,
-                        detail: row.get(3)?,
-                        owner: row.get(4)?,
-                        state: row.get(5)?,
-                        note: row.get(6)?,
-                        created_at: row.get(7)?,
-                        updated_at: row.get(8)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(db_error)
-    }
-    /// The tasks of one conversation, oldest first.
-    pub fn tasks(&self, conversation_id: &str) -> Result<Vec<crate::tasks::Task>> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT id, conversation_id, title, detail, owner, state, note, created_at, updated_at
-                 FROM tasks WHERE conversation_id=?1 ORDER BY created_at, rowid",
-            )
-            .map_err(db_error)?;
-        let rows = statement
-            .query_map([conversation_id], |row| {
-                Ok(crate::tasks::Task {
-                    id: row.get(0)?,
-                    conversation_id: row.get(1)?,
-                    title: row.get(2)?,
-                    detail: row.get(3)?,
-                    owner: row.get(4)?,
-                    state: row.get(5)?,
-                    note: row.get(6)?,
-                    created_at: row.get(7)?,
-                    updated_at: row.get(8)?,
-                })
-            })
-            .map_err(db_error)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(db_error)
-    }
-    /// Delete one task. Dependencies that point at it are removed with it.
-    pub fn delete_task(&self, conversation_id: &str, id: &str) -> Result<bool> {
-        let changed = self
-            .connection
-            .execute(
-                "DELETE FROM tasks WHERE id=?1 AND conversation_id=?2",
-                params![id, conversation_id],
-            )
-            .map_err(db_error)?;
-        if changed == 0 {
-            return Ok(false);
-        }
-        self.connection
-            .execute(
-                "DELETE FROM task_dependencies WHERE task_id=?1 OR depends_on=?2",
-                params![id, id],
-            )
-            .map_err(db_error)?;
-        Ok(true)
-    }
-    /// The ids one task depends on.
-    pub fn task_dependencies(&self, task_id: &str) -> Result<Vec<String>> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT depends_on FROM task_dependencies WHERE task_id=?1 ORDER BY depends_on",
-            )
-            .map_err(db_error)?;
-        let rows = statement
-            .query_map([task_id], |row| row.get::<_, String>(0))
-            .map_err(db_error)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(db_error)
-    }
-    /// The ids that depend on one task.
-    pub fn task_dependents(&self, task_id: &str) -> Result<Vec<String>> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT task_id FROM task_dependencies WHERE depends_on=?1 ORDER BY task_id")
-            .map_err(db_error)?;
-        let rows = statement
-            .query_map([task_id], |row| row.get::<_, String>(0))
-            .map_err(db_error)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(db_error)
-    }
-    /// Replace the dependency set of one task.
-    pub fn set_task_dependencies(&self, task_id: &str, depends_on: &[String]) -> Result<()> {
-        let tx = if self.connection.is_autocommit() {
-            Some(
-                rusqlite::Transaction::new_unchecked(
-                    &self.connection,
-                    rusqlite::TransactionBehavior::Immediate,
-                )
-                .map_err(db_error)?,
-            )
-        } else {
-            None
-        };
-        self.connection
-            .execute("DELETE FROM task_dependencies WHERE task_id=?1", [task_id])
-            .map_err(db_error)?;
-        if !depends_on.is_empty() {
-            let mut insert = self
-                .connection
-                .prepare_cached(
-                    "INSERT OR IGNORE INTO task_dependencies(task_id, depends_on) VALUES (?1,?2)",
-                )
-                .map_err(db_error)?;
-            for dependency in depends_on {
-                insert
-                    .execute(params![task_id, dependency])
-                    .map_err(db_error)?;
-            }
-        }
-        if let Some(tx) = tx {
-            tx.commit().map_err(db_error)?;
-        }
-        Ok(())
-    }
-    pub fn teach_fact(&self, scope: &str, fact: &str, origin: &str) -> Result<crate::memory::Fact> {
-        let record = crate::memory::Fact {
-            id: uuid::Uuid::new_v4().to_string(),
-            scope: crate::memory::normalize_scope(scope)?,
-            fact: crate::memory::validate_fact(fact)?.to_string(),
-            origin: origin.to_string(),
-            created_at: now(),
-            updated_at: now(),
-        };
-        self.connection
-            .execute(
-                "INSERT INTO memory_facts(id, scope, fact, origin, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![record.id, record.scope, record.fact, record.origin, record.created_at, record.updated_at],
-            )
-            .map_err(db_error)?;
-        Ok(record)
-    }
-    pub fn recall_facts(&self, scope: &str, limit: usize) -> Result<Vec<crate::memory::Fact>> {
-        let scope = crate::memory::normalize_scope(scope)?;
-        let limit = limit.min(50) as i64;
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT id, scope, fact, origin, created_at, updated_at FROM memory_facts
-                 WHERE scope=?1 OR scope='global' ORDER BY updated_at DESC LIMIT ?2",
-            )
-            .map_err(db_error)?;
-        let rows = statement
-            .query_map(params![scope, limit], |row| {
-                Ok(crate::memory::Fact {
-                    id: row.get(0)?,
-                    scope: row.get(1)?,
-                    fact: row.get(2)?,
-                    origin: row.get(3)?,
-                    created_at: row.get(4)?,
-                    updated_at: row.get(5)?,
-                })
-            })
-            .map_err(db_error)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(db_error)
-    }
-    pub fn forget_fact(&self, id: &str) -> Result<bool> {
-        let changed = self
-            .connection
-            .execute("DELETE FROM memory_facts WHERE id=?1", [id])
-            .map_err(db_error)?;
-        Ok(changed > 0)
-    }
-    /// Store one observed approval decision in the taste signal log.
-    ///
-    /// The log is bounded per conversation: once a conversation holds more
-    /// than [`crate::taste::MAX_SIGNALS`] entries the oldest rows are
-    /// dropped, so the derived profile can never grow without limit.
-    pub fn insert_taste_signal(&self, signal: &crate::taste::TasteSignal) -> Result<()> {
-        let arguments = serde_json::to_string(&signal.arguments).map_err(|e| e.to_string())?;
-        let result = serde_json::to_string(&signal.result).map_err(|e| e.to_string())?;
-        self.connection
-            .execute(
-                "INSERT INTO taste_signals(id, conversation_id, tool, decision, arguments, result, created_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7)",
-                params![
-                    signal.id,
-                    signal.conversation_id,
-                    signal.tool,
-                    signal.decision.as_str(),
-                    arguments,
-                    result,
-                    signal.created_at
-                ],
-            )
-            .map_err(db_error)?;
-        // Keep the newest signals; the oldest fall out of the log.
-        self.connection
-            .execute(
-                "DELETE FROM taste_signals WHERE conversation_id=?1 AND id NOT IN (
-                    SELECT id FROM taste_signals WHERE conversation_id=?1
-                    ORDER BY created_at DESC, rowid DESC LIMIT ?2)",
-                params![signal.conversation_id, crate::taste::MAX_SIGNALS as i64],
-            )
-            .map_err(db_error)?;
-        Ok(())
-    }
-    /// The taste signals of one conversation, oldest first.
-    pub fn taste_signals(&self, conversation_id: &str) -> Result<Vec<crate::taste::TasteSignal>> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT id, conversation_id, tool, decision, arguments, result, created_at
-                 FROM taste_signals WHERE conversation_id=?1 ORDER BY created_at, rowid",
-            )
-            .map_err(db_error)?;
-        let rows = statement
-            .query_map([conversation_id], |row| {
-                let decision: String = row.get(3)?;
-                let arguments: String = row.get(4)?;
-                let result: String = row.get(5)?;
-                Ok(crate::taste::TasteSignal {
-                    id: row.get(0)?,
-                    conversation_id: row.get(1)?,
-                    tool: row.get(2)?,
-                    decision: crate::taste::Decision::from_str(&decision)
-                        .unwrap_or(crate::taste::Decision::Accepted),
-                    arguments: serde_json::from_str(&arguments).unwrap_or(serde_json::Value::Null),
-                    result: serde_json::from_str(&result).unwrap_or(serde_json::Value::Null),
-                    created_at: row.get(6)?,
-                })
-            })
-            .map_err(db_error)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(db_error)
     }
     pub fn compaction(
         &self,
@@ -1921,13 +1088,13 @@ impl Store {
             )
             .optional()
             .map_err(db_error)?
-            .ok_or_else(|| "Source conversation no longer exists.".to_string())?;
+            .ok_or_else(|| "Source thread no longer exists.".to_string())?;
         let prefix = self.messages(source_id)?;
         if !prefix
             .iter()
             .any(|message| message.id == through_message_id)
         {
-            return Err("Fork point message is not in this conversation.".into());
+            return Err("Fork point message is not in this thread.".into());
         }
         let snapshot = if prefix
             .last()
@@ -1982,40 +1149,24 @@ impl Store {
                 break;
             }
         }
+        let copied_artifacts = !artifacts.ids.is_empty();
+        if copied_artifacts {
+            let budget = self.artifact_limit_mib()? * 1024 * 1024;
+            self.evict_artifacts_over_budget(&forked.id, "", budget)?;
+        }
         tx.commit().map_err(db_error)?;
         Ok(forked)
     }
-    /// Bounded cross-conversation search over message content and tool audits.
-    pub fn search_sessions(&self, query: &str, limit: usize) -> Result<Vec<crate::sessions::Hit>> {
-        let query = query.trim();
-        if query.is_empty() || query.len() > 200 {
-            return Err("Search query must be 1-200 characters.".into());
-        }
-        let pattern = format!("%{query}%");
-        let limit = limit.min(100) as i64;
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT c.id, c.title, m.id, m.role, substr(m.content, 1, 280), m.created_at
-                 FROM messages m JOIN conversations c ON c.id=m.conversation_id
-                 WHERE m.content LIKE ?1 ESCAPE '\\' ORDER BY m.created_at DESC LIMIT ?2",
-            )
-            .map_err(db_error)?;
-        let rows = statement
-            .query_map(params![pattern, limit], |row| {
-                Ok(crate::sessions::Hit {
-                    conversation_id: row.get(0)?,
-                    conversation_title: row.get(1)?,
-                    message_id: row.get(2)?,
-                    role: row.get(3)?,
-                    excerpt: row.get(4)?,
-                    created_at: row.get(5)?,
-                })
-            })
-            .map_err(db_error)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
+    /// Optimize query planner statistics and truncate the SQLite WAL file
+    /// cleanly (e.g., on graceful app exit) to prevent unbounded `-wal` growth.
+    pub fn checkpoint_wal(&self) -> Result<()> {
+        let _ = self.connection.execute_batch("PRAGMA optimize;");
+        self.connection
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
             .map_err(db_error)
     }
+
+    /// Bounded cross-conversation search over message content and tool audits.
     fn migrate_historical_to_session_events(connection: &Connection) -> Result<()> {
         let session_events_empty: bool = connection
             .query_row(
@@ -2036,21 +1187,32 @@ impl Store {
             return Ok(());
         }
 
-        let mut stmt = connection
-            .prepare("SELECT id FROM conversations ORDER BY updated_at ASC")
+        let tx = connection.unchecked_transaction().map_err(db_error)?;
+        let conv_ids: Vec<String> = {
+            let mut stmt = tx
+                .prepare("SELECT id FROM conversations ORDER BY updated_at ASC")
+                .map_err(db_error)?;
+            let rows = stmt
+                .query_map([], |row| row.get(0))
+                .map_err(db_error)?
+                .filter_map(std::result::Result::ok)
+                .collect();
+            rows
+        };
+
+        let mut msg_stmt = tx
+            .prepare(
+                "SELECT id, role, content, reasoning, status, created_at FROM messages WHERE conversation_id = ?1 ORDER BY created_at ASC",
+            )
             .map_err(db_error)?;
-        let conv_ids: Vec<String> = stmt
-            .query_map([], |row| row.get(0))
-            .map_err(db_error)?
-            .filter_map(std::result::Result::ok)
-            .collect();
+        let mut insert_stmt = tx
+            .prepare(
+                "INSERT INTO session_events (id, conversation_id, run_id, seq, step_id, tool_call_id, event_type, payload, ignorable, created_at)
+                 VALUES (?1, ?2, NULL, ?3, ?4, NULL, ?5, ?6, ?7, ?8)",
+            )
+            .map_err(db_error)?;
 
         for conv_id in conv_ids {
-            let mut msg_stmt = connection
-                .prepare(
-                    "SELECT id, role, content, reasoning, status, created_at FROM messages WHERE conversation_id = ?1 ORDER BY created_at ASC",
-                )
-                .map_err(db_error)?;
             let messages: Vec<(String, String, String, String, String, i64)> = msg_stmt
                 .query_map([&conv_id], |row| {
                     Ok((
@@ -2072,54 +1234,47 @@ impl Store {
                     let ev_id = uuid::Uuid::new_v4().to_string();
                     let payload =
                         json!({"role": "user", "content": content, "messageId":id}).to_string();
-                    let _ = connection.execute(
-                        "INSERT INTO session_events (id, conversation_id, run_id, seq, step_id, tool_call_id, event_type, payload, ignorable, created_at)
-                         VALUES (?1, ?2, NULL, ?3, 'user_input', NULL, 'user_msg', ?4, 0, ?5)",
-                        params![ev_id, conv_id, seq, payload, created_at],
-                    );
+                    let _ = insert_stmt.execute(params![
+                        ev_id, conv_id, seq, "user_input", "user_msg", payload, 0i64, created_at
+                    ]);
                     seq += 1;
                 } else if role == "assistant" {
                     if !reasoning.is_empty() {
                         let ev_id = uuid::Uuid::new_v4().to_string();
                         let payload = serde_json::json!({"text": reasoning}).to_string();
-                        let _ = connection.execute(
-                            "INSERT INTO session_events (id, conversation_id, run_id, seq, step_id, tool_call_id, event_type, payload, ignorable, created_at)
-                             VALUES (?1, ?2, NULL, ?3, 'thinking', NULL, 'reasoning', ?4, 1, ?5)",
-                            params![ev_id, conv_id, seq, payload, created_at],
-                        );
+                        let _ = insert_stmt.execute(params![
+                            ev_id, conv_id, seq, "thinking", "reasoning", payload, 1i64, created_at
+                        ]);
                         seq += 1;
                     }
                     let ev_id = uuid::Uuid::new_v4().to_string();
                     let payload = json!({"role": "assistant", "content": content, "messageId":id})
                         .to_string();
-                    let _ = connection.execute(
-                        "INSERT INTO session_events (id, conversation_id, run_id, seq, step_id, tool_call_id, event_type, payload, ignorable, created_at)
-                         VALUES (?1, ?2, NULL, ?3, 'step_end', NULL, 'step_end', ?4, 0, ?5)",
-                        params![ev_id, conv_id, seq, payload, created_at],
-                    );
+                    let _ = insert_stmt.execute(params![
+                        ev_id, conv_id, seq, "step_end", "step_end", payload, 0i64, created_at
+                    ]);
                     seq += 1;
                 } else if role == "tool" {
                     let ev_id = uuid::Uuid::new_v4().to_string();
                     let payload = json!({"result": content,"messageId":id}).to_string();
-                    let _ = connection.execute(
-                        "INSERT INTO session_events (id, conversation_id, run_id, seq, step_id, tool_call_id, event_type, payload, ignorable, created_at)
-                         VALUES (?1, ?2, NULL, ?3, 'tool_result', NULL, 'tool_result', ?4, 0, ?5)",
-                        params![ev_id, conv_id, seq, payload, created_at],
-                    );
+                    let _ = insert_stmt.execute(params![
+                        ev_id, conv_id, seq, "tool_result", "tool_result", payload, 0i64, created_at
+                    ]);
                     seq += 1;
                 }
             }
         }
-        Ok(())
+        drop(msg_stmt);
+        drop(insert_stmt);
+        tx.commit().map_err(db_error)
     }
     pub fn next_session_event_seq(&self, conversation_id: &str) -> Result<u64> {
-        let max_seq: Option<i64> = self
+        let mut stmt = self
             .connection
-            .query_row(
-                "SELECT MAX(seq) FROM session_events WHERE conversation_id = ?1",
-                [conversation_id],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT MAX(seq) FROM session_events WHERE conversation_id = ?1")
+            .map_err(db_error)?;
+        let max_seq: Option<i64> = stmt
+            .query_row([conversation_id], |row| row.get(0))
             .optional()
             .map_err(db_error)?
             .flatten();
@@ -2187,7 +1342,7 @@ impl Store {
         from_seq: Option<u64>,
         limit: Option<u32>,
     ) -> Result<Vec<crate::sessions::SessionEvent>> {
-        self.session_event_page(conversation_id, from_seq.unwrap_or(0), limit, false)
+        self.session_event_page(conversation_id, from_seq.unwrap_or(0), limit)
     }
 
     pub(crate) fn run_session_event_payload(
@@ -2195,22 +1350,97 @@ impl Store {
         run_id: &str,
         event_type: &str,
     ) -> Result<Option<serde_json::Value>> {
-        let payload: Option<String> = self.connection.query_row(
-            "SELECT payload FROM session_events WHERE run_id=?1 AND event_type=?2 ORDER BY seq DESC LIMIT 1",
-            params![run_id, event_type], |row| row.get(0),
-        ).optional().map_err(db_error)?;
+        let mut stmt = self
+            .connection
+            .prepare_cached(
+                "SELECT payload FROM session_events WHERE run_id=?1 AND event_type=?2 ORDER BY seq DESC LIMIT 1",
+            )
+            .map_err(db_error)?;
+        let payload: Option<String> = stmt
+            .query_row(params![run_id, event_type], |row| row.get(0))
+            .optional()
+            .map_err(db_error)?;
         payload
             .map(|text| serde_json::from_str(&text).map_err(|error| error.to_string()))
             .transpose()
     }
 
+    /// Read history backward. Streaming deltas are most of a long journal, so
+    /// a finished item's deltas are folded into its `item.completed` payload as
+    /// `text`. Of a finished tool draft's updates only the last one is kept,
+    /// because each repeats the whole draft. An item never spans two pages, so a page can exceed `limit` by
+    /// the rest of its oldest item.
     pub(crate) fn session_events_before(
         &self,
         conversation_id: &str,
         before_seq: u64,
         limit: Option<u32>,
     ) -> Result<Vec<crate::sessions::SessionEvent>> {
-        self.session_event_page(conversation_id, before_seq, limit, true)
+        let before = i64::try_from(before_seq).unwrap_or(i64::MAX);
+        let limit = limit.unwrap_or(1000).min(5000) as usize;
+        let mut statement = self
+            .connection
+            .prepare(&format!(
+                "SELECT {SESSION_EVENT_COLUMNS} FROM session_events
+                 WHERE conversation_id = ?1 AND seq < ?2 ORDER BY seq DESC"
+            ))
+            .map_err(db_error)?;
+        let rows = statement
+            .query_map(params![conversation_id, before], session_event_row)
+            .map_err(db_error)?;
+        let mut events: Vec<crate::sessions::SessionEvent> = Vec::new();
+        let mut drafted: std::collections::HashSet<String> = Default::default();
+        // Finished item id -> its completion's index and text, newest first.
+        let mut open: std::collections::HashMap<String, (usize, Vec<String>)> = Default::default();
+        fn fold(
+            events: &mut [crate::sessions::SessionEvent],
+            (index, mut chunks): (usize, Vec<String>),
+        ) {
+            if !chunks.is_empty() {
+                chunks.reverse();
+                events[index].payload["text"] = chunks.concat().into();
+            }
+        }
+        for row in rows {
+            if events.len() >= limit && open.is_empty() {
+                break;
+            }
+            let event = row.map_err(db_error)?;
+            match event.event_type.as_str() {
+                "item.completed" => {
+                    if let Some(id) = event.payload["itemId"].as_str() {
+                        open.insert(id.to_owned(), (events.len(), Vec::new()));
+                    }
+                }
+                "item.delta" => {
+                    if let (Some((_, chunks)), Some(text)) = (
+                        event.payload["itemId"].as_str().and_then(|id| open.get_mut(id)),
+                        event.payload["delta"]["text"].as_str(),
+                    ) {
+                        chunks.push(text.to_owned());
+                        continue;
+                    }
+                }
+                "item.updated" if event.payload["payload"]["phase"] == "preparing" => {
+                    let id = event.payload["itemId"].as_str().unwrap_or_default();
+                    if open.contains_key(id) && !drafted.insert(id.to_owned()) {
+                        continue;
+                    }
+                }
+                "item.started" => {
+                    if let Some(item) = event.payload["item"]["id"].as_str().and_then(|id| open.remove(id)) {
+                        fold(&mut events, item);
+                    }
+                }
+                _ => {}
+            }
+            events.push(event);
+        }
+        for item in open.into_values() {
+            fold(&mut events, item);
+        }
+        events.reverse();
+        Ok(events)
     }
 
     fn session_event_page(
@@ -2218,52 +1448,21 @@ impl Store {
         conversation_id: &str,
         seq: u64,
         limit: Option<u32>,
-        backward: bool,
     ) -> Result<Vec<crate::sessions::SessionEvent>> {
         let seq = i64::try_from(seq).unwrap_or(i64::MAX);
         let limit = limit.unwrap_or(1000).min(5000) as i64;
-        let range = if backward {
-            "seq < ?2 ORDER BY seq DESC"
-        } else {
-            "seq >= ?2 ORDER BY seq ASC"
-        };
         let mut statement = self
             .connection
             .prepare(&format!(
-                "SELECT id, conversation_id, run_id, seq, step_id, tool_call_id, event_type, payload, ignorable, created_at
-                 FROM session_events
-                 WHERE conversation_id = ?1 AND {range}
-                 LIMIT ?3",
+                "SELECT {SESSION_EVENT_COLUMNS} FROM session_events
+                 WHERE conversation_id = ?1 AND seq >= ?2 ORDER BY seq ASC LIMIT ?3"
             ))
             .map_err(db_error)?;
         let rows = statement
-            .query_map(params![conversation_id, seq, limit], |row| {
-                let payload_text: String = row.get(7)?;
-                let payload: serde_json::Value =
-                    serde_json::from_str(&payload_text).unwrap_or(serde_json::Value::Null);
-                let seq_i64: i64 = row.get(3)?;
-                let ignorable_i64: i64 = row.get(8)?;
-                Ok(crate::sessions::SessionEvent {
-                    id: row.get(0)?,
-                    conversation_id: row.get(1)?,
-                    run_id: row.get(2)?,
-                    seq: seq_i64 as u64,
-                    step_id: row.get(4)?,
-                    tool_call_id: row.get(5)?,
-                    event_type: row.get(6)?,
-                    payload,
-                    ignorable: ignorable_i64 != 0,
-                    created_at: row.get(9)?,
-                })
-            })
+            .query_map(params![conversation_id, seq, limit], session_event_row)
             .map_err(db_error)?;
-        let mut events = rows
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(db_error)?;
-        if backward {
-            events.reverse();
-        }
-        Ok(events)
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(db_error)
     }
 
     fn copy_fork_message(
@@ -2294,30 +1493,6 @@ impl Store {
         }
         Ok(id)
     }
-    pub fn artifact(&self, id: &str) -> Result<Option<crate::artifacts::ArtifactRecord>> {
-        self.connection
-            .query_row(
-                "SELECT id, conversation_id, run_id, tool_name, mime_type, size_bytes, sha256, content, created_at
-                 FROM artifacts WHERE id=?1",
-                [id],
-                |row| {
-                    let size_bytes: i64 = row.get(5)?;
-                    Ok(crate::artifacts::ArtifactRecord {
-                        id: row.get(0)?,
-                        conversation_id: row.get(1)?,
-                        run_id: row.get(2)?,
-                        tool_name: row.get(3)?,
-                        mime_type: row.get(4)?,
-                        size_bytes: size_bytes as usize,
-                        sha256: row.get(6)?,
-                        content: row.get(7)?,
-                        created_at: row.get(8)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(db_error)
-    }
     pub fn conversation_exists(&self, id: &str) -> Result<bool> {
         self.connection
             .query_row(
@@ -2332,10 +1507,10 @@ impl Store {
             "SELECT t.value FROM conversations c LEFT JOIN conversation_tools t ON t.conversation_id=c.id WHERE c.id=?1", [id], |row| row.get(0),
         ).optional().map_err(db_error)?;
         let tools: ConversationTools = match value {
-            None => return Err("Conversation no longer exists.".into()),
+            None => return Err("Thread no longer exists.".into()),
             Some(None) => ConversationTools::default(),
             Some(Some(value)) => serde_json::from_str(&value)
-                .map_err(|_| "Stored conversation tools are invalid.")?,
+                .map_err(|_| "Stored thread tools are invalid.")?,
         };
         tools.validate()?;
         Ok(tools)
@@ -2435,7 +1610,7 @@ impl Store {
     pub fn list_conversations(&self) -> Result<Vec<Conversation>> {
         let mut statement = self
             .connection
-            .prepare(
+            .prepare_cached(
                 "SELECT id,title,updated_at,provider_id,model_id,provider_selection_required FROM conversations ORDER BY updated_at DESC,rowid DESC",
             )
             .map_err(db_error)?;
@@ -2528,7 +1703,7 @@ impl Store {
             )
             .map_err(db_error)?;
         if changed == 0 {
-            return Err("Conversation no longer exists.".into());
+            return Err("Thread no longer exists.".into());
         }
         if manual {
             self.connection
@@ -2542,17 +1717,62 @@ impl Store {
         transaction.commit().map_err(db_error)
     }
     pub fn delete_conversation(&self, id: &str) -> Result<()> {
+        self.delete_conversations(&[id.to_owned()])
+    }
+
+    pub fn delete_conversations(&self, ids: &[String]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
         let tx = self.connection.unchecked_transaction().map_err(db_error)?;
-        self.connection
-            .execute("DELETE FROM conversations WHERE id=?1", [id])
-            .map_err(db_error)?;
-        self.connection
-            .execute(
-                "DELETE FROM settings WHERE key=?1 OR key=?2",
-                params![format!("failed_model_round:{id}"), manual_title_key(id)],
-            )
-            .map_err(db_error)?;
-        tx.commit().map_err(db_error)
+        self.delete_chat_rows(ids)?;
+        tx.commit().map_err(db_error)?;
+        self.cleanup_deleted_chats();
+        Ok(())
+    }
+
+    pub(crate) fn cleanup_deleted_chats(&self) {
+        // The deletion is committed. File cleanup is durable and retryable.
+        if let Err(error) = crate::snapshots::retry_cleanup(self) {
+            eprintln!("Snapshot cleanup deferred: {error}");
+        }
+        // Deleting a chat deletes the summaries saved from it.
+        if let Err(error) = crate::retrieval::recall::purge(self) {
+            eprintln!("Memory index cleanup deferred: {error}");
+        }
+        crate::turn_trees::sweep(self, &self.data_dir);
+    }
+
+    pub(crate) fn delete_chat_rows(&self, ids: &[String]) -> Result<()> {
+        let tx = &self.connection;
+        debug_assert!(!tx.is_autocommit());
+        {
+            let mut chats = tx
+                .prepare_cached("DELETE FROM conversations WHERE id=?1")
+                .map_err(db_error)?;
+            // A colon and its immediate successor delimit the session prefix
+            // in the binary key index. An id containing '%' or '_' is literal.
+            let mut settings = tx
+                .prepare_cached(
+                    "DELETE FROM settings WHERE key IN (?1,?2,?3,?4,?5,?8) OR (key>=?6 AND key<?7)",
+                )
+                .map_err(db_error)?;
+            for id in ids {
+                chats.execute([id]).map_err(db_error)?;
+                settings.execute(params![
+                    format!("failed_model_round:{id}"),
+                    manual_title_key(id),
+                    format!("external_harnesses.conv:{id}"),
+                    format!("instructions.chain.{id}"),
+                    format!("worktree:{id}"),
+                    format!("external_harnesses.session:{id}:"),
+                    format!("external_harnesses.session:{id};"),
+                    format!("repositories:{id}"),
+                ]).map_err(db_error)?;
+            }
+        }
+        crate::workspace_ui::remove_task_meta(self, ids)?;
+        Ok(())
     }
     pub fn conversation_model(&self, id: &str) -> Result<(ModelSelection, bool)> {
         let row: Option<(Option<String>, Option<String>, i64)> = self
@@ -2564,7 +1784,7 @@ impl Store {
             )
             .optional()
             .map_err(db_error)?;
-        let (provider_id, model_id, required) = row.ok_or("Conversation no longer exists.")?;
+        let (provider_id, model_id, required) = row.ok_or("Thread no longer exists.")?;
         let selection = ModelSelection {
             provider_id,
             model_id: model_id.unwrap_or_default(),
@@ -2576,7 +1796,7 @@ impl Store {
         selection.validate()?;
         if let Some(provider_id) = &selection.provider_id {
             if !self.provider_exists(provider_id)? {
-                return Err("Choose an existing provider before saving this conversation.".into());
+                return Err("Choose an existing provider before saving this thread.".into());
             }
         }
         let changed = self.connection.execute(
@@ -2584,7 +1804,7 @@ impl Store {
             params![selection.provider_id, (!selection.model_id.is_empty()).then_some(&selection.model_id), now(), id],
         ).map_err(db_error)?;
         if changed == 0 {
-            return Err("Conversation no longer exists.".into());
+            return Err("Thread no longer exists.".into());
         }
         Ok(())
     }
@@ -2803,28 +2023,6 @@ pub fn default_subscription_providers() -> Vec<ProviderConnection> {
 }
 
 impl Store {
-    pub fn messages(&self, id: &str) -> Result<Vec<Message>> {
-        let mut statement = self.connection.prepare("SELECT m.id,m.conversation_id,m.role,m.content,m.reasoning,m.status,m.created_at,m.error,i.metrics_json FROM messages m LEFT JOIN message_inference i ON i.message_id=m.id WHERE m.conversation_id=?1 ORDER BY m.created_at,m.rowid").map_err(db_error)?;
-        let rows = statement
-            .query_map([id], |row| {
-                Ok(Message {
-                    metrics: row
-                        .get::<_, Option<String>>(8)?
-                        .and_then(|value| serde_json::from_str(&value).ok()),
-                    error: row.get(7)?,
-                    id: row.get(0)?,
-                    conversation_id: row.get(1)?,
-                    role: row.get(2)?,
-                    content: row.get(3)?,
-                    reasoning: row.get(4)?,
-                    status: row.get(5)?,
-                    created_at: row.get(6)?,
-                })
-            })
-            .map_err(db_error)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(db_error)
-    }
     // Anchor to the original turn. Forks copy message_inference rows, but
     // do not issue another request. The conversation's model can change later.
     pub fn usage_history(&self, since: i64) -> Result<Vec<serde_json::Value>> {
@@ -3079,7 +2277,7 @@ impl Store {
             {
                 return Ok(saved);
             }
-            return Err("This conversation has a saved unsent request. Send it or discard its recovery copy first.".into());
+            return Err("This thread has a saved unsent request. Send it or discard its recovery copy first.".into());
         }
         if recovery_id.is_some() {
             return Err("The saved request no longer exists; it was not sent.".into());
@@ -3274,13 +2472,19 @@ impl Store {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })
             .map_err(db_error)?;
-        rows.map(|row| {
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
             let (id, content) = row.map_err(db_error)?;
-            let value = serde_json::from_str(&content)
-                .map_err(|_| "Saved model message content is invalid.".to_string())?;
-            Ok((id, value))
-        })
-        .collect()
+            match serde_json::from_str(&content) {
+                Ok(value) => {
+                    out.insert(id, value);
+                }
+                Err(error) => {
+                    eprintln!("Skipping corrupt saved model content for message {id}: {error}");
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// One bounded snapshot per conversation, not one growing copy per turn.
@@ -3330,33 +2534,35 @@ impl Store {
         reasoning: &str,
         status: &str,
     ) -> Result<()> {
-        self.connection
-            .execute(
+        let mut stmt = self
+            .connection
+            .prepare_cached(
                 "UPDATE messages SET content=?1,reasoning=?2,status=?3 WHERE id=?4",
-                params![content, reasoning, status, id],
             )
+            .map_err(db_error)?;
+        stmt.execute(params![content, reasoning, status, id])
             .map_err(db_error)?;
         Ok(())
     }
     /// The current status of a message row, or `None` when it does not exist.
     pub fn message_status(&self, message_id: &str) -> Result<Option<String>> {
-        let status: Option<String> = self
+        let mut stmt = self
             .connection
-            .query_row(
-                "SELECT status FROM messages WHERE id=?1",
-                [message_id],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT status FROM messages WHERE id=?1")
+            .map_err(db_error)?;
+        let status: Option<String> = stmt
+            .query_row([message_id], |row| row.get(0))
             .optional()
             .map_err(db_error)?;
         Ok(status)
     }
     pub(crate) fn setting<T: serde::de::DeserializeOwned + Default>(&self, key: &str) -> Result<T> {
-        let value: Option<String> = self
+        let mut stmt = self
             .connection
-            .query_row("SELECT value FROM settings WHERE key=?1", [key], |row| {
-                row.get(0)
-            })
+            .prepare_cached("SELECT value FROM settings WHERE key=?1")
+            .map_err(db_error)?;
+        let value: Option<String> = stmt
+            .query_row([key], |row| row.get(0))
             .optional()
             .map_err(db_error)?;
         value
@@ -3367,18 +2573,21 @@ impl Store {
     }
     pub fn save_setting<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
         let text = serde_json::to_string(value).map_err(|error| error.to_string())?;
-        self.connection.execute("INSERT INTO settings VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key,text]).map_err(db_error)?;
+        let mut stmt = self
+            .connection
+            .prepare_cached(
+                "INSERT INTO settings VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            )
+            .map_err(db_error)?;
+        stmt.execute(params![key, text]).map_err(db_error)?;
         Ok(())
     }
-    pub fn runtime_config(&self) -> Result<RuntimeConfig> {
-        self.setting("runtime")
-    }
-    pub fn save_runtime_config(&self, config: &RuntimeConfig) -> Result<()> {
-        config.validate()?;
-        self.save_setting("runtime", config)
-    }
     pub fn preferences(&self) -> Result<Preferences> {
-        self.setting("preferences")
+        let mut preferences: Preferences = self.setting("preferences")?;
+        if preferences.system_prompt == "You are a helpful local assistant. Be clear and accurate. If you do not know something, say so." {
+            preferences.system_prompt = Preferences::default().system_prompt;
+        }
+        Ok(preferences)
     }
     pub fn active_skills(&self) -> Result<Vec<String>> {
         self.setting("active_skills")
@@ -3402,18 +2611,6 @@ impl Store {
         preferences.validate()?;
         self.save_setting("preferences", preferences)
     }
-    pub fn local_tool_calling_supported(
-        &self,
-        runtime_path: &str,
-        model_path: &str,
-    ) -> Result<Option<bool>> {
-        // Path-keyed booleans are the old unreliable signal. They stay on disk
-        // and are treated as unknown so one bad parse cannot disable tools.
-        let _support: std::collections::BTreeMap<String, bool> =
-            self.setting(LOCAL_TOOL_CALLING_SUPPORT_KEY)?;
-        let _ = (runtime_path, model_path);
-        Ok(None)
-    }
     pub fn tool_compatibility(&self, fingerprint: &str) -> Result<Option<String>> {
         let support: std::collections::BTreeMap<String, String> =
             self.setting(TOOL_COMPATIBILITY_KEY)?;
@@ -3425,87 +2622,6 @@ impl Store {
         support.insert(fingerprint.to_string(), state.to_string());
         self.save_setting(TOOL_COMPATIBILITY_KEY, &support)
     }
-    pub fn record_local_tool_calling_support(
-        &self,
-        runtime_path: &str,
-        model_path: &str,
-        supported: bool,
-    ) -> Result<()> {
-        let mut support: std::collections::BTreeMap<String, bool> =
-            self.setting(LOCAL_TOOL_CALLING_SUPPORT_KEY)?;
-        support.insert(tool_calling_key(runtime_path, model_path), supported);
-        self.save_setting(LOCAL_TOOL_CALLING_SUPPORT_KEY, &support)
-    }
-
-    pub fn save_research_session(
-        &self,
-        id: &str,
-        conversation_id: Option<&str>,
-        question: &str,
-        answer: &str,
-        sources_json: &str,
-        trace_json: Option<&str>,
-    ) -> Result<()> {
-        self.connection
-            .execute(
-                "INSERT INTO research_sessions(id, conversation_id, question, answer, sources_json, trace_json, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO UPDATE SET conversation_id=excluded.conversation_id, question=excluded.question, answer=excluded.answer, sources_json=excluded.sources_json, trace_json=excluded.trace_json",
-                params![id, conversation_id, question, answer, sources_json, trace_json, now()],
-            )
-            .map_err(db_error)?;
-        Ok(())
-    }
-
-    pub fn list_research_sessions(
-        &self,
-        conversation_id: Option<&str>,
-        limit: i64,
-    ) -> Result<Vec<PersistedResearch>> {
-        let mut stmt = self.connection.prepare(
-            "SELECT id, conversation_id, question, answer, sources_json, trace_json, created_at FROM research_sessions WHERE (?1 IS NULL OR conversation_id = ?1) ORDER BY created_at DESC LIMIT ?2"
-        ).map_err(db_error)?;
-        let rows = stmt
-            .query_map(params![conversation_id, limit], |row| {
-                Ok(PersistedResearch {
-                    id: row.get(0)?,
-                    conversation_id: row.get::<_, Option<String>>(1)?,
-                    question: row.get(2)?,
-                    answer: row.get::<_, Option<String>>(3)?,
-                    sources_json: row.get(4)?,
-                    trace_json: row.get::<_, Option<String>>(5)?,
-                    created_at: row.get(6)?,
-                })
-            })
-            .map_err(db_error)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)
-    }
-
-    pub fn research_session(&self, id: &str) -> Result<Option<PersistedResearch>> {
-        self.connection
-            .query_row(
-                "SELECT id, conversation_id, question, answer, sources_json, trace_json, created_at FROM research_sessions WHERE id = ?1",
-                [id],
-                |row| Ok(PersistedResearch {
-                    id: row.get(0)?,
-                    conversation_id: row.get::<_, Option<String>>(1)?,
-                    question: row.get(2)?,
-                    answer: row.get::<_, Option<String>>(3)?,
-                    sources_json: row.get(4)?,
-                    trace_json: row.get::<_, Option<String>>(5)?,
-                    created_at: row.get(6)?,
-                }),
-            )
-            .optional()
-            .map_err(db_error)
-    }
-
-    pub fn delete_research_session(&self, id: &str) -> Result<bool> {
-        let changed = self
-            .connection
-            .execute("DELETE FROM research_sessions WHERE id = ?1", [id])
-            .map_err(db_error)?;
-        Ok(changed > 0)
-    }
-
     pub fn save_research_task(&self, task: &crate::research_tasks::ResearchTask) -> Result<()> {
         let budgets = serde_json::to_string(&task.budgets).map_err(|error| error.to_string())?;
         let operations =
@@ -3629,39 +2745,54 @@ impl Store {
         }
     }
 
+    fn parse_research_task_row(
+        row: &rusqlite::Row<'_>,
+    ) -> rusqlite::Result<crate::research_tasks::ResearchTask> {
+        let status_str: String = row.get(3)?;
+        let budgets_str: String = row.get(4)?;
+        let operations_str: String = row.get(5)?;
+        let results_str: String = row.get(6)?;
+        let requirements_str: String = row.get(7)?;
+        let findings_str: String = row.get(8)?;
+        let pending_str: String = row.get(9)?;
+        let context = row
+            .get::<_, Option<String>>(12)?
+            .map(|text| serde_json::from_str(&text))
+            .transpose()
+            .map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    12,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?
+            .unwrap_or_default();
+        Ok(crate::research_tasks::ResearchTask {
+            id: row.get(0)?,
+            conversation_id: row.get(1)?,
+            question: row.get(2)?,
+            status: crate::research_tasks::TaskStatus::parse(&status_str)
+                .unwrap_or(crate::research_tasks::TaskStatus::Failed),
+            budgets: serde_json::from_str(&budgets_str).unwrap_or_default(),
+            operations: serde_json::from_str(&operations_str).unwrap_or_default(),
+            completed_results: serde_json::from_str(&results_str).unwrap_or_default(),
+            requirements: serde_json::from_str(&requirements_str).unwrap_or_default(),
+            findings: serde_json::from_str(&findings_str).unwrap_or_default(),
+            pending_work: serde_json::from_str(&pending_str).unwrap_or_default(),
+            created_at: row.get(10)?,
+            updated_at: row.get(11)?,
+            context,
+        })
+    }
+
     pub fn research_task(&self, id: &str) -> Result<Option<crate::research_tasks::ResearchTask>> {
-        self.connection
-            .query_row(
+        let mut stmt = self
+            .connection
+            .prepare_cached(
                 "SELECT id, conversation_id, question, status, budgets_json, operations_json, results_json, requirements_json, findings_json, pending_json, created_at, updated_at, context_json FROM research_tasks WHERE id=?1",
-                [id],
-                |row| {
-                    let status_str: String = row.get(3)?;
-                    let budgets_str: String = row.get(4)?;
-                    let operations_str: String = row.get(5)?;
-                    let results_str: String = row.get(6)?;
-                    let requirements_str: String = row.get(7)?;
-                    let findings_str: String = row.get(8)?;
-                    let pending_str: String = row.get(9)?;
-                    let context = row.get::<_, Option<String>>(12)?.map(|text| serde_json::from_str(&text))
-                        .transpose().map_err(|error| rusqlite::Error::FromSqlConversionFailure(
-                            12, rusqlite::types::Type::Text, Box::new(error)))?.unwrap_or_default();
-                    Ok(crate::research_tasks::ResearchTask {
-                        id: row.get(0)?,
-                        conversation_id: row.get(1)?,
-                        question: row.get(2)?,
-                        status: crate::research_tasks::TaskStatus::parse(&status_str).unwrap_or(crate::research_tasks::TaskStatus::Failed),
-                        budgets: serde_json::from_str(&budgets_str).unwrap_or_default(),
-                        operations: serde_json::from_str(&operations_str).unwrap_or_default(),
-                        completed_results: serde_json::from_str(&results_str).unwrap_or_default(),
-                        requirements: serde_json::from_str(&requirements_str).unwrap_or_default(),
-                        findings: serde_json::from_str(&findings_str).unwrap_or_default(),
-                        pending_work: serde_json::from_str(&pending_str).unwrap_or_default(),
-                        created_at: row.get(10)?,
-                        updated_at: row.get(11)?,
-                        context,
-                    })
-                },
             )
+            .map_err(db_error)?;
+        stmt.query_row([id], Self::parse_research_task_row)
             .optional()
             .map_err(db_error)
     }
@@ -3669,7 +2800,7 @@ impl Store {
     pub fn running_research_task_ids(&self) -> Result<Vec<String>> {
         let mut statement = self
             .connection
-            .prepare("SELECT id FROM research_tasks WHERE status IN ('running','paused') ORDER BY updated_at DESC")
+            .prepare_cached("SELECT id FROM research_tasks WHERE status IN ('running','paused') ORDER BY updated_at DESC")
             .map_err(db_error)?;
         let ids = statement
             .query_map([], |row| row.get(0))
@@ -3685,19 +2816,17 @@ impl Store {
     ) -> Result<Vec<crate::research_tasks::ResearchTask>> {
         let mut statement = self
             .connection
-            .prepare(
-                "SELECT id FROM research_tasks WHERE conversation_id=?1 AND status IN ('running','paused','budget_exhausted') ORDER BY updated_at DESC LIMIT 20",
+            .prepare_cached(
+                "SELECT id, conversation_id, question, status, budgets_json, operations_json, results_json, requirements_json, findings_json, pending_json, created_at, updated_at, context_json
+                 FROM research_tasks WHERE conversation_id=?1 AND status IN ('running','paused','budget_exhausted') ORDER BY updated_at DESC LIMIT 20",
             )
             .map_err(db_error)?;
-        let ids: Vec<String> = statement
-            .query_map([conversation_id], |row| row.get(0))
+        let tasks = statement
+            .query_map([conversation_id], Self::parse_research_task_row)
             .map_err(db_error)?
             .filter_map(|row| row.ok())
             .collect();
-        Ok(ids
-            .into_iter()
-            .filter_map(|id| self.research_task(&id).ok().flatten())
-            .collect())
+        Ok(tasks)
     }
 
     /// The conversation's most recently touched task in ANY state — progress
@@ -3706,24 +2835,17 @@ impl Store {
         &self,
         conversation_id: &str,
     ) -> Result<Option<crate::research_tasks::ResearchTask>> {
-        let id = self
+        let mut stmt = self
             .connection
-            .query_row(
-                "SELECT id FROM research_tasks WHERE conversation_id=?1 ORDER BY updated_at DESC LIMIT 1",
-                [conversation_id],
-                |row| row.get::<_, String>(0),
+            .prepare_cached(
+                "SELECT id, conversation_id, question, status, budgets_json, operations_json, results_json, requirements_json, findings_json, pending_json, created_at, updated_at, context_json
+                 FROM research_tasks WHERE conversation_id=?1 ORDER BY updated_at DESC LIMIT 1",
             )
-            .optional()
             .map_err(db_error)?;
-        match id {
-            Some(id) => self.research_task(&id),
-            None => Ok(None),
-        }
+        stmt.query_row([conversation_id], Self::parse_research_task_row)
+            .optional()
+            .map_err(db_error)
     }
-}
-
-fn tool_calling_key(runtime_path: &str, model_path: &str) -> String {
-    format!("{runtime_path}\u{1f}{model_path}")
 }
 
 #[cfg(test)]
@@ -3935,6 +3057,42 @@ mod tests {
             .is_none());
     }
     #[test]
+    fn schema_six_rebuilds_the_search_index_and_keeps_saved_research() {
+        let temp = tempfile::tempdir().unwrap();
+        for saved in [false, true] {
+            let path = temp.path().join(format!("research-{saved}.sqlite"));
+            let store = super::Store::open(&path).unwrap();
+            assert!(!store.connection.table_exists(None, "research_sessions").unwrap());
+            let chat = store.create_conversation().unwrap().id;
+            store.append_message(&chat, "user", "findable text", "complete").unwrap();
+            store
+                .connection
+                .execute_batch(
+                    "CREATE TABLE research_sessions(id TEXT PRIMARY KEY,
+                       conversation_id TEXT REFERENCES conversations(id) ON DELETE CASCADE, question TEXT NOT NULL);
+                     CREATE VIRTUAL TABLE message_search USING fts5(content, content='', contentless_delete=1, tokenize='trigram');
+                     CREATE TRIGGER message_search_add AFTER INSERT ON messages BEGIN
+                       INSERT INTO message_search(rowid,content) VALUES(NEW.rowid,NEW.content);
+                     END;
+                     PRAGMA user_version=5;",
+                )
+                .unwrap();
+            if saved {
+                store
+                    .connection
+                    .execute("INSERT INTO research_sessions VALUES('r',?1,'question')", [&chat])
+                    .unwrap();
+            }
+            drop(store);
+            let reopened = super::Store::open(&path).unwrap();
+            let exists = |table| reopened.connection.table_exists(None, table).unwrap();
+            assert_eq!(exists("research_sessions"), saved);
+            assert!(!exists("message_search"));
+            assert_eq!(reopened.search_sessions("findable", 5).unwrap().len(), 1);
+            reopened.delete_conversation(&chat).unwrap();
+        }
+    }
+    #[test]
     fn latest_run_recovers_legacy_pause_and_does_not_leak_it_into_new_turns() {
         let temp = tempfile::tempdir().unwrap();
         let store = super::Store::open(&temp.path().join("pause.sqlite")).unwrap();
@@ -4020,35 +3178,19 @@ mod tests {
     }
 
     #[test]
-    fn arex_gets_a_reasoning_safe_response_budget_without_lowering_explicit_limits() {
-        let arex = Preferences {
-            model_path: "C:/models/BAAI_AREX-Turbo-Q4_K_M.gguf".into(),
-            max_tokens: 2048,
+    fn replaces_only_the_legacy_default_prompt() {
+        let store = Store::open_memory().unwrap();
+        let mut preferences = Preferences {
+            system_prompt: "You are a helpful local assistant. Be clear and accurate. If you do not know something, say so.".into(),
             ..Default::default()
         };
-        assert_eq!(arex.clone().apply_model_defaults().max_tokens, 8192);
-        assert_eq!(
-            Preferences {
-                max_tokens: 12000,
-                ..arex.clone()
-            }
-            .apply_model_defaults()
-            .max_tokens,
-            12000
-        );
-        let base = Preferences {
-            model_path: "C:/models/model.gguf".into(),
-            max_tokens: 2048,
-            ..Default::default()
-        };
-        assert_eq!(base.clone().apply_model_defaults().max_tokens, 2048);
-        let fitted = crate::context::fit_response_budget(
-            arex.clone().apply_model_defaults().max_tokens,
-            8192,
-        );
-        assert_eq!(fitted, 4096);
-        assert!(crate::context::validate_budget(2545, fitted, 8192).is_ok());
+        store.save_preferences(&preferences).unwrap();
+        assert_eq!(store.preferences().unwrap().system_prompt, Preferences::default().system_prompt);
+        preferences.system_prompt = "Custom instructions".into();
+        store.save_preferences(&preferences).unwrap();
+        assert_eq!(store.preferences().unwrap().system_prompt, "Custom instructions");
     }
+
     #[test]
     fn accepting_a_turn_is_atomic_even_when_the_assistant_insert_fails() {
         let store = Store::open_memory().unwrap();
@@ -4362,38 +3504,8 @@ mod tests {
     }
 
     #[test]
-    fn local_tool_call_compatibility_is_persisted_per_runtime_and_model() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("compatibility.sqlite");
-        {
-            let store = Store::open(&path).unwrap();
-            assert_eq!(
-                store
-                    .local_tool_calling_supported("runtime-a", "model-a")
-                    .unwrap(),
-                None,
-            );
-            store
-                .record_local_tool_calling_support("runtime-a", "model-a", false)
-                .unwrap();
-            store
-                .record_local_tool_calling_support("runtime-b", "model-a", true)
-                .unwrap();
-        }
-        let store = Store::open(&path).unwrap();
-        // The path-keyed false flag is historical and must not disable tools.
-        assert_eq!(
-            store
-                .local_tool_calling_supported("runtime-a", "model-a")
-                .unwrap(),
-            None
-        );
-        assert_eq!(
-            store
-                .local_tool_calling_supported("runtime-b", "model-a")
-                .unwrap(),
-            None
-        );
+    fn tool_compatibility_is_scoped_to_the_provider_fingerprint() {
+        let store = Store::open_memory().unwrap();
         store
             .record_tool_compatibility("fp-old", "unsupported")
             .unwrap();
@@ -4766,6 +3878,83 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_from_v3_preserves_progress_with_its_message_and_kind() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("v3.sqlite");
+        let store = Store::open(&path).unwrap();
+        let id = store.create_conversation().unwrap().id;
+        store.connection.execute(
+            "INSERT INTO knowledge_learning_progress(id,conversation_id,message_id,artifact_key,kind,title,state_json,mastered,updated_at)
+             VALUES('old-key',?1,'m1','deck','flashcards','Old deck','{}',3,1)",
+            [&id],
+        ).unwrap();
+        Store::set_schema_version(&store.connection, 3).unwrap();
+        drop(store);
+        for _ in 0..2 {
+            let store = Store::open(&path).unwrap();
+            let rows = store.learning_progress(Some(&id), Some(("deck", "flashcards", Some("m1")))).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].mastered, 3);
+            assert!(store.learning_progress(Some(&id), Some(("deck", "quiz", Some("m1")))).unwrap().is_empty());
+            assert!(store.learning_progress(Some(&id), Some(("deck", "flashcards", Some("m2")))).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn batch_delete_commits_the_workspace_index_once_and_rolls_back_on_error() {
+        let store = Store::open_memory().unwrap();
+        let mut index = crate::workspace_ui::WorkspaceIndex::default();
+        let chats: Vec<_> = (0..3).map(|_| store.create_conversation().unwrap().id).collect();
+        for id in &chats {
+            index.tasks.insert(id.clone(), Default::default());
+            store.save_setting(&format!("external_harnesses.session:{id}:main"), &true).unwrap();
+        }
+        store.save_setting("workspace_index_v1", &index).unwrap();
+        store.connection.execute_batch(
+            "CREATE TEMP TABLE writes (id TEXT);
+             CREATE TEMP TRIGGER watch_meta AFTER UPDATE ON settings WHEN NEW.key='workspace_index_v1'
+             BEGIN INSERT INTO writes VALUES(NEW.key); END;
+             CREATE TEMP TRIGGER fail_second BEFORE DELETE ON conversations
+             WHEN (SELECT COUNT(*) FROM conversations)=2 BEGIN SELECT RAISE(ABORT,'stop'); END;"
+        ).unwrap();
+        assert!(store.delete_conversations(&chats[..2]).is_err());
+        assert_eq!(store.list_conversations().unwrap().len(), 3);
+        assert_eq!(crate::workspace_ui::index(&store).unwrap().tasks.len(), 3);
+        store.connection.execute_batch("DROP TRIGGER fail_second").unwrap();
+        store.delete_conversations(&chats[..2]).unwrap();
+        let writes: i64 = store.connection.query_row("SELECT COUNT(*) FROM writes", [], |r| r.get(0)).unwrap();
+        assert_eq!(writes, 1);
+        let remaining = crate::workspace_ui::index(&store).unwrap();
+        for (n, id) in chats.iter().enumerate() {
+            assert_eq!(store.conversation_exists(id).unwrap(), n == 2);
+            assert_eq!(remaining.tasks.contains_key(id), n == 2);
+            assert_eq!(store.setting::<bool>(&format!("external_harnesses.session:{id}:main")).unwrap(), n == 2);
+        }
+    }
+
+    #[test]
+    fn deletion_rolls_back_with_metadata_and_only_removes_owned_settings() {
+        let store = Store::open_memory().unwrap();
+        let id = store.create_conversation().unwrap().id;
+        let mut index = crate::workspace_ui::WorkspaceIndex::default();
+        index.tasks.insert(id.clone(), Default::default());
+        store.save_setting("workspace_index_v1", &index).unwrap();
+        let own = format!("external_harnesses.session:{id}:agent");
+        let other = format!("external_harnesses.session:{id}2:agent");
+        for key in [&own, &other] { store.save_setting(key, &true).unwrap(); }
+        store.connection.execute_batch("CREATE TRIGGER fail_meta BEFORE INSERT ON settings
+            WHEN NEW.key='workspace_index_v1' BEGIN SELECT RAISE(ABORT, 'fixture'); END;").unwrap();
+        assert!(store.delete_conversation(&id).is_err());
+        assert!(store.conversation_exists(&id).unwrap());
+        assert!(store.setting::<bool>(&own).unwrap());
+        store.connection.execute_batch("DROP TRIGGER fail_meta").unwrap();
+        store.delete_conversation(&id).unwrap();
+        assert!(!store.setting::<bool>(&own).unwrap());
+        assert!(store.setting::<bool>(&other).unwrap());
+        assert!(!crate::workspace_ui::index(&store).unwrap().tasks.contains_key(&id));
+    }
+
+    #[test]
     fn deletion_removes_messages_and_unknown_conversations_fail() {
         let store = Store::open_memory().unwrap();
         let id = store.create_conversation().unwrap().id;
@@ -5042,20 +4231,53 @@ mod tests {
     }
 
     #[test]
-    fn settings_round_trip_and_reject_invalid_runtime_config() {
+    fn history_pages_fold_finished_item_deltas_and_never_split_an_item() {
         let store = Store::open_memory().unwrap();
-        let config = crate::runtime_config::RuntimeConfig {
-            cpu_threads: 4,
-            ..Default::default()
+        let chat = store.create_conversation().unwrap().id;
+        let add = |event_type: &str, payload: serde_json::Value| {
+            store
+                .append_session_event(&crate::sessions::SessionEvent {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    conversation_id: chat.clone(),
+                    run_id: None,
+                    seq: 0,
+                    step_id: None,
+                    tool_call_id: None,
+                    event_type: event_type.into(),
+                    payload,
+                    ignorable: false,
+                    created_at: 1,
+                })
+                .unwrap()
         };
-        store.save_runtime_config(&config).unwrap();
-        assert_eq!(store.runtime_config().unwrap(), config);
-        let invalid = crate::runtime_config::RuntimeConfig {
-            cpu_threads: 0,
-            ..config
+        for id in ["a", "b"] {
+            add("item.started", serde_json::json!({"item":{"id":id}}));
+            for text in ["one ", "two ", "three"] {
+                add("item.delta", serde_json::json!({"itemId":id,"delta":{"text":text}}));
+            }
+            add("item.completed", serde_json::json!({"itemId":id,"status":"completed"}));
+        }
+        add("item.started", serde_json::json!({"item":{"id":"live"}}));
+        add("item.delta", serde_json::json!({"itemId":"live","delta":{"text":"so far"}}));
+        let kinds = |events: &[crate::sessions::SessionEvent]| {
+            events.iter().map(|event| event.event_type.clone()).collect::<Vec<_>>()
         };
-        assert!(store.save_runtime_config(&invalid).is_err());
-        assert_eq!(store.runtime_config().unwrap().cpu_threads, 4);
+        let page = store.session_events_before(&chat, u64::MAX, Some(3)).unwrap();
+        assert_eq!(kinds(&page), ["item.started", "item.completed", "item.started", "item.delta"]);
+        assert_eq!(page[1].payload["text"], "one two three");
+        let earlier = store.session_events_before(&chat, page[0].seq, Some(3)).unwrap();
+        assert_eq!(kinds(&earlier), ["item.started", "item.completed"]);
+        assert_eq!(earlier[1].payload["text"], "one two three");
+        assert_eq!(store.session_events(&chat, None, None).unwrap().len(), 12);
+
+        add("item.started", serde_json::json!({"item":{"id":"draft"}}));
+        for lines in [1, 2, 3] {
+            add("item.updated", serde_json::json!({"itemId":"draft","payload":{"phase":"preparing","lines":lines}}));
+        }
+        add("item.completed", serde_json::json!({"itemId":"draft","status":"completed"}));
+        let page = store.session_events_before(&chat, u64::MAX, Some(3)).unwrap();
+        assert_eq!(kinds(&page), ["item.started", "item.updated", "item.completed"]);
+        assert_eq!(page[1].payload["payload"]["lines"], 3);
     }
 
     #[test]

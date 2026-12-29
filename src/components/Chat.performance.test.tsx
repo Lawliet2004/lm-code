@@ -1,4 +1,4 @@
-import { act, render } from '@testing-library/react';
+import { act, render, waitFor } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { Chat } from './Chat';
 import type { Message } from '../lib/types';
@@ -34,6 +34,8 @@ it('follows asynchronous size changes only at the bottom, and pauses for disclos
     const history: Message[] = [{ id: 'tool', conversationId: 'fixture', role: 'tool', content: JSON.stringify({ request: { name: 'execute_command', arguments: { command: 'test' } }, result: { stdout: 'done' } }), reasoning: '', status: 'complete', createdAt: 0 }];
     const props = { generating: false, ready: true, loading: false, onSend: vi.fn(), onCancel: vi.fn(), onConfigure: vi.fn() };
     const { container } = render(<Chat {...props} conversationKey="fixture" messages={history} />);
+    // The transcript loads on demand; wait for its row before measuring.
+    await waitFor(() => expect(container.querySelector('.command-run-card > summary')).not.toBeNull());
     const viewport = container.querySelector('.chat-scroll') as HTMLDivElement;
     Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 2000 });
     Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 400 });
@@ -60,4 +62,33 @@ it('does not reparse completed prose blocks within a growing answer', async () =
   expect(before).toBeGreaterThan(0);
   for (let i = 0; i < 10; i++) view.rerender(<MarkdownView content={`${prefix}Current words ${i}`} streaming />);
   expect(parsed.get('Stable paragraph 0.\n\n')).toBe(before);
+});
+
+it('keeps Sidebar mounted and inert when collapsed instead of unmounting the sidebar tree', async () => {
+  const { Sidebar } = await import('./Sidebar');
+  const baseProps = {
+    page: 'chat' as const,
+    onPage: vi.fn(),
+    conversations: [{ id: 'c1', title: 'Test thread', createdAt: 1, updatedAt: 1, providerId: 'p1', modelId: 'm1', providerSelectionRequired: false }],
+    activeId: 'c1',
+    onSelect: vi.fn(),
+    onNew: vi.fn(),
+    busy: false,
+    search: '',
+    onSearch: vi.fn(),
+    theme: 'dark',
+    onTheme: vi.fn(),
+  };
+  const view = render(<Sidebar {...baseProps} collapsed={false} />);
+  const asideBefore = view.container.querySelector('aside.sidebar');
+  expect(asideBefore).not.toBeNull();
+  expect(asideBefore?.getAttribute('aria-hidden')).toBeNull();
+  expect(view.container.querySelector('.sidebar-top-bar')).not.toBeNull();
+
+  view.rerender(<Sidebar {...baseProps} collapsed={true} />);
+  const asideAfter = view.container.querySelector('aside.sidebar');
+  expect(asideAfter).toBe(asideBefore);
+  expect(asideAfter?.getAttribute('aria-hidden')).toBe('true');
+  expect(asideAfter?.getAttribute('data-collapsed')).toBe('true');
+  expect(view.container.querySelector('.sidebar-top-bar')).toBeNull();
 });

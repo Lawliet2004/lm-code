@@ -1,17 +1,17 @@
 # LM Code
 
-LM Code is a desktop workspace for coding and knowledge work with connected CLI agents (ChatGPT, Antigravity, Claude, Gemini, Grok, OpenCode) and custom OpenAI/Claude-compatible API providers. Each connected agent account keeps its own profile, model catalog, and conversation sessions.
+LM Code is a desktop workspace for coding and knowledge work with connected CLI agents (ChatGPT, Antigravity, Claude, Gemini, Grok, OpenCode, GitHub Copilot) and custom OpenAI/Claude-compatible API providers. Each connected agent account keeps its own profile, model catalog, and conversation sessions.
 
 ## Connect an account
 
-1. Install a supported coding CLI such as the [ChatGPT coding CLI](https://developers.openai.com/codex/cli/) (`codex`), [Antigravity CLI](https://antigravity.google/docs/cli/reference/) (`agy`), Claude Code (`claude`), Gemini CLI (`gemini`), Grok CLI (`grok`), or OpenCode (`opencode`).
+1. Install a supported coding CLI such as the [ChatGPT coding CLI](https://developers.openai.com/codex/cli/) (`codex`), [Antigravity CLI](https://antigravity.google/docs/cli/reference/) (`agy`), Claude Code (`claude`), Gemini CLI (`gemini`), Grok CLI (`grok`), OpenCode (`opencode`), or [GitHub Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference) (`copilot`).
 2. Open **Settings → Connected agents** in the desktop app.
 3. Select an agent account. The primary profile can reuse an existing CLI sign-in.
 4. Choose **Authorize** if sign-in is required and complete sign-in with the provider.
 5. Use **Add account** to add additional isolated profiles (for example, Work and Personal). Additional Antigravity profiles currently require Linux.
 6. Choose an account and model in the chat composer. You can chat immediately or scope conversations to a project folder for workspace tools.
 
-Click the account name in the model picker to switch profiles, or choose **API providers** to use a configured HTTP API endpoint (hosted or local server such as `llama-server`, Ollama, or vLLM).
+Click the account name in the model picker to switch profiles, or choose **API providers** to use a configured HTTP API endpoint.
 
 ## Development
 
@@ -26,7 +26,7 @@ npm run tauri dev
 
 ## API providers
 
-In **Settings → API providers**, choose **Add provider** to connect OpenAI Chat Completions, native OpenAI Responses, or native Claude Messages endpoints (hosted HTTPS APIs or local OpenAI-compatible servers).
+In **Settings → API providers**, choose **Add provider** to connect OpenAI Chat Completions, native OpenAI Responses, or native Claude Messages endpoints.
 
 - Use **Test connection** to verify credentials and discover models with reported context/output limits.
 - Manually entered model IDs and context limits survive catalog refreshes.
@@ -38,7 +38,30 @@ Ask for a diagram, quiz, flashcards or an interactive math plot in any chat. For
 
 - **Settings → Chat** configures the default **Response presentation** (`Auto`, `Text`, or `Visual` using OpenUI Lang) and default API generation parameters (reasoning mode, temperature, top-p, max response tokens, and system prompt). The home and chat composers intentionally keep no response-mode selector.
 - **Live Voice** (composer microphone button or `Alt+Shift+V`) opens an inline bidirectional voice session with ChatGPT Realtime or Gemini Live (Gemini Live works with or without a project folder).
-- **Queueing**: submitting a message while the assistant is still generating queues follow-up messages in FIFO order.
+- **Steer now** sends text to a running Codex turn. The send icon on a queued text message also steers that turn and preserves the current draft. If delivery is uncertain, review the paused queue before resending. **Stop and send** interrupts the current response and sends your follow-up first. **Queue follow-up** waits for the response to finish.
+- Choose the default under **Settings → Chat → Follow-up behavior**. During a response, Enter uses that choice and Ctrl+Enter uses the other one. Shift+Enter inserts a line break.
+
+## Reviewing and continuing work
+
+- **View changes** below an answer opens its recorded patches in order. Select **Show in chat** on an edit to jump to the tool call that produced it. Missing patches and shell edits may leave gaps. Choose **Whole checkout** to see everything that changed while the turn ran, including shell commands. That comparison covers your own edits and other threads too, and skips ignored files. It needs a Git project and is kept for 30 days after the thread was last used. Switch to **Workspace changes** to stage or discard live Git changes.
+- After an interrupted or failed response, choose **Check what changed** to compare the checkout with the start of that turn. LM Code never repeats the interrupted work by itself.
+- **Changes → Compare** shows the commits on your branch since it left another branch.
+- A source link in chat opens a read-only preview at the referenced line. Choose **Open in editor** to edit. Press Escape to dismiss the preview. Files with unsaved changes open in the existing editor.
+- **Find in terminal** searches the active terminal buffer. Use Ctrl+F or Cmd+F, then Enter or Shift+Enter to navigate. Escape returns focus to the terminal.
+- **Settings → Threads** can snooze a limited thread or send “Continue” once the provider reports a reset time. Automatic sending requires the thread to be open, the same failed run and account, and a clear composer. Review turns with tool activity manually.
+- Pasting a recognized credential in the main chat, side chat or queue editor replaces it with `[redacted]`. Detection is best effort. Check the draft before sending.
+- **Give commands a private value** in the command palette makes a credential available to shell commands in one LM Code chat for an hour. It stays in memory, and tool results show its name instead. A command can still encode it or send it elsewhere. Connected agents and MCP servers do not receive it.
+- Use **Prepare agent handoff in draft** in the command palette to review recent excerpts, select another account and send. Side Chat also offers **Add last answer to main draft**.
+- Choose **Thread group…** in a thread’s options to group related chats locally. Pin a group from its header. Collapsed groups show how many threads have pending input. Change the grouping from **Project view options**. **Thread details** shows subagent tasks, results and stop controls. Send a running subagent a message there. A background subagent that needs permission asks in its thread and continues without it after ten minutes.
+- **Edit in a new thread** on an earlier message copies the history before it and puts the message in the draft. Files are not changed back. **Add excerpts from…** in the command palette quotes another thread in the draft.
+- **Thread details** lists local addresses printed by open terminals. **Settings → Projects → Actions** can import commands from `lmcode.json` (`{"actions":[{"name":"Dev","command":"npm run dev"}]}`) and package.json.
+- In **Settings → Issues** or **Pull requests**, open an item from the active chat’s project and select **Link to thread**. **Watch in thread** checks open PRs about every two minutes while LM Code is running and online, including in the tray. The account menu picks which signed-in GitHub CLI account acts for a project. Git pushes keep using your Git credentials. Choose **Investigate** on a failed check to prepare a chat draft. Under **Files changed**, **Guided review** walks through each file and hunk in a verified PR revision. Viewed marks are shared with **Full diff**. Chat drafts require a separate send.
+- **Settings → Worktrees → Compare project changes** shows changes across selected projects. Each chat keeps its original workspace access.
+- **Thread details → Other repositories** lets API models read and edit up to four more projects in one thread. If one repository fails, the edit is undone in the others. See [other repositories](docs/HARNESS_TOOLS.md#other-repositories).
+- **Rewind files to before this message**, on a message you sent, undoes the file changes made since then in a Git project. Review the list first. See [rewinding](docs/SNAPSHOTS.md#rewinding-to-an-earlier-message).
+- **Open in new window**, in a thread's menu, gives a thread its own window. Selecting it in the main window brings that window forward. Closing it does not stop a response.
+- **Settings → Connected agents → Add account → Custom ACP** runs a trusted, already authenticated ACP v1 executable over standard input and output. Provide its absolute path and one argument per line. Discovery starts the program with your OS permissions. The agent must advertise models and support session loading or resumption for follow-ups. Its own sandbox governs tools.
+- [Scheduled tasks](docs/SCHEDULED_TASKS.md) can pause for approval between prompts.
 
 ## Workspace panels & Thread details
 
@@ -50,16 +73,29 @@ Open the workspace panel to use:
 - **Browser** (`Ctrl+T`): embedded browser panel synced with window zoom and overlay dialogs.
 - **Side Chat** (`Ctrl+Shift+S`): quick side-by-side thread with expandable tool logs, clipboard image paste, and one-click promotion to the main chat.
 
+**[Search by meaning](docs/LOCAL_CODE_SEARCH.md)** finds code by description or identifier in the workspace file explorer. Enable it per project in **Settings → General**. Jina runs locally on CPU. Results stay out of chat unless you share them with a provider. The same guide covers project memory and Markdown notes.
+
 **Thread details** (`Ctrl+Shift+B`) shows the active workspace, Git worktree controls, workspace snapshots and staged revert review, active subagents, and saved **Project scripts** that can be run directly in the integrated terminal or copied.
 
 ## Tools, permissions, skills & offline mode
 
 - **Permissions**: Every conversation supports **Ask**, **Auto-approve reads**, and **Full access** modes, plus **Settings → Permission rules** (`deny`, `ask`, `allow` rules evaluated before the access mode; the last matching rule wins).
-- **Web research**: Configure SearXNG or Google Custom Search in **Settings → Web Search**. `get_weather` retrieves Open-Meteo forecasts when given an explicit location.
 - **Connectors & Skills**: Connect remote or local stdio MCP servers in **Settings → Connectors** and install pinned skill packages in **Settings → Skills**.
-- **Plugin tools**: Author custom argv-based plugin commands in **Settings → Plugin tools** (supports quoted arguments with spaces and always asks for approval).
-- **Offline mode** (**Settings → Security**): Blocks web research, page retrieval, weather lookups, remote MCP connectors, skill downloads, browser automation, and Gemini Live voice.
+- **Plugins**: Add ready-made bundles of MCP servers, skills and rules with one click in **Settings → Plugins**.
+- **Command tools**: Author custom argv-based commands in **Settings → Plugins → Command tools** (supports quoted arguments with spaces and always asks for approval).
+- **GitHub** (**Settings → Pull requests / Issues / Worktrees**, needs the `gh` CLI): review changes and checks, comment, approve, merge, check out and create pull requests; triage issues; run branches side by side in worktrees and start a thread in any of them.
+- **Offline mode** (**Settings → Security**): Blocks remote MCP connectors, skill downloads, browser automation, and Gemini Live voice.
 - **Diagnostics** (**Settings → Diagnostics**): Reports backend status, offline mode, connected agents, API providers, and active runs with a secret-free copyable summary.
+
+## Enterprise edition (optional)
+
+Companies can manage LM Code with their own server: policies, single sign-on,
+data protection, audit, budgets, shared knowledge and an AI gateway. Personal
+use needs none of it and contacts no such server.
+
+- [Architecture](docs/ENTERPRISE_ARCHITECTURE.md), [deployment](docs/ENTERPRISE_DEPLOYMENT.md), [security](docs/ENTERPRISE_SECURITY.md)
+- Guides for [administrators](docs/ENTERPRISE_ADMIN_GUIDE.md) and [members](docs/ENTERPRISE_USER_GUIDE.md)
+- [Limitations](docs/ENTERPRISE_LIMITATIONS.md) and [test report](docs/ENTERPRISE_TEST_REPORT.md)
 
 ## Verification
 

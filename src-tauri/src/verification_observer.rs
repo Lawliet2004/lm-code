@@ -46,6 +46,7 @@ pub struct Pending {
     watcher: notify::RecommendedWatcher,
     barrier: String,
     state: Arc<Mutex<ObserverState>>,
+    barrier_notify: Arc<tokio::sync::Notify>,
 }
 // Owned by the process supervisor before launch, so even a child that exits
 // immediately cannot finish before its observation completion hook is installed.
@@ -93,29 +94,38 @@ impl Completion {
         // Seeing our owned marker proves earlier queued events were delivered.
         // Other backends lack this portable guarantee and remain incomplete.
         let marker_path = std::path::Path::new(&self.root).join(&self.pending.barrier);
-        let marker = std::fs::OpenOptions::new()
+        let marker = tokio::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&marker_path);
+            .open(&marker_path)
+            .await;
         let mut drained = false;
         if marker.is_ok() {
-            for _ in 0..100 {
-                if self
+            let notified = self.pending.barrier_notify.notified();
+            if self
+                .pending
+                .state
+                .lock()
+                .map(|v| v.barrier_observed)
+                .unwrap_or(false)
+            {
+                drained = cfg!(target_os = "linux");
+            } else if tokio::time::timeout(std::time::Duration::from_secs(1), notified)
+                .await
+                .is_ok()
+                && self
                     .pending
                     .state
                     .lock()
                     .map(|v| v.barrier_observed)
                     .unwrap_or(false)
-                {
-                    drained = cfg!(target_os = "linux");
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            {
+                drained = cfg!(target_os = "linux");
             }
         }
         drop(self.pending.watcher);
         if marker.is_ok() {
-            let _ = std::fs::remove_file(marker_path);
+            let _ = tokio::fs::remove_file(marker_path).await;
         }
         let mut value = match self.pending.state.lock() {
             Ok(v) => v.to_json(),
@@ -154,22 +164,79 @@ impl Completion {
         // The write is blocking, so it never runs on the tokio worker.
         let db = self.db.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            if let Ok(store) = crate::store::Store::open(&db) {
+            if let Ok(store) = crate::store::Store::open_secondary(&db) {
                 let _ = store.save_artifact(&artifact);
             }
         })
         .await;
     }
 }
+const IGNORED_WATCH_DIRS: &[&str] = &[
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    ".git",
+    ".lmcode-transactions",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".next",
+    ".turbo",
+    "coverage",
+];
+
+fn is_generated_subpath(rel: &str) -> bool {
+    rel.split('/')
+        .any(|part| IGNORED_WATCH_DIRS.contains(&part))
+}
+
+fn watch_pruned_dirs(
+    watcher: &mut notify::RecommendedWatcher,
+    dir: &std::path::Path,
+    depth: usize,
+) -> Result<(), String> {
+    const MAX_WATCH_DEPTH: usize = 24;
+    if depth > MAX_WATCH_DEPTH {
+        return Ok(());
+    }
+    watcher
+        .watch(dir, RecursiveMode::NonRecursive)
+        .map_err(|e| format!("Cannot watch selected workspace: {e}"))?;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() || file_type.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .is_some_and(|n| IGNORED_WATCH_DIRS.contains(&n))
+        {
+            continue;
+        }
+        let _ = watch_pruned_dirs(watcher, &entry.path(), depth + 1);
+    }
+    Ok(())
+}
+
 impl Registry {
     pub fn begin(root: &str) -> Result<Pending, String> {
         let state = Arc::new(Mutex::new(ObserverState::new()));
+        let barrier_notify = Arc::new(tokio::sync::Notify::new());
         let barrier = format!(".lmcode-observer-{}", uuid::Uuid::new_v4().simple());
         let marker = barrier.clone();
         let output = state.clone();
+        let notify_tx = barrier_notify.clone();
         let prefix = std::path::PathBuf::from(root);
         let mut watcher =
             notify::recommended_watcher(move |event: Result<notify::Event, notify::Error>| {
+                let mut observed_barrier = false;
                 if let Ok(mut state) = output.lock() {
                     match event {
                         Ok(event) => {
@@ -185,6 +252,9 @@ impl Registry {
                                     let path = relative.to_string_lossy().replace('\\', "/");
                                     if path == marker {
                                         state.barrier_observed = true;
+                                        observed_barrier = true;
+                                    } else if is_generated_subpath(&path) {
+                                        continue;
                                     } else if state.changed.len() < 4096 {
                                         state.changed.insert(path);
                                     } else if !state.changed.contains(&path) {
@@ -200,15 +270,17 @@ impl Registry {
                         }
                     }
                 }
+                if observed_barrier {
+                    notify_tx.notify_waiters();
+                }
             })
             .map_err(|e| format!("Cannot initialize source observer: {e}"))?;
-        watcher
-            .watch(std::path::Path::new(root), RecursiveMode::Recursive)
-            .map_err(|e| format!("Cannot watch selected workspace: {e}"))?;
+        watch_pruned_dirs(&mut watcher, std::path::Path::new(root), 0)?;
         Ok(Pending {
             watcher,
             barrier,
             state,
+            barrier_notify,
         })
     }
     pub fn attach(

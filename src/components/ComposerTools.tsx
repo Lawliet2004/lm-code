@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AtSign, AudioLines, DollarSign, Paperclip, Slash } from 'lucide-react';
+import { AtSign, AudioLines, BookmarkPlus, DollarSign, Library, Paperclip, Slash } from 'lucide-react';
 
 interface ComposerToolsProps {
   disabled?: boolean;
@@ -9,9 +9,11 @@ interface ComposerToolsProps {
   onMention?: () => void;
   onSkill?: () => void;
   onCommand?: () => void;
+  onStash?: () => void;
+  onOpenStash?: () => void;
 }
 
-export function ComposerTools({ disabled, canAttach, onAttach, onLiveVoice, onMention, onSkill, onCommand }: ComposerToolsProps) {
+export function ComposerTools({ disabled, canAttach, onAttach, onLiveVoice, onMention, onSkill, onCommand, onStash, onOpenStash }: ComposerToolsProps) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -40,6 +42,8 @@ export function ComposerTools({ disabled, canAttach, onAttach, onLiveVoice, onMe
     { label: 'Mention a file', Icon: AtSign, run: onMention },
     { label: 'Skills', Icon: DollarSign, run: onSkill },
     { label: 'Commands', Icon: Slash, run: onCommand },
+    { label: 'Stash prompt', Icon: BookmarkPlus, run: onStash, disabled: !canAttach },
+    { label: 'Prompt stash', Icon: Library, run: onOpenStash, disabled: !canAttach },
     { label: 'Live voice', Icon: AudioLines, run: onLiveVoice },
   ];
 

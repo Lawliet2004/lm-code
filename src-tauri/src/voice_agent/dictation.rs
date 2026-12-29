@@ -216,11 +216,10 @@ impl SessionTracker {
         if matches!(
             kind,
             "speech.started" | "transcript.segment" | "transcript.final"
-        ) {
-            if !self.order.iter().any(|existing| existing == &key) {
+        )
+            && !self.order.iter().any(|existing| existing == &key) {
                 self.order.push(key.clone());
             }
-        }
         if matches!(kind, "speech.started" | "transcript.segment") {
             self.utterance_start
                 .entry(key.clone())
@@ -285,11 +284,14 @@ async fn next_audio_chunk(
     }
     match timeout {
         None => Some(audio_rx.recv().await),
-        Some(limit) => match tokio::time::timeout(limit, audio_rx.recv()).await {
-            Ok(item) => Some(item),
-            Err(_) => None,
-        },
+        Some(limit) => tokio::time::timeout(limit, audio_rx.recv()).await.ok(),
     }
+}
+
+pub struct DictationOptions {
+    pub language: String,
+    pub remove_filler_words: bool,
+    pub cancelled: Arc<AtomicBool>,
 }
 
 async fn run_single_session<F>(
@@ -297,14 +299,15 @@ async fn run_single_session<F>(
     replay: &mut VecDeque<Option<Vec<u8>>>,
     first_chunk: Vec<u8>,
     token: &str,
-    language: &str,
-    cancelled: &Arc<AtomicBool>,
+    options: &DictationOptions,
     earlier: &[String],
     on_partial: &mut F,
 ) -> Result<(String, bool), SessionInterrupted>
 where
     F: FnMut(String),
 {
+    let language = &options.language;
+    let cancelled = &options.cancelled;
     if cancelled.load(Ordering::Acquire) {
         return Err(SessionInterrupted {
             recoverable: false,
@@ -741,15 +744,21 @@ pub async fn dictate_stream<F>(
     mut audio_rx: mpsc::Receiver<Vec<u8>>,
     confirm_rx: Option<oneshot::Receiver<()>>,
     mut initial_token: String,
-    language: String,
-    remove_filler_words: bool,
-    cancelled: Arc<AtomicBool>,
+    options: DictationOptions,
     refresh_token: TokenRefreshFn,
     mut on_partial: F,
 ) -> Result<String, DictationError>
 where
     F: FnMut(String) + Send,
 {
+    crate::enterprise::agent::voice(
+        "chatgpt-dictation",
+        lmcode_enterprise_core::policy::AccountType::Unknown,
+        None,
+    )
+    .map_err(DictationError::Message)?;
+    let cancelled = &options.cancelled;
+    let remove_filler_words = options.remove_filler_words;
     let mut replay: VecDeque<Option<Vec<u8>>> = VecDeque::new();
     let mut total_bytes: usize = 0;
 
@@ -819,8 +828,7 @@ where
             &mut replay,
             first,
             &initial_token,
-            &language,
-            &cancelled,
+            &options,
             &transcripts,
             &mut on_partial,
         )
@@ -852,9 +860,7 @@ where
                         if !matches!(replay.back(), Some(None)) {
                             replay.push_back(None);
                         }
-                    } else if interrupted.allow_clean_finish {
-                        break;
-                    } else if !transcripts.is_empty() {
+                    } else if interrupted.allow_clean_finish || !transcripts.is_empty() {
                         break;
                     } else {
                         return Err(interrupted.error);
@@ -999,9 +1005,7 @@ mod tests {
             rx,
             Some(confirm_rx),
             "unused".into(),
-            String::new(),
-            false,
-            cancelled,
+            DictationOptions { language: String::new(), remove_filler_words: false, cancelled },
             Box::new(|_| Box::pin(async { Ok(String::new()) })),
             |_| {},
         )

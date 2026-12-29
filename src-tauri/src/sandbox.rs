@@ -387,9 +387,7 @@ pub fn check_bytes(bytes: &[u8], limit: usize) -> Result<(), String> {
     Ok(())
 }
 
-// ---- Bounded web tools ----
-
-pub const ALLOW_PRIVATE_FETCH_KEY: &str = "sandbox.allow_private_fetch";
+// ---- Outbound address checks ----
 
 /// Whether an address is inside a range the app must never reach: loopback,
 /// link-local, private, or otherwise reserved.
@@ -476,9 +474,9 @@ pub async fn vet_fetch_target(
         || !url.username().is_empty()
         || url.password().is_some()
     {
-        return Err("web_fetch requires HTTP(S) without embedded credentials.".into());
+        return Err("The URL requires HTTP(S) without embedded credentials.".into());
     }
-    let host = url.host_str().ok_or("web_fetch needs a host.")?;
+    let host = url.host_str().ok_or("The URL needs a host.")?;
     #[cfg(test)]
     let allow_private = allow_private || is_http_test_origin(url);
     let port = url.port_or_known_default().unwrap_or(443);
@@ -491,7 +489,7 @@ pub async fn vet_fetch_target(
     if let Ok(ip) = literal.parse::<std::net::IpAddr>() {
         if !allow_private && is_blocked_ip(&ip) {
             return Err(
-                "web_fetch blocked: loopback, link-local, and private addresses are not fetchable."
+                "Address blocked: loopback, link-local, and private addresses are not fetchable."
                     .into(),
             );
         }
@@ -505,16 +503,16 @@ pub async fn vet_fetch_target(
         tokio::net::lookup_host((host, port)),
     )
     .await
-    .map_err(|_| "web_fetch host resolution timed out.".to_string())?
-    .map_err(|_| "web_fetch could not resolve the host.".to_string())?
+    .map_err(|_| "Host resolution timed out.".to_string())?
+    .map_err(|_| "Could not resolve the host.".to_string())?
     .collect();
     if addrs.is_empty() {
-        return Err("web_fetch could not resolve the host.".to_string());
+        return Err("Could not resolve the host.".to_string());
     }
     for addr in &addrs {
         if !allow_private && is_blocked_ip(&addr.ip()) {
             return Err(
-                "web_fetch blocked: host resolves to a loopback, link-local, or private address."
+                "Address blocked: host resolves to a loopback, link-local, or private address."
                     .into(),
             );
         }
@@ -523,251 +521,6 @@ pub async fn vet_fetch_target(
         domain: Some(host.to_string()),
         addrs,
     })
-}
-
-fn resolve_redirect(current: &reqwest::Url, location: &str) -> Result<reqwest::Url, String> {
-    reqwest::Url::parse(location)
-        .or_else(|_| current.join(location))
-        .map_err(|_| "Redirect location is invalid.".to_string())
-}
-
-/// Strip markup to plain readable text: drop head/style/script/noscript
-/// blocks, replace tags with spaces, decode common entities, collapse space.
-pub fn html_to_text(html: &str) -> String {
-    let mut without_blocks = html.to_string();
-    for tag in ["head", "style", "script", "noscript"] {
-        // HTML tag names are ASCII. Unicode lowercasing can change byte length
-        // and invalidate offsets into the original UTF-8 string.
-        let lower = without_blocks.to_ascii_lowercase();
-        let opening = format!("<{tag}");
-        let closing = format!("</{tag}>");
-        let mut next = String::with_capacity(without_blocks.len());
-        let mut search_from = 0;
-        let mut copy_from = 0;
-        while let Some(relative) = lower[search_from..].find(&opening) {
-            let start = search_from + relative;
-            let boundary = lower.as_bytes().get(start + opening.len());
-            if !boundary
-                .is_some_and(|byte| *byte == b'>' || *byte == b'/' || byte.is_ascii_whitespace())
-            {
-                search_from = start + opening.len();
-                continue;
-            }
-            let Some(open_end) = lower[start..].find('>') else {
-                break;
-            };
-            let after_open = start + open_end + 1;
-            next.push_str(&without_blocks[copy_from..start]);
-            next.push(' ');
-            let Some(close_at) = lower[after_open..].find(&closing) else {
-                copy_from = without_blocks.len(); // An unclosed script/style consumes the remaining document.
-                break;
-            };
-            copy_from = after_open + close_at + closing.len();
-            search_from = copy_from;
-        }
-        next.push_str(&without_blocks[copy_from..]);
-        without_blocks = next; // Owned buffers are released on every pass.
-    }
-    let mut text = String::with_capacity(without_blocks.len());
-    let mut in_tag = false;
-    for ch in without_blocks.chars() {
-        match ch {
-            '<' => {
-                in_tag = true;
-                text.push(' ');
-            }
-            '>' => {
-                in_tag = false;
-                text.push(' ');
-            }
-            _ if !in_tag => text.push(ch),
-            _ => {}
-        }
-    }
-    for (entity, replacement) in [
-        ("&amp;", "&"),
-        ("&lt;", "<"),
-        ("&gt;", ">"),
-        ("&quot;", "\""),
-        ("&#39;", "'"),
-        ("&apos;", "'"),
-        ("&nbsp;", " "),
-        ("&copy;", "(c)"),
-    ] {
-        text = text.replace(entity, replacement);
-    }
-    // Decode numeric entities (&#123; / &#x1F;).
-    let mut decoded = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '&' && chars.peek() == Some(&'#') {
-            let mut entity = String::from("&#");
-            chars.next();
-            let hex = chars.peek() == Some(&'x') || chars.peek() == Some(&'X');
-            if hex {
-                entity.push(chars.next().unwrap());
-            }
-            while let Some(&c) = chars.peek() {
-                if c == ';' {
-                    chars.next();
-                    break;
-                }
-                if c.is_ascii_hexdigit() || (!hex && c.is_ascii_digit()) {
-                    entity.push(c);
-                    chars.next();
-                } else {
-                    break;
-                }
-            }
-            let parsed = if hex {
-                u32::from_str_radix(
-                    entity
-                        .trim_start_matches("&#x")
-                        .trim_start_matches("&#X")
-                        .trim_end_matches(';'),
-                    16,
-                )
-                .ok()
-            } else {
-                entity
-                    .trim_start_matches("&#")
-                    .trim_end_matches(';')
-                    .parse::<u32>()
-                    .ok()
-            };
-            match parsed.and_then(char::from_u32) {
-                Some(c) => decoded.push(c),
-                None => decoded.push_str(&entity),
-            }
-        } else {
-            decoded.push(ch);
-        }
-    }
-    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Opt-in escape hatch for development (loopback LLM endpoints, intranet
-/// docs). Off by default; SSRF guard applies otherwise.
-pub fn allow_private_fetch(store: &crate::store::Store) -> bool {
-    store.setting(ALLOW_PRIVATE_FETCH_KEY).unwrap_or(false)
-}
-
-/// Maximum response bytes web_fetch will consume, matching the historical
-/// 256 KiB excerpt cap.
-const FETCH_MAX_BYTES: usize = 262_144;
-
-/// One validated fetch hop: resolve once, block private/loopback answers
-/// (unless the explicit private-network opt-in is set), then pin the vetted
-/// addresses on the client performing the request. Proxies are disabled
-/// because a proxy would resolve and connect itself, bypassing the pin.
-/// A fresh client is built per hop so redirect targets get their own pin.
-async fn fetch_one(url: &reqwest::Url, allow_private: bool) -> Result<reqwest::Response, String> {
-    let vetted = vet_fetch_target(url, allow_private).await?;
-    fetch_vetted(url, vetted).await
-}
-
-async fn fetch_vetted(
-    url: &reqwest::Url,
-    vetted: VettedTarget,
-) -> Result<reqwest::Response, String> {
-    let mut builder = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(20))
-        .no_proxy();
-    if let Some(domain) = vetted.domain {
-        if !vetted.addrs.is_empty() {
-            builder = builder.resolve_to_addrs(&domain, &vetted.addrs);
-        }
-    }
-    let client = builder
-        .build()
-        .map_err(|_| "Could not create the web client.".to_string())?;
-    client
-        .get(url.clone())
-        .header("user-agent", "LM-Code/0.1")
-        .send()
-        .await
-        .map_err(|error| format!("Web fetch failed: {error}"))
-}
-
-pub async fn web_fetch(url: &str) -> Result<serde_json::Value, String> {
-    web_fetch_with_flag(url, false).await
-}
-
-pub async fn web_fetch_with_flag(
-    url: &str,
-    allow_private: bool,
-) -> Result<serde_json::Value, String> {
-    let mut current = reqwest::Url::parse(url)
-        .map_err(|_| "web_fetch needs an absolute http(s) URL.".to_string())?;
-    if !matches!(current.scheme(), "http" | "https") {
-        return Err("web_fetch only supports http(s) URLs.".into());
-    }
-    if url.len() > 2048 {
-        return Err("URL is too long.".into());
-    }
-    // Manual redirect chain (max 3): every hop re-vets and re-pins so a
-    // public URL cannot bounce into loopback/private space mid-fetch.
-    let mut response = None;
-    for _ in 0..4 {
-        let next = fetch_one(&current, allow_private).await?;
-        let status = next.status();
-        if [301, 302, 303, 307, 308].contains(&status.as_u16()) {
-            let location = next
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_string();
-            if location.is_empty() {
-                return Err("Redirect location is missing.".into());
-            }
-            current = resolve_redirect(&current, &location)?;
-            if !matches!(current.scheme(), "http" | "https") {
-                return Err("web_fetch only supports http(s) URLs.".into());
-            }
-            continue;
-        }
-        response = Some(next);
-        break;
-    }
-    let mut response = response.ok_or("Too many redirects (max 3).")?;
-    let status = response.status().as_u16();
-    // Content-Length is only an early hint (and can lie); the stream read
-    // below is the real bound and stops at the cap regardless.
-    let declared = response.content_length();
-    let mut spill = declared.is_some_and(|len| len > FETCH_MAX_BYTES as u64);
-    let mut body =
-        Vec::with_capacity(declared.map_or(8192, |len| len.min(FETCH_MAX_BYTES as u64) as usize));
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| format!("Web read failed: {error}"))?
-    {
-        let room = FETCH_MAX_BYTES.saturating_sub(body.len());
-        if chunk.len() > room {
-            body.extend_from_slice(&chunk[..room]);
-            spill = true;
-            break;
-        }
-        body.extend_from_slice(&chunk);
-    }
-    // Dropping the response aborts the socket early by design; the remainder
-    // of an oversized body is never pulled into memory.
-    let raw = String::from_utf8_lossy(&body).into_owned();
-    let mut text = serde_json::json!({
-        "url": url,
-        "status": status,
-        "bytes": body.len(),
-        "body": html_to_text(&raw),
-    });
-    if spill {
-        text["truncated"] =
-            serde_json::json!("Body exceeded 256 KiB; remainder spilled. Narrow the request.");
-    }
-    Ok(text)
 }
 
 /// Fixed-string file search inside the workspace. Traversal and opens go
@@ -1038,38 +791,7 @@ mod tests {
     }
     use super::*;
     #[tokio::test]
-    async fn vetted_dns_addresses_are_used_by_the_actual_socket() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = [0u8; 4096];
-            let count = socket.read(&mut request).await.unwrap();
-            assert!(String::from_utf8_lossy(&request[..count]).contains("does-not-resolve.invalid"));
-            socket
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nokay")
-                .await
-                .unwrap();
-        });
-        let url = reqwest::Url::parse(&format!(
-            "http://does-not-resolve.invalid:{}/",
-            address.port()
-        ))
-        .unwrap();
-        // A private fixture address stands in for a previously vetted public
-        // DNS answer. The invalid hostname proves no second resolver is used.
-        let response = fetch_vetted(
-            &url,
-            VettedTarget {
-                domain: Some("does-not-resolve.invalid".into()),
-                addrs: vec![address],
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(response.text().await.unwrap(), "okay");
-        server.await.unwrap();
+    async fn mapped_private_addresses_are_rejected() {
         for target in [
             "http://[::ffff:10.0.0.1]/",
             "http://198.51.100.1/",
@@ -1187,43 +909,6 @@ mod tests {
         let url = reqwest::Url::parse("http://127.0.0.1:4317/x").unwrap();
         assert!(vet_fetch_target(&url, true).await.is_ok());
     }
-    #[tokio::test]
-    async fn web_fetch_private_opt_in_reads_bounded_stream() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 8192];
-            let _ = socket.read(&mut buf).await;
-            // Advertise a much larger body than the read cap, then stall so a
-            // full-body read would block until the stall finishes.
-            let body = "A".repeat(300_000);
-            let head = format!("HTTP/1.1 200 OK\r\ncontent-length: 10000000\r\ncontent-type: text/plain\r\n\r\n{body}");
-            socket.write_all(head.as_bytes()).await.unwrap();
-            tokio::time::sleep(Duration::from_secs(5)).await;
-        });
-        let start = std::time::Instant::now();
-        let result = web_fetch_with_flag(&format!("http://127.0.0.1:{port}/big"), true)
-            .await
-            .unwrap();
-        assert!(
-            result["truncated"].is_string(),
-            "oversized body must be flagged"
-        );
-        assert!(result["bytes"].as_u64().unwrap() <= 262_144);
-        assert!(result["body"].as_str().unwrap().len() <= 262_144);
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "read must stop at the cap instead of draining the declared body"
-        );
-        server.await.unwrap();
-    }
-    #[tokio::test]
-    async fn web_fetch_rejects_ipv6_loopback_literal() {
-        assert!(web_fetch("http://[::1]:4317/api").await.is_err());
-        assert!(web_fetch("http://[fe80::1]/").await.is_err());
-    }
     #[test]
     fn ssrf_guard_blocks_loopback_linklocal_and_private() {
         for ip in [
@@ -1255,33 +940,5 @@ mod tests {
                 "{ip} should be allowed"
             );
         }
-    }
-    #[tokio::test]
-    async fn web_fetch_rejects_loopback_literal_without_dns() {
-        assert!(web_fetch("http://127.0.0.1:4317/api/config").await.is_err());
-        assert!(web_fetch("http://10.0.0.9/").await.is_err());
-        assert!(web_fetch("ftp://example.com/x").await.is_err());
-    }
-    #[test]
-    fn html_to_text_drops_markup_and_keeps_words() {
-        let text = html_to_text("<html><head><title>T</title><style>.a{}</style></head><body><h1>Hello &amp; goodbye</h1><script>evil()</script><p>World&#33;</p></body></html>");
-        assert!(!text.contains('<') && !text.contains("evil"));
-        assert!(text.contains("Hello & goodbye") && text.contains("World!"));
-    }
-    #[test]
-    fn html_to_text_preserves_unicode_offsets_and_handles_repeated_blocks() {
-        assert_eq!(html_to_text("İ<script>hidden</script>"), "İ");
-        assert_eq!(
-            html_to_text("İ<STYLE>hidden</STYLE><p>界 visible</p>"),
-            "İ 界 visible"
-        );
-        assert_eq!(
-            html_to_text(&format!(
-                "{}<p>visible</p>",
-                "<script>hidden</script>".repeat(500)
-            )),
-            "visible"
-        );
-        assert_eq!(html_to_text("<scripture>visible</scripture>"), "visible");
     }
 }

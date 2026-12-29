@@ -11,22 +11,20 @@ const VOICES: &[&str] = &[
 ];
 const SETTING: &str = "live_voice_gemini";
 
-fn key(state: &AppState) -> Option<String> {
-    if let Ok(store) = state.database() {
-        for p in store.providers().unwrap_or_default() {
-            if reqwest::Url::parse(&p.base_url)
-                .ok()
-                .and_then(|u| u.host_str().map(str::to_owned))
-                .as_deref()
-                != Some("generativelanguage.googleapis.com")
-            {
-                continue;
-            }
-            if let Ok(Some(bytes)) = state.vault.load(&crate::providers::credential_id(&p.id)) {
-                if let Ok(value) = String::from_utf8(bytes) {
-                    if !value.trim().is_empty() {
-                        return Some(value.trim().into());
-                    }
+fn key_from_providers(providers: &[crate::providers::ProviderConnection], vault: &crate::vault::Vault) -> Option<String> {
+    for p in providers {
+        if reqwest::Url::parse(&p.base_url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .as_deref()
+            != Some("generativelanguage.googleapis.com")
+        {
+            continue;
+        }
+        if let Ok(Some(bytes)) = vault.load(&crate::providers::credential_id(&p.id)) {
+            if let Ok(value) = String::from_utf8(bytes) {
+                if !value.trim().is_empty() {
+                    return Some(value.trim().into());
                 }
             }
         }
@@ -35,6 +33,28 @@ fn key(state: &AppState) -> Option<String> {
         .iter()
         .filter_map(|k| std::env::var(k).ok())
         .find(|s| !s.trim().is_empty())
+}
+
+fn key(state: &AppState) -> Option<String> {
+    let providers = state
+        .database()
+        .ok()
+        .and_then(|store| store.providers().ok())
+        .unwrap_or_default();
+    key_from_providers(&providers, &state.vault)
+}
+
+async fn key_async(state: &AppState) -> Option<String> {
+    let providers = state
+        .database()
+        .ok()
+        .and_then(|store| store.providers().ok())
+        .unwrap_or_default();
+    let vault = state.vault.clone();
+    tokio::task::spawn_blocking(move || key_from_providers(&providers, &vault))
+        .await
+        .ok()
+        .flatten()
 }
 fn selected(state: &AppState) -> Result<String, String> {
     let voice: String = state.database()?.setting(SETTING)?;
@@ -71,14 +91,17 @@ pub(super) async fn run(call: &mut Call) -> Result<(), String> {
     }
     let voice = selected(&state)?;
     let mut request = URL.into_client_request().map_err(|e| e.to_string())?;
-    let key = key(&state).ok_or("Gemini API key required.")?;
+    let key = key_async(&state).await.ok_or("Gemini API key required.")?;
     request.headers_mut().insert(
         "x-goog-api-key",
         key.trim().parse().map_err(|_| "Invalid Gemini API key.")?,
     );
     let (mut ws, _) = tokio::select! {
         _=&mut call.cancel=>return Ok(()),
-        r=connect_async(request)=>r.map_err(|e|format!("Gemini Live connection failed: {e}"))?,
+        r=timeout(Duration::from_secs(15), connect_async(request))=>{
+            r.map_err(|_| "Gemini Live connection timed out.".to_string())?
+                .map_err(|e|format!("Gemini Live connection failed: {e}"))?
+        }
     };
     let setup = json!({"setup":{"model":"models/gemini-4-live","generationConfig":{"responseModalities":["AUDIO"],"speechConfig":{"voiceConfig":{"prebuiltVoiceConfig":{"voiceName":voice}}}},"inputAudioTranscription":{},"outputAudioTranscription":{}}});
     timeout(
@@ -89,6 +112,7 @@ pub(super) async fn run(call: &mut Call) -> Result<(), String> {
     .map_err(|_| "Gemini setup timed out.")?
     .map_err(|e| e.to_string())?;
     let mut pending = [String::new(), String::new()];
+    const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
     loop {
         tokio::select! {
             _=&mut call.cancel=>break,
@@ -105,7 +129,8 @@ pub(super) async fn run(call: &mut Call) -> Result<(), String> {
                 timeout(Duration::from_secs(3), ws.send(frame)).await
                     .map_err(|_| "Gemini audio stalled.")?.map_err(|e| e.to_string())?;
             }
-            frame=ws.next()=>{
+            frame=timeout(IDLE_TIMEOUT, ws.next())=>{
+                let frame = frame.map_err(|_| "Gemini Live session timed out waiting for server.".to_string())?;
                 let frame=frame.ok_or("Gemini disconnected.")?.map_err(|e|e.to_string())?;
                 if let Message::Close(reason)=frame{
                     if let Some(reason)=reason{if u16::from(reason.code)!=1000{return Err(format!("Gemini Live closed: {}",reason.reason))}}
@@ -145,8 +170,20 @@ fn translate(
     .iter()
     .enumerate()
     {
+        const MAX_PENDING_TRANSCRIPT_BYTES: usize = 256 * 1024;
         if let Some(delta) = content[key]["text"].as_str() {
-            pending[i].push_str(delta);
+            let remaining = MAX_PENDING_TRANSCRIPT_BYTES.saturating_sub(pending[i].len());
+            if remaining > 0 {
+                if delta.len() <= remaining {
+                    pending[i].push_str(delta);
+                } else {
+                    let mut end = remaining;
+                    while end > 0 && !delta.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    pending[i].push_str(&delta[..end]);
+                }
+            }
             emit(
                 "thread/realtime/transcript/delta",
                 json!({"role":role,"delta":delta}),

@@ -76,16 +76,19 @@ impl ProviderAuthManager {
         instance_id: &str,
         f: impl FnOnce(&mut ProviderAuthFlowState),
     ) -> ProviderAuthFlowState {
-        let mut map = self.states.lock().unwrap_or_else(|e| e.into_inner());
-        let current = map
-            .entry(instance_id.to_string())
-            .or_insert_with(|| ProviderAuthFlowState::idle(instance_id));
-        f(current);
-        current.updated_at = crate::store::now();
+        let snapshot = {
+            let mut map = self.states.lock().unwrap_or_else(|e| e.into_inner());
+            let current = map
+                .entry(instance_id.to_string())
+                .or_insert_with(|| ProviderAuthFlowState::idle(instance_id));
+            f(current);
+            current.updated_at = crate::store::now();
+            current.clone()
+        };
         if let Some(handle) = app {
-            let _ = handle.emit(PROVIDER_AUTH_EVENT, &*current);
+            let _ = handle.emit(PROVIDER_AUTH_EVENT, &snapshot);
         }
-        current.clone()
+        snapshot
     }
 
     // A replaced or cancelled subprocess must never update its successor.

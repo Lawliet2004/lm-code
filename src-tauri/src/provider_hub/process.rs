@@ -408,9 +408,71 @@ pub fn extract_content_text(value: Option<&Value>) -> String {
     }
 }
 
+/// Turn LM Code's attachment envelope into plain text plus image files for
+/// CLIs that cannot take inline image blocks. The JSON envelope itself must
+/// never reach an agent: it is app transport, not something the user wrote.
+pub fn plain_prompt(prompt: &str) -> Result<(String, Vec<PathBuf>), String> {
+    let content = crate::attachments::model_content(prompt)?;
+    let Some(parts) = content.as_array() else {
+        return Ok((prompt.to_string(), Vec::new()));
+    };
+    let mut text = Vec::new();
+    let mut images = Vec::new();
+    for part in parts {
+        if let Some(value) = part["text"].as_str() {
+            text.push(value.to_string());
+        } else if let Some(url) = part["image_url"]["url"].as_str() {
+            images.push(save_image(url)?);
+        } else {
+            return Err("This agent accepts text and image attachments only.".into());
+        }
+    }
+    Ok((text.join("\n\n"), images))
+}
+
+fn save_image(url: &str) -> Result<PathBuf, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let (mime, data) = url
+        .trim_start_matches("data:")
+        .split_once(";base64,")
+        .ok_or("Invalid image.")?;
+    let bytes = STANDARD.decode(data).map_err(|_| "Invalid image data.")?;
+    let extension = match mime {
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        _ => "png",
+    };
+    // `tempfile` creates the file privately under an unguessable name.
+    let mut file = tempfile::Builder::new()
+        .prefix("lm-code-image-")
+        .suffix(&format!(".{extension}"))
+        .tempfile()
+        .map_err(|e| format!("Could not prepare image attachment: {e}"))?;
+    std::io::Write::write_all(&mut file, &bytes)
+        .map_err(|e| format!("Could not prepare image attachment: {e}"))?;
+    let (_, path) = file
+        .keep()
+        .map_err(|e| format!("Could not prepare image attachment: {e}"))?;
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_prompt_never_forwards_the_attachment_envelope() {
+        assert_eq!(plain_prompt("/review").unwrap().0, "/review");
+        let envelope = serde_json::json!({"kind":"lmcode-attachments-v1","text":"Look","attachments":[
+            {"name":"a.png","imageUrl":"data:image/png;base64,aGVsbG8="},
+            {"name":"n.txt","content":"notes"}]})
+        .to_string();
+        let (text, images) = plain_prompt(&envelope).unwrap();
+        assert!(text.starts_with("Look") && text.contains("notes"));
+        assert!(!text.contains("lmcode-attachments") && !text.contains("base64"));
+        assert_eq!(std::fs::read(&images[0]).unwrap(), b"hello");
+        std::fs::remove_file(&images[0]).unwrap();
+    }
 
     #[cfg(unix)]
     #[tokio::test]

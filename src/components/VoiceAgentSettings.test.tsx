@@ -195,6 +195,20 @@ describe('VoiceAgentSettings', () => {
     apiMocks.voiceAgentSetShortcutCapture.mockResolvedValue(undefined);
   });
 
+  it('returns a switch to its saved state when saving fails, and reports a failed test run', async () => {
+    render(<VoiceAgentSettings nativeAvailable providerHub={MOCK_HUB} voiceState={BASE_STATE} />);
+    await screen.findByText('ChatGPT voice-to-text ready');
+    const toggle = screen.getAllByRole('checkbox')[0] as HTMLInputElement;
+    const before = toggle.checked;
+    apiMocks.voiceAgentSaveConfig.mockRejectedValueOnce(new Error('disk full'));
+    fireEvent.click(toggle);
+    expect(await screen.findByText('disk full')).toBeInTheDocument();
+    expect(toggle.checked).toBe(before);
+    apiMocks.voiceAgentTrigger.mockRejectedValueOnce(new Error('microphone busy'));
+    fireEvent.click(screen.getByRole('button', { name: /Test new task/ }));
+    expect(await screen.findByText('microphone busy')).toBeInTheDocument();
+  });
+
   it('loads configuration, shows ChatGPT auth & KDE backend, and persists model/effort updates', async () => {
     render(
       <VoiceAgentSettings

@@ -7,3 +7,16 @@ it('deduplicates stored sources while preserving citation ids and supplied metad
   expect(sources).toHaveLength(1);
   expect(sources[0]).toMatchObject({ title: 'Evidence', snippet: 'Actual snippet', date: '2026-10-17', ids: ['a', 'b'] });
 });
+
+it('merges compact artifact citations with inline metadata without losing aliases', () => {
+  const message: Message = {
+    id: 't', conversationId: 'c', role: 'tool', status: 'complete', reasoning: '', createdAt: 1,
+    content: JSON.stringify({ sources: { inline: { url: 'https://example.org/page', title: 'Evidence' } } }),
+  };
+  const sources = collectAnswerSources([message], [], [{
+    conversationId: 'c',
+    sources: [{ url: 'https://example.org/page#one', ids: ['one', 'two'], date: '2026-10-17' }],
+  }]);
+  expect(sources).toHaveLength(1);
+  expect(sources[0]).toMatchObject({ title: 'Evidence', date: '2026-10-17', ids: ['inline', 'one', 'two'] });
+});

@@ -1,4 +1,6 @@
 import type { AccessMode } from '../lib/types';
+import { Lock } from 'lucide-react';
+import { accessLock, useManaged } from '../enterprise/status';
 
 export const accessModes: { value: AccessMode; label: string; name: string }[] = [
   { value: 'ask', label: 'Ask', name: 'Ask for approval' },
@@ -19,12 +21,16 @@ export function ApprovalSegmented({ value, onChange, disabled, name, labelledBy 
   name: string;
   labelledBy: string;
 }) {
+  const managed = useManaged();
   return (
     <div className={`segmented${disabled ? ' is-disabled' : ''}`} role="radiogroup" aria-labelledby={labelledBy}>
-      {accessModes.map(({ value: mode, label, name: accessibleName }) => <label className="segment" key={mode}>
-        <input type="radio" name={name} value={mode} aria-label={accessibleName} checked={value === mode} disabled={disabled} onChange={() => onChange(mode)} />
-        <span>{label}</span>
-      </label>)}
+      {accessModes.map(({ value: mode, label, name: accessibleName }) => {
+        const lock = accessLock(managed, mode);
+        return <label className="segment" key={mode} title={lock ?? undefined}>
+          <input type="radio" name={name} value={mode} aria-label={lock ? `${accessibleName}. ${lock}` : accessibleName} checked={value === mode} disabled={disabled || !!lock} onChange={() => onChange(mode)} />
+          <span>{lock && <Lock size={12} aria-hidden="true" />}{label}</span>
+        </label>;
+      })}
     </div>
   );
 }

@@ -61,7 +61,8 @@ try:
     results.append({'name':'native ordinary Quick response','passed':True,'answer':row[1],'reasoning':row[2],'capabilityEnabled':True,'metrics':metrics})
     capture('native-runtime-quick-answer')
     click('Open settings')
-    click('Settings: Diagnostics')
+    click('Settings: Maintenance')
+    click('Diagnostics')
     click('Run local check')
     until = time.monotonic()+130
     report = None

@@ -18,7 +18,7 @@ const history = Array.from({ length: 20 }, (_, i) => [
 ]).flat();
 
 function markers() {
-  return within(screen.getByRole('navigation', { name: 'Conversation turns' })).getAllByRole('button');
+  return within(screen.getByRole('navigation', { name: 'Thread turns' })).getAllByRole('button');
 }
 
 afterEach(() => {
@@ -47,16 +47,16 @@ it('keeps one stop per sent prompt and previews the final answer, omitting tools
   fireEvent.mouseEnter(stops[1]);
   expect(tip).toHaveTextContent('render.png');
   expect(tip).not.toHaveTextContent(/private|base64|Fixed/);
-  fireEvent.mouseLeave(screen.getByRole('navigation', { name: 'Conversation turns' }));
+  fireEvent.mouseLeave(screen.getByRole('navigation', { name: 'Thread turns' }));
   expect(screen.queryByRole('tooltip')).toBeNull();
 });
 
-it('tracks the reading position in a long thread and pauses live following as soon as a jump begins', () => {
+it('tracks the reading position in a long thread and pauses live following as soon as a jump begins', async () => {
   const { rerender } = render(<Chat {...props} messages={history} generating />);
   const stops = markers();
   expect(stops).toHaveLength(20);
-  const scroll = screen.getByRole('region', { name: 'Conversation transcript' });
-  const targets = screen.getAllByRole('article', { name: 'user message' });
+  const scroll = screen.getByRole('region', { name: 'Thread transcript' });
+  const targets = await screen.findAllByRole('article', { name: 'user message' });
   Object.defineProperties(scroll, { scrollHeight: { value: 6000 }, clientHeight: { value: 500 } });
   targets.forEach((target, i) => {
     vi.spyOn(target, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, i * 300 - scroll.scrollTop, 120, 48));
@@ -100,7 +100,7 @@ it('allows keyboard browsing and instant jumps with reduced motion, without inte
   expect(stops[0]).toHaveFocus();
   await keyboard.keyboard('{End}{ArrowUp}');
   const target = screen.getAllByRole('article', { name: 'user message' })[1];
-  const scroll = screen.getByRole('region', { name: 'Conversation transcript' });
+  const scroll = screen.getByRole('region', { name: 'Thread transcript' });
   scroll.scrollTo = vi.fn();
   await keyboard.keyboard('{Enter}');
   expect(target).toHaveFocus();
@@ -116,7 +116,7 @@ it('keeps the preview inside a short pane and lets the preview itself activate a
   });
   render(<Chat {...props} messages={history.slice(0, 12)} />);
   const stops = markers();
-  const nav = screen.getByRole('navigation', { name: 'Conversation turns' });
+  const nav = screen.getByRole('navigation', { name: 'Thread turns' });
   const track = stops[0].parentElement!;
   Object.defineProperty(nav, 'clientHeight', { value: 90 });
   Object.defineProperty(track, 'clientHeight', { value: 90 });
@@ -131,7 +131,7 @@ it('keeps the preview inside a short pane and lets the preview itself activate a
   expect(tip.style.transform).toBe('translateY(0px)');
   fireEvent.mouseEnter(stops[5]);
   expect(tip.style.transform).toBe('translateY(30px)');
-  const scroll = screen.getByRole('region', { name: 'Conversation transcript' });
+  const scroll = screen.getByRole('region', { name: 'Thread transcript' });
   scroll.scrollTo = vi.fn();
   fireEvent.click(within(tip).getByText('Question 6'));
   expect(screen.getAllByRole('article', { name: 'user message' })[5]).toHaveFocus();
@@ -147,6 +147,6 @@ it('drops previews on thread changes and hides the track when there is nothing t
   expect(markers()[0]).toHaveAccessibleName(/Question 3/);
   for (const messages of [history.slice(0, 2), []]) {
     rerender(<Chat {...props} messages={messages} />);
-    expect(screen.queryByRole('navigation', { name: 'Conversation turns' })).toBeNull();
+    expect(screen.queryByRole('navigation', { name: 'Thread turns' })).toBeNull();
   }
 });

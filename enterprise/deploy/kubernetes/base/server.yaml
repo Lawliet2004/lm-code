@@ -1,0 +1,88 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: lmcode-server }
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: lmcode-server }
+data:
+  # Replace these in your overlay. See ../example.
+  LMCODE_PUBLIC_URL: https://ai.example.com
+  LMCODE_TRUST_PROXY: "true"
+  LMCODE_OUTBOUND: public
+  LMCODE_INTERNAL_HOSTS: ""
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: lmcode-server }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app.kubernetes.io/name: lmcode-server } }
+  strategy: { rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
+  template:
+    metadata: { labels: { app.kubernetes.io/name: lmcode-server } }
+    spec:
+      serviceAccountName: lmcode-server
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: { matchLabels: { app.kubernetes.io/name: lmcode-server } }
+      initContainers:
+        # Several pods can start together: the migration takes a database lock.
+        - name: migrate
+          image: lmcode-enterprise-server
+          args: [migrate]
+          envFrom: &environment [{ configMapRef: { name: lmcode-server } }]
+          env: &secrets
+            - { name: DATABASE_URL_FILE, value: /run/secrets/lmcode/database-url }
+            - { name: LMCODE_MASTER_KEY_FILE, value: /run/secrets/lmcode/master-key }
+            - { name: LMCODE_METRICS_TOKEN_FILE, value: /run/secrets/lmcode/metrics-token }
+          resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 256Mi } }
+          securityContext: &locked { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: &mounts
+            - { name: secrets, mountPath: /run/secrets/lmcode, readOnly: true }
+            - { name: work, mountPath: /tmp }
+      containers:
+        - name: server
+          image: lmcode-enterprise-server
+          ports: [{ name: http, containerPort: 8787 }]
+          envFrom: *environment
+          env: *secrets
+          startupProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 2, failureThreshold: 30 }
+          livenessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 15, timeoutSeconds: 5 }
+          # Fails while the database is away, so traffic goes elsewhere.
+          readinessProbe: { httpGet: { path: /readyz, port: http }, periodSeconds: 5, timeoutSeconds: 5 }
+          # Gives the load balancer time to stop sending requests.
+          lifecycle: { preStop: { exec: { command: [sleep, "5"] } } }
+          resources: { requests: { cpu: 250m, memory: 256Mi }, limits: { memory: 1Gi } }
+          securityContext: *locked
+          volumeMounts: *mounts
+      volumes:
+        - name: secrets
+          secret: { secretName: lmcode-server, defaultMode: 0440 }
+        - name: work
+          emptyDir: { sizeLimit: 2Gi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: lmcode-server }
+spec:
+  selector: { app.kubernetes.io/name: lmcode-server }
+  ports: [{ name: http, port: 80, targetPort: http }]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: lmcode-server }
+spec:
+  minAvailable: 1
+  selector: { matchLabels: { app.kubernetes.io/name: lmcode-server } }

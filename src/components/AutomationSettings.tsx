@@ -44,7 +44,7 @@ export function AutomationSettings({ mode, onConfigureExecution }: { mode: 'brow
     try {
       if (kind === 'save') {
         await api.saveAutomationConfig(config);
-        setNotice(`${title} settings saved. Select ${browser ? 'Browser use' : 'Computer use'} in your chat’s Tools panel.`);
+        setNotice(`${title} settings saved. Select ${browser ? 'Browser use' : 'Computer use'} in your thread’s Tools panel.`);
       }
       if (kind === 'install') {
         const installed = await api.installBrowserEngine();
@@ -71,7 +71,7 @@ export function AutomationSettings({ mode, onConfigureExecution }: { mode: 'brow
   return <div className="settings-page automation-settings" aria-labelledby="automation-heading">
     <div className="page-heading">
       <h1 id="automation-heading">{title}</h1>
-      <p>{browser ? 'Let your assistant navigate websites in a separate browser.' : 'Let your assistant work with desktop apps on your primary monitor.'} Enable it here, then select it in your chat’s Tools panel.</p>
+      <p>{browser ? 'Let your assistant navigate websites in a separate browser.' : 'Let your assistant work with desktop apps on your primary monitor.'} Enable it here, then select it in your thread’s Tools panel.</p>
     </div>
     {!nativeAvailable && <p className="automation-notice" role="status">Setup and automation require the LM Code desktop app.</p>}
     {loading && <p role="status">Loading {browser ? 'browser' : 'computer'} settings…</p>}
@@ -82,7 +82,7 @@ export function AutomationSettings({ mode, onConfigureExecution }: { mode: 'brow
           <div className="preference-row preference-toggle">
             <div className="preference-copy">
               <label htmlFor="automation-enabled">Enable {browser ? 'browser' : 'computer'} use</label>
-              <p id="automation-enabled-description">{browser ? 'Navigate, fill forms, click, scroll, switch tabs, and take screenshots. Each conversation has an isolated browser profile.' : 'Take screenshots, move and click the mouse, type, press keys, and scroll. Desktop actions affect the focused app.'}</p>
+              <p id="automation-enabled-description">{browser ? 'Navigate, fill forms, click, scroll, switch tabs, and take screenshots. Each thread has an isolated browser profile.' : 'Take screenshots, move and click the mouse, type, press keys, and scroll. Desktop actions affect the focused app.'}</p>
             </div>
             <input id="automation-enabled" className="switch" type="checkbox" aria-describedby="automation-enabled-description" checked={browser ? config.browserEnabled : config.computerEnabled} disabled={unavailable} onChange={e => update(browser ? { browserEnabled: e.target.checked } : { computerEnabled: e.target.checked })} />
           </div>
@@ -128,7 +128,7 @@ export function AutomationSettings({ mode, onConfigureExecution }: { mode: 'brow
       </> : <section className="preference-section" aria-labelledby="computer-requirements-heading">
         <div className="preference-section-heading"><h2 id="computer-requirements-heading">Requirements</h2></div>
         <div className="preference-group">
-          <div className="preference-row"><div className="preference-copy"><span className="preference-title">Image input</span><span className="preference-desc">Choose a model that supports image input. Local models need a vision projector; provider models need image input configured.</span></div></div>
+          <div className="preference-row"><div className="preference-copy"><span className="preference-title">Image input</span><span className="preference-desc">Enable image input for a compatible API model to use screenshots.</span></div></div>
           <div className="preference-row"><div className="preference-copy"><span className="preference-title">Desktop compatibility</span><span className="preference-desc">Desktop input supports Windows and Linux X11. Wayland input is unavailable.</span></div></div>
         </div>
       </section>}

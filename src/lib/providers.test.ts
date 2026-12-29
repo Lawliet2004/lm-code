@@ -61,13 +61,3 @@ describe('provider readiness', () => {
     expect(remoteModelReady({ ...provider, apiFormat: 'claude-messages' }, model)).toBe(true);
   });
 });
-
-it('only offers effort control for documented families and dated snapshots', async () => {
-  const { supportsReasoningEffort } = await import('./providers');
-  expect(supportsReasoningEffort('gpt-5')).toBe(true);
-  expect(supportsReasoningEffort('o3-mini')).toBe(true);
-  expect(supportsReasoningEffort('gpt-5-2025-08-07')).toBe(true);
-  expect(supportsReasoningEffort('gpt-5-pro')).toBe(false);
-  expect(supportsReasoningEffort('gpt-5-chat-latest')).toBe(false);
-  expect(supportsReasoningEffort('custom-model')).toBe(false);
-});

@@ -20,12 +20,13 @@ export type ScheduledTaskSchedule =
   | { kind: 'interval'; every: number; unit: IntervalUnit }
   | { kind: 'fixed'; time: string; days: number[] }
   | { kind: 'once'; runAt: string }
-  | { kind: 'webhook'; token: string };
+  | { kind: 'webhook' };
 
 export interface ScheduledTask {
   id: string;
   name: string;
   prompt: string;
+  steps?: string[];
   environmentId: string;
   environmentLabel: string;
   destination: ScheduledTaskDestination;
@@ -77,24 +78,6 @@ export function createTaskId(): string {
   return `st_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function generateWebhookToken(): string {
-  try {
-    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-      const bytes = new Uint8Array(12);
-      crypto.getRandomValues(bytes);
-      return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
-    }
-  } catch {
-    // Fall back below when getRandomValues is unavailable.
-  }
-  return `${Date.now().toString(16)}${Math.random().toString(16).slice(2, 14)}`.slice(0, 24);
-}
-
-export function webhookEndpointPreview(token: string): string {
-  const safe = token.trim() || 'pending';
-  return `http://127.0.0.1/hooks/tasks/${safe}`;
-}
-
 export function defaultOnceDateTime(now = new Date()): string {
   const target = new Date(now.getTime() + 60 * 60 * 1000);
   target.setMinutes(0, 0, 0);
@@ -102,7 +85,7 @@ export function defaultOnceDateTime(now = new Date()): string {
   return `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(target.getDate())}T${pad(target.getHours())}:${pad(target.getMinutes())}`;
 }
 
-export function createDefaultSchedule(kind: ScheduleKind, existingToken?: string): ScheduledTaskSchedule {
+export function createDefaultSchedule(kind: ScheduleKind): ScheduledTaskSchedule {
   switch (kind) {
     case 'interval':
       return { kind: 'interval', every: 1, unit: 'hours' };
@@ -111,7 +94,7 @@ export function createDefaultSchedule(kind: ScheduleKind, existingToken?: string
     case 'once':
       return { kind: 'once', runAt: defaultOnceDateTime() };
     case 'webhook':
-      return { kind: 'webhook', token: existingToken || generateWebhookToken() };
+      return { kind: 'webhook' };
   }
 }
 
@@ -119,11 +102,6 @@ export function formatBaseBranchLabel(branch: string): string {
   const trimmed = branch.trim();
   if (!trimmed || trimmed === 'HEAD') return 'Current branch (HEAD)';
   if (trimmed.startsWith('From ')) return trimmed;
-  if (trimmed.includes('/')) {
-    const [, ...rest] = trimmed.split('/');
-    const shortName = rest.join('/');
-    if (shortName) return `From ${shortName} (remote)`;
-  }
   return `From ${trimmed}`;
 }
 
@@ -169,64 +147,6 @@ export function formatScheduleBadge(schedule: ScheduledTaskSchedule): string {
     case 'webhook':
       return 'Webhook trigger';
   }
-}
-
-export function formatNextRunLabel(schedule: ScheduledTaskSchedule, enabled: boolean, now = new Date()): string {
-  if (!enabled) return 'Paused';
-  switch (schedule.kind) {
-    case 'interval': {
-      const n = Math.max(1, Math.round(schedule.every));
-      if (schedule.unit === 'minutes') return n === 1 ? 'Runs every minute' : `Runs every ${n} minutes`;
-      if (schedule.unit === 'hours') return n === 1 ? 'Runs every hour' : `Runs every ${n} hours`;
-      return n === 1 ? 'Runs every day' : `Runs every ${n} days`;
-    }
-    case 'fixed': {
-      const match = /^(\d{2}):(\d{2})$/.exec(schedule.time);
-      if (!match) return 'Set a valid time';
-      const hour = Number(match[1]);
-      const minute = Number(match[2]);
-      const allowedDays = schedule.days.length > 0 ? new Set(schedule.days) : null;
-      for (let offset = 0; offset <= 7; offset += 1) {
-        const candidate = new Date(now);
-        candidate.setDate(now.getDate() + offset);
-        candidate.setHours(hour, minute, 0, 0);
-        if (candidate.getTime() <= now.getTime()) continue;
-        if (allowedDays && !allowedDays.has(candidate.getDay())) continue;
-        const timeText = candidate.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-        if (offset === 0) return `Next: today at ${timeText}`;
-        if (offset === 1) return `Next: tomorrow at ${timeText}`;
-        const dayText = candidate.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-        return `Next: ${dayText} at ${timeText}`;
-      }
-      return 'Next run scheduled';
-    }
-    case 'once': {
-      const target = new Date(schedule.runAt);
-      if (!Number.isFinite(target.getTime())) return 'Choose a date and time';
-      if (target.getTime() <= now.getTime()) return 'Selected time is in the past';
-      return `Scheduled for ${target.toLocaleString(undefined, {
-        weekday: 'short',
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      })}`;
-    }
-    case 'webhook':
-      return 'Triggers on incoming webhook POST';
-  }
-}
-
-export function formatRelativeRunTime(timestamp: number | null, nowMs = Date.now()): string | null {
-  if (!timestamp || !Number.isFinite(timestamp)) return null;
-  const diff = Math.max(0, nowMs - timestamp);
-  const minutes = Math.floor(diff / 60_000);
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  return `${days}d ago`;
 }
 
 export function matchesTaskScope(
@@ -279,11 +199,7 @@ function sanitizeSchedule(value: unknown): ScheduledTaskSchedule {
     return { kind: 'once', runAt };
   }
   if (raw.kind === 'webhook') {
-    const token =
-      typeof raw.token === 'string' && /^[A-Za-z0-9_-]{6,64}$/.test(raw.token)
-        ? raw.token
-        : generateWebhookToken();
-    return { kind: 'webhook', token };
+    return { kind: 'webhook' };
   }
   const every =
     typeof raw.every === 'number' && Number.isFinite(raw.every)
@@ -303,6 +219,7 @@ function sanitizeTask(value: unknown): ScheduledTask | null {
   return {
     id: raw.id.trim(),
     name: raw.name.trim().slice(0, 140),
+    ...(Array.isArray(raw.steps) && raw.steps.length ? { steps: raw.steps.filter((s): s is string => typeof s === 'string').slice(0, 8).map(s => s.slice(0, 8000)) } : {}),
     prompt: typeof raw.prompt === 'string' ? raw.prompt.slice(0, 8000) : '',
     environmentId:
       typeof raw.environmentId === 'string' && raw.environmentId.trim()
@@ -325,38 +242,34 @@ function sanitizeTask(value: unknown): ScheduledTask | null {
   };
 }
 
-export function loadScheduledTasks(): ScheduledTask[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.localStorage.getItem(SCHEDULED_TASKS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.map(sanitizeTask).filter((item): item is ScheduledTask => item !== null);
-  } catch {
-    return [];
-  }
+function readTasks(): ScheduledTask[] {
+  const raw = window.localStorage.getItem(SCHEDULED_TASKS_STORAGE_KEY);
+  if (raw === null) return [];
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed)) throw new Error('Invalid task list');
+  return parsed.map(item => {
+    const task = sanitizeTask(item);
+    if (!task) throw new Error('Invalid saved task');
+    return task;
+  });
 }
 
-export function saveScheduledTasks(tasks: ScheduledTask[]): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(SCHEDULED_TASKS_STORAGE_KEY, JSON.stringify(tasks));
-  } catch {
-    // Ignore storage quota or private-mode errors.
-  }
-  try {
-    window.dispatchEvent(new CustomEvent(SCHEDULED_TASKS_CHANGED_EVENT));
-  } catch {
-    // Ignore event dispatch errors in non-browser contexts.
-  }
-}
+type TaskUpdate = (updater: (prev: ScheduledTask[]) => ScheduledTask[]) => boolean;
 
-export function useScheduledTasks(): [ScheduledTask[], (updater: (prev: ScheduledTask[]) => ScheduledTask[]) => void] {
-  const [tasks, setTasks] = useState<ScheduledTask[]>(loadScheduledTasks);
+export function useScheduledTasks(): [ScheduledTask[], TaskUpdate, string] {
+  const [error, setError] = useState('');
+  const [tasks, setTasks] = useState<ScheduledTask[]>([]);
 
   useEffect(() => {
-    const sync = () => setTasks(loadScheduledTasks());
+    const sync = () => {
+      try {
+        setTasks(readTasks());
+        setError('');
+      } catch {
+        setError('Could not read saved tasks. Local data has been left unchanged.');
+      }
+    };
+    sync();
     const onStorage = (event: StorageEvent) => {
       if (event.key === null || event.key === SCHEDULED_TASKS_STORAGE_KEY) sync();
     };
@@ -368,13 +281,18 @@ export function useScheduledTasks(): [ScheduledTask[], (updater: (prev: Schedule
     };
   }, []);
 
-  function update(updater: (prev: ScheduledTask[]) => ScheduledTask[]) {
-    setTasks(prev => {
-      const next = updater(prev);
-      saveScheduledTasks(next);
-      return next;
-    });
-  }
+  const update: TaskUpdate = updater => {
+    try {
+      const next = updater(readTasks());
+      window.localStorage.setItem(SCHEDULED_TASKS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      setError('Could not save tasks. Check available local storage and try again.');
+      return false;
+    }
+    setError('');
+    window.dispatchEvent(new CustomEvent(SCHEDULED_TASKS_CHANGED_EVENT));
+    return true;
+  };
 
-  return [tasks, update];
+  return [tasks, update, error];
 }

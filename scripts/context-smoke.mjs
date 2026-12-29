@@ -12,12 +12,7 @@ const folder=resolve('.local','context-smoke-'+randomUUID());mkdirSync(folder,{r
 const oversized='word '.repeat(18000);writeFileSync(join(folder,'long.txt'),oversized);
 try{
   await invoke('save_preferences',{preferences:{...original,maxTokens:2048,temperature:0}});
-  await page.getByRole('button',{name:'Local models',exact:true}).click();
-  if(await page.getByRole('button',{name:'Load model',exact:true}).count()){
-    await page.getByRole('button',{name:'Load model',exact:true}).click();
-    await expect(page.getByRole('button',{name:'Unload',exact:true})).toBeVisible({timeout:120000});
-  }
-  await page.getByRole('button',{name:/New conversation/}).click();
+  await page.getByRole('button',{name: 'New thread', exact: true}).click();
   // Keep UI input within its 100,000-character limit while exceeding 8,192 tokens.
   const prompt='word '.repeat(12000);
   await page.getByRole('textbox',{name:'Message',exact:true}).fill(prompt);
@@ -34,7 +29,7 @@ try{
   await expect(page.getByRole('alert')).toHaveCount(0);
   await expect(page.locator('.message-assistant .markdown')).toContainText('OK');
   await invoke('set_workspace',{path:folder});await page.reload();
-  await page.getByRole('button',{name:/New conversation/}).click();
+  await page.getByRole('button',{name: 'New thread', exact: true}).click();
   await page.getByRole('combobox',{name:'Permission mode'}).selectOption('autoApprove');
   await page.locator('.tool-picker > summary').click();
   await page.getByRole('checkbox',{name:'Workspace files',exact:true}).check();

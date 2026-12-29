@@ -1,23 +1,33 @@
-import { useState } from 'react';
-import { Check, ChevronRight, PanelRight } from 'lucide-react';
+import { useMemo, useState, useEffect } from 'react';
+import { ChevronRight, PanelRight } from 'lucide-react';
 import { useSidebarRouter } from '../lib/sidebarContext';
 import { TraceIcon } from './TraceIcon';
 import { CodeBlock } from './CodeBlock';
-import { languageFromPath } from '../lib/highlight';
+import { Disclosure } from './Disclosure';
+import { splitNumberedText } from '../lib/numberedText';
+import { registryLanguageFromPath as languageFromPath } from '../lib/fileRegistry';
 
 export function FileResult({ initiallyOpen = false, path, content, totalLines, lineRange, sha256, raw }: { initiallyOpen?: boolean; path: string; content: string; totalLines?: number; lineRange?: string; sha256?: string; raw: unknown }) {
   const [open, setOpen] = useState(initiallyOpen);
   const [inspected, setInspected] = useState(initiallyOpen);
+  useEffect(() => {
+    if (initiallyOpen) { setOpen(true); setInspected(true); }
+  }, [initiallyOpen]);
   const [rawOpen, setRawOpen] = useState(false);
   const sidebar = useSidebarRouter();
   const lineCount = !lineRange && typeof totalLines === 'number' && totalLines >= 0 ? totalLines : undefined;
+  const language = languageFromPath(path);
+  // Prose reads better wrapped. Code keeps its lines, so its numbers line up.
+  const prose = !language || language === 'markdown' || language === 'plaintext';
+  const shown = open || inspected;
+  const source = useMemo(() => shown ? splitNumberedText(content) : undefined, [shown, content]);
   const returnedLines = content ? content.replace(/\r?\n$/, '').split('\n').length : 0;
-  return <details className="file-result" open={open} onToggle={event => { setOpen(event.currentTarget.open); if (event.currentTarget.open) setInspected(true); }}>
-    <summary aria-label={`Read file ${path}${lineRange ? ` (${lineRange})` : ''}`} onClick={event => { event.preventDefault(); setInspected(true); setOpen(value => !value); }}>
+  return <Disclosure className="file-result" open={open} onOpenChange={next => { setOpen(next); setInspected(true); }}>
+    <summary aria-label={`Read file ${path}${lineRange ? ` (${lineRange})` : ''}`}>
       <TraceIcon kind="read" size={15} />
       <span className="file-result-label"><strong>Read</strong> <code className="file-result-path">{path}</code></span>
+      <span className="header-right">
       <span className="file-result-range">{lineRange ?? <>{returnedLines} {returnedLines === 1 ? 'line' : 'lines'}{lineCount !== undefined && lineCount > returnedLines ? ` of ${lineCount}` : ''}</>}</span>
-      <Check className="activity-check" size={14} aria-hidden="true" />
       {sidebar && path && path !== 'File' && (
         <button
           type="button"
@@ -33,10 +43,11 @@ export function FileResult({ initiallyOpen = false, path, content, totalLines, l
           <PanelRight size={13} aria-hidden="true" />
         </button>
       )}
+      </span>
       <ChevronRight size={14} className="trace-chevron" aria-hidden="true" />
     </summary>
-    {(open || inspected) && <div className="file-result-content">
-      <CodeBlock code={content} language={languageFromPath(path)} defaultWrap className="file-read-code" ariaLabel={`Contents of ${path}`} />
+    {source && <div className="file-result-content">
+      <CodeBlock code={source.text} firstLine={source.firstLine} lineNumbers={source.firstLine !== undefined} language={language} defaultWrap={prose} className="file-read-code" ariaLabel={`Contents of ${path}`} />
       <details open={rawOpen} onToggle={event => setRawOpen(event.currentTarget.open)}>
         <summary onClick={event => { event.preventDefault(); setRawOpen(value => !value); }}>Request and raw result</summary>
         {rawOpen && <>
@@ -46,5 +57,5 @@ export function FileResult({ initiallyOpen = false, path, content, totalLines, l
         </>}
       </details>
     </div>}
-  </details>;
+  </Disclosure>;
 }

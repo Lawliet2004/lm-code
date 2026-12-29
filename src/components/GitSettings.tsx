@@ -1,111 +1,90 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
   ChevronRight,
-  ExternalLink,
   GitBranch,
-  GitPullRequest,
   RefreshCw,
 } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
-import { isPlainPrimaryClick } from '../lib/sidebarLinks';
-import { useSidebarRouter } from '../lib/sidebarContext';
-import type { GitAction, GitPullRequest as GitPrItem, GitReview } from '../lib/types';
-
-export interface GitUiPreferences {
-  diffLayout: 'unified' | 'split';
-  stashIncludeUntracked: boolean;
-}
-
-const GIT_PREFS_KEY = 'lmcode-git-prefs';
-
-export function readGitPreferences(): GitUiPreferences {
-  try {
-    const raw = localStorage.getItem(GIT_PREFS_KEY);
-    if (!raw) return { diffLayout: 'unified', stashIncludeUntracked: true };
-    const parsed = JSON.parse(raw) as Partial<GitUiPreferences>;
-    return {
-      diffLayout: parsed.diffLayout === 'split' ? 'split' : 'unified',
-      stashIncludeUntracked: parsed.stashIncludeUntracked !== false,
-    };
-  } catch {
-    return { diffLayout: 'unified', stashIncludeUntracked: true };
-  }
-}
-
-export function saveGitPreferences(prefs: GitUiPreferences) {
-  try {
-    localStorage.setItem(GIT_PREFS_KEY, JSON.stringify(prefs));
-  } catch {
-    // Ignore storage quota errors in restricted webviews.
-  }
-}
+import { readGitPreferences, saveGitPreferences, type GitUiPreferences } from '../lib/gitPreferences';
+import { useGitSync } from '../lib/gitSync';
+import type { GitAction, GitReview } from '../lib/types';
+import { SyncStatus } from './GitHubParts';
+import './GitHub.css';
+import './SourceControl.css';
 
 export function GitSettings({
   root,
   onOpenReview,
   onOpenWorktrees,
+  onOpenPulls,
 }: {
   root?: string;
-  onOpenReview: () => void;
+  /** Absent for a repository the current chat is not working in. */
+  onOpenReview?: () => void;
   onOpenWorktrees?: () => void;
+  onOpenPulls?: () => void;
 }) {
   const [git, setGit] = useState<GitReview | null>(null);
   const [error, setError] = useState('');
-  const sidebar = useSidebarRouter();
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
   const [identityName, setIdentityName] = useState('');
   const [identityEmail, setIdentityEmail] = useState('');
   const [prefs, setPrefs] = useState<GitUiPreferences>(() => readGitPreferences());
-  const [prs, setPrs] = useState<GitPrItem[] | null>(null);
+  const [syncedAt, setSyncedAt] = useState<number>();
+  const latest = useRef(0);
 
-  const loadRepo = useCallback(async () => {
+  const loadRepo = useCallback(async (quiet = false) => {
     if (!nativeAvailable || !root) return;
-    setLoading(true);
-    setError('');
+    const id = ++latest.current;
+    if (!quiet) { setLoading(true); setError(''); }
     try {
       const value = await api.workspaceGit(undefined, root);
+      if (id !== latest.current) return;
       setGit(value);
-      setIdentityName(value.identity?.name ?? '');
-      setIdentityEmail(value.identity?.email ?? '');
+      setSyncedAt(Date.now());
+      // A background update must not replace a name that is being typed.
+      if (!quiet) {
+        setIdentityName(value.identity?.name ?? '');
+        setIdentityEmail(value.identity?.email ?? '');
+      }
     } catch (e) {
-      setError(errorMessage(e));
+      if (id === latest.current) setError(errorMessage(e));
     } finally {
-      setLoading(false);
+      if (id === latest.current) setLoading(false);
     }
   }, [root]);
 
   useEffect(() => {
     setGit(null);
-    setPrs(null);
     setNotice('');
     void loadRepo();
+    return () => { latest.current++; };
   }, [loadRepo]);
+  useGitSync(root, () => { if (!loading) void loadRepo(true); });
 
   async function runAction(request: GitAction, successText: string) {
     if (!root) return;
+    const id = ++latest.current;
     setLoading(true);
     setError('');
     setNotice('');
     try {
-      if (request.action === 'ghPullRequests') {
-        const result = await api.workspaceGitAction<{ pullRequests: GitPrItem[] }>(root, request);
-        setPrs(result.pullRequests ?? []);
-      } else {
-        const updated = await api.workspaceGitAction(root, request);
-        setGit(updated);
-        if (updated.identity) {
-          setIdentityName(updated.identity.name ?? '');
-          setIdentityEmail(updated.identity.email ?? '');
-        }
-        setNotice(successText);
+      const updated = await api.workspaceGitAction(root, request);
+      if (id !== latest.current) return;
+      setGit(updated);
+      setSyncedAt(Date.now());
+      if (updated.identity) {
+        setIdentityName(updated.identity.name ?? '');
+        setIdentityEmail(updated.identity.email ?? '');
       }
+      setNotice(successText);
     } catch (e) {
-      setError(errorMessage(e));
+      if (id === latest.current) setError(errorMessage(e));
     } finally {
-      setLoading(false);
+      if (id === latest.current) setLoading(false);
     }
   }
 
@@ -116,29 +95,21 @@ export function GitSettings({
   }
 
   const isRepo = git && git.repository !== false;
-  const syncLabel = isRepo && git.upstream
-    ? `${git.upstream} · ↑${git.ahead ?? 0} ↓${git.behind ?? 0}`
-    : isRepo
-      ? 'No upstream tracking branch'
-      : '';
-
-  const status = !root
-    ? 'Choose a workspace to inspect a repository.'
-    : loading && !git
-      ? 'Inspecting repository…'
-      : git
-        ? git.repository === false
-          ? 'This workspace is not a Git repository.'
-          : `${git.branch || 'Detached HEAD'} · ${git.files?.length || 0} changed files`
-        : '';
+  const files = git?.files ?? [];
+  const staged = files.filter(file => file.status !== '??' && file.status[0] !== ' ').length;
 
   return (
     <div className="settings-page">
-      <div className="page-heading">
-        <h1>Source control &amp; Git</h1>
-        <p>Manage local repositories, remote sync, commit identity, and pull requests.</p>
+      <div className="page-heading gh-heading">
+        <div>
+          <h1>Source control &amp; Git</h1>
+          <p>See where your repository stands, sync it, and choose how Git behaves here.</p>
+        </div>
+        {nativeAvailable && root && <SyncStatus at={syncedAt} busy={loading} failed={!!error} label="Refresh repository" onSync={() => void loadRepo()} />}
       </div>
 
+      {error && <p className="error-banner" role="alert">{error}</p>}
+      {notice && <p role="status" className="catalog-notice">{notice}</p>}
       {!nativeAvailable ? (
         <p className="catalog-notice">Git operations are available in the desktop application.</p>
       ) : (
@@ -147,90 +118,39 @@ export function GitSettings({
             <div className="preference-section-heading">
               <h2 id="git-repo-heading">Repository</h2>
             </div>
+            {git?.incomplete && <p role="status">Large repository. File list or automatic change detection may be incomplete.</p>}
             <div className="preference-group">
-              <div className="preference-row">
-                <div className="preference-copy">
-                  <span className="preference-title">Current repository</span>
-                  <span className="preference-desc">
-                    {root || 'No workspace selected.'}
-                    {status && ` — ${status}`}
-                  </span>
-                  {syncLabel && <span className="preference-desc">{syncLabel}</span>}
+              <div className="git-summary">
+                <div className="git-summary-head">
+                  <GitBranch size={18} aria-hidden="true" />
+                  <div>
+                    <strong>{!root ? 'No workspace selected' : !git ? error ? 'Repository unavailable' : 'Reading repository…' : isRepo ? git.branch || 'Detached HEAD' : 'Not a Git repository'}</strong>
+                    <small title={root}>{root ? git?.upstream ? `${git.upstream} · ↑${git.ahead ?? 0} ↓${git.behind ?? 0}` : isRepo ? 'Not published to a remote yet' : root : 'Choose a workspace to see its repository.'}</small>
+                  </div>
+                  {root && git?.repository === false && <button type="button" className="primary" disabled={loading}
+                    onClick={() => void runAction({ action: 'init' }, 'Git repository initialized.')}>Initialize Git</button>}
+                  {isRepo && !!git.remotes?.length && <div className="sc-remote">
+                    <button type="button" className="sc-sync" disabled={loading} onClick={() => void runAction({ action: 'fetch' }, 'Fetched remotes.')}><RefreshCw size={13} /> Fetch</button>
+                    <button type="button" className="sc-sync" data-pending={!!git.behind} disabled={loading || !git.upstream} onClick={() => void runAction({ action: 'pull' }, 'Pulled fast-forward changes.')}><ArrowDownToLine size={13} /> Pull{!!git.behind && <b>{git.behind}</b>}</button>
+                    <button type="button" className="sc-sync" data-pending={!!git.ahead || !git.upstream} disabled={loading || !git.branch}
+                      onClick={() => void runAction({
+                        action: 'push',
+                        remote: !git.upstream ? git.remotes?.[0]?.name : undefined,
+                        branch: !git.upstream && git.branch ? git.branch : undefined,
+                        setUpstream: !git.upstream,
+                      }, 'Pushed commits to remote.')}><ArrowUpFromLine size={13} /> {git.upstream ? 'Push' : 'Publish'}{!!git.ahead && <b>{git.ahead}</b>}</button>
+                  </div>}
                 </div>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {root && git?.repository === false && (
-                    <button
-                      type="button"
-                      className="primary"
-                      disabled={loading}
-                      onClick={() => void runAction({ action: 'init' }, 'Git repository initialized.')}
-                    >
-                      <GitBranch size={14} /> Initialize Git
-                    </button>
-                  )}
-                  {root && (
-                    <button
-                      type="button"
-                      className="secondary"
-                      aria-label="Refresh repository"
-                      disabled={loading}
-                      onClick={() => void loadRepo()}
-                    >
-                      <RefreshCw size={14} /> Refresh
-                    </button>
-                  )}
-                </div>
+                {isRepo && <dl className="git-stats">
+                  <div><dt>Staged</dt><dd>{staged}</dd></div>
+                  <div><dt>Changed files</dt><dd>{files.length}</dd></div>
+                  <div><dt>Branches</dt><dd>{git.branches.length}</dd></div>
+                  <div><dt>Stashes</dt><dd>{git.stashes?.length ?? 0}</dd></div>
+                </dl>}
+                {isRepo && <p className="git-remotes"><span><b>Folder</b> <code>{root}</code></span>{git.remotes?.map(remote => <span key={remote.name}><b>{remote.name}</b> <code>{remote.url}</code></span>)}</p>}
               </div>
 
-              {isRepo && (
-                <div className="preference-row">
-                  <div className="preference-copy">
-                    <span className="preference-title">Remote sync</span>
-                    <span className="preference-desc">
-                      {git.remotes?.length
-                        ? git.remotes.map(r => `${r.name} (${r.url})`).join(', ')
-                        : 'No remotes configured.'}
-                    </span>
-                  </div>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      className="secondary"
-                      disabled={loading || !git.remotes?.length}
-                      onClick={() => void runAction({ action: 'fetch' }, 'Fetched remotes.')}
-                    >
-                      <RefreshCw size={14} /> Fetch
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary"
-                      disabled={loading || !git.remotes?.length}
-                      onClick={() => void runAction({ action: 'pull' }, 'Pulled fast-forward changes.')}
-                    >
-                      <ArrowDownToLine size={14} /> Pull
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary"
-                      disabled={loading || !git.remotes?.length}
-                      onClick={() =>
-                        void runAction(
-                          {
-                            action: 'push',
-                            remote: !git.upstream ? git.remotes?.[0]?.name : undefined,
-                            branch: !git.upstream && git.branch ? git.branch : undefined,
-                            setUpstream: !git.upstream,
-                          },
-                          'Pushed commits to remote.',
-                        )
-                      }
-                    >
-                      <ArrowUpFromLine size={14} /> Push
-                    </button>
-                  </div>
-                </div>
-              )}
-
+              {onOpenReview && (
               <button
                 type="button"
                 className="preference-row preference-nav"
@@ -240,14 +160,15 @@ export function GitSettings({
               >
                 <span className="preference-copy">
                   <span className="preference-title" id="git-review-title">
-                    Open repository review
+                    Review changes
                   </span>
                   <span className="preference-desc" id="git-review-desc">
-                    Stage, unstage, discard, stash, commit, amend, and inspect branch history.
+                    Stage files, commit, push, and browse history, branches and stashes.
                   </span>
                 </span>
                 <ChevronRight size={17} className="preference-nav-chevron" />
               </button>
+              )}
 
               {onOpenWorktrees && (
                 <button
@@ -261,6 +182,17 @@ export function GitSettings({
                       {isRepo
                         ? `${git.worktrees?.length ?? 1} worktree(s) registered in this repository.`
                         : 'Work on multiple branches in parallel isolated folders.'}
+                    </span>
+                  </span>
+                  <ChevronRight size={17} className="preference-nav-chevron" />
+                </button>
+              )}
+              {onOpenPulls && isRepo && (
+                <button type="button" className="preference-row preference-nav" onClick={onOpenPulls}>
+                  <span className="preference-copy">
+                    <span className="preference-title">Pull requests</span>
+                    <span className="preference-desc">
+                      {git.ghAvailable ? 'Review, comment on, and merge pull requests.' : 'Install GitHub CLI (gh) and sign in to see pull requests and issues.'}
                     </span>
                   </span>
                   <ChevronRight size={17} className="preference-nav-chevron" />
@@ -285,7 +217,7 @@ export function GitSettings({
                     );
                   }}
                 >
-                  <div className="field-pair" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <div className="field-pair">
                     <label>
                       <span className="preference-title">Author name</span>
                       <input
@@ -323,72 +255,23 @@ export function GitSettings({
             </section>
           )}
 
-          {isRepo && (
-            <section className="preference-section" aria-labelledby="git-pr-heading">
-              <div className="preference-section-heading">
-                <h2 id="git-pr-heading">Pull requests (GitHub CLI)</h2>
-              </div>
-              <div className="preference-group">
-                <div className="preference-row">
-                  <div className="preference-copy">
-                    <span className="preference-title">GitHub CLI status</span>
-                    <span className="preference-desc">
-                      {git.ghAvailable
-                        ? 'gh CLI detected on PATH. Inspect open pull requests for this repository.'
-                        : 'Install GitHub CLI (gh) to inspect pull requests directly from LM Code.'}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="secondary"
-                    disabled={loading || !git.ghAvailable}
-                    onClick={() => void runAction({ action: 'ghPullRequests' }, '')}
-                  >
-                    <GitPullRequest size={14} /> Load open PRs
-                  </button>
-                </div>
-                {prs && (
-                  <div className="preference-row preference-row-block">
-                    {prs.length === 0 ? (
-                      <span className="preference-desc">No open pull requests found.</span>
-                    ) : (
-                      <ul style={{ margin: 0, paddingLeft: 18, display: 'grid', gap: 6 }}>
-                        {prs.map(pr => (
-                          <li key={pr.number}>
-                            <strong>#{pr.number}</strong> {pr.title}{' '}
-                            <span className="preference-desc">
-                              ({pr.headRefName}{pr.author?.login ? ` · @${pr.author.login}` : ''})
-                            </span>{' '}
-                            {pr.url && (
-                              <a
-                                href={pr.url}
-                                target="_blank"
-                                rel="noreferrer"
-                                aria-label={`Open PR #${pr.number}`}
-                                onClick={sidebar && /^https?:\/\//i.test(pr.url) ? event => {
-                                  if (!isPlainPrimaryClick(event)) return;
-                                  event.preventDefault();
-                                  sidebar.openLink(pr.url, { title: `PR #${pr.number}`, linkKind: 'pr' });
-                                } : undefined}
-                              >
-                                <ExternalLink size={12} />
-                              </a>
-                            )}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                )}
-              </div>
-            </section>
-          )}
-
           <section className="preference-section" aria-labelledby="git-prefs-heading">
             <div className="preference-section-heading">
-              <h2 id="git-prefs-heading">Diff &amp; stash defaults</h2>
+              <h2 id="git-prefs-heading">Behavior</h2>
             </div>
             <div className="preference-group">
+              <label className="preference-row">
+                <span className="preference-copy">
+                  <span className="preference-title">Check remotes automatically</span>
+                  <span className="preference-desc">Fetches every few minutes while a Git view is open, so incoming commits show up. It never changes your files, and stops in Offline mode.</span>
+                </span>
+                <input
+                  type="checkbox"
+                  className="switch"
+                  checked={prefs.autoFetch}
+                  onChange={e => updatePrefs({ autoFetch: e.target.checked })}
+                />
+              </label>
               <div className="preference-row">
                 <div className="preference-copy">
                   <span className="preference-title">Default diff layout</span>
@@ -410,6 +293,7 @@ export function GitSettings({
                 </span>
                 <input
                   type="checkbox"
+                  className="switch"
                   checked={prefs.stashIncludeUntracked}
                   onChange={e => updatePrefs({ stashIncludeUntracked: e.target.checked })}
                 />
@@ -419,16 +303,6 @@ export function GitSettings({
         </>
       )}
 
-      {notice && (
-        <p role="status" className="catalog-notice">
-          {notice}
-        </p>
-      )}
-      {error && (
-        <p className="error-banner" role="alert">
-          {error}
-        </p>
-      )}
     </div>
   );
 }

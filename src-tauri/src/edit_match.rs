@@ -77,6 +77,7 @@ impl MatchReport {
     }
 
     /// A human-readable description of how the match was made, for the tool result.
+    #[cfg(test)]
     pub fn describe(&self) -> String {
         match self.kind {
             MatchKind::Exact => "exact match".to_string(),

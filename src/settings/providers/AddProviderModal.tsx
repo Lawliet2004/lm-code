@@ -24,6 +24,7 @@ export function AddProviderModal({
   );
   const [displayName, setDisplayName] = useState('');
   const [binaryPath, setBinaryPath] = useState('');
+  const [args, setArgs] = useState('');
   const [homePath, setHomePath] = useState('');
   const [shadowHomePath, setShadowHomePath] = useState('');
 
@@ -36,7 +37,8 @@ export function AddProviderModal({
       driver: descriptor.kind,
       displayName: displayName.trim() || descriptor.displayName,
       binaryPath: binaryPath.trim(),
-      homePath: homePath.trim(),
+      ...(descriptor.kind === 'acp' ? { launchArgs: args.split('\n').map(arg => arg.trim()).filter(Boolean) } : {}),
+      homePath: descriptor.kind === 'acp' ? '' : homePath.trim(),
       shadowHomePath: descriptor.supportsShadowHome ? shadowHomePath.trim() : '',
       enabled: true,
     });
@@ -108,19 +110,20 @@ export function AddProviderModal({
               />
             </label>
 
-            <p className="ph-field-desc">
+            {selectedDriver === 'acp' ? <p className="ph-field-desc">{descriptor.safetyNote}</p> : <p className="ph-field-desc">
               LM Code creates a separate profile. Sign in with{' '}
               {selectedDriver === 'antigravity'
                 ? 'Google'
                 : formatDriverLabel(selectedDriver)}{' '}
               after adding it.
-            </p>
-            <details className="ph-advanced">
+            </p>}
+            <details className="ph-advanced" open={selectedDriver === 'acp' || undefined}>
             <summary>Custom CLI paths</summary>
             <label>
-              Binary path (optional)
+              {selectedDriver === 'acp' ? 'Absolute executable path' : 'Binary path (optional)'}
               <input
                 type="text"
+                required={selectedDriver === 'acp'}
                 aria-label="New provider binary path"
                 placeholder={descriptor.defaultBinary}
                 value={binaryPath}
@@ -130,7 +133,13 @@ export function AddProviderModal({
               />
             </label>
 
-            <label>
+            {selectedDriver === 'acp' && <label>
+              Arguments (one per line)
+              <textarea aria-label="ACP launch arguments" value={args} disabled={busy}
+                placeholder="--acp" spellCheck={false} onChange={e => setArgs(e.target.value)} />
+              <small className="ph-field-desc">Each line is one argument. Leave out shell quotes and credentials.</small>
+            </label>}
+            {selectedDriver !== 'acp' && <label>
               {descriptor.supportsShadowHome ? 'CODEX_HOME path (optional)' : 'Profile / home directory (optional)'}
               <input
                 type="text"
@@ -144,7 +153,7 @@ export function AddProviderModal({
               <small className="ph-field-desc">
                 Leave empty to get a separate folder, so this account's login doesn't replace your existing one.
               </small>
-            </label>
+            </label>}
 
             {descriptor.supportsShadowHome && (
               <label>

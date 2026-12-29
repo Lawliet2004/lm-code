@@ -9,7 +9,6 @@ const original = await invoke('bootstrap');
 let chat;
 try {
   await invoke('save_preferences', { preferences: { ...original.preferences, maxTokens: 512, temperature: 0 } });
-  if (original.runtime.phase !== 'ready') await invoke('load_model');
   chat = await invoke('create_conversation');
   const title = `Retry acceptance ${randomUUID().slice(0, 8)}`;
   await invoke('rename_conversation', { id: chat.id, title });
@@ -37,6 +36,5 @@ try {
   await invoke('cancel_generation');
   await expect.poll(async () => { try { await invoke('save_preferences', { preferences: original.preferences }); return true; } catch { return false; } }, { timeout: 30000 }).toBe(true);
   if (chat) { await invoke('delete_conversation', { id: chat.id }); await page.evaluate(id => localStorage.removeItem(`lmcode-draft:${id}`), chat.id); }
-  if (original.runtime.phase !== 'ready') await invoke('unload_model');
   await page.reload(); await browser.close();
 }

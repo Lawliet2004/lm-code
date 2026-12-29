@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 import type { PermissionRuleView } from '../lib/types';
+import { SettingsLoadError } from '../settings/SettingsLayout';
 
 const ACTIONS: PermissionRuleView['action'][] = ['command', 'path', 'tool', 'host'];
 const EFFECTS: PermissionRuleView['effect'][] = ['allow', 'ask', 'deny'];
@@ -12,6 +13,12 @@ const HINTS: Record<PermissionRuleView['action'], string> = {
   path: 'A workspace path. "**" crosses directories, "*" does not. "src/**" matches every file under src.',
   tool: 'A tool name, optionally with a trailing "*" to cover a family.',
   host: 'A web host. "*.example.com" matches api.example.com but not example.com.',
+};
+const EXAMPLES: Record<PermissionRuleView['action'], string> = {
+  command: 'cargo test*',
+  path: 'src/**',
+  tool: 'workspace_*',
+  host: '*.example.com',
 };
 
 interface DraftRule extends PermissionRuleView {
@@ -31,38 +38,36 @@ function makeDraft(rule: PermissionRuleView, idx: number): DraftRule {
  * a prompt even under full access. Rules are never written by the model.
  */
 export function PermissionRulesSettings() {
-  const [rules, setRules] = useState<DraftRule[]>([]);
+  // Null until the saved rules are known. Saving replaces every rule, so an
+  // unread list must never look like an empty one that can be edited.
+  const [rules, setRules] = useState<DraftRule[] | null>(nativeAvailable ? null : []);
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [loaded, setLoaded] = useState(!nativeAvailable);
+  const [loadError, setLoadError] = useState('');
+  const request = useRef(0);
 
-  useEffect(() => {
+  const load = useCallback(async () => {
     if (!nativeAvailable) return;
-    let live = true;
-    void api
-      .listPermissionRules()
-      .then(value => {
-        if (live) {
-          setRules(value.map(makeDraft));
-          setLoaded(true);
-          setDirty(false);
-        }
-      })
-      .catch(err => {
-        if (live) {
-          setError(errorMessage(err));
-          setLoaded(true);
-        }
-      });
-    return () => {
-      live = false;
-    };
+    const id = ++request.current;
+    setLoadError('');
+    try {
+      const value = await api.listPermissionRules();
+      if (id !== request.current) return;
+      setRules(value.map(makeDraft));
+      setDirty(false);
+    } catch (err) {
+      if (id === request.current) setLoadError(errorMessage(err));
+    }
   }, []);
+  useEffect(() => {
+    void load();
+    return () => { request.current++; };
+  }, [load]);
 
-  const save = async (next: DraftRule[]) => {
-    if (!nativeAvailable) return;
+  const save = async (next: DraftRule[] | null) => {
+    if (!nativeAvailable || !next) return;
     for (let i = 0; i < next.length; i += 1) {
       if (!next[i].resource.trim()) {
         setError(`Rule ${i + 1}: enter a resource pattern before saving.`);
@@ -94,7 +99,7 @@ export function PermissionRulesSettings() {
     setStatus('');
     setError('');
     setRules(current =>
-      current.map((rule, position) => (position === index ? { ...rule, ...patch } : rule)),
+      current?.map((rule, position) => (position === index ? { ...rule, ...patch } : rule)) ?? null,
     );
   };
 
@@ -122,7 +127,13 @@ export function PermissionRulesSettings() {
           <p>Match by tool alias, shell command prefix, file path glob, or web host.</p>
         </div>
         <div className="preference-group">
-          {!loaded ? (
+          {loadError ? (
+            <SettingsLoadError what="permission rules" error={loadError} onRetry={() => void load()}>
+              <button type="button" className="secondary" onClick={() => { setLoadError(''); setRules([]); }}>
+                Start a new list
+              </button>
+            </SettingsLoadError>
+          ) : rules === null ? (
             <p className="panel-empty" role="status">
               Loading rules…
             </p>
@@ -152,7 +163,7 @@ export function PermissionRulesSettings() {
                     aria-label={`Rule ${index + 1} resource`}
                     disabled={!nativeAvailable || busy}
                     value={rule.resource}
-                    placeholder={HINTS[rule.action]}
+                    placeholder={EXAMPLES[rule.action]}
                     title={HINTS[rule.action]}
                     onChange={event => update(index, { resource: event.target.value })}
                   />
@@ -181,7 +192,7 @@ export function PermissionRulesSettings() {
                       setDirty(true);
                       setStatus('');
                       setRules(current =>
-                        current.filter((_, position) => position !== index),
+                        current?.filter((_, position) => position !== index) ?? null,
                       );
                     }}
                   >
@@ -195,13 +206,13 @@ export function PermissionRulesSettings() {
             <button
               type="button"
               className="secondary"
-              disabled={!nativeAvailable || busy || !loaded}
+              disabled={!nativeAvailable || busy || !rules}
               onClick={() => {
                 setDirty(true);
                 setStatus('');
                 setRules(current => [
-                  ...current,
-                  makeDraft({ action: 'command', resource: '', effect: 'allow' }, current.length),
+                  ...(current ?? []),
+                  makeDraft({ action: 'command', resource: '', effect: 'allow' }, current?.length ?? 0),
                 ]);
               }}
             >
@@ -211,7 +222,7 @@ export function PermissionRulesSettings() {
             <button
               type="button"
               className="primary"
-              disabled={!nativeAvailable || busy || !loaded || !dirty}
+              disabled={!nativeAvailable || busy || !rules || !dirty}
               onClick={() => void save(rules)}
             >
               {busy ? 'Saving…' : 'Save rules'}

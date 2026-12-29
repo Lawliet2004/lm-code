@@ -1865,6 +1865,101 @@ impl Workspace {
     }
 }
 
+/// Apply one patch per repository. All locks are held together, every patch is
+/// checked before the first write, and a failure puts back the repositories
+/// that were already written. Each repository keeps its own recovery journal,
+/// so a crash can still leave some written and others not.
+pub(crate) fn transact_across(
+    targets: Vec<(String, Arc<Workspace>, Value)>,
+) -> Result<Value, String> {
+    // One order for every caller, so two edits can never wait on each other.
+    let mut order: Vec<&Arc<Workspace>> = targets.iter().map(|(_, workspace, _)| workspace).collect();
+    order.sort_by(|a, b| a.root.cmp(&b.root));
+    let mut guards = Vec::new();
+    for workspace in order {
+        guards.push(
+            workspace
+                .transaction_lock
+                .write()
+                .map_err(|_| "Workspace transaction lock unavailable.")?,
+        );
+    }
+    let mut prepared = Vec::new();
+    for (name, workspace, arguments) in &targets {
+        let checked = (|| {
+            ensure_clear(&workspace.directory)?;
+            let desired = workspace.patch_desired(arguments.clone())?;
+            let mut undo = Vec::new();
+            for item in &desired {
+                super::valid_path(&item.path, false)?;
+                let before = bytes(&workspace.directory, &item.path, MAX_FILE)?;
+                match (&item.expected, &before) {
+                    (Some(expected), Some(data)) => require_hash(expected, data)?,
+                    (Some(_), None) => return Err(format!("'{}' does not exist.", item.path)),
+                    (None, Some(_)) => return Err(format!("'{}' already exists.", item.path)),
+                    (None, None) => {}
+                }
+                let permissions = match &before {
+                    Some(_) => Some(
+                        workspace
+                            .directory
+                            .symlink_metadata(&item.path)
+                            .map_err(io)?
+                            .permissions(),
+                    ),
+                    None => None,
+                };
+                undo.push(Desired {
+                    path: item.path.clone(),
+                    expected: item.after.as_deref().map(hash),
+                    after: before,
+                    permissions,
+                });
+            }
+            Ok((desired, undo))
+        })();
+        let checked = checked.map_err(|error: String| format!("Nothing was changed. {name}: {error}"))?;
+        prepared.push((name, workspace, checked));
+    }
+    let mut results: Vec<Value> = Vec::new();
+    let mut done: Vec<(usize, &Arc<Workspace>, Vec<Desired>)> = Vec::new();
+    let mut failure = None;
+    for (index, (name, workspace, (desired, undo))) in prepared.into_iter().enumerate() {
+        if failure.is_some() {
+            results.push(json!({"repository":name,"status":"not_started"}));
+            continue;
+        }
+        let mut result = workspace
+            .transact(desired, &[])
+            .unwrap_or_else(|error| json!({"isError":true,"status":"rolled_back","message":error}));
+        if result["status"] == "committed" {
+            done.push((index, workspace, undo));
+        } else {
+            failure = Some(format!("{name}: {}", result["message"].as_str().unwrap_or("The edit failed.")));
+        }
+        result["repository"] = json!(name);
+        results.push(result);
+    }
+    let Some(failure) = failure else {
+        return Ok(json!({"status":"committed","repositories":results}));
+    };
+    for (index, workspace, undo) in done.into_iter().rev() {
+        let outcome = workspace.transact(undo, &[]);
+        let restored = outcome.as_ref().is_ok_and(|value| value["status"] == "committed");
+        let name = results[index]["repository"].clone();
+        results[index] = if restored {
+            json!({"repository":name,"status":"rolled_back"})
+        } else {
+            let detail = outcome.map_or_else(|error| error, |value| value["message"].to_string());
+            json!({"repository":name,"status":"changed","message":format!("This repository keeps the edit because it could not be put back: {detail}")})
+        };
+    }
+    let clean = results
+        .iter()
+        .all(|item| matches!(item["status"].as_str(), Some("rolled_back" | "not_started")));
+    Ok(json!({"isError":true,"status":if clean {"rolled_back"} else {"partial"},"message":failure,"repositories":results}))
+}
+
 pub(super) fn definitions() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
     let path = json!({"type":"string","minLength":1,"maxLength":4096});
     let hash = json!({"type":"string","pattern":"^[a-fA-F0-9]{64}$"});

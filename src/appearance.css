@@ -117,7 +117,7 @@
 /* Render the 18px top fade as a non-scrolling overlay so the transcript scroll
    layer stays on the compositor fast path without an offscreen mask pass. */
 .desktop-app .chat-transcript { position: relative; }
-:root:is(:not([data-home-wallpaper]), [data-home-wallpaper=none]) .desktop-app .chat-transcript::before {
+:root:is(:not([data-home-wallpaper]), [data-home-wallpaper=none]) .desktop-app .chat-content.chat-transcript::before {
   content: '';
   position: absolute;
   inset: 0 0 auto;
@@ -145,7 +145,7 @@
   background-image: linear-gradient(to bottom, var(--gloss-highlight), transparent 22%, var(--gloss-wash));
   border-right: 0;
 }
-:root[data-finish=glossy] .desktop-app :is(.settings-page .preference-group, .settings-navigation-group > button.selected,
+:root[data-finish=glossy] .desktop-app :is(.settings-page :is(.preference-group, .projects-card), .settings-navigation-group > button.selected,
   .appearance-chat-input, .appearance-chat-sample p, .chat-transcript .message-user-bubble, .sidechat-message-user) {
   background-image: var(--gloss-surface);
   border-color: var(--gloss-edge);
@@ -246,20 +246,29 @@
 :root[data-glass] .desktop-app .setup-hint button { color: var(--accent-strong); }
 :root[data-glass] .desktop-app .workspace-empty button:hover { background: var(--crystal-field); }
 
-/* WebKitGTK otherwise re-samples the scrolling surface behind the fixed
-   chrome on every hover. Keep the glass tint and rim on a static backing. */
-:root[data-webkit-gtk][data-glass] {
+/* WebKitGTK (especially with DMA-BUF/compositing disabled on Linux) re-samples
+   the full backing surface on every scroll, hover, and streaming frame when
+   backdrop-filter blur is active. Disable blur across all WebKitGTK modes
+   (glass, glossy finish, wallpaper, and component overlays) while keeping clean
+   translucent/solid tints. */
+:root[data-webkit-gtk] {
   --crystal-blur: none;
   --gloss-blur: none;
+}
+:root[data-webkit-gtk][data-glass] {
   --crystal-panel: color-mix(in srgb, var(--sidebar) 94%, transparent);
   --crystal-field: color-mix(in srgb, var(--input) 94%, transparent);
 }
-:root[data-webkit-gtk][data-glass] .desktop-app .conversation-topbar::before {
+:root[data-webkit-gtk] .desktop-app .conversation-topbar::before {
   -webkit-mask-image: none;
   mask-image: none;
   inset-block-end: 0;
 }
-:root[data-webkit-gtk][data-glass] .desktop-app .chat-home :is(.composer-meta-item, .composer-meta-bar .composer-plan-label, .welcome) {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+:root[data-webkit-gtk] :is(.settings-modal, .app-menu, .composer-meta-item, .composer-meta-bar .composer-plan-label, .welcome, .pv-panel, .voice-pill, .selection-quote-toolbar, .drop-overlay, .appearance-chat-input, .lightbox-zoom-hint, .project-folder-backdrop, .st-modal-dialog, .voice-pill-hud[data-surface='frosted']),
+:root[data-webkit-gtk] .tool-approval::backdrop,
+:root[data-webkit-gtk] .st-modal-dialog::backdrop,
+:root[data-webkit-gtk] .image-lightbox-overlay::backdrop,
+:root[data-webkit-gtk] dialog.kw-fullscreen-dialog::backdrop {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
 }

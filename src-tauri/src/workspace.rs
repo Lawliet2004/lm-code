@@ -52,6 +52,7 @@ pub(crate) fn is_write_call(name: &str) -> bool {
             | "move_directory"
             | "copy_directory"
             | "notebook_edit"
+            | crate::repositories::EDIT
     )
 }
 
@@ -518,7 +519,7 @@ fn default_outline_symbols() -> usize {
     120
 }
 
-fn extract_outline_symbols(path: &str, text: &str, max_symbols: usize) -> (Vec<String>, bool) {
+pub(crate) fn extract_outline_symbols(path: &str, text: &str, max_symbols: usize) -> (Vec<String>, bool) {
     let ext = Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
@@ -779,6 +780,22 @@ pub(crate) fn unified_diff(path: &str, before: &str, after: &str) -> String {
     }
     diff
 }
+/// A bare operating system error names neither the path nor the fix.
+fn explain_path_error(error: String, path: Option<&str>) -> String {
+    let Some(path) = path else { return error };
+    if error.starts_with("No such file or directory (os error") {
+        format!("{path} does not exist in this workspace. Check the path with glob_files or list_files.")
+    } else if error.starts_with("Not a directory (os error") {
+        format!("{path} is a file or is inside a file. This tool needs a folder path.")
+    } else if error.starts_with("Is a directory (os error") {
+        format!("{path} is a folder. This tool needs a file path.")
+    } else if error.starts_with("Permission denied (os error") {
+        format!("The operating system denied access to {path}.")
+    } else {
+        error
+    }
+}
+
 impl Workspace {
     pub(crate) fn permission_roots(&self) -> (&Path, &Path) {
         (&self.selected_root, &self.root)
@@ -1036,6 +1053,20 @@ impl Workspace {
     }
 
     pub(crate) fn call_with_cancellation(
+        &self,
+        name: &str,
+        arguments: Value,
+        cancel: Option<&tokio::sync::watch::Receiver<()>>,
+    ) -> Result<Value, String> {
+        let path = arguments["path"]
+            .as_str()
+            .or_else(|| arguments["source"].as_str())
+            .map(str::to_owned);
+        self.dispatch_call(name, arguments, cancel)
+            .map_err(|error| explain_path_error(error, path.as_deref()))
+    }
+
+    fn dispatch_call(
         &self,
         name: &str,
         arguments: Value,
@@ -1769,7 +1800,7 @@ impl Workspace {
 pub struct WorkspaceView {
     path: String,
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_workspace(state: tauri::State<'_, crate::AppState>) -> Result<WorkspaceView, String> {
     Ok(WorkspaceView {
         path: state.database()?.workspace_path()?,
@@ -1798,6 +1829,23 @@ pub async fn set_workspace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn path_errors_name_the_path_instead_of_an_os_code() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("a.txt"), "text").unwrap();
+        let workspace = Workspace::open(directory.path().to_str().unwrap()).unwrap();
+        for (tool, path, expected) in [
+            ("list_files", "a.txt", "needs a folder path"),
+            ("read_file", "missing.txt", "missing.txt does not exist"),
+        ] {
+            let error = workspace.call(tool, json!({"path": path})).unwrap_err();
+            assert!(error.contains(expected), "{tool}: {error}");
+            assert!(!error.contains("os error"), "{tool}: {error}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn sensitive_files_cannot_be_accessed_through_internal_link_aliases() {

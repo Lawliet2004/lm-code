@@ -1,14 +1,17 @@
+import { flushSync } from 'react-dom';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { promptPreviewText } from '../lib/attachments';
 import { quotePreviewText } from '../lib/quotes';
 import type { Message, SessionEvent } from '../lib/types';
-import { activitySegments } from './ActivityTimeline';
+import { activitySegments } from '../lib/activityTools';
 
 interface Props {
   turns: Message[][];
   activity: SessionEvent[][];
   scrollRef: RefObject<HTMLDivElement | null>;
   messagesRef: RefObject<HTMLDivElement | null>;
+  first?: number;
+  reveal?: (index: number) => void;
   onNavigate: (target: HTMLElement) => void;
 }
 
@@ -53,10 +56,11 @@ function readingIndex(scroll: HTMLElement, prompts: HTMLCollectionOf<Element>, c
   return start;
 }
 
-export const TurnNavigator = memo(function TurnNavigator({ turns, activity, scrollRef, messagesRef, onNavigate }: Props) {
+export const TurnNavigator = memo(function TurnNavigator({ turns, activity, scrollRef, messagesRef, onNavigate, first = 0, reveal }: Props) {
   // A restored transcript can begin with assistant or tool history.
   const offset = turns[0]?.[0].role === 'user' ? 0 : 1;
   const count = turns.length - offset;
+  const hidden = Math.max(0, first - offset);
   const [active, setActive] = useState(count - 1);
   const [preview, setPreview] = useState<Preview | null>(null);
   const previewIndex = preview?.index;
@@ -75,28 +79,43 @@ export const TurnNavigator = memo(function TurnNavigator({ turns, activity, scro
     // A saved, unsent request can only appear after the last of these prompts.
     const prompts = messages.getElementsByClassName('message-user');
     const update = () => {
-      if (prompts.length < count) return;
-      const index = readingIndex(scroll, prompts, count);
+      const virtual = messages.querySelector('.virtual-turns');
+      const length = virtual ? virtual.getElementsByClassName('message-user').length : count - hidden;
+      if (!length || prompts.length < length) return;
+      const position = readingIndex(scroll, prompts, length);
+      const index = virtual ? Number(prompts[position].closest<HTMLElement>('[data-turn-index]')?.dataset.turnIndex) - offset : hidden + position;
       // Multiple short turns may share the same bottom-clamped destination.
       const currentTarget = selected.current;
-      if (currentTarget !== null && index === count - 1 && document.activeElement === prompts[currentTarget] &&
-          prompts[currentTarget].getBoundingClientRect().top >= scroll.getBoundingClientRect().top) {
+      const focused = document.activeElement;
+      if (currentTarget !== null && currentTarget >= hidden && index === count - 1 && focused?.classList.contains('message-user') &&
+          messages.contains(focused) && focused.getBoundingClientRect().top >= scroll.getBoundingClientRect().top) {
         setActive(currentTarget);
       } else {
         setActive(index);
       }
     };
+    let frame: number | null = null;
+    let dirty = false;
+    const scheduleUpdate = () => {
+      if (frame !== null) { dirty = true; return; }
+      update();
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        if (dirty) { dirty = false; update(); }
+      });
+    };
     selected.current = null;
     update();
     scroll.addEventListener('scroll', update, { passive: true });
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleUpdate);
     observer?.observe(scroll);
     observer?.observe(messages);
     return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
       scroll.removeEventListener('scroll', update);
       observer?.disconnect();
     };
-  }, [count, scrollRef, messagesRef]);
+  }, [count, hidden, scrollRef, messagesRef, offset]);
 
   useLayoutEffect(() => {
     const list = track.current;
@@ -156,17 +175,22 @@ export const TurnNavigator = memo(function TurnNavigator({ turns, activity, scro
   const answer = useMemo(() => turn && events ? answerPreview(turn, events) : '', [turn, events]);
 
   const jump = useCallback((index: number) => {
-    const target = messagesRef.current?.getElementsByClassName('message-user')[index] as HTMLElement | undefined;
+    const list = messagesRef.current;
+    if (!list) return;
+    if (reveal && (index < hidden || list.querySelector('.virtual-turns'))) flushSync(() => reveal(index + offset));
+    const target = list.querySelector('.virtual-turns')
+      ? list.querySelector<HTMLElement>(`[data-turn-index="${index + offset}"] .message-user`)
+      : list.getElementsByClassName('message-user')[index < hidden ? 0 : index - hidden] as HTMLElement | undefined;
     if (!target) return;
     selected.current = index;
     setActive(index);
     setPreview(null);
     onNavigate(target);
-  }, [messagesRef, onNavigate]);
+  }, [messagesRef, onNavigate, hidden, offset, reveal]);
 
   if (count < 2) return null;
 
-  return <nav className="turn-navigator" aria-label="Conversation turns"
+  return <nav className="turn-navigator" aria-label="Thread turns"
     onMouseLeave={() => setPreview(null)}
     onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setPreview(null); }}>
     <div className="turn-track" ref={track} onKeyDown={event => {

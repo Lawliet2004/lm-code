@@ -1,0 +1,33 @@
+/* Most pages open within a frame or two, so the note waits before it shows. */
+.section-loading {
+  margin: 0;
+  padding: 16px;
+  color: var(--muted);
+  font-size: 13px;
+  animation: section-loading .15s step-end;
+}
+@keyframes section-loading { from { opacity: 0; } to { opacity: 1; } }
+
+.section-failure {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  max-width: 560px;
+  padding: 24px;
+  overflow-wrap: anywhere;
+}
+.section-failure h2 { margin: 0; color: var(--text); font-size: 16px; font-weight: 600; }
+.section-failure p { margin: 0; color: var(--secondary); font-size: 13px; }
+.section-failure pre {
+  max-width: 100%;
+  max-height: 160px;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  color: var(--code-fg);
+  font: 12px/1.5 var(--font-mono);
+  white-space: pre-wrap;
+}

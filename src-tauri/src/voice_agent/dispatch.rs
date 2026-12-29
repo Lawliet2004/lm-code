@@ -106,7 +106,7 @@ pub fn resolve_workspace_for_prompt(
                             }))
             })
             .collect();
-        matched_projects.sort_by(|a, b| b.name.len().cmp(&a.name.len()));
+        matched_projects.sort_by_key(|a| std::cmp::Reverse(a.name.len()));
         if matched_projects.len() == 1 {
             let proj = matched_projects[0];
             return ResolvedWorkspace::RegisteredProject {
@@ -136,7 +136,7 @@ pub fn resolve_workspace_for_prompt(
                         }
                     })
                     .collect();
-                child_matches.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+                child_matches.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
                 if child_matches.len() == 1 {
                     let (_, matched_path) = &child_matches[0];
                     // If this child is also a registered project, prefer filing under it.
@@ -213,10 +213,40 @@ impl FollowUpQueues {
     }
 
     fn push(&self, conversation_id: &str, item: QueuedFollowUp) -> usize {
+        const MAX_PER_CONVERSATION: usize = 16;
+        const MAX_TOTAL_QUEUED: usize = 64;
         let mut map = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+        let total: usize = map.values().map(VecDeque::len).sum();
+        if total >= MAX_TOTAL_QUEUED {
+            // Drop the oldest queued item across any non-empty queue so total memory stays bounded.
+            if let Some(oldest_key) = map
+                .iter()
+                .find(|(_, q)| !q.is_empty())
+                .map(|(k, _)| k.clone())
+            {
+                if let Some(q) = map.get_mut(&oldest_key) {
+                    q.pop_front();
+                    if q.is_empty() {
+                        map.remove(&oldest_key);
+                    }
+                }
+            }
+        }
         let q = map.entry(conversation_id.to_string()).or_default();
+        while q.len() >= MAX_PER_CONVERSATION {
+            q.pop_front();
+        }
         q.push_back(item);
         q.len()
+    }
+
+    pub fn clear(&self, conversation_id: &str) {
+        if let Ok(mut map) = self.queues.lock() {
+            map.remove(conversation_id);
+        }
+        if let Ok(mut set) = self.draining.lock() {
+            set.remove(conversation_id);
+        }
     }
 
     fn pop(&self, conversation_id: &str) -> Option<QueuedFollowUp> {
@@ -367,9 +397,10 @@ fn create_voice_conversation(
 
     let instance_id = {
         let configured = config.target_instance_id.trim();
-        if !configured.is_empty()
-            && (configured == ProviderDriverKind::Native.id() || hub.instance(configured).is_some())
-        {
+        if !configured.is_empty() {
+            if configured != ProviderDriverKind::Native.id() && hub.instance(configured).is_none() {
+                return Err("The selected voice agent is unavailable. Choose a new target in Voice Agent settings.".into());
+            }
             configured.to_string()
         } else if !hub.default_instance_id.trim().is_empty() {
             hub.default_instance_id.trim().to_string()
@@ -509,7 +540,7 @@ async fn execute_headless_turn(
         let seen_cb = seen_approvals.clone();
         let notify_enabled = desktop_notifications;
 
-        let channel: Channel<Value> = Channel::new(move |body| {
+        let channel: Channel<tauri::ipc::InvokeResponseBody> = Channel::new(move |body| {
             if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
                 if let Ok(val) = serde_json::from_str::<Value>(&raw) {
                     if notify_enabled {
@@ -548,6 +579,7 @@ async fn execute_headless_turn(
 
         let result = crate::chat::send_registered_turn(
             &state,
+            None,
             conversation_id.to_string(),
             content.clone(),
             None,

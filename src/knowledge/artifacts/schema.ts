@@ -5,7 +5,6 @@ import { ARTIFACT_LIMITS } from './limits';
 
 export { ARTIFACT_LIMITS };
 
-export const ARTIFACT_SCHEMA_VERSION = 1;
 
 const safeId = z
   .string()

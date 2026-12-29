@@ -15,6 +15,7 @@ it('uses the owned process stop control and updates its terminal state', async (
   mocks.stopOwnedProcess.mockResolvedValue(snapshot('stopped'));
   const cancel = vi.fn();
   render(<Chat messages={[message('start', 'process_start', 'running')]} generating={false} ready={false} loading={false} onSend={async () => {}} onCancel={cancel} onConfigure={() => {}} />);
+  await screen.findByTestId('command-run-card');
   expect(screen.queryByRole('button', { name: 'Stop process' })).toBeNull();
   fireEvent.click(screen.getByTestId('command-run-card').querySelector('summary')!);
   await screen.findByText('process output');

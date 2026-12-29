@@ -57,10 +57,11 @@ describe('GitSettings, WorktreesSettings, and ReviewPanel', () => {
     mocks.confirm.mockResolvedValue(true);
   });
 
-  it('displays repo status, saves local identity, and loads PRs in GitSettings', async () => {
+  it('displays repo status, saves local identity, and links to pull requests', async () => {
     const user = userEvent.setup();
     const onOpenReview = vi.fn();
-    render(<GitSettings root="/repo" onOpenReview={onOpenReview} />);
+    const onOpenPulls = vi.fn();
+    render(<GitSettings root="/repo" onOpenReview={onOpenReview} onOpenPulls={onOpenPulls} />);
 
     await waitFor(() => expect(screen.getByText(/origin\/main · ↑1 ↓0/)).toBeVisible());
     expect(screen.getByLabelText('Git user name')).toHaveValue('Ada');
@@ -73,11 +74,8 @@ describe('GitSettings, WorktreesSettings, and ReviewPanel', () => {
       email: 'ada@example.com',
     });
 
-    mocks.workspaceGitAction.mockResolvedValueOnce({
-      pullRequests: [{ number: 42, title: 'Add git UI', state: 'OPEN', url: 'https://example.com/pr/42', headRefName: 'feature/x', author: { login: 'ada' } }],
-    });
-    await user.click(screen.getByRole('button', { name: /Load open PRs/i }));
-    await waitFor(() => expect(screen.getByText(/Add git UI/)).toBeVisible());
+    await user.click(screen.getByRole('button', { name: /^Pull requests/ }));
+    expect(onOpenPulls).toHaveBeenCalledOnce();
   });
 
   it('lists, adds, and removes non-main worktrees in WorktreesSettings', async () => {
@@ -104,6 +102,32 @@ describe('GitSettings, WorktreesSettings, and ReviewPanel', () => {
       branch: 'feature/next',
       createBranch: true,
     });
+  });
+
+  it('suggests a folder, branches from a chosen base, and opens a worktree', async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn(async () => {});
+    render(<WorktreesSettings root="/repo" onOpen={onOpen} />);
+    await user.click(await screen.findByRole('button', { name: 'Open' }));
+    expect(onOpen).toHaveBeenCalledWith('/repo-wt');
+    await user.type(screen.getByLabelText('Worktree branch'), 'fix/login page');
+    await user.selectOptions(screen.getByLabelText('Start from'), 'main');
+    await user.click(screen.getByRole('button', { name: /Add worktree/i }));
+    expect(mocks.workspaceGitAction).toHaveBeenCalledWith('/repo', {
+      action: 'worktreeAdd', path: '../repo-fix-login-page', branch: 'fix/login page', createBranch: true, base: 'main',
+    });
+  });
+
+  it('forces removal only after naming the uncommitted files it deletes', async () => {
+    const user = userEvent.setup();
+    const reply = mocks.workspaceGitAction.getMockImplementation();
+    mocks.workspaceGitAction.mockImplementation(async (root: string, request: { action: string }) =>
+      request.action === 'worktreeStatus' ? { worktrees: [{ path: '/repo-wt', changed: 2 }] } : reply ? reply(root, request) : baseRepo);
+    render(<WorktreesSettings root="/repo" />);
+    expect(await screen.findByText('2 uncommitted')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Remove worktree /repo-wt' }));
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.stringContaining('2 uncommitted files'), expect.anything());
+    expect(mocks.workspaceGitAction).toHaveBeenCalledWith('/repo', { action: 'worktreeRemove', path: '/repo-wt', confirmed: true, force: true });
   });
 
   it('supports stageAll, discard with confirmation, stash, amend, and commit diff in ReviewPanel', async () => {

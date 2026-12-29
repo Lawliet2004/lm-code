@@ -1047,19 +1047,31 @@ async fn read_output(
     stream_name: &'static str,
     on_chunk: Option<ChunkCallback>,
 ) -> Result<(), String> {
+    const COALESCE_WINDOW: Duration = Duration::from_millis(34);
+    const COALESCE_BYTES: usize = 8192;
     let mut buffer = [0; 4096];
     let mut pending = Vec::new();
+    let mut buffered_text = String::new();
+    let mut last_flush: Option<std::time::Instant> = None;
+    let flush = |cb: &Option<ChunkCallback>, text: &mut String, last: &mut Option<std::time::Instant>| {
+        if !text.is_empty() {
+            if let Some(ref callback) = cb {
+                callback(stream_name, text);
+            }
+            text.clear();
+            *last = Some(std::time::Instant::now());
+        }
+    };
     loop {
         let count = stream
             .read(&mut buffer)
             .await
             .map_err(|error| error.to_string())?;
         if count == 0 {
-            if let Some(ref cb) = on_chunk {
+            if on_chunk.is_some() {
                 let text = crate::terminal_ui::decode(&mut pending, &[], true);
-                if !text.is_empty() {
-                    cb(stream_name, &text);
-                }
+                buffered_text.push_str(&text);
+                flush(&on_chunk, &mut buffered_text, &mut last_flush);
             }
             return Ok(());
         }
@@ -1067,15 +1079,21 @@ async fn read_output(
         let to_take = count.min(available);
         if to_take > 0 {
             output.extend_from_slice(&buffer[..to_take]);
-            if let Some(ref cb) = on_chunk {
+            if on_chunk.is_some() {
                 let chunk_text =
                     crate::terminal_ui::decode(&mut pending, &buffer[..to_take], false);
                 if !chunk_text.is_empty() {
-                    cb(stream_name, &chunk_text);
+                    buffered_text.push_str(&chunk_text);
+                    let due = last_flush.is_none_or(|t| t.elapsed() >= COALESCE_WINDOW)
+                        || buffered_text.len() >= COALESCE_BYTES;
+                    if due {
+                        flush(&on_chunk, &mut buffered_text, &mut last_flush);
+                    }
                 }
             }
         }
         if count > available {
+            flush(&on_chunk, &mut buffered_text, &mut last_flush);
             return Err("Execution output exceeded 64 KiB per stream.".into());
         }
     }
@@ -1409,7 +1427,7 @@ fn finish_execution_result(
     }
     envelope
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_execution_config(
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<ExecutionConfig, String> {
@@ -1428,7 +1446,7 @@ pub async fn save_execution_config(
     state.database()?.save_execution_config(&config)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn detect_interpreters() -> Result<ExecutionConfig, String> {
     Ok(ExecutionConfig::default())
 }

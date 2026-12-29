@@ -1,4 +1,25 @@
-# Plugin tools
+# Plugins
+
+**Settings → Plugins** has two kinds of plugin.
+
+## Marketplace plugins
+
+A marketplace plugin adds MCP servers, skills and rules together. The list is
+`src/lib/pluginCatalog.json`; the backend is `src-tauri/src/plugin_bundles.rs`.
+
+- The **+** button downloads and turns on the skills and activates the rules.
+  MCP servers that need no account connect at once; the others wait for a
+  sign-in or token in the plugin's **MCP servers** tab.
+- Connecting a server from a plugin also lets the current chat use it.
+- Removing a plugin stops its rules and turns off the skills it turned on. A
+  skill another plugin needs stays on. Accounts stay connected and downloaded
+  files stay on disk.
+- Rules join the API harness instructions, for the main agent and its
+  subagents. They grant no permissions. Connected agents never receive them.
+- Every connector and skill in a bundle must exist in `src/lib/catalog.json`.
+  A test checks this.
+
+# Command tools
 
 A plugin is a tool you write, that the model can call. The built-in tool set
 is compiled in; plugins are the extension point for the tools *you* need —
@@ -63,7 +84,7 @@ one broken file never takes the tool catalog down.
 
 ## Managing plugins
 
-**Settings → Plugin tools** lists the installed plugins and any load errors,
+**Settings → Plugins → Command tools** lists the installed plugins and any load errors,
 and creates or removes them.
 
 Because the plugin directory is plain JSON, a plugin can also be written by

@@ -443,7 +443,7 @@ impl Skills {
             }
         }
         if context.len() > 65_536 {
-            return Err("Selected skill instructions exceed 64 KiB. Activate fewer skills for this conversation.".into());
+            return Err("Selected skill instructions exceed 64 KiB. Activate fewer skills for this thread.".into());
         }
         let reader = if include_reader && !ids.is_empty() {
             Some(self.build_reader(ids))
@@ -669,7 +669,17 @@ async fn list(
     };
     let active = ctx.state.database()?.active_skills()?;
     let manager = ctx.state.skills.lock().await.clone();
-    Ok(skill_catalog(&manager, &active, query.as_deref()))
+    let mut result = skill_catalog(&manager, &active, query.as_deref());
+    if let Some(list) = result["skills"].as_array_mut() {
+        let needle = query.unwrap_or_default().trim().to_lowercase();
+        let shared = crate::enterprise::library::skills();
+        list.extend(
+            shared
+                .into_iter()
+                .filter(|item| item.to_string().to_lowercase().contains(&needle)),
+        );
+    }
+    Ok(result)
 }
 
 /// Load one skill's instructions or one file inside its verified package.
@@ -696,6 +706,10 @@ async fn load(
         }
         None => None,
     };
+    if let Some(shared) = crate::enterprise::library::load(skill_id, path.as_deref()) {
+        let (path, content) = shared?;
+        return Ok(skill_load_result(skill_id, &path, &content));
+    }
     let manager = ctx.state.skills.lock().await.clone();
     load_skill(&manager, skill_id, path.as_deref())
 }

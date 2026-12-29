@@ -33,11 +33,6 @@
 //! The command runs with the plugin directory as its working directory, so a
 //! relative script path in a plugin file resolves inside that directory.
 
-// The module is wired into the harness catalog and the command list by the
-// central integration; until that lands nothing outside this file can reach
-// these items, so the reachability lint would only report the wiring gap.
-#![allow(dead_code)]
-
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -420,12 +415,17 @@ pub fn registry(root: &Path) -> Vec<crate::tool_spec::ToolSpec> {
         .collect()
 }
 
-/// Whether an alias names an installed plugin.
-pub fn owns(root: &Path, alias: &str) -> bool {
+pub(crate) fn resolve(root: &Path, alias: &str) -> Option<Plugin> {
     if !valid_name(alias) {
-        return false;
+        return None;
     }
-    load(root).0.into_iter().any(|plugin| plugin.name == alias)
+    load(root).0.into_iter().find(|plugin| plugin.name == alias)
+}
+
+#[cfg(test)]
+async fn execute(root: &Path, name: &str, args: &Value) -> Result<Value, String> {
+    let plugin = resolve(root, name).ok_or_else(|| format!("Unknown plugin '{name}'."))?;
+    run(root, plugin, args).await
 }
 
 /// Execute a plugin tool.
@@ -434,12 +434,7 @@ pub fn owns(root: &Path, alias: &str) -> bool {
 /// call the model made up never reaches the command. A command that exits
 /// with a non-zero status is a FAILED result, not a crash: the exit code
 /// comes back in the envelope.
-pub async fn execute(root: &Path, name: &str, args: &Value) -> Result<Value, String> {
-    let (plugins, _) = load(root);
-    let plugin = plugins
-        .into_iter()
-        .find(|plugin| plugin.name == name)
-        .ok_or_else(|| format!("Unknown plugin '{name}'."))?;
+pub(crate) async fn run(root: &Path, plugin: Plugin, args: &Value) -> Result<Value, String> {
     crate::tool_validation::validate(&plugin.arguments, args)?;
 
     let program = resolve_program(root, &plugin.command[0]).ok_or_else(|| {
@@ -484,26 +479,16 @@ pub async fn execute(root: &Path, name: &str, args: &Value) -> Result<Value, Str
         .stderr()
         .take()
         .ok_or("The plugin produced no stderr pipe.")?;
-    let out_task = tokio::spawn(read_bounded(stdout));
-    let err_task = tokio::spawn(read_bounded(stderr));
-
-    let outcome =
-        tokio::time::timeout(Duration::from_secs(plugin.timeout_seconds), child.wait()).await;
-    let status = match outcome {
-        Ok(result) => result.map_err(|error| format!("The plugin failed: {error}"))?,
-        Err(_) => {
-            let _ = child.start_kill();
-            let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
-            let _ = out_task.await;
-            let _ = err_task.await;
-            return Err(format!(
-                "The plugin '{}' timed out after {} seconds.",
-                plugin.name, plugin.timeout_seconds
-            ));
-        }
+    // A descendant may inherit the pipes after the leader exits. Include
+    // both readers in the deadline and drop them together on cancellation.
+    let work = async {
+        tokio::join!(child.wait(), read_bounded(stdout), read_bounded(stderr))
     };
-    let (stdout_text, stdout_truncated) = out_task.await.unwrap_or_default();
-    let (stderr_text, stderr_truncated) = err_task.await.unwrap_or_default();
+    let (status, (stdout_text, stdout_truncated), (stderr_text, stderr_truncated)) =
+        tokio::time::timeout(Duration::from_secs(plugin.timeout_seconds), work)
+            .await.map_err(|_| format!("The plugin '{}' timed out after {} seconds.",
+                plugin.name, plugin.timeout_seconds))?;
+    let status = status.map_err(|error| format!("The plugin failed: {error}"))?;
     Ok(json!({
         "exit": status.code().unwrap_or(-1),
         "stdout": stdout_text,
@@ -652,7 +637,7 @@ fn is_executable(path: &Path) -> bool {
 }
 
 /// List the installed plugins and any load errors.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_plugins(state: tauri::State<'_, crate::AppState>) -> Result<Vec<PluginView>, String> {
     let root = plugin_root(&state.data_dir);
     let (plugins, errors) = load(&root);
@@ -668,7 +653,7 @@ pub fn list_plugins(state: tauri::State<'_, crate::AppState>) -> Result<Vec<Plug
 }
 
 /// Create or replace one plugin file.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_plugin(
     state: tauri::State<'_, crate::AppState>,
     plugin: PluginInput,
@@ -703,7 +688,7 @@ pub fn save_plugin(
 }
 
 /// Delete one plugin file (including malformed `.json` files by filename stem).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_plugin(state: tauri::State<'_, crate::AppState>, name: String) -> Result<(), String> {
     let _operation = state
         .operation
@@ -800,8 +785,8 @@ mod tests {
         assert!(specs[0].has_output_contract());
         // A plugin always asks: it runs with the user's privileges.
         assert_eq!(specs[0].input["x-lmcode-always-ask"], json!(true));
-        assert!(owns(directory.path(), "deploy"));
-        assert!(!owns(directory.path(), "missing"));
+        assert!(resolve(directory.path(), "deploy").is_some());
+        assert!(resolve(directory.path(), "missing").is_none());
     }
 
     #[test]
@@ -1075,6 +1060,50 @@ mod tests {
         assert!(execute(directory.path(), "missing", &json!({}))
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn cancellation_stops_a_plugin_and_its_child() {
+        let directory = tempfile::tempdir().unwrap();
+        let command = shell("(sleep 1; printf leaked > after) & printf started > ready; wait").unwrap();
+        write(directory.path(), "stoppable", &plugin_file("stoppable", json!(command), ""));
+        let root = directory.path().to_owned();
+        let task = tokio::spawn(async move {
+            execute(&root, "stoppable", &json!({"environment":"x"})).await
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !directory.path().join("ready").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        tokio::time::sleep(Duration::from_millis(1250)).await;
+        assert!(!directory.path().join("after").exists());
+    }
+
+    #[tokio::test]
+    async fn both_output_streams_are_drained_and_bounded() {
+        let bytes = vec![b'a'; MAX_OUTPUT_BYTES * 3];
+        let ((out, cut_out), (err, cut_err)) =
+            tokio::join!(read_bounded(&bytes[..]), read_bounded(&bytes[..MAX_OUTPUT_BYTES]));
+        assert_eq!(out.len(), MAX_OUTPUT_BYTES);
+        assert_eq!(err.len(), MAX_OUTPUT_BYTES);
+        assert!(cut_out);
+        assert!(!cut_err);
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn inherited_output_cannot_extend_the_deadline() {
+        let directory = tempfile::tempdir().unwrap();
+        let command = shell("sleep 10 & exit 0").unwrap();
+        write(directory.path(), "pipes", &plugin_file("pipes", json!(command), r#","timeoutSeconds":1"#));
+        let error = tokio::time::timeout(Duration::from_secs(4),
+            execute(directory.path(), "pipes", &json!({"environment":"x"})))
+            .await.expect("inherited pipe hung").unwrap_err();
+        assert!(error.contains("timed out"), "{error}");
     }
 
     #[tokio::test]

@@ -3,9 +3,7 @@ import {
   classifyExternalLink,
   detectPreviewKind,
   hasCodeMirrorGrammar,
-  isCodePath,
   isImagePath,
-  isMarkdownPath,
   isPdfPath,
   isPlainPrimaryClick,
   prettyFormatJson,
@@ -62,9 +60,6 @@ describe('sidebarLinks', () => {
     expect(isImagePath('diagram.svg', 'image/svg+xml')).toBe(false);
     expect(isPdfPath('spec.pdf')).toBe(true);
     expect(isPdfPath('blob', 'application/pdf')).toBe(true);
-    expect(isMarkdownPath('README.md')).toBe(true);
-    expect(isCodePath('Dockerfile')).toBe(true);
-    expect(isCodePath('config.yaml')).toBe(true);
 
     expect(detectPreviewKind('photo.webp')).toBe('image');
     expect(detectPreviewKind('report.pdf')).toBe('pdf');

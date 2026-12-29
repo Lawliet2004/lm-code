@@ -121,6 +121,13 @@ pub struct RuleSet {
 }
 
 impl RuleSet {
+    pub(crate) fn allows_unattended(&self, alias: &str) -> bool {
+        let last = self.rules.iter().rev().find(|r| {
+            r.action == Action::Tool && tool_matches(&r.resource, alias)
+        });
+        !matches!(last.map(|r| r.effect), Some(Effect::Ask | Effect::Deny))
+    }
+
     /// Catalog filtering only. Dispatch still evaluates every actual resource
     /// against the live rules, including all paths in a multi-file operation.
     pub(crate) fn may_offer_tool(&self, alias: &str) -> bool {
@@ -207,6 +214,7 @@ pub struct SearchPermissions {
     root: std::path::PathBuf,
     canonical_root: std::path::PathBuf,
     alias: String,
+    managed: Option<crate::enterprise::guard::Listing>,
 }
 
 impl SearchPermissions {
@@ -218,6 +226,7 @@ impl SearchPermissions {
     ) -> Self {
         Self {
             rules,
+            managed: crate::enterprise::guard::Listing::new(&canonical_root),
             root,
             canonical_root,
             alias: alias.to_owned(),
@@ -225,6 +234,13 @@ impl SearchPermissions {
     }
 
     pub fn allows(&self, relative: &str) -> bool {
+        if self
+            .managed
+            .as_ref()
+            .is_some_and(|rules| !rules.allows(relative))
+        {
+            return false;
+        }
         let mut decision = None;
         for rule in &self.rules.rules {
             // A tool-level Ask is handled by the dispatcher. It must neither
@@ -470,7 +486,32 @@ pub(crate) fn decide_for_agent_tool(
     tool: &crate::connectors::AgentTool,
     args: &Value,
 ) -> Decision {
-    decide_for_call_with_roots(
+    if let Some(calls) = tool.repository_calls(args) {
+        let calls = match calls {
+            Ok(calls) => calls,
+            Err(reason) => return Decision::Deny(reason),
+        };
+        // A rule about this tool itself still counts.
+        let own = rules.rules.iter().rev().find(|rule| {
+            rule.action == Action::Tool && tool_matches(&rule.resource, &tool.alias)
+        });
+        let mut result = match own.map(|rule| rule.effect) {
+            Some(Effect::Deny) => Decision::Deny(deny_reason(Action::Tool, &tool.alias)),
+            Some(Effect::Ask) => Decision::Ask,
+            _ => Decision::Allow("allowed"),
+        };
+        for (nested, nested_args) in &calls {
+            if matches!(result, Decision::Deny(_)) {
+                break;
+            }
+            match decide_for_agent_tool(rules, mode, nested, nested_args) {
+                Decision::Allow(_) => {}
+                other => result = other,
+            }
+        }
+        return result;
+    }
+    let local = decide_for_call_with_roots(
         rules,
         mode,
         &tool.alias,
@@ -478,7 +519,8 @@ pub(crate) fn decide_for_agent_tool(
         tool.trusted_read(),
         tool.requires_approval(args),
         tool.workspace_permission_roots(),
-    )
+    );
+    crate::enterprise::guard::restrict(local, &tool.managed_call(args))
 }
 
 /// The user explicitly chose this file for the prompt. A saved path or tool
@@ -488,6 +530,11 @@ pub(crate) fn check_selected_file_read(
     root: &std::path::Path,
     path: &str,
 ) -> Result<(), String> {
+    crate::enterprise::guard::file(
+        Some(root),
+        path,
+        lmcode_enterprise_core::paths::Access::Read,
+    )?;
     let rules = load_checked(store)?;
     let canonical = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
     match decide_for_call_with_roots(
@@ -658,7 +705,7 @@ pub fn classify(alias: &str, args: &Value) -> (Action, String) {
 }
 
 /// List the persisted rules.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_permission_rules(state: State<'_, crate::AppState>) -> Result<Vec<RuleView>, String> {
     let store = state.database()?;
     Ok(load_checked(&store)?
@@ -669,7 +716,7 @@ pub fn list_permission_rules(state: State<'_, crate::AppState>) -> Result<Vec<Ru
 }
 
 /// Replace the persisted rules.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_permission_rules(
     state: State<'_, crate::AppState>,
     rules: Vec<RuleView>,

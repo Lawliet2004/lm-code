@@ -7,10 +7,10 @@
 // Includes instant or full-quiz scoring, explanations, difficulty badges,
 // retake functionality, and local SQLite persistence.
 
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useId, useMemo, useState } from 'react';
 import { CheckCircle2, RotateCcw, XCircle } from 'lucide-react';
 import type { QuizArtifact, QuizQuestion } from '../artifacts/schema';
-import { api, nativeAvailable } from '../../lib/api';
+import { useLearningProgress } from './useLearningProgress';
 
 type AnswerValue = number | boolean | string | number[] | Record<string, string>;
 
@@ -18,10 +18,6 @@ interface QuizState {
   answers: Record<string, AnswerValue>;
   submitted: boolean;
   level?: 'all' | QuizArtifact['difficulty'];
-}
-
-function storageKey(conversationId: string | undefined, artifactId: string) {
-  return `lmcode:kw:quiz:${conversationId ?? 'global'}:${artifactId}`;
 }
 
 export function evaluateQuestion(q: QuizQuestion, answer: AnswerValue | undefined): boolean {
@@ -68,80 +64,25 @@ export interface QuizEngineProps {
 export function QuizEngine({ artifact, conversationId, messageId }: QuizEngineProps) {
   const instanceId = useId();
   const [difficultyFilter, setDifficultyFilter] = useState<'all' | 'beginner' | 'intermediate' | 'advanced'>('all');
-  const [answers, setAnswers] = useState<Record<string, AnswerValue>>(() => {
-    try {
-      const raw = localStorage.getItem(storageKey(conversationId, artifact.id));
-      if (raw) {
-        const parsed = JSON.parse(raw) as QuizState;
-        if (parsed?.answers) return parsed.answers;
-      }
-    } catch {
-      /* ignore */
-    }
-    return {};
-  });
-  const [submitted, setSubmitted] = useState<boolean>(() => {
-    try {
-      const raw = localStorage.getItem(storageKey(conversationId, artifact.id));
-      if (raw) return Boolean((JSON.parse(raw) as QuizState).submitted);
-    } catch {
-      /* ignore */
-    }
-    return false;
+  const [answers, setAnswers] = useState<Record<string, AnswerValue>>({});
+  const [submitted, setSubmitted] = useState(false);
+  const levels = useMemo(() => new Set(artifact.questions.map(q => q.difficulty ?? artifact.difficulty)),
+    [artifact.difficulty, artifact.questions]);
+  const { persist: save, warning } = useLearningProgress('quiz', artifact, conversationId, messageId, raw => {
+    const state = raw as Partial<QuizState>;
+    setAnswers(state.answers && typeof state.answers === 'object' ? state.answers : {});
+    setSubmitted(Boolean(state.submitted));
+    setDifficultyFilter(state.level && state.level !== 'all' && levels.has(state.level) ? state.level : 'all');
   });
 
-  // Reload saved progress when artifact or conversation changes.
-  useEffect(() => {
-    setDifficultyFilter('all');
-    try {
-      const raw = localStorage.getItem(storageKey(conversationId, artifact.id));
-      if (raw) {
-        const parsed = JSON.parse(raw) as QuizState;
-        setAnswers(parsed?.answers && typeof parsed.answers === 'object' ? parsed.answers : {});
-        setSubmitted(Boolean(parsed?.submitted));
-        setDifficultyFilter(parsed.level ?? 'all');
-        return;
-      }
-    } catch {
-      /* ignore */
-    }
-    setAnswers({});
-    setSubmitted(false);
-  }, [artifact.id, conversationId]);
-
-  useEffect(() => {
-    if (!nativeAvailable || !api.getLearningProgress) return;
-    let cancelled = false;
-    void api
-      .getLearningProgress(conversationId ?? null)
-      .then((rows) => {
-        if (cancelled) return;
-        const match = rows.find((r) => r.artifactKey === artifact.id && r.kind === 'quiz');
-        if (match?.state && typeof match.state === 'object') {
-          const st = match.state as Partial<QuizState>;
-          if (st.answers && typeof st.answers === 'object') setAnswers(st.answers);
-          setDifficultyFilter(st.level ?? 'all');
-          if (typeof st.submitted === 'boolean') setSubmitted(st.submitted);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [artifact.id, conversationId]);
+  const effectiveDifficulty = difficultyFilter === 'all' || levels.has(difficultyFilter) ? difficultyFilter : 'all';
 
   const visibleQuestions = useMemo(() => {
-    if (difficultyFilter === 'all') return artifact.questions;
-    const filtered = artifact.questions.filter(
-      (q) => (q.difficulty ?? artifact.difficulty) === difficultyFilter,
+    if (effectiveDifficulty === 'all') return artifact.questions;
+    return artifact.questions.filter(
+      (q) => (q.difficulty ?? artifact.difficulty) === effectiveDifficulty,
     );
-    return filtered.length ? filtered : artifact.questions;
-  }, [artifact.difficulty, artifact.questions, difficultyFilter]);
-
-  const hasMixedDifficulty = useMemo(
-    () => new Set(artifact.questions.map((q) => q.difficulty ?? artifact.difficulty)).size > 1,
-    [artifact.difficulty, artifact.questions],
-  );
+  }, [artifact.difficulty, artifact.questions, effectiveDifficulty]);
 
   const persist = useCallback(
     (nextAnswers: Record<string, AnswerValue>, nextSubmitted: boolean) => {
@@ -149,32 +90,10 @@ export function QuizEngine({ artifact, conversationId, messageId }: QuizEnginePr
       const total = visibleQuestions.length;
       const score = nextSubmitted && total ? Number(((correct / total) * 100).toFixed(1)) : null;
       const mastered = nextSubmitted ? correct : 0;
-      const state = { answers: nextAnswers, submitted: nextSubmitted, level: difficultyFilter };
-      try {
-        localStorage.setItem(
-          storageKey(conversationId, artifact.id),
-          JSON.stringify({ ...state, title: artifact.title, total, score, mastered, updatedAt: Date.now() }),
-        );
-      } catch {
-        /* Native progress can still be saved. */
-      }
-      if (nativeAvailable && api.saveLearningProgress) {
-        void api
-          .saveLearningProgress({
-            conversationId: conversationId ?? null,
-            messageId: messageId ?? null,
-            artifactKey: artifact.id,
-            kind: 'quiz',
-            title: artifact.title,
-            state,
-            score,
-            total,
-            mastered,
-          })
-          .catch(() => {});
-      }
+      const state = { answers: nextAnswers, submitted: nextSubmitted, level: effectiveDifficulty };
+      save({ state, score, total, mastered });
     },
-    [artifact.id, visibleQuestions, difficultyFilter, artifact.title, conversationId, messageId],
+    [visibleQuestions, effectiveDifficulty, save],
   );
 
   const setAnswer = (qid: string, value: AnswerValue) => {
@@ -210,6 +129,7 @@ export function QuizEngine({ artifact, conversationId, messageId }: QuizEnginePr
 
   return (
     <div className="kw-quiz" aria-label={`Interactive quiz: ${artifact.title}`}>
+      {warning}
       <div className="kw-subtoolbar">
         <div className="kw-subtoolbar-group">
           <span className="kw-badge">{artifact.difficulty}</span>
@@ -223,11 +143,11 @@ export function QuizEngine({ artifact, conversationId, messageId }: QuizEnginePr
           )}
         </div>
         <div className="kw-subtoolbar-group">
-          {hasMixedDifficulty && (
+          {levels.size > 1 && (
             <select
               aria-label="Filter quiz difficulty"
               disabled={submitted}
-              value={difficultyFilter}
+              value={effectiveDifficulty}
               onChange={(e) =>
                 setDifficultyFilter(
                   e.target.value as 'all' | 'beginner' | 'intermediate' | 'advanced',
@@ -235,9 +155,9 @@ export function QuizEngine({ artifact, conversationId, messageId }: QuizEnginePr
               }
             >
               <option value="all">All levels</option>
-              <option value="beginner">Beginner</option>
-              <option value="intermediate">Intermediate</option>
-              <option value="advanced">Advanced</option>
+              {levels.has('beginner') && <option value="beginner">Beginner</option>}
+              {levels.has('intermediate') && <option value="intermediate">Intermediate</option>}
+              {levels.has('advanced') && <option value="advanced">Advanced</option>}
             </select>
           )}
           <button type="button" className="kw-mini-btn" onClick={handleRetake}>
@@ -247,7 +167,17 @@ export function QuizEngine({ artifact, conversationId, messageId }: QuizEnginePr
         </div>
       </div>
 
-      <ol className="kw-quiz-list">
+      {visibleQuestions.length === 0 ? (
+        <div className="kw-deck-complete" role="status">
+          <p>No questions match the selected difficulty level.</p>
+          {effectiveDifficulty !== 'all' && (
+            <button type="button" className="secondary" onClick={() => setDifficultyFilter('all')}>
+              Show all levels
+            </button>
+          )}
+        </div>
+      ) : (
+        <ol className="kw-quiz-list">
         {visibleQuestions.map((q, idx) => {
           const val = answers[q.id];
           const isCorrect = submitted ? evaluateQuestion(q, val) : null;
@@ -390,7 +320,8 @@ export function QuizEngine({ artifact, conversationId, messageId }: QuizEnginePr
             </li>
           );
         })}
-      </ol>
+        </ol>
+      )}
 
       <div className="kw-quiz-footer">
         <span className="kw-status-note">

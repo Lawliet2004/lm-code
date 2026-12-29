@@ -76,8 +76,3 @@ export function remoteModelReady(provider: ProviderConnection, model: RemoteMode
     && !isSubscriptionFormat(provider.apiFormat)
     && (provider.hasApiKey || !providerRequiresApiKey(provider.apiFormat, provider.baseUrl));
 }
-
-/** Documented Chat Completions families; unknown/pro/private subscription protocols stay Auto. */
-export function supportsReasoningEffort(model: string): boolean {
-  return ['gpt-5', 'gpt-5-mini', 'gpt-5-nano', 'gpt-5.1', 'gpt-5.2', 'gpt-5.4', 'gpt-5.5', 'o1', 'o3', 'o3-mini', 'o4-mini'].some(name => model === name || model.startsWith(`${name}-20`));
-}

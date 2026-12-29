@@ -12,6 +12,20 @@ const resetDate = new Intl.DateTimeFormat(undefined, {
   minute: '2-digit',
 });
 
+function Quota({ label, remaining, reset }: { label: string; remaining: number; reset?: number }) {
+  const level = remaining <= 0 ? 'empty' : remaining < 0.2 ? 'low' : undefined;
+  return (
+    <div className="usage-window" data-level={level}>
+      <div className="usage-line">
+        <span>{label}</span>
+        <strong>{percent.format(remaining)} left</strong>
+      </div>
+      <meter aria-label={label + ' remaining'} value={remaining} min={0} max={1} />
+      {reset != null && Number.isFinite(reset) && <small>Resets {resetDate.format(reset)}</small>}
+    </div>
+  );
+}
+
 function AntigravityLimits({ instanceId, refresh }: { instanceId: string; refresh: number }) {
   const [windows, setWindows] = useState<QuotaWindow[]>();
   const [error, setError] = useState('');
@@ -42,20 +56,18 @@ function AntigravityLimits({ instanceId, refresh }: { instanceId: string; refres
       </p>
     );
   if (!windows.length) return <p className="preference-desc">No quota reported.</p>;
-  return windows.map(({ group, window, remainingFraction, resetTime }, index) => {
-    const label = group + ' · ' + (window === 'weekly' ? 'Weekly' : window);
-    const reset = resetTime ? Date.parse(resetTime) : NaN;
-    return (
-      <div className="usage-window" key={index}>
-        <div className="usage-line">
-          <span>{label}</span>
-          <strong>{percent.format(remainingFraction)} left</strong>
-        </div>
-        <meter aria-label={label + ' remaining'} value={remainingFraction} min={0} max={1} />
-        {Number.isFinite(reset) && <small>Resets {resetDate.format(reset)}</small>}
-      </div>
-    );
-  });
+  return (
+    <div className="usage-windows">
+      {windows.map(({ group, window, remainingFraction, resetTime }, index) => (
+        <Quota
+          key={index}
+          label={group + ' · ' + (window === 'weekly' ? 'Weekly' : window)}
+          remaining={remainingFraction}
+          reset={resetTime ? Date.parse(resetTime) : undefined}
+        />
+      ))}
+    </div>
+  );
 }
 
 export function ProviderLimits({ hub, refresh }: { hub: ProviderHub; refresh: number }) {
@@ -92,6 +104,17 @@ export function ProviderLimits({ hub, refresh }: { hub: ProviderHub; refresh: nu
                 <p className="preference-desc">Account verification required.</p>
               ) : s.driver === 'antigravity' && !s.auth.usageLabel ? (
                 <AntigravityLimits instanceId={s.instanceId} refresh={refresh} />
+              ) : s.auth.usageWindows?.length ? (
+                <div className="usage-windows">
+                  {s.auth.usageWindows.map((w) => (
+                    <Quota
+                      key={w.label}
+                      label={w.label + ' window'}
+                      remaining={Math.max(0, 1 - w.usedPercent / 100)}
+                      reset={w.resetsAt ? w.resetsAt * 1000 : undefined}
+                    />
+                  ))}
+                </div>
               ) : (
                 <p className="preference-desc">{s.auth.usageLabel || 'No quota reported.'}</p>
               )}

@@ -1,0 +1,31 @@
+//! LM Code Enterprise: administration service and AI gateway.
+
+pub mod app;
+pub mod audit;
+pub mod auth;
+pub mod budgets;
+pub mod collaboration;
+pub mod config;
+pub mod crypto;
+pub mod db;
+pub mod error;
+pub mod extract;
+pub mod gateway;
+pub mod http;
+pub mod incidents;
+pub mod integrations;
+pub mod jobs;
+pub mod knowledge;
+pub mod master_key;
+pub mod members;
+pub mod organization;
+pub mod overview;
+pub mod permission;
+pub mod policy;
+pub mod principal;
+pub mod privacy;
+pub mod providers;
+pub mod resources;
+pub mod scim;
+pub mod sources;
+pub mod usage;

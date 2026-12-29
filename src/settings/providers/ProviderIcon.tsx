@@ -2,6 +2,7 @@ import { useId } from 'react';
 import { Bot, Cloud, Sparkles } from 'lucide-react';
 import { ChatMark } from '../../components/ChatMark';
 import type { ProviderDriverKind } from '../../lib/types';
+import './ProviderIcon.css';
 
 function renderBrandMark(driver: string, size: number, gradId: string) {
   switch (driver) {
@@ -123,6 +124,27 @@ function renderBrandMark(driver: string, size: number, gradId: string) {
             d="M4.5 3.5h15a1 1 0 0 1 1 1v15a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1Zm3.2 3.2v10.6h8.6V6.7H7.7Z"
           />
           <rect x="9.6" y="10.2" width="4.8" height="7.1" opacity="0.42" />
+        </svg>
+      );
+
+    case 'copilot':
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className="ph-driver-icon ph-driver-copilot"
+        >
+          <rect x="4.5" y="4" width="6.5" height="6.5" rx="2.4" />
+          <rect x="13" y="4" width="6.5" height="6.5" rx="2.4" />
+          <path d="M4.6 9.5C3.4 10.6 3 12 3 14v2c2.2 2.6 5.4 4 9 4s6.8-1.4 9-4v-2c0-2-.4-3.4-1.6-4.5" />
+          <path d="M9.5 14v2M14.5 14v2" />
         </svg>
       );
 

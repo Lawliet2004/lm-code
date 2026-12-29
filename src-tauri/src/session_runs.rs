@@ -71,6 +71,59 @@ impl Signals {
             }
         }
     }
+
+    /// Lightweight observer that inspects only `state`, `activity`, and
+    /// `approval` from an already-serialized `ChatEvent` JSON payload without
+    /// deserializing large `content`, `reasoning`, `toolStream`, or `item` fields.
+    pub fn observe_json(&self, json: &str) {
+        #[derive(serde::Deserialize)]
+        struct SignalView<'a> {
+            #[serde(default, borrow)]
+            state: Option<std::borrow::Cow<'a, str>>,
+            #[serde(default, borrow)]
+            activity: Option<std::borrow::Cow<'a, str>>,
+            #[serde(default)]
+            approval: Option<serde_json::Value>,
+        }
+        // Fast path: if none of the three observed keys appear, skip parsing entirely.
+        let has_approval_key = json.contains("\"approval\"");
+        if !has_approval_key
+            && !json.contains("\"state\"")
+            && !json.contains("\"activity\"")
+        {
+            return;
+        }
+        let Ok(view) = serde_json::from_str::<SignalView<'_>>(json) else {
+            return;
+        };
+        let Ok(mut visible) = self.visible.lock() else {
+            return;
+        };
+        if let Some(state) = view.state {
+            if visible.state.as_deref() != Some(state.as_ref()) {
+                visible.state = Some(state.into_owned());
+            }
+        }
+        if let Some(activity) = view.activity {
+            if visible.activity.as_deref() != Some(activity.as_ref()) {
+                visible.activity = Some(activity.into_owned());
+            }
+        }
+        if has_approval_key {
+            match view.approval {
+                None | Some(serde_json::Value::Null) => visible.approvals.clear(),
+                Some(approval) => {
+                    if let Some(id) = approval.get("id").and_then(|v| v.as_str()) {
+                        if approval.get("closed").and_then(|v| v.as_bool()) == Some(true) {
+                            visible.approvals.remove(id);
+                        } else {
+                            visible.approvals.insert(id.into(), approval);
+                        }
+                    }
+                }
+            }
+        }
+    }
     pub fn request_cancel(&self) -> Result<(), String> {
         let mut control = self
             .control
@@ -216,10 +269,12 @@ impl Registry {
             .lock()
             .map_err(|_| "Session controls are unavailable.".to_string())?;
         if runs.contains_key(conversation_id) {
-            return Err("Another response is running in this conversation.".into());
+            return Err("Another response is running in this thread.".into());
         }
         let signals = Arc::new(Signals::default());
         runs.insert(conversation_id.into(), signals.clone());
+        drop(runs);
+        crate::sessions::runs_changed();
         Ok(Registration {
             registry: self,
             conversation_id: conversation_id.into(),
@@ -239,10 +294,10 @@ impl Registry {
                 .get(id)
                 .cloned()
                 .map(Some)
-                .ok_or_else(|| "No active response in this conversation.".into());
+                .ok_or_else(|| "No active response in this thread.".into());
         }
         if runs.len() > 1 {
-            return Err("Choose a conversation to interrupt.".into());
+            return Err("Choose a thread to interrupt.".into());
         }
         Ok(runs.values().next().cloned())
     }
@@ -292,6 +347,7 @@ impl Drop for Registration<'_> {
         if let Ok(mut runs) = self.registry.runs.lock() {
             runs.remove(&self.conversation_id);
         }
+        crate::sessions::runs_changed();
     }
 }
 

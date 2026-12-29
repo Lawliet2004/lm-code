@@ -1,0 +1,88 @@
+/* Plugin marketplace, plugin details, and the icons they share. */
+.desktop-app .settings-modal .settings-page.plugins-page,
+.settings-modal .settings-page.plugins-page { container: plugins / inline-size; max-width: 900px; }
+.plugin-icon { --tone: var(--cat-tool); display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: var(--radius-md); background: color-mix(in srgb, var(--tone) 13%, var(--surface)); color: var(--tone); }
+.plugin-icon[data-tone=reasoning] { --tone: var(--cat-reasoning); }
+.plugin-icon[data-tone=command] { --tone: var(--cat-command); }
+.plugin-icon[data-tone=web] { --tone: var(--cat-web); }
+.plugin-icon[data-tone=read] { --tone: var(--cat-read); }
+.plugin-icon[data-tone=edit] { --tone: var(--cat-edit); }
+
+.plugin-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+.plugin-toolbar .search-field { flex: 0 1 260px; min-width: 0; }
+.plugin-views { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+.plugin-views button { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--secondary); font-size: 13px; white-space: nowrap; }
+.plugin-views button:hover { background: var(--hover); color: var(--text); }
+.plugin-views button[aria-selected=true] { background: var(--active); color: var(--text); font-weight: 500; }
+.plugin-views small { color: var(--muted); font-size: 11.5px; }
+.plugin-categories { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.plugin-categories button { padding: 4px 12px; border: 1px solid var(--border); border-radius: var(--radius-pill); background: transparent; color: var(--secondary); font-size: 12.5px; }
+.plugin-categories button:hover { color: var(--text); border-color: var(--border-strong); }
+.plugin-categories button[aria-pressed=true] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-strong); }
+
+.plugin-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
+.plugin-grid > li { position: relative; display: flex; min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--elevated); transition: border-color var(--dur) var(--ease); }
+.plugin-grid > li:hover { border-color: var(--border-strong); }
+.plugin-card { display: flex; align-items: flex-start; gap: 12px; flex: 1; min-width: 0; padding: 14px 54px 14px 14px; border: 0; border-radius: inherit; background: transparent; color: var(--text); text-align: start; }
+.plugin-card:focus-visible { outline: 2px solid var(--focus-border); outline-offset: -2px; }
+.plugin-card > span:last-child { display: grid; gap: 3px; min-width: 0; }
+.plugin-card strong { font-size: 14px; font-weight: 600; }
+.plugin-card > span > span { color: var(--secondary); font-size: 12.5px; line-height: 1.45; }
+.plugin-card small { margin-top: 3px; color: var(--muted); font-size: 11.5px; }
+.plugin-add, .plugin-added { position: absolute; inset: 12px 12px auto auto; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; }
+.plugin-add { padding: 0; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); }
+.plugin-add:hover:not(:disabled) { border-color: var(--button-bg); background: var(--button-bg); color: var(--button-text); }
+.plugin-add[data-busy=true] svg { animation: plugin-spin 1s linear infinite; }
+@keyframes plugin-spin { to { transform: rotate(360deg); } }
+.plugin-added { color: var(--diff-add-fg); }
+.plugin-empty { display: grid; justify-items: center; gap: 12px; padding: 48px 16px; color: var(--secondary); font-size: 13px; }
+.plugin-empty p { margin: 0; }
+.plugin-notice, .plugin-setup { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; padding: 9px 13px; border-radius: var(--radius-md); background: var(--accent-soft); color: var(--text); font-size: 13px; }
+.plugin-notice svg, .plugin-setup svg { flex: none; color: var(--accent); }
+.plugin-setup > span { flex: 1; }
+
+.plugin-back { display: inline-flex; align-items: center; gap: 5px; margin-bottom: 14px; padding: 4px 0; border: 0; background: transparent; color: var(--secondary); font-size: 13px; }
+.plugin-back:hover { color: var(--text); }
+.plugin-head { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
+.plugin-head .plugin-icon { width: 52px; height: 52px; border-radius: var(--radius-lg); }
+.plugin-head > div { flex: 1; min-width: 0; }
+.plugin-head h1 { margin: 0; font-size: 21px; }
+.plugin-head p { margin: 3px 0 0; color: var(--secondary); font-size: 13.5px; }
+.plugin-head > button { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.plugin-overview, .plugin-panel { margin-top: 14px; font-size: 13.5px; }
+.plugin-overview > p { max-width: 68ch; margin: 0 0 16px; line-height: 1.6; }
+.plugin-overview h2, .plugin-item h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.plugin-includes { display: grid; margin: 0 0 20px; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--elevated); list-style: none; }
+.plugin-includes li { display: flex; gap: 10px; padding: 11px 14px; color: var(--secondary); font-size: 13px; line-height: 1.5; }
+.plugin-includes li + li { border-top: 1px solid var(--border); }
+.plugin-includes svg { flex: none; margin-top: 2px; color: var(--muted); }
+.plugin-includes strong { margin-inline-end: 4px; color: var(--text); font-weight: 500; }
+.plugin-prompts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.plugin-prompts button { padding: 8px 13px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--elevated); color: var(--text); font-size: 13px; text-align: start; }
+.plugin-prompts button:hover { border-color: var(--accent); }
+.plugin-panel { display: grid; gap: 10px; }
+.plugin-item { display: grid; gap: 10px; min-width: 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--elevated); }
+.plugin-item > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
+.plugin-item header p { margin: 3px 0 0; color: var(--secondary); font-size: 12.5px; line-height: 1.5; }
+.plugin-item form { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.plugin-item form input { flex: 0 1 280px; min-width: 0; }
+.plugin-item summary { width: fit-content; color: var(--secondary); font-size: 12.5px; cursor: pointer; }
+.plugin-item summary:hover { color: var(--text); }
+.plugin-status { display: inline-flex; align-items: center; gap: 6px; flex: none; color: var(--secondary); font-size: 12px; }
+.plugin-status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--border-strong); }
+.plugin-status[data-on=true]::before { background: var(--diff-add-edge); }
+.plugin-use { display: flex; align-items: center; gap: 9px; margin: 0; font-size: 13px; }
+.plugin-tools { display: grid; gap: 8px; max-height: 300px; margin: 10px 0 0; padding: 0; overflow: auto; list-style: none; }
+.plugin-tools li { display: grid; gap: 2px; font-size: 12.5px; }
+.plugin-tools span { color: var(--secondary); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.plugin-skill-text { max-height: 420px; margin-top: 10px; padding: 12px 14px; border-radius: var(--radius-md); background: var(--code-bg); font-size: 13px; overflow: auto; }
+.plugin-foot { margin: 2px 0 0; color: var(--muted); font-size: 12.5px; }
+.plugin-foot button { padding: 0; border: 0; background: transparent; color: var(--accent); font: inherit; }
+.plugin-foot button:hover { text-decoration: underline; }
+/* The command-tool form keeps its own page layout; drop the nested page padding. */
+.settings-modal .settings-page.plugins-page .settings-page.plugin-settings { max-width: none; padding: 0; }
+@media (prefers-reduced-motion: reduce) { .plugin-add svg { animation: none !important; } }
+@container plugins (max-width: 620px) {
+  .plugin-grid { grid-template-columns: minmax(0, 1fr); }
+  .plugin-head { flex-wrap: wrap; }
+}

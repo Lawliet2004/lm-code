@@ -1,34 +1,43 @@
-import { useEffect, useRef } from 'react';
+import { SelectionToChat } from './SelectionToChat';
+import type { AttachContext } from '../lib/quotes';
+import { useEffect, useRef, useState } from 'react';
 import { basicSetup } from 'codemirror';
-import { EditorState } from '@codemirror/state';
+import { Compartment, EditorState, type Extension } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { indentWithTab } from '@codemirror/commands';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
-import { javascript } from '@codemirror/lang-javascript';
-import { json } from '@codemirror/lang-json';
-import { python } from '@codemirror/lang-python';
-import { rust } from '@codemirror/lang-rust';
-import { html } from '@codemirror/lang-html';
-import { css } from '@codemirror/lang-css';
-import { markdown } from '@codemirror/lang-markdown';
-import { cpp } from '@codemirror/lang-cpp';
 
-function language(path: string) {
+async function loadLanguage(path: string): Promise<Extension> {
   const ext = path.split('.').pop()?.toLowerCase();
   if (['js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts'].includes(ext ?? '')) {
+    const { javascript } = await import('@codemirror/lang-javascript');
     return javascript({
       typescript: ext === 'ts' || ext === 'tsx' || ext === 'mts' || ext === 'cts',
       jsx: ext === 'jsx' || ext === 'tsx',
     });
   }
-  if (['json', 'jsonc', 'json5'].includes(ext ?? '')) return json();
-  if (['py', 'pyi', 'pyw'].includes(ext ?? '')) return python();
-  if (ext === 'rs') return rust();
-  if (['html', 'htm', 'xhtml', 'svg'].includes(ext ?? '')) return html();
-  if (['css', 'scss', 'sass', 'less'].includes(ext ?? '')) return css();
-  if (['md', 'mdx', 'markdown', 'mkd', 'mkdn', 'mdown', 'mdwn', 'rmd'].includes(ext ?? '')) return markdown();
-  if (['c', 'h', 'cpp', 'hpp', 'cc', 'cxx', 'hh'].includes(ext ?? '')) return cpp();
+  if (['json', 'jsonc', 'json5'].includes(ext ?? '')) {
+    return (await import('@codemirror/lang-json')).json();
+  }
+  if (['py', 'pyi', 'pyw'].includes(ext ?? '')) {
+    return (await import('@codemirror/lang-python')).python();
+  }
+  if (ext === 'rs') {
+    return (await import('@codemirror/lang-rust')).rust();
+  }
+  if (['html', 'htm', 'xhtml', 'svg'].includes(ext ?? '')) {
+    return (await import('@codemirror/lang-html')).html();
+  }
+  if (['css', 'scss', 'sass', 'less'].includes(ext ?? '')) {
+    return (await import('@codemirror/lang-css')).css();
+  }
+  if (['md', 'mdx', 'markdown', 'mkd', 'mkdn', 'mdown', 'mdwn', 'rmd'].includes(ext ?? '')) {
+    return (await import('@codemirror/lang-markdown')).markdown();
+  }
+  if (['c', 'h', 'cpp', 'hpp', 'cc', 'cxx', 'hh'].includes(ext ?? '')) {
+    return (await import('@codemirror/lang-cpp')).cpp();
+  }
   return [];
 }
 
@@ -44,10 +53,22 @@ const highlighting = HighlightStyle.define([
   { tag: [tags.link, tags.url], color: 'var(--syn-link)' },
 ]);
 
-export function CodeEditor({ initialContent, path, focusLine, onChange, onSave, onCursor }: {
+export function selectedSource(state: EditorState, path: string) {
+  return state.selection.ranges.filter(range => !range.empty).map(({ from, to }) => {
+    const first = state.doc.lineAt(from).number;
+    // A selection ending at the start of a line only includes the preceding line.
+    const last = state.doc.lineAt(to - 1).number;
+    return `${path}:${first}${last === first ? '' : `-${last}`}\n${state.sliceDoc(from, to)}`;
+  }).join('\n\n');
+}
+
+export function CodeEditor({ readOnly = false, initialContent, path, focusLine, onChange, onSave, onCursor, onAttachContext }: {
+  onAttachContext?: AttachContext;
+  readOnly?: boolean;
   initialContent: string; path: string; focusLine?: { line: number; seq: number } | null; onChange: (content: string) => void;
   onSave: () => void; onCursor: (line: number, column: number) => void;
 }) {
+  const [hasSelection, setHasSelection] = useState(false);
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const initialFocusLine = useRef(focusLine?.line ?? null);
@@ -55,15 +76,19 @@ export function CodeEditor({ initialContent, path, focusLine, onChange, onSave, 
   callbacks.current = { onChange, onSave, onCursor };
   useEffect(() => {
     if (!host.current) return;
+    let disposed = false;
+    const languageCompartment = new Compartment();
     const view = new EditorView({
       parent: host.current,
       state: EditorState.create({ doc: initialContent, extensions: [
-        basicSetup, language(path), syntaxHighlighting(highlighting),
-        EditorView.contentAttributes.of({ 'aria-label': `Edit ${path}`, spellcheck: 'false' }),
+        EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly),
+        basicSetup, languageCompartment.of([]), syntaxHighlighting(highlighting),
+        EditorView.contentAttributes.of({ ...(readOnly ? { tabindex: '0', 'aria-readonly': 'true' } : {}), 'aria-label': `${readOnly ? 'Preview' : 'Edit'} ${path}`, spellcheck: 'false' }),
         keymap.of([{ key: 'Mod-s', run: () => { callbacks.current.onSave(); return true; } }, indentWithTab]),
         EditorView.updateListener.of(update => {
           if (update.docChanged) callbacks.current.onChange(update.state.doc.toString());
           if (update.selectionSet || update.docChanged) {
+            setHasSelection(update.state.selection.ranges.some(range => !range.empty));
             const pos = update.state.selection.main.head;
             const line = update.state.doc.lineAt(pos);
             callbacks.current.onCursor(line.number, pos - line.from + 1);
@@ -84,6 +109,11 @@ export function CodeEditor({ initialContent, path, focusLine, onChange, onSave, 
       ] }),
     });
     viewRef.current = view;
+    void loadLanguage(path).then(ext => {
+      if (!disposed && viewRef.current === view) {
+        view.dispatch({ effects: languageCompartment.reconfigure(ext) });
+      }
+    });
     if (initialFocusLine.current && initialFocusLine.current > 0) {
       const clamped = Math.max(1, Math.min(initialFocusLine.current, view.state.doc.lines));
       const target = view.state.doc.line(clamped);
@@ -93,6 +123,7 @@ export function CodeEditor({ initialContent, path, focusLine, onChange, onSave, 
       });
     }
     return () => {
+      disposed = true;
       viewRef.current = null;
       view.destroy();
     };
@@ -111,5 +142,9 @@ export function CodeEditor({ initialContent, path, focusLine, onChange, onSave, 
     });
   }, [focusLine?.line, focusLine?.seq]);
 
-  return <div className="code-editor" ref={host} />;
+  return <>
+    <div className="code-editor" ref={host} />
+    {hasSelection && onAttachContext && <SelectionToChat label="Add code selection to chat" onAttach={onAttachContext}
+      read={() => viewRef.current ? selectedSource(viewRef.current.state, path) : ''} />}
+  </>;
 }

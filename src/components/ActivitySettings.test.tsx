@@ -53,8 +53,10 @@ it('loads issues from the selected project and filters by label and search', asy
     updatedAt: '2026-12-18',
     url: 'https://github.com/org/repo/issues/7',
   };
-  vi.mocked(api.workspaceGitAction).mockResolvedValue({
-    issues: [row, { ...row, number: 8, title: 'Other', labels: [] }],
+  vi.mocked(api.workspaceGitAction).mockImplementation(async (_root, request) => {
+    const search = 'search' in request ? request.search ?? '' : '';
+    const all = [row, { ...row, number: 8, title: 'Other', labels: [] }];
+    return { issues: search.includes('absent') ? [] : search ? [row] : all } as never;
   });
   render(<GitHubSettings projects={[]} root="/repo" pulls={false} />);
   expect(await screen.findByText('Search tools')).toBeVisible();
@@ -62,7 +64,8 @@ it('loads issues from the selected project and filters by label and search', asy
   fireEvent.change(screen.getByLabelText('Filter by label'), { target: { value: 'bug' } });
   expect(screen.queryByText('Other')).toBeNull();
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'absent' } });
-  expect(screen.getByText(/No matches/)).toBeVisible();
+  expect(await screen.findByText('Nothing matches')).toBeVisible();
+  expect(api.workspaceGitAction).toHaveBeenLastCalledWith('/repo', { action: 'ghIssues', search: 'label:"bug" absent' });
 });
 
 it('links pull requests and shows changed lines', async () => {
@@ -81,6 +84,7 @@ it('links pull requests and shows changed lines', async () => {
   });
   render(<GitHubSettings projects={[]} root="/repo" pulls />);
   expect(await screen.findByRole('link')).toHaveAttribute('href', 'https://github.com/org/repo/pull/9');
-  expect(screen.getByText(/\+12 −3/)).toBeVisible();
+  expect(screen.getByText('+12')).toHaveClass('diff-added');
+  expect(screen.getByText('−3')).toHaveClass('diff-removed');
   expect(api.workspaceGitAction).toHaveBeenCalledWith('/repo', { action: 'ghPullRequests' });
 });

@@ -73,7 +73,7 @@ def process_peaks(root_pid):
 def launch():
  global app
  app=subprocess.Popen([str(binary)])
- find('Conversations',timeout=30)
+ find('Threads',timeout=30)
 
 def stop():
  global app

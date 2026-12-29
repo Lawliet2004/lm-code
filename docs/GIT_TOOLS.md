@@ -25,3 +25,19 @@ The shared Git runner drains both pipes to EOF, retains bounded prefixes, observ
 Git remains an external process boundary. A pending native patch journal is rejected before launch. Tree and filesystem checks are optimistic; another process can change files or the index after a check. Git, shell commands, hooks and external applications do not participate in native workspace transaction isolation. These checks do not establish an operating-system atomic compare-and-swap across file review and commit. Windows runtime verification is still required before claiming platform parity.
 
 Verification and acceptance status are tracked in `INFERENCE_TOOL_IMPLEMENTATION_PLAN.md`. Temporary-repository tests never stage or commit this project's working tree.
+
+## Git and GitHub views
+
+These are the user's own views, separate from the agent tools above.
+
+- `src/lib/gitSync.ts` keeps open views current. One watcher per repository asks
+  for `syncToken` about every three seconds while the window is visible, and
+  views reload only when the token changes. The check takes no Git locks.
+- Remotes are fetched about every three minutes (`autoFetch`) without prompting
+  for credentials. **Source control → Check remotes automatically** and Offline
+  mode turn this off. It never pulls or changes files.
+- Issue and pull request lists sync every 45 seconds and an open item every 30
+  seconds, and on return to the window. Offline mode stops this.
+- Search, sorting and paging run on GitHub, so they cover the whole repository.
+- Avatars are drawn as initials because the content security policy blocks
+  remote images.

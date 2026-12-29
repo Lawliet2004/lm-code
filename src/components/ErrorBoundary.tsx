@@ -22,7 +22,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, State> {
         <div className="app-fatal-card">
           <h1>Something went wrong</h1>
           <p>
-            LM Code encountered an unexpected interface error. Your saved conversations and settings
+            LM Code encountered an unexpected interface error. Your saved threads and settings
             remain on this device.
           </p>
           <pre>{this.state.error.message || 'Unknown error'}</pre>

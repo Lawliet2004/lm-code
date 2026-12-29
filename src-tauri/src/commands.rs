@@ -1,21 +1,16 @@
 use crate::{
     providers::{self, ModelSelection, ProviderConnection, ProviderDraft, ProviderTestResult},
-    runtime::RuntimeStatus,
-    runtime_config::RuntimeConfig,
     store::{Conversation, Message, Preferences},
     AppState,
 };
 use serde::Serialize;
-use std::path::Path;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Bootstrap {
     conversations: Vec<Conversation>,
-    config: RuntimeConfig,
     preferences: Preferences,
-    runtime: RuntimeStatus,
     remembered_tools: crate::store::RememberedTools,
     providers: Vec<ProviderConnection>,
     preferred_model: ModelSelection,
@@ -33,31 +28,33 @@ pub fn list_active_runs(
 
 #[tauri::command]
 pub async fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
-    let runtime = state.runtime.lock().await.inspect();
-    let store = state.database()?;
-    let providers = provider_views(&store, &state.vault)?;
-    let saved_preferences = store.preferences()?;
-    let config = store.runtime_config()?;
-    let mut preferences = saved_preferences.clone().apply_model_defaults();
-    preferences.max_tokens =
-        crate::context::fit_response_budget(preferences.max_tokens, config.context_length);
-    if preferences.max_tokens != saved_preferences.max_tokens {
-        store.save_preferences(&preferences)?;
-    }
+    let (raw_providers, preferences, pending_ids, conversations, remembered_tools, preferred_model) = {
+        let store = state.database()?;
+        (
+            store.providers()?,
+            store.preferences()?,
+            store.pending_turn_conversations()?,
+            store.list_conversations()?,
+            store.remembered_tools()?.unwrap_or_default(),
+            store.preferred_model()?,
+        )
+    };
     let mut pending_conversation_ids = Vec::new();
-    for id in store.pending_turn_conversations()? {
+    for id in pending_ids {
         if !state.session_runs.is_active(&id)? {
             pending_conversation_ids.push(id);
         }
     }
+    let vault = state.vault.clone();
+    let providers = tokio::task::spawn_blocking(move || attach_provider_keys(raw_providers, &vault))
+        .await
+        .map_err(|e| e.to_string())??;
     Ok(Bootstrap {
-        conversations: store.list_conversations()?,
-        config,
+        conversations,
         preferences,
-        runtime,
-        remembered_tools: store.remembered_tools()?.unwrap_or_default(),
+        remembered_tools,
         providers,
-        preferred_model: store.preferred_model()?,
+        preferred_model,
         pending_conversation_ids,
     })
 }
@@ -88,12 +85,11 @@ fn provider_has_key(
     }
 }
 
-fn provider_views(
-    store: &crate::store::Store,
+fn attach_provider_keys(
+    providers: Vec<ProviderConnection>,
     vault: &crate::vault::Vault,
 ) -> Result<Vec<ProviderConnection>, String> {
-    store
-        .providers()?
+    providers
         .into_iter()
         .map(|mut p| {
             p.has_api_key = provider_has_key(vault, &p)?;
@@ -105,19 +101,109 @@ fn provider_views(
 #[tauri::command]
 pub async fn save_provider(
     state: State<'_, AppState>,
-    draft: ProviderDraft,
+    mut draft: ProviderDraft,
 ) -> Result<ProviderConnection, String> {
     let _operation = state
         .operation
         .try_lock()
         .map_err(|_| "Wait for the active operation before changing providers.")?;
-    providers::save_connection(&*state.database()?, &state.vault, draft)
+    if let Some(id) = draft.id.as_deref() {
+        providers::validate_provider_id(id)?;
+    }
+    let existing = {
+        let store = state.database()?;
+        draft
+            .id
+            .as_deref()
+            .map(|id| store.provider(id))
+            .transpose()?
+            .flatten()
+    };
+    if draft.id.is_some() && existing.is_none() {
+        return Err("Provider no longer exists. Add a new provider instead.".into());
+    }
+    providers::validate_provider_draft(&draft, existing.is_some())?;
+    if providers::is_subscription_format(&draft.api_format)
+        || existing
+            .as_ref()
+            .is_some_and(|provider| providers::is_subscription_format(&provider.api_format))
+    {
+        return Err("Account subscriptions are managed separately from API providers.".into());
+    }
+    let id = draft
+        .id
+        .take()
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let base_url = providers::validate_base_url(&draft.base_url)?;
+    let credential = providers::credential_id(&id);
+    // Run blocking keyring D-Bus I/O off Tokio workers and outside AppState.store.
+    let saved_key = {
+        let vault = state.vault.clone();
+        let cred = credential.clone();
+        tokio::task::spawn_blocking(move || vault.contains(&cred))
+            .await
+            .map_err(|e| e.to_string())??
+    };
+    let same_endpoint = existing.as_ref().is_some_and(|provider| {
+        provider.base_url == base_url && provider.api_format == draft.api_format
+    });
+    if saved_key && !same_endpoint && draft.api_key.is_none() {
+        return Err("Enter an API key for the new endpoint. A saved key cannot be reused after changing the base URL or API format.".into());
+    }
+    let has_api_key = draft.api_key.is_some() || saved_key;
+    if providers::requires_api_key(&draft.api_format, &base_url) && !has_api_key {
+        return Err(
+            "An API key is required for this provider. Claude endpoints always need one.".into(),
+        );
+    }
+    let keep_verification = same_endpoint && draft.api_key.is_none();
+    let provider = ProviderConnection {
+        id: id.clone(),
+        name: draft.name,
+        api_format: draft.api_format,
+        base_url,
+        verified: keep_verification && existing.as_ref().is_some_and(|provider| provider.verified),
+        last_tested_at: if keep_verification {
+            existing
+                .as_ref()
+                .and_then(|provider| provider.last_tested_at)
+        } else {
+            None
+        },
+        models: draft.models,
+        has_api_key,
+    };
+    state.database()?.save_provider(&provider)?;
+    if let Some(key) = draft.api_key {
+        let vault = state.vault.clone();
+        let cred = credential.clone();
+        let save_res = tokio::task::spawn_blocking(move || vault.save(&cred, key.as_bytes()))
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Err(error) = save_res {
+            let restored = state.database().and_then(|store| {
+                if let Some(previous) = existing {
+                    store.save_provider(&previous)
+                } else {
+                    store.delete_provider(&id).map(|_| ())
+                }
+            });
+            return Err(match restored {
+                Ok(()) => error,
+                Err(_) => format!("{error} Provider settings could not be restored; review this connection before using it."),
+            });
+        }
+    }
+    Ok(provider)
 }
 
-#[tauri::command(async)]
-pub fn list_providers(state: State<'_, AppState>) -> Result<Vec<ProviderConnection>, String> {
-    let store = state.database()?;
-    provider_views(&store, &state.vault)
+#[tauri::command]
+pub async fn list_providers(state: State<'_, AppState>) -> Result<Vec<ProviderConnection>, String> {
+    let raw = state.database()?.providers()?;
+    let vault = state.vault.clone();
+    tokio::task::spawn_blocking(move || attach_provider_keys(raw, &vault))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -126,7 +212,23 @@ pub async fn delete_provider(state: State<'_, AppState>, id: String) -> Result<(
         .operation
         .try_lock()
         .map_err(|_| "Stop the active operation before deleting a provider.")?;
-    providers::delete_connection(&*state.database()?, &state.vault, &id)
+    providers::validate_provider_id(&id)?;
+    let provider = {
+        state
+            .database()?
+            .provider(&id)?
+            .ok_or("Provider no longer exists.")?
+    };
+    if providers::is_subscription_format(&provider.api_format) {
+        return Err("Account subscriptions are managed separately from API providers.".into());
+    }
+    let vault = state.vault.clone();
+    let cred = providers::credential_id(&id);
+    tokio::task::spawn_blocking(move || vault.clear(&cred))
+        .await
+        .map_err(|e| e.to_string())??;
+    state.database()?.delete_provider(&id)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -135,7 +237,21 @@ pub async fn delete_provider_api_key(state: State<'_, AppState>, id: String) -> 
         .operation
         .try_lock()
         .map_err(|_| "Stop the active operation before deleting an API key.")?;
-    providers::delete_api_key(&*state.database()?, &state.vault, &id)
+    providers::validate_provider_id(&id)?;
+    {
+        let store = state.database()?;
+        let provider = store.provider(&id)?.ok_or("Provider no longer exists.")?;
+        if providers::is_subscription_format(&provider.api_format) {
+            return Err("Account subscriptions are managed separately from API providers.".into());
+        }
+        // Invalidate first: a failed deletion still leaves the connection blocked.
+        store.update_provider_test(&id, false, None, &provider.models)?;
+    }
+    let vault = state.vault.clone();
+    let cred = providers::credential_id(&id);
+    tokio::task::spawn_blocking(move || vault.clear(&cred))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 async fn resolve_provider_key(
@@ -295,17 +411,24 @@ pub async fn save_conversation_model(
 }
 #[tauri::command(async)]
 pub fn create_conversation(
+    detached: Option<bool>,
     state: State<'_, AppState>,
     project_id: Option<String>,
     agent: Option<crate::provider_hub::types::ConversationProviderOverride>,
 ) -> Result<Conversation, String> {
     let store = state.database()?;
     crate::workspace_ui::ensure_project_available(&store, project_id.as_deref())?;
+    let tx = store.connection.unchecked_transaction().map_err(|e| e.to_string())?;
     let conversation = store.create_conversation()?;
-    // Chats always file under a folder: assign one in the same call so the row
-    // is never unfiled, even when project_id is absent (falls back to the first
-    // project) or stale.
-    crate::workspace_ui::file_task(&store, &conversation.id, project_id.as_deref())?;
+    if detached == Some(true) && project_id.is_none() {
+        let mut data = crate::workspace_ui::index(&store)?;
+        data.tasks.insert(conversation.id.clone(), crate::workspace_ui::TaskMeta {
+            detached: true, ..Default::default()
+        });
+        store.save_setting("workspace_index_v1", &data)?;
+    } else {
+        crate::workspace_ui::file_task(&store, &conversation.id, project_id.as_deref())?;
+    }
     if let Some(agent) = agent {
         crate::provider_hub::config::set_conversation_override(
             &store,
@@ -313,6 +436,7 @@ pub fn create_conversation(
             Some(agent),
         )?;
     }
+    tx.commit().map_err(|e| e.to_string())?;
     Ok(conversation)
 }
 #[derive(serde::Serialize)]
@@ -377,23 +501,92 @@ pub fn rename_conversation(
     state.database()?.rename_conversation_manually(&id, &title)
 }
 #[tauri::command]
-pub async fn delete_conversation(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let (_operation, _turn) = acquire_conversation_delete(&state, &id)?;
+pub async fn delete_conversation(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    let result = delete_selected(&app, &state, vec![id]).await?;
+    result.error.map_or(Ok(()), Err)
+}
+
+#[derive(Serialize)]
+pub struct DeleteResult {
+    deleted: Vec<String>,
+    error: Option<String>,
+}
+
+#[tauri::command]
+pub async fn delete_conversations(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<DeleteResult, String> {
+    delete_selected(&app, &state, ids).await
+}
+
+// Keep the existing stop-at-first-blocked-chat behavior. Hold every guard
+// through the shared commit, without holding SQLite across an await.
+async fn delete_selected(
+    app: &AppHandle,
+    state: &AppState,
+    ids: Vec<String>,
+) -> Result<DeleteResult, String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut guards = Vec::new();
+    let mut deleted = Vec::new();
+    let mut error = None;
+    for id in ids {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let guard = acquire_conversation_delete(state, &id).and_then(|guard| {
+            crate::git_tools::ensure_no_conversation_worktree(&*state.database()?, &id)?;
+            Ok(guard)
+        });
+        match guard {
+            Ok(guard) => guards.push(guard),
+            Err(reason) => {
+                error = Some(reason);
+                break;
+            }
+        }
+        deleted.push(id);
+    }
+    for id in &deleted {
+        stop_conversation_resources(app, state, id).await;
+    }
     {
         let store = state.database()?;
-        crate::git_tools::ensure_no_conversation_worktree(&store, &id)?;
+        if !deleted.is_empty() {
+            let tx = store.connection.unchecked_transaction().map_err(|e| e.to_string())?;
+            store.delete_chat_rows(&deleted)?;
+            tx.commit().map_err(|e| e.to_string())?;
+        }
     }
-    state.automation.stop_conversation(&id).await;
-    state.previews.stop_conversation(&id);
+    if !deleted.is_empty() {
+        let db_path = state.db_path.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Ok(store) = crate::store::Store::open_secondary(&db_path) {
+                store.cleanup_deleted_chats();
+            }
+        });
+    }
+    Ok(DeleteResult { deleted, error })
+}
+
+pub(crate) async fn stop_conversation_resources(app: &AppHandle, state: &AppState, id: &str) {
+    state.automation.stop_conversation(id).await;
+    state.previews.stop_conversation(id);
+    if let Some(voice) = app.try_state::<crate::voice_agent::VoiceAgentManager>() {
+        voice.clear_conversation(id);
+    }
     // Stop every child this conversation owns before its rows disappear.
     // `process_stop` and `terminal_close` need the id, and the conversation
     // that produced it no longer exists, so a running child would otherwise
     // be left with no reachable handle.
-    state.processes.stop_owned(&id);
-    state.terminals.lock().await.close_owned(&id).await;
-    let store = state.database()?;
-    store.delete_conversation(&id)?;
-    crate::workspace_ui::remove_task_meta(&store, &id)
+    state.processes.stop_owned(id);
+    state.terminals.lock().await.close_owned(id).await;
 }
 
 fn acquire_conversation_delete<'a>(
@@ -407,7 +600,7 @@ fn acquire_conversation_delete<'a>(
     let turn = state
         .turns
         .acquire(id)
-        .map_err(|_| "Stop the active response in this conversation before deleting it.")?;
+        .map_err(|_| "Stop the active response in this thread before deleting it.")?;
     Ok((operation, turn))
 }
 
@@ -629,6 +822,20 @@ pub fn get_messages(state: State<'_, AppState>, id: String) -> Result<Vec<Messag
     state.database()?.messages(&id)
 }
 
+#[tauri::command(async)]
+pub fn transcript_page(
+    state: State<'_, AppState>,
+    id: String,
+    before: Option<String>,
+    anchor: Option<String>,
+    after: Option<String>,
+) -> Result<crate::store::transcript::Page, String> {
+    if before.is_none() {
+        reconcile_orphaned_turn(&state, &id)?;
+    }
+    crate::store::Store::open_secondary(&state.db_path)?.transcript_window(&id, before.as_deref(),anchor.as_deref(),after.as_deref())
+}
+
 /// A registration precedes acquisition of the turn lock. Checking again while
 /// holding that lock protects both that handoff and unrelated operations that
 /// own the same conversation without a registry entry.
@@ -685,100 +892,12 @@ pub fn save_remembered_tools(
     state.database()?.save_remembered_tools(&tools)
 }
 #[tauri::command(async)]
-pub fn save_runtime_config(
-    state: State<'_, AppState>,
-    config: RuntimeConfig,
-) -> Result<(), String> {
-    {
-        let store = state.database()?;
-        store.save_runtime_config(&config)?;
-        let mut preferences = store.preferences()?;
-        let fitted =
-            crate::context::fit_response_budget(preferences.max_tokens, config.context_length);
-        if fitted != preferences.max_tokens {
-            preferences.max_tokens = fitted;
-            store.save_preferences(&preferences)?;
-        }
-    }
-    Ok(())
-}
-#[tauri::command(async)]
 pub fn save_preferences(
     state: State<'_, AppState>,
-    mut preferences: Preferences,
+    preferences: Preferences,
 ) -> Result<(), String> {
-    let store = state.database()?;
-    let config = store.runtime_config()?;
-    preferences.max_tokens =
-        crate::context::fit_response_budget(preferences.max_tokens, config.context_length);
-    store.save_preferences(&preferences)
+    state.database()?.save_preferences(&preferences)
 }
-#[tauri::command]
-pub async fn load_model(state: State<'_, AppState>) -> Result<RuntimeStatus, String> {
-    let _operation = state
-        .operation
-        .try_lock()
-        .map_err(|_| "A model operation is already in progress.")?;
-    load_selected_model(&state).await
-}
-
-pub(crate) async fn load_selected_model(state: &AppState) -> Result<RuntimeStatus, String> {
-    let (mut preferences, config) = {
-        let store = state.database()?;
-        (store.preferences()?, store.runtime_config()?)
-    };
-    configure_local_model_runtime(&mut preferences, state)?;
-    let mut preferences = preferences.apply_model_defaults();
-    preferences.max_tokens =
-        crate::context::fit_response_budget(preferences.max_tokens, config.context_length);
-    {
-        let store = state.database()?;
-        store.save_preferences(&preferences)?;
-        store.save_runtime_config(&config)?;
-    }
-    state.runtime.lock().await.load(&preferences, &config).await
-}
-
-fn find_standard_runtime(_data_dir: &Path, _project_root: &Path) -> Option<std::path::PathBuf> {
-    None
-}
-
-/// Ensure a llama-server executable is selected before loading. An empty
-/// runtime path falls back to the managed standard runtime; user-selected
-/// executables are left untouched.
-fn configure_local_model_runtime(
-    preferences: &mut crate::store::Preferences,
-    state: &AppState,
-) -> Result<(), String> {
-    if !preferences.runtime_path.is_empty() {
-        return Ok(());
-    }
-    let Some(project_root) = Path::new(env!("CARGO_MANIFEST_DIR")).parent() else {
-        return Ok(());
-    };
-    let Some(runtime) = find_standard_runtime(&state.data_dir, project_root) else {
-        return Err("Select a native llama-server executable for your operating system using Browse runtime in Model files, save settings, then load the model.".into());
-    };
-    let canonical = std::fs::canonicalize(&runtime)
-        .map_err(|error| format!("Standard runtime exists but cannot be resolved: {error}"))?;
-    preferences.runtime_path = canonical.to_string_lossy().into_owned();
-    state.database()?.save_preferences(preferences)?;
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn unload_model(state: State<'_, AppState>) -> Result<RuntimeStatus, String> {
-    let _operation = state
-        .operation
-        .try_lock()
-        .map_err(|_| "Stop generation before unloading the model.")?;
-    state.runtime.lock().await.stop().await
-}
-#[tauri::command]
-pub async fn runtime_status(state: State<'_, AppState>) -> Result<RuntimeStatus, String> {
-    Ok(state.runtime.lock().await.inspect())
-}
-
 #[tauri::command]
 pub async fn test_provider_inference(
     state: State<'_, AppState>,

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-// Local MCP chat acceptance: real MiniCPM -> local fixture tool -> approval ->
+// Local MCP chat acceptance: configured API provider -> local fixture tool -> approval ->
 // tool result -> completed response -> persisted records verified after reload.
 const directory = mkdtempSync(join(tmpdir(), 'lmcode-mcp-chat-'));
 const name = `Local chat fixture ${Date.now()}`;
@@ -47,28 +47,10 @@ let chatId;
 let originalPreferences;
 let originalActiveSkills = [];
 try {
-  // Managed installs were removed since the last acceptance run and only
-  // ~1.5 GiB is free, so point the app at the existing developer assets
-  // (2.07 GB model + extracted runtime) instead of re-downloading.
-  const prefs = (await invoke('bootstrap')).preferences;
-  if (!prefs.runtimePath || !prefs.modelPath) {
-    const runtime = join(process.cwd(), '.local', 'runtime', 'llama-server.exe');
-    const model = join(process.cwd(), '.local', 'models', 'MiniCPM5-2B.Q6_K.gguf');
-    await invoke('save_preferences', { preferences: { ...prefs, runtimePath: runtime, modelPath: model, temperature: 0, maxTokens: 2048 } });
-  } else {
-    await invoke('save_preferences', { preferences: { ...prefs, temperature: 0, maxTokens: 2048 } });
-  }
   originalPreferences = (await invoke('bootstrap')).preferences;
+  await invoke('save_preferences', { preferences: { ...originalPreferences, temperature: 0 } });
   originalActiveSkills = (await invoke('list_skills')).filter(item => item.active).map(item => item.id);
   for (const skill of originalActiveSkills) await invoke('set_skill_active', { id: skill, active: false });
-  await page.getByRole('button', { name: 'Local models', exact: true }).click();
-  if (await page.getByRole('button', { name: 'Unload', exact: true }).count()) {
-    // Model already loaded from an earlier smoke run; reuse it.
-  } else {
-    await expect(page.getByRole('button', { name: 'Load model', exact: true })).toBeEnabled({ timeout: 30000 });
-    await page.getByRole('button', { name: 'Load model', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Unload', exact: true })).toBeVisible({ timeout: 180000 });
-  }
   await invoke('save_local_connector', {
     server: {
       id: `local-${randomUUID()}`,

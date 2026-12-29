@@ -16,23 +16,31 @@ impl Mic {
         if !cfg!(target_os = "linux") {
             return Err("System microphone requires Linux PipeWire.".into());
         }
-        let child = Command::new("pw-record")
-            .args([
-                "--raw",
-                "--latency",
-                "20ms",
-                "--format",
-                "s16",
-                "--rate",
-                "24000",
-                "--channels",
-                "1",
-                "-",
-            ])
-            .kill_on_drop(true)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+        let mut cmd = Command::new("pw-record");
+        cmd.args([
+            "--raw",
+            "--latency",
+            "20ms",
+            "--format",
+            "s16",
+            "--rate",
+            "24000",
+            "--channels",
+            "1",
+            "-",
+        ])
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+        #[cfg(target_os = "linux")]
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                Ok(())
+            });
+        }
+        let child = cmd
             .spawn()
             .map_err(|e| format!("Cannot start PipeWire: {e}"))?;
         Ok(Self {

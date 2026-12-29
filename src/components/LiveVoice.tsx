@@ -430,7 +430,7 @@ export function LiveVoice({
         options && (
           <p>
             {instanceId && instanceId !== active
-              ? 'Starting voice switches this chat to ' + account?.name + '. '
+              ? 'Starting voice switches this thread to ' + account?.name + '. '
               : ''}
             {cli
               ? 'Use F6 inside the console to start voice with this account.'

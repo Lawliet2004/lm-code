@@ -1,8 +1,10 @@
 //! Built-in provider driver modules and shared registry factory.
 
+pub mod acp;
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod copilot;
 pub mod grok;
 pub(crate) mod native;
 pub mod opencode;
@@ -20,6 +22,8 @@ pub fn registry() -> &'static DriverRegistry {
             Box::new(grok::GrokDriver),
             Box::new(antigravity::AntigravityDriver),
             Box::new(opencode::OpenCodeDriver),
+            Box::new(copilot::CopilotDriver),
+            Box::new(acp::AcpDriver),
         ])
     })
 }

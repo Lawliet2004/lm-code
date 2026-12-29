@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronRight, FilePlus, Folder, FolderOpen, FolderPlus, FolderSearch, Pencil, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
+import { SemanticSearch } from './SemanticSearch';
 import { FileTypeIcon } from './FileTypeIcon';
 
 export interface FsNode {
@@ -20,10 +21,10 @@ function truncationCopy(hits: { results: { path: string }[]; truncation?: 'resul
 
 /** Lazily expanding editor explorer with a workspace-wide name filter. */
 export type TreeAction = 'createFile' | 'createDirectory' | 'rename' | 'delete';
-export function WorkspaceTree({ root, hidden, onOpenFile, onChooseWorkspace, onError, revision = 0, onAction, disabled = false, selectedPath }: {
+export const WorkspaceTree = memo(function WorkspaceTree({ root, hidden, onOpenFile, onChooseWorkspace, onError, revision = 0, onAction, disabled = false, selectedPath }: {
   root: string;
   hidden: boolean;
-  onOpenFile: (path: string) => void;
+  onOpenFile: (path: string, root?: string, line?: number, seq?: number) => void;
   onChooseWorkspace: () => void;
   onError: (message: string) => void;
   revision?: number;
@@ -58,15 +59,20 @@ export function WorkspaceTree({ root, hidden, onOpenFile, onChooseWorkspace, onE
     }));
   }, []);
 
+  const loadedKey = useRef('');
   useEffect(() => {
     if (hidden) return;
+    const key = `${root}\0${revision}\0${refresh}`;
+    if (loadedKey.current === key && nodes.length > 0) return;
+    loadedKey.current = key;
     const generation = ++dirGen.current;
     const issuedRoot = root;
-    setNodes([]);
     setHits(null);
     setSearchFailed(false);
     setSearching(false);
-    if (loadedRoot.current !== root) { expandedPaths.current.clear(); setSelected(null); loadedRoot.current = root; }
+    // A refresh of the same folder keeps the list on screen until the new one
+    // is read, so saving a file does not make the tree blink.
+    if (loadedRoot.current !== root) { setNodes([]); expandedPaths.current.clear(); setSelected(null); loadedRoot.current = root; }
     if (!issuedRoot) { setLoading(false); return; }
     setLoading(true);
     const restore = async (path: string): Promise<FsNode[]> => {
@@ -76,7 +82,12 @@ export function WorkspaceTree({ root, hidden, onOpenFile, onChooseWorkspace, onE
     };
     restore('.')
       .then(next => { if (dirGen.current === generation && rootRef.current === issuedRoot) setNodes(next); })
-      .catch(e => { if (dirGen.current === generation && rootRef.current === issuedRoot) onError(errorMessage(e)); })
+      .catch(e => {
+        if (dirGen.current === generation && rootRef.current === issuedRoot) {
+          loadedKey.current = '';
+          onError(errorMessage(e));
+        }
+      })
       .finally(() => { if (dirGen.current === generation && rootRef.current === issuedRoot) setLoading(false); });
     return () => { ++dirGen.current; };
   }, [root, hidden, listDir, onError, revision, refresh]);
@@ -183,6 +194,8 @@ export function WorkspaceTree({ root, hidden, onOpenFile, onChooseWorkspace, onE
       <button className="icon-button" aria-label="Delete selected" title="Delete selected file or folder" disabled={!selected || selected.kind === 'link' || disabled} onClick={() => action('delete')}><Trash2 size={14} /></button>
       {selected && <button className="tree-clear" onClick={() => setSelected(null)} title="Clear selection; create at workspace root">Root</button>}
     </div>}
+    {root && !hidden && typeof api.retrievalStatus === 'function' &&
+      <SemanticSearch key={root} root={root} onOpen={(path, line) => onOpenFile(path, root, line, Date.now())} />}
     <div className="tree-scroll">
       {!root && <div className="tree-empty">
         <FolderSearch size={22} />
@@ -206,5 +219,5 @@ export function WorkspaceTree({ root, hidden, onOpenFile, onChooseWorkspace, onE
       {root && needle && hits && !hits.results.length && !hits.truncated && <p className="tree-loading">No matching files.</p>}
     </div>
   </div>;
-}
+});
 

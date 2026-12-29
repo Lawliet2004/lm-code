@@ -171,6 +171,35 @@ export function userMessageParts(content: string) {
   return { text: content, attachments: [] };
 }
 
+function attachmentSize(file: Partial<Attachment>) {
+  const url = file.imageUrl ?? file.mediaUrl;
+  if (!url) return new TextEncoder().encode(file.content ?? '').length;
+  const data = url.slice(url.indexOf(',') + 1);
+  return Math.max(0, Math.floor(data.length * 3 / 4) - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0));
+}
+
+/** A sent message in the form it was written: the typed text and its files. */
+export function draftFromMessage(content: string): { text: string; attachments: Attachment[] } {
+  let { text, attachments: saved }: { text: string; attachments: Partial<Attachment>[] } = userMessageParts(content);
+  if (!saved.length) {
+    // Escaped JSON follows the boundary, so its last occurrence is the real one.
+    const boundary = text.lastIndexOf(textAttachmentBoundary);
+    if (boundary < 0) return { text, attachments: [] };
+    try {
+      const files: unknown = JSON.parse(text.slice(boundary + textAttachmentBoundary.length));
+      if (!Array.isArray(files)) return { text, attachments: [] };
+      saved = files;
+      text = text.slice(0, boundary);
+    } catch { return { text, attachments: [] }; }
+  }
+  const attachments = saved.filter(file => typeof file?.name === 'string').map(file => ({
+    id: crypto.randomUUID(), name: file.name!, size: attachmentSize(file), content: file.content ?? '',
+    ...(file.imageUrl ? { imageUrl: file.imageUrl } : {}), ...(file.mediaUrl ? { mediaUrl: file.mediaUrl } : {}),
+  }));
+  // composeMessage supplies these when nothing was typed.
+  return { text: ['Please review the attached files.', 'Review the attached files.'].includes(text) ? '' : text, attachments };
+}
+
 /** Keep file bodies and the attachment protocol out of navigation labels. */
 export function promptPreviewText(content: string) {
   const { text, attachments } = userMessageParts(content);
@@ -199,4 +228,15 @@ export function composeMessage(draft: string, attachments: Attachment[]): string
   const content = `${draft.trim() || 'Please review the attached files.'}${textAttachmentBoundary}${JSON.stringify(attachments.map(({ name, content }) => ({ name, content })), null, 2)}`;
   if (new TextEncoder().encode(content).length > 512000) throw new Error('Message and attachments must fit within 500 KB. Remove a file or shorten the message.');
   return content;
+}
+
+/** The editor changes only the prompt, retaining attached text and media. */
+export function editablePrompt(content: string) {
+  const parts = userMessageParts(content);
+  if (parts.attachments.length) {
+    return { text: parts.text, replace: (text: string) => JSON.stringify({ ...JSON.parse(content), text }) };
+  }
+  const end = content.indexOf(textAttachmentBoundary);
+  const suffix = end < 0 ? '' : content.slice(end);
+  return { text: end < 0 ? content : content.slice(0, end), replace: (text: string) => text + suffix };
 }

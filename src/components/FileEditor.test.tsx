@@ -1,3 +1,4 @@
+import { discardEditorCopy, recoveryFiles } from '../lib/editorRecovery';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -22,6 +23,9 @@ vi.mock('./CodeEditor', () => ({ CodeEditor: ({ initialContent, path, focusLine,
 describe('FileEditor', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    for (const root of ['/project', 'C:/workspace']) {
+      for (const path of recoveryFiles(root)) discardEditorCopy(root, path);
+    }
     mocks.editorRead.mockResolvedValue({ content: 'old\n', sha256: 'hash-old' });
     mocks.editorSave.mockResolvedValue({ content: 'new\n', sha256: 'hash-new' });
     mocks.registerHtmlPreview.mockResolvedValue({
@@ -31,6 +35,23 @@ describe('FileEditor', () => {
     mocks.releaseHtmlPreview.mockResolvedValue(undefined);
   });
   const props = () => ({ root: '/project', path: 'main.ts', active: true, onDirty: vi.fn(), onSaved: vi.fn(), register: vi.fn(), requestDialog: vi.fn().mockResolvedValue({ action: 'cancel' }) });
+
+  it('offers a comparison after a crash and uses the latest disk hash on explicit save', async () => {
+    const first = render(<FileEditor {...props()} />);
+    fireEvent.change(await screen.findByLabelText('Edit main.ts'), { target: { value: 'recovered text' } });
+    window.dispatchEvent(new Event('pagehide'));
+    first.unmount();
+    mocks.editorRead.mockResolvedValue({ content: 'external edit', sha256: 'new-disk-hash' });
+    render(<FileEditor {...props()} />);
+    expect(await screen.findByText(/file changed on disk/i)).toBeVisible();
+    expect(screen.getByText('external edit')).toBeVisible();
+    fireEvent.click(screen.getByText('Restore edits'));
+    expect(await screen.findByLabelText('Edit main.ts')).toHaveValue('recovered text');
+    expect(mocks.editorSave).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(recoveryFiles('/project')).toEqual([]));
+    expect(mocks.editorSave).toHaveBeenCalledWith('/project', 'main.ts', 'recovered text', 'new-disk-hash');
+  });
 
   it('saves the complete document with the current hash and preserves CRLF and BOM', async () => {
     const user = userEvent.setup();

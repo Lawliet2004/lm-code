@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { Project } from './types';
+import type { Project, RememberedTools } from './types';
 
 export const PROJECT_SETTINGS_STORAGE_KEY = 'lmcode.projectSettings.v1';
 export const PROJECT_SCRIPTS_STORAGE_KEY = 'lmcode.projectScripts.v1';
@@ -50,6 +50,7 @@ export interface ProjectSettingsRecord {
   pinned?: boolean;
   archived?: boolean;
   newThreadModel?: ProjectDefaultModel | null;
+  newThreadTools?: Pick<RememberedTools, 'sources' | 'tools'> | null;
   newThreadWorkspace?: ProjectWorkspaceMode;
   groupingRule?: ProjectGroupingRule;
 }
@@ -100,14 +101,15 @@ export function isSafeProjectIconDataUrl(value: string | undefined): value is st
   );
 }
 
-/** Deterministic two-character uppercase monogram for a project name. */
+/** One or two uppercase characters: the first and last word, or the start of a single word. */
 export function projectMonogram(name: string): string {
   const cleaned = name.trim();
   if (!cleaned) return 'PR';
   const words = cleaned.split(/[\s\-_./\\]+/).filter(Boolean);
   if (words.length >= 2) {
     const first = words[0].replace(/[^A-Za-z0-9]/g, '')[0] ?? words[0][0] ?? 'P';
-    const second = words[1].replace(/[^A-Za-z0-9]/g, '')[0] ?? words[1][0] ?? 'R';
+    const last = words[words.length - 1];
+    const second = last.replace(/[^A-Za-z0-9]/g, '')[0] ?? last[0] ?? 'R';
     return `${first}${second}`.toUpperCase();
   }
   const letters = cleaned.replace(/[^A-Za-z0-9]/g, '');
@@ -123,9 +125,10 @@ export function resolveProjectIconTone(
   if (config && (config.kind === 'auto' || config.kind === 'icon') && config.tone && VALID_TONES.has(config.tone)) {
     return config.tone;
   }
-  // Keep a calm violet default consistent with LM Code's project monogram aesthetic.
-  if (!projectId) return 'reasoning';
-  return 'reasoning';
+  // Each project keeps one colour, so rows from different folders are easy to tell apart.
+  let hash = 0;
+  for (const char of projectId) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return PROJECT_ICON_TONES[hash % PROJECT_ICON_TONES.length].id;
 }
 
 function sanitizeIconConfig(value: unknown): ProjectIconConfig | undefined {
@@ -173,6 +176,12 @@ function sanitizeRecord(value: unknown): ProjectSettingsRecord {
   if (icon) record.icon = icon;
   if (typeof raw.pinned === 'boolean') record.pinned = raw.pinned;
   if (typeof raw.archived === 'boolean') record.archived = raw.archived;
+  const selection = raw.newThreadTools as RememberedTools | undefined;
+  if (Array.isArray(selection?.sources) && Array.isArray(selection.tools)
+      && selection.sources.every(source => typeof source === 'string')
+      && selection.tools.every(tool => typeof tool?.connectorId === 'string' && typeof tool?.toolName === 'string')) {
+    record.newThreadTools = { sources: selection.sources, tools: selection.tools };
+  }
   const model = sanitizeModelConfig(raw.newThreadModel);
   if (model !== undefined) record.newThreadModel = model;
   if (raw.newThreadWorkspace === 'current' || raw.newThreadWorkspace === 'worktree' || raw.newThreadWorkspace === 'ask') {

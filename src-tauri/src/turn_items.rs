@@ -5,7 +5,9 @@ use serde_json::json;
 use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 
-const FLUSH_INTERVAL: Duration = Duration::from_millis(100);
+const FLUSH_INTERVAL: Duration = Duration::from_millis(350);
+/// A growing line count alone is not worth a journal row at the full rate.
+const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
 
 #[allow(clippy::too_many_arguments)]
 fn emit_item(
@@ -296,7 +298,8 @@ struct ToolDraft {
     last: crate::tool_calls::ToolCallDraft,
     last_flush: Instant,
     started: Instant,
-    dirty: bool,
+    /// When the unsent change should be recorded.
+    due: Option<Instant>,
 }
 
 /// A tool draft only describes what the model is still writing. Completion of
@@ -345,7 +348,12 @@ impl<'a> ToolDraftItems<'a> {
         if let Some(command) = &draft.command {
             arguments.insert("command".into(), json!(command));
         }
-        json!({"phase":"preparing","name":draft.name,"callId":draft.id,"arguments":arguments})
+        let mut payload =
+            json!({"phase":"preparing","name":draft.name,"callId":draft.id,"arguments":arguments});
+        if let Some(lines) = draft.lines.filter(|lines| *lines > 0) {
+            payload["lines"] = lines.into();
+        }
+        payload
     }
     fn emit(&mut self, kind: &str, payload: serde_json::Value) {
         if !self.unavailable {
@@ -368,8 +376,18 @@ impl<'a> ToolDraftItems<'a> {
         for draft in calls.drafts() {
             if let Some(existing) = self.drafts.get_mut(&draft.index) {
                 if existing.last != draft {
+                    let progress_only = crate::tool_calls::ToolCallDraft {
+                        lines: existing.last.lines,
+                        ..draft.clone()
+                    } == existing.last;
+                    let due = existing.last_flush
+                        + if progress_only {
+                            PROGRESS_INTERVAL
+                        } else {
+                            FLUSH_INTERVAL
+                        };
+                    existing.due = Some(existing.due.map_or(due, |current| current.min(due)));
                     existing.last = draft;
-                    existing.dirty = true;
                 }
             } else {
                 let id = uuid::Uuid::new_v4().to_string();
@@ -383,7 +401,7 @@ impl<'a> ToolDraftItems<'a> {
                         last: draft,
                         last_flush: now,
                         started: now,
-                        dirty: false,
+                        due: None,
                     },
                 );
             }
@@ -393,9 +411,9 @@ impl<'a> ToolDraftItems<'a> {
     fn flush(&mut self, force: bool) {
         let mut updates = Vec::new();
         for draft in self.drafts.values_mut() {
-            if draft.dirty && (force || draft.last_flush.elapsed() >= FLUSH_INTERVAL) {
+            if draft.due.is_some_and(|due| force || Instant::now() >= due) {
                 updates.push(json!({"itemId":draft.id,"payload":Self::payload(&draft.last)}));
-                draft.dirty = false;
+                draft.due = None;
                 draft.last_flush = Instant::now();
             }
         }
@@ -409,8 +427,7 @@ impl<'a> ToolDraftItems<'a> {
         }
         self.drafts
             .values()
-            .filter(|draft| draft.dirty)
-            .map(|draft| tokio::time::Instant::from_std(draft.last_flush + FLUSH_INTERVAL))
+            .filter_map(|draft| draft.due.map(tokio::time::Instant::from_std))
             .min()
     }
     pub fn flush_pending(&mut self) {
@@ -693,6 +710,48 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn a_growing_line_count_is_recorded_less_often_than_a_new_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::app_state(dir.path());
+        let chat = state.database().unwrap().create_conversation().unwrap().id;
+        state
+            .database()
+            .unwrap()
+            .save_run(&crate::agent_run::RunRecord {
+                id: "run".into(),
+                conversation_id: chat.clone(),
+                status: crate::agent_run::RunState::Generating,
+                model_provider: None,
+                model_id: None,
+                checkpoint: None,
+                error: None,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        let channel = Channel::new(|_| Ok(()));
+        let mut calls = crate::tool_calls::ToolCalls::default();
+        let mut items = ToolDraftItems::new(&state, &channel, &chat, "run", "step", "message", 0);
+        let mut push = |items: &mut ToolDraftItems<'_>, arguments: &str| {
+            calls.push(&json!({"tool_calls":[{"index":0,"id":"a","function":{"name":"write_file","arguments":arguments}}]})).unwrap();
+            items.observe(&calls);
+            let draft = items.drafts.values().next().unwrap();
+            draft.due.map(|due| due - draft.last_flush)
+        };
+        assert_eq!(push(&mut items, "{\"path\":"), None);
+        assert_eq!(push(&mut items, "\"a.txt\","), Some(FLUSH_INTERVAL));
+        // Further progress never postpones a change that is already due.
+        assert_eq!(
+            push(&mut items, "\"content\":\"one\\n"),
+            Some(FLUSH_INTERVAL)
+        );
+        items.flush(true);
+        assert_eq!(push(&mut items, "two\\n"), Some(PROGRESS_INTERVAL));
+        let draft = items.drafts.values().next().unwrap();
+        assert_eq!(ToolDraftItems::payload(&draft.last)["lines"], 2);
     }
 
     #[test]

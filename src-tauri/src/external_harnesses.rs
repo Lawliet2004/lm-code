@@ -10,7 +10,7 @@ use crate::{
         self,
         auth::launch_in_terminal,
         config::{
-            conversation_override as hub_conv_override,
+            conversation_agents, conversation_override as hub_conv_override,
             effective_instance_id as hub_effective_instance_id, load_config as hub_load_config,
             load_external_session as hub_load_session, save_config as hub_save_config,
             save_external_session as hub_save_session,
@@ -338,7 +338,7 @@ pub fn effective_harness(store: &Store, conversation_id: &str) -> Result<Harness
         .ok_or_else(|| "This agent account is unavailable. Select another account.".into())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_external_harness_config(
     state: State<'_, AppState>,
 ) -> Result<ExternalHarnessConfig, String> {
@@ -346,15 +346,17 @@ pub fn get_external_harness_config(
 }
 
 #[tauri::command]
-pub fn save_external_harness_config(
+pub async fn save_external_harness_config(
     app: AppHandle,
     state: State<'_, AppState>,
     config: ExternalHarnessConfig,
 ) -> Result<ExternalHarnessConfig, String> {
-    let store = state.database()?;
-    let current = hub_load_config(&store, Some(&state.vault))?;
+    let current = {
+        let store = state.database()?;
+        hub_load_config(&store, None)?
+    };
     let updated = apply_legacy_into_hub(current, &config);
-    let saved = hub_save_config(&store, Some(&state.vault), &updated)?;
+    let saved = crate::provider_hub::config::save_config_async(&state, &updated).await?;
     let _ = app;
     Ok(hub_to_legacy_config(&saved))
 }
@@ -412,7 +414,7 @@ pub async fn test_external_harness(
             ok: true,
             resolved_path: None,
             version: None,
-            message: "LM Code uses its built-in agent for API providers and local models.".into(),
+            message: "LM Code uses its built-in agent for API providers.".into(),
         });
     }
     let res = provider_hub::test_provider_instance(state, harness).await?;
@@ -446,7 +448,7 @@ pub async fn launch_harness_login(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_conversation_harness(
     state: State<'_, AppState>,
     conversation_id: Option<String>,
@@ -509,7 +511,23 @@ pub fn get_conversation_harness(
     })
 }
 
-#[tauri::command]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadAgents {
+    host: Option<String>,
+    agents: BTreeMap<String, String>,
+}
+
+/// Labels for the thread list: this computer, and the agent each chat uses.
+#[tauri::command(async)]
+pub fn thread_agents(state: State<'_, AppState>) -> Result<ThreadAgents, String> {
+    Ok(ThreadAgents {
+        host: crate::terminal_ui::machine_name(),
+        agents: conversation_agents(&*state.database()?)?,
+    })
+}
+
+#[tauri::command(async)]
 pub fn set_conversation_harness(
     state: State<'_, AppState>,
     conversation_id: String,
@@ -520,6 +538,7 @@ pub fn set_conversation_harness(
 ) -> Result<ConversationHarnessState, String> {
     {
         let store = state.database()?;
+        let _turn = state.turns.acquire(&conversation_id)?;
         let ov = harness.map(|id| ConversationProviderOverride {
             instance_id: id,
             model,
@@ -531,7 +550,7 @@ pub fn set_conversation_harness(
     get_conversation_harness(state, Some(conversation_id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clear_harness_session(
     state: State<'_, AppState>,
     conversation_id: String,
@@ -637,7 +656,6 @@ fi
             store.create_conversation().unwrap().id
         };
 
-        let (_tx, mut rx) = tokio::sync::watch::channel(false);
         let responder = state.clone();
         let channel = Channel::new(move |body| {
             if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
@@ -658,7 +676,7 @@ fi
         {
             if i != 0 {
                 hub_set_conv_override(
-                    &*state.database().unwrap(),
+                    &state.database().unwrap(),
                     &chat,
                     Some(ConversationProviderOverride {
                         instance_id: id.into(),
@@ -667,15 +685,28 @@ fi
                 )
                 .unwrap();
             }
-            let turn = run_external_harness_turn(
-                &state, id, &chat, "hello", None, false, &channel, &mut rx,
+            // Route screenshots through chat, then resume each account with text.
+            let prompt = if i < 2 {
+                serde_json::json!({
+                    "kind":"lmcode-attachments-v1","text":"Compare these",
+                    "attachments":[
+                        {"name":"a.png","imageUrl":"data:image/png;base64,YQ=="},
+                        {"name":"b.png","imageUrl":"data:image/png;base64,Yg=="}
+                    ]
+                }).to_string()
+            } else {
+                "hello".to_owned()
+            };
+            let turn = crate::chat::send_registered_message(
+                &state, chat.clone(), prompt, None, None, None, None, channel.clone(), None,
             );
-            let out = tokio::time::timeout(std::time::Duration::from_secs(10), turn)
+            tokio::time::timeout(std::time::Duration::from_secs(10), turn)
                 .await
                 .unwrap()
                 .unwrap();
+            let messages = state.database().unwrap().messages(&chat).unwrap();
             assert_eq!(
-                out.answer,
+                messages.last().unwrap().content,
                 if id == "codex" {
                     "Checking.\n\nDone."
                 } else {
@@ -683,7 +714,7 @@ fi
                 }
             );
             assert_eq!(
-                hub_conv_override(&*state.database().unwrap(), &chat)
+                hub_conv_override(&state.database().unwrap(), &chat)
                     .unwrap()
                     .unwrap()
                     .instance_id,
@@ -691,6 +722,21 @@ fi
             );
         }
         let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+        let requests: Vec<serde_json::Value> = calls.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        for (method, field) in [("turn/start", "input"), ("session/prompt", "prompt")] {
+            let request = requests.iter().find(|r| r["method"] == method).unwrap();
+            let images: Vec<_> = request["params"][field].as_array().unwrap().iter()
+                .filter(|part| part["type"] == "image").collect();
+            assert_eq!(images.len(), 2);
+            if method == "turn/start" {
+                assert_eq!(images[0]["url"], "data:image/png;base64,YQ==");
+            } else {
+                assert_eq!(images[1]["mimeType"], "image/png");
+                assert_eq!(images[1]["data"], "Yg==");
+            }
+        }
         assert_eq!(calls.matches("thread/resume").count(), 1);
         assert_eq!(calls.matches("session/resume").count(), 1);
         assert!(calls
@@ -797,8 +843,12 @@ echo '{"method":"item/agentMessage/delta","params":{"itemId":"1","delta":"Partia
             &format!(
                 r#"#!/bin/sh
 echo "$@" >> "{}"
-echo '{{"type":"stream_event","session_id":"grok-sess-42","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"Hello from Grok instance!"}}}}}}'
-echo '{{"type":"result","session_id":"grok-sess-42","is_error":false,"result":"Hello from Grok instance!"}}'
+# Split stdout across the end of a large stdin upload.
+printf '%s' '{{"type":"stream_event","session_id":"grok-sess-42",'
+sleep 0.05
+cat >/dev/null
+echo '"event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"Hello from Grok instance!"}}}}}}'
+echo '{{"type":"result","session_id":"grok-sess-42","is_error":false}}'
 "#,
                 args_log.display()
             ),
@@ -831,52 +881,16 @@ echo '{{"type":"result","session_id":"grok-sess-42","is_error":false,"result":"H
             Ok(())
         });
 
-        // The API-only chat harness must refuse external CLI routing.
-        let harness_err = crate::chat::send_message_inner(
-            &state,
-            conv_id.clone(),
-            "first prompt".into(),
-            None,
-            None,
-            None,
-            None,
-            channel.clone(),
-        )
-        .await
-        .err()
-        .expect("external CLI harness routing must be rejected by chat harness");
-        assert!(
-            harness_err.contains("direct API models only"),
-            "unexpected error: {harness_err}"
-        );
-
-        // Direct provider_hub/external_harnesses runner stays usable for non-harness callers.
-        run_external_harness_turn(
-            &state,
-            "grok-work",
-            &conv_id,
-            "first prompt",
-            None,
-            false,
-            &channel,
-            &mut tokio::sync::watch::channel(false).1,
-        )
-        .await
-        .unwrap();
-
-        // Turn 2 should resume grok-sess-42
-        run_external_harness_turn(
-            &state,
-            "grok-work",
-            &conv_id,
-            "second prompt",
-            None,
-            false,
-            &channel,
-            &mut tokio::sync::watch::channel(false).1,
-        )
-        .await
-        .unwrap();
+        // Exercise the same registration, routing and pending-turn lifecycle as IPC.
+        for prompt in ["first prompt", &"x".repeat(96 * 1024)] {
+            crate::chat::send_registered_message(
+                &state, conv_id.clone(), prompt.into(), None, None, None, None,
+                channel.clone(), None,
+            )
+            .await
+            .unwrap();
+            assert!(state.database().unwrap().pending_turn(&conv_id).unwrap().is_none());
+        }
 
         let logged = std::fs::read_to_string(&args_log).unwrap();
         assert!(logged.contains("-m grok-4.7"));
@@ -884,8 +898,10 @@ echo '{{"type":"result","session_id":"grok-sess-42","is_error":false,"result":"H
 
         let store = state.database().unwrap();
         let messages = store.messages(&conv_id).unwrap();
+        assert_eq!(store.list_conversations().unwrap()[0].title, "first prompt");
         assert_eq!(messages.len(), 4);
         assert_eq!(messages[1].content, "Hello from Grok instance!");
+        assert_eq!(messages[3].content, "Hello from Grok instance!");
         assert_eq!(
             hub_load_session(&store, &conv_id, "grok-work").unwrap(),
             Some("grok-sess-42".into())
@@ -945,6 +961,128 @@ echo '{{"type":"result","session_id":"grok-sess-42","is_error":false,"result":"H
         let store = state.database().unwrap();
         let msgs = store.messages(&conv_id).unwrap();
         assert_eq!(msgs.last().unwrap().status, "interrupted");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn claude_turn_is_verbatim_asks_for_approval_and_journals_tools_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("workspace");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("a.rs"), "old\n").unwrap();
+        let script = write_mock_script(
+            dir.path(),
+            "claude",
+            &r#"#!/bin/sh
+read -r prompt; printf '%s\n' "$prompt" >> LOG
+echo '{"type":"stream_event","session_id":"s1","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"Look"}}}'
+echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":" first."}}}'
+echo '{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Look first."}]}}'
+echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Editing."}}}'
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Editing."}]}}'
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Edit","input":{"file_path":"a.rs","old_string":"old","new_string":"new"}}]}}'
+echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Edit","tool_use_id":"t1","input":{"file_path":"a.rs","old_string":"old","new_string":"new"}}}'
+read -r reply; printf '%s\n' "$reply" >> LOG
+echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"Updated"}]},"tool_use_result":{"filePath":"a.rs","structuredPatch":[{"oldStart":7,"oldLines":1,"newStart":7,"newLines":1,"lines":["-old","+new"]}]}}'
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"rm x"}}]}}'
+echo '{"type":"control_request","request_id":"r2","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"t2","input":{"command":"rm x"}}}'
+read -r reply; printf '%s\n' "$reply" >> LOG
+echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"denied"}]}}'
+echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Done."}}}'
+echo '{"type":"result","is_error":false,"result":"Done."}'
+cat >/dev/null
+"#
+            .replace("LOG", &dir.path().join("stdin.log").to_string_lossy()),
+        );
+
+        let state = Arc::new(crate::test_support::app_state(dir.path()));
+        let conv_id = {
+            let store = state.database().unwrap();
+            store.save_workspace_path(&ws.to_string_lossy()).unwrap();
+            let mut hub = ProviderHubConfig::default();
+            let mut inst = ProviderInstanceConfig::default_for(ProviderDriverKind::Claude, true);
+            inst.binary_path = script.to_string_lossy().into_owned();
+            hub.default_instance_id = "claude-code".into();
+            hub.instances.push(inst);
+            save_hub(&store, Some(&state.vault), &hub).unwrap();
+            store.create_conversation().unwrap().id
+        };
+        let decider = state.clone();
+        let channel = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+                let event: serde_json::Value = serde_json::from_str(&raw).unwrap();
+                if let (Some(id), false) = (
+                    event["approval"]["id"].as_str(),
+                    event["approval"]["closed"] == true,
+                ) {
+                    let allow = event["approval"]["name"] == "Edit";
+                    decider.approvals.resolve(id, allow).unwrap();
+                }
+            }
+            Ok(())
+        });
+        let (_tx, mut rx) = tokio::sync::watch::channel(false);
+        // The mention and slash command stay exactly as typed.
+        let out = run_external_harness_turn(
+            &state,
+            "claude-code",
+            &conv_id,
+            "/review @a.rs",
+            None,
+            false,
+            &channel,
+            &mut rx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.answer, "Editing.\n\nDone.");
+
+        let log = std::fs::read_to_string(dir.path().join("stdin.log")).unwrap();
+        let sent: Vec<serde_json::Value> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(sent[0]["message"]["content"], "/review @a.rs");
+        assert_eq!(sent[1]["response"]["response"]["behavior"], "allow");
+        assert_eq!(sent[2]["response"]["request_id"], "r2");
+        assert_eq!(sent[2]["response"]["response"]["behavior"], "deny");
+
+        let store = state.database().unwrap();
+        assert_eq!(
+            store.messages(&conv_id).unwrap().last().unwrap().reasoning,
+            "Look first."
+        );
+        let events = store.session_events(&conv_id, None, None).unwrap();
+        let order: Vec<_> = events
+            .iter()
+            .map(|event| event.event_type.as_str())
+            .filter(|kind| {
+                matches!(
+                    *kind,
+                    "reasoning" | "model_response" | "tool_call" | "tool_result"
+                )
+            })
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "reasoning",
+                "model_response",
+                "tool_call",
+                "tool_result",
+                "tool_call",
+                "tool_result"
+            ]
+        );
+        let results: Vec<_> = events
+            .iter()
+            .filter(|event| event.event_type == "tool_result")
+            .collect();
+        assert!(results[0].payload["result"]["changes"][0]["diff"]
+            .as_str()
+            .unwrap()
+            .contains("@@ -7,1 +7,1 @@"));
+        assert_eq!(results[1].payload["decision"], "denied");
     }
 
     #[cfg(unix)]

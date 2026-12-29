@@ -30,6 +30,7 @@ pub struct Peer {
     audio: Arc<TrackLocalStaticSample>,
     encoder: opus::Encoder,
     samples: Vec<i16>,
+    rtcp_task: tokio::task::JoinHandle<()>,
     pub events: mpsc::Receiver<Event>,
 }
 fn err(e: impl std::fmt::Display) -> String {
@@ -69,16 +70,17 @@ impl Peer {
         ));
         let sender: Arc<RTCRtpSender> = connection.add_track(audio.clone()).await.map_err(err)?;
         let (tx, events) = mpsc::channel(64);
+        let rtcp_task = tokio::spawn(async move { while sender.read_rtcp().await.is_ok() {} });
         let peer = Self {
             connection,
             audio,
             encoder: opus::Encoder::new(24000, opus::Channels::Mono, opus::Application::Voip)
                 .map_err(err)?,
             samples: vec![],
+            rtcp_task,
             events,
         };
         let pc = &peer.connection;
-        tokio::spawn(async move { while sender.read_rtcp().await.is_ok() {} });
         let status = tx.clone();
         pc.on_peer_connection_state_change(Box::new(move |s| {
             let status = status.clone();
@@ -134,10 +136,17 @@ impl Peer {
             .map_err(err)
     }
     pub async fn send(&mut self, pcm: &[u8]) -> Result<(), String> {
+        // Bound buffered audio to 2 seconds at 24 kHz so a stalled encoder/sink
+        // never accumulates unbounded PCM memory.
+        const MAX_BUFFERED_SAMPLES: usize = 48_000;
         self.samples.extend(
-            pcm.chunks_exact(2)
+            pcm.as_chunks::<2>().0.iter()
                 .map(|p| i16::from_le_bytes([p[0], p[1]])),
         );
+        if self.samples.len() > MAX_BUFFERED_SAMPLES {
+            let excess = self.samples.len() - MAX_BUFFERED_SAMPLES;
+            self.samples.drain(..excess);
+        }
         while self.samples.len() >= 480 {
             let data = self
                 .encoder
@@ -159,6 +168,7 @@ impl Peer {
 
 impl Drop for Peer {
     fn drop(&mut self) {
+        self.rtcp_task.abort();
         let pc = self.connection.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
@@ -209,7 +219,7 @@ async fn connected_voice_interrupt() -> Result<(), String> {
         .await?;
     let mut ticks = tokio::time::interval(Duration::from_millis(20));
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut packets = input.chunks_exact(960);
+    let mut packets = input.as_chunks::<960>().0.iter();
     let mut delay = 75;
     let mut ready = false;
     let mut heard = false;
@@ -226,7 +236,7 @@ async fn connected_voice_interrupt() -> Result<(), String> {
             }
             ev=peer.events.recv()=>match ev{
                 Some(Event::Ready)=>ready=true,
-                Some(Event::Audio(bytes))=>heard|=bytes.chunks_exact(2).any(|s|i16::from_le_bytes([s[0],s[1]]).unsigned_abs()>300),
+                Some(Event::Audio(bytes))=>heard|=bytes.as_chunks::<2>().0.iter().any(|s|i16::from_le_bytes([s[0],s[1]]).unsigned_abs()>300),
                 _=>return Err("WebRTC disconnected".into())
             },
             m=rpc.next()=>{

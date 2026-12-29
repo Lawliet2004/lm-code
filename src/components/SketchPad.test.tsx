@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SketchPad } from './SketchPad';
@@ -271,5 +273,40 @@ describe('Chat slash command integration', () => {
     const textbox = screen.getByRole('textbox', { name: 'Message' });
     fireEvent.change(textbox, { target: { value: '/impeccable' } });
     expect(screen.queryByText('/impeccable-design')).toBeNull();
+  });
+
+  it('renders clean floating slash command rows without redundant tags and supports keyboard navigation', async () => {
+    render(<Chat {...baseProps} />);
+    const textbox = screen.getByRole('textbox', { name: 'Message' });
+    fireEvent.change(textbox, { target: { value: '/' } });
+
+    const listbox = screen.getByRole('listbox', { name: 'Chat shortcuts' });
+    expect(listbox).toBeInTheDocument();
+
+    const planOption = screen.getByRole('option', { name: /\/plan/i });
+    expect(planOption.querySelector('.kw-slash-cmd')?.textContent).toBe('/plan');
+    expect(planOption.querySelector('.kw-slash-tag')).toBeNull();
+    expect(planOption.querySelector('.kw-slash-icon')).not.toBeNull();
+
+    const reviewOption = screen.getByRole('option', { name: /\/review/i });
+    expect(reviewOption.querySelector('.kw-slash-tag')).toBeNull();
+
+    expect(textbox.getAttribute('aria-activedescendant')).toBe('kw-slash-opt-0');
+    fireEvent.keyDown(textbox, { key: 'ArrowDown' });
+    expect(textbox.getAttribute('aria-activedescendant')).toBe('kw-slash-opt-1');
+    expect(planOption.getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.keyDown(textbox, { key: 'Escape' });
+    expect(screen.queryByRole('listbox', { name: 'Chat shortcuts' })).toBeNull();
+  });
+
+  it('keeps slash popover styles always loaded and anchored above the composer', () => {
+    const homeComposerCss = readFileSync(resolve(process.cwd(), 'src/home-composer.css'), 'utf8');
+    const knowledgeCss = readFileSync(resolve(process.cwd(), 'src/knowledge/knowledge.css'), 'utf8');
+    expect(homeComposerCss).toMatch(/\.kw-slash-popover\s*\{[^}]*position:\s*absolute/s);
+    expect(homeComposerCss).toMatch(/\.kw-slash-popover\s*\{[^}]*bottom:\s*calc\(100%\s*\+\s*8px\)/s);
+    expect(homeComposerCss).not.toMatch(/\.chat-home\s+\.kw-slash-popover\s*\{[^}]*top:\s*calc\(100%/s);
+    expect(knowledgeCss).not.toContain('.kw-slash-popover');
+    expect(knowledgeCss).not.toContain('.composer-mentions');
   });
 });

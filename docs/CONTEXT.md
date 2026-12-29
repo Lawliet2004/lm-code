@@ -38,3 +38,7 @@ The first tool-catalog snapshot for a conversation is stored in `conversation_pr
 ## Deterministic Local System Time Tool
 
 To eliminate model hallucinations regarding time and date without polluting system prompts, LM Code provides a built-in deterministic `system_time` tool. It resolves IANA timezones (such as `Asia/Kolkata` -> `+05:30`) and ISO offsets, outputting ISO 8601 strings, UNIX epochs, daylight saving indicators, and explicit `"local_system_clock"` source attribution.
+
+## Recalled context
+
+Ranked facts, notes and saved summaries are optional. They are chosen after the rest of the turn has been counted and use at most 768 tokens, 10% of the context, or the free space after the reply reserve and a 256 token margin. The complete request is counted again, and the least relevant items are dropped if it does not fit. Recalled text alone never causes compaction. It travels with the current message as `memory`, `project_notes` and `session_summaries`, so the cached prompt prefix does not change. See [Search code by meaning](LOCAL_CODE_SEARCH.md#share-with-a-model).

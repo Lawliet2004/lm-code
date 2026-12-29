@@ -398,7 +398,7 @@ pub async fn silent_refresh_codex_auth(auth_path: &Path) -> Result<ResolvedCodex
     .await;
     rpc.stop().await;
 
-    if let Err(_) = refresh_result {
+    if refresh_result.is_err() {
         return Err(
             "Timed out refreshing ChatGPT sign-in. Reconnect in Settings → Voice Agent.".into(),
         );

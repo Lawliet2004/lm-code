@@ -1,5 +1,5 @@
-import type { WeatherReport } from '../web/verticals/weather/weather_provider';
-import { weatherCondition, weatherTemperature } from '../web/verticals/weather/weather_provider';
+import type { WeatherReport } from '../lib/weather';
+import { weatherCondition, weatherTemperature } from '../lib/weather';
 import { isPlainPrimaryClick } from '../lib/sidebarLinks';
 import { useSidebarRouter } from '../lib/sidebarContext';
 

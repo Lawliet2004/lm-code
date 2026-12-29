@@ -17,19 +17,35 @@ export function mergeAccounts(snapshot: ProviderHubSnapshot, changes: ProviderIn
 }
 
 const RETRY_DELAYS = [5_000, 20_000, 60_000];
-const FOCUS_INTERVAL = 5 * 60_000;
+// Each check starts every agent's CLI, and some save a session per start.
+const FOCUS_INTERVAL = 30 * 60_000;
 
 function canRetry(status: ProviderInstanceStatus, snapshot: ProviderHubSnapshot) {
   const instance = snapshot.config.instances.find(item => item.id === status.instanceId);
   return instance && instance.driver === status.driver && status.installed &&
     (instance.enabled || Object.values(snapshot.config.projectOverrides ?? {}).some(o => o[instance.id])) &&
-    status.auth.status !== 'unauthenticated' && (!status.connected || !status.models.length) &&
-    transientAgentError(status.error);
+    status.auth.status !== 'unauthenticated' && transientAgentError(status.error);
+}
+
+/** A timed-out check says nothing about the account. Keep a working one usable
+ * while it is checked again; only a confirmed sign-out disconnects it. */
+export function keepConnected(previous: ProviderHubSnapshot | null, next: ProviderHubSnapshot) {
+  const before = new Map(previous?.statuses.map(s => [s.instanceId, s]));
+  return {
+    ...next,
+    statuses: next.statuses.map(status => {
+      const last = before.get(status.instanceId);
+      return last?.connected && last.driver === status.driver && !status.connected &&
+        status.enabled && status.installed && !status.verification && canRetry(status, next)
+        ? { ...last, displayName: status.displayName, isDefault: status.isDefault, error: status.error }
+        : status;
+    }),
+  };
 }
 
 // Owned by the app so opening and closing Settings never launches more CLIs.
 // Only this process's current, authenticated discovery results are reused.
-export function useProviderHub(active = true) {
+export function useProviderHub(active = true, deferDiscovery = false) {
   const [snapshot, set] = useState<ProviderHubSnapshot | null>(null);
   const [loading, setLoading] = useState(nativeAvailable && active);
   const [error, setError] = useState('');
@@ -66,13 +82,13 @@ export function useProviderHub(active = true) {
           try {
             const result = await api.probeProviderInstance(status.instanceId);
             if (result.instanceId !== status.instanceId || result.driver !== status.driver) return status;
-            if (version === revision.current) set(current => current && mergeAccounts(current, [result]));
+            if (version === revision.current) set(current => current && keepConnected(current, mergeAccounts(current, [result])));
             return result;
           } catch {
             return status;
           }
         }));
-        if (version === revision.current) set(mergeAccounts(next, recovered));
+        if (version === revision.current) set(current => keepConnected(current, mergeAccounts(next, recovered)));
       } else {
         set(next);
       }
@@ -116,27 +132,45 @@ export function useProviderHub(active = true) {
     if (!active || !nativeAvailable) return;
     mounted.current = true;
     let disposed = false;
-    queueMicrotask(() => { if (!disposed) void refresh(); });
+    const initialFlight = inFlightId.current;
+    const discover = () => {
+      // An explicit refresh can supersede delayed discovery.
+      if (!disposed && initialFlight === inFlightId.current) void refresh();
+    };
+    const timer = deferDiscovery ? window.setTimeout(discover, 2000) : undefined;
+    if (!deferDiscovery) queueMicrotask(discover);
     return () => {
       disposed = true;
+      window.clearTimeout(timer);
       mounted.current = false;
       revision.current++;
       inFlightId.current++;
       pending.current = false;
       queuedRefresh.current = false;
     };
-  }, [active, refresh]);
+  }, [active, refresh, deferDiscovery]);
+
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
+  const errorRef = useRef(error);
+  errorRef.current = error;
+  const retryRoundRef = useRef(retryRound);
+  retryRoundRef.current = retryRound;
+
+  const hasFailures = Boolean(snapshot?.statuses.some(status => canRetry(status, snapshot)));
+  const isTransientError = transientAgentError(error);
 
   useEffect(() => {
     if (!active || !nativeAvailable || loading) return;
-    const failures = snapshot?.statuses.filter(status => canRetry(status, snapshot)) ?? [];
     const version = revision.current;
     let stopped = false;
     let running = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const retry = async () => {
       if (stopped || running || pending.current || version !== revision.current) return;
-      if (transientAgentError(error)) {
+      const currentSnapshot = snapshotRef.current;
+      const failures = currentSnapshot?.statuses.filter(status => canRetry(status, currentSnapshot)) ?? [];
+      if (transientAgentError(errorRef.current)) {
         await runCheck(true);
         return;
       }
@@ -155,19 +189,20 @@ export function useProviderHub(active = true) {
         }));
         if (!stopped && version === revision.current) {
           setRetryRound(round => round + 1);
-          set(current => current && mergeAccounts(current, changes));
+          set(current => current && keepConnected(current, mergeAccounts(current, changes)));
         }
       } finally {
         running = false;
       }
     };
-    if ((failures.length || transientAgentError(error)) && retryRound < RETRY_DELAYS.length) {
+    if ((hasFailures || isTransientError) && retryRound < RETRY_DELAYS.length) {
       timer = setTimeout(retry, RETRY_DELAYS[retryRound]);
     }
     const resume = () => {
       if (running || pending.current || document.hidden) return;
-      if (failures.length) void retry();
-      else if (error || Date.now() - lastCheck.current >= FOCUS_INTERVAL) void refresh();
+      const currentSnapshot = snapshotRef.current;
+      if (currentSnapshot?.statuses.some(status => canRetry(status, currentSnapshot))) void retry();
+      else if (errorRef.current || Date.now() - lastCheck.current >= FOCUS_INTERVAL) void refresh();
     };
     window.addEventListener('online', resume);
     window.addEventListener('focus', resume);
@@ -179,7 +214,7 @@ export function useProviderHub(active = true) {
       window.removeEventListener('focus', resume);
       document.removeEventListener('visibilitychange', resume);
     };
-  }, [active, snapshot, loading, error, refresh, runCheck, retryRound]);
+  }, [active, loading, hasFailures, isTransientError, refresh, runCheck, retryRound]);
 
   return { snapshot, setSnapshot, loading, refresh, error };
 }

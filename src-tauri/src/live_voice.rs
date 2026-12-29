@@ -201,13 +201,26 @@ impl Call {
             .operation
             .try_shared()
             .map_err(|_| "Wait for account changes to finish.")?;
+        use lmcode_enterprise_core::policy::AccountType;
+        let workspace = match crate::enterprise::current() {
+            Some(_) => {
+                let store = state.database()?;
+                crate::workspace_ui::task_workspace(&store, &self.conversation)?
+            }
+            None => None,
+        };
+        let allowed = |service: &str, account| {
+            crate::enterprise::agent::voice(service, account, workspace.as_deref())
+        };
         let Some(id) = id else {
+            allowed("gemini", AccountType::ApiKey)?;
             return gemini::run(self).await;
         };
         let agent = tokio::select! {
             _=&mut self.cancel=>return Ok(()),
             a=Agent::resolve(&state,&self.conversation,&id,plan)=>a?,
         };
+        allowed(agent.instance.driver.id(), AccountType::Unknown)?;
         match agent.instance.driver {
             ProviderDriverKind::Codex => self.codex(agent, sdp).await,
             ProviderDriverKind::Antigravity => antigravity::run(self, agent).await,
@@ -347,7 +360,7 @@ impl Call {
                     if let Some(p)=peer.as_mut(){
                         if last_level_emit.elapsed() >= Duration::from_millis(80) {
                             last_level_emit = std::time::Instant::now();
-                            let energy=data.chunks_exact(2).map(|s| (i16::from_le_bytes([s[0],s[1]]) as f32/32768.).powi(2)).sum::<f32>();
+                            let energy=data.as_chunks::<2>().0.iter().map(|s| (i16::from_le_bytes([s[0],s[1]]) as f32/32768.).powi(2)).sum::<f32>();
                             self.emit("voice/level",&json!({"level":(8.*(energy/480.).sqrt()).min(1.)}))?;
                         }
                         p.send(&data).await?;
@@ -416,6 +429,7 @@ fn append(tid: &str, input: Input) -> (&'static str, Value) {
 }
 
 #[tauri::command]
+#[expect(clippy::too_many_arguments, reason = "Keep the existing named Tauri arguments and injected state")]
 pub async fn live_voice_start(
     app: AppHandle,
     calls: State<'_, Calls>,
@@ -431,7 +445,7 @@ pub async fn live_voice_start(
     {
         let store = state.database()?;
         if !store.conversation_exists(&conversation_id)? {
-            return Err("Conversation no longer exists.".into());
+            return Err("Thread no longer exists.".into());
         }
     }
     let (control_tx, controls) = mpsc::channel(8);
@@ -503,7 +517,7 @@ pub fn live_voice_control(
         .map_err(|_| "Voice control unavailable.".into())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn live_voice_audio(
     calls: State<'_, Calls>,
     session_id: String,

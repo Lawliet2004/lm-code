@@ -92,8 +92,7 @@ pub fn pill_window_size(style: &str, size: &str, expanded: bool) -> (u32, u32) {
     }
 }
 
-/// Pre-create the floating pill window hidden at startup so showing it on
-/// hotkey press is instantaneous with zero WebView cold-boot latency.
+/// Create the hidden overlay at first use, or prewarm it for returning voice users.
 pub fn ensure_pill_window(app: &AppHandle, config: &PillConfig) -> Result<(), String> {
     if app.get_webview_window(PILL_LABEL).is_some() {
         return Ok(());
@@ -147,7 +146,6 @@ pub fn show_pill(app: &AppHandle, config: &PillConfig, expanded: bool) {
         let _ = window.run_on_main_thread(move || {
             linux_layer::apply_pill_layout(&win, &cfg, w as i32, h as i32, true);
         });
-        return;
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -171,7 +169,6 @@ pub fn update_pill_layout(app: &AppHandle, config: &PillConfig, expanded: bool, 
         let _ = window.run_on_main_thread(move || {
             linux_layer::apply_pill_layout(&win, &cfg, w as i32, h as i32, visible);
         });
-        return;
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -198,7 +195,6 @@ pub fn hide_pill(app: &AppHandle) {
                 let _ = win.hide();
             }
         });
-        return;
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -267,9 +263,13 @@ mod linux_layer {
                 }
                 macro_rules! load {
                     ($sym:literal, $ty:ty) => {{
-                        let cname = CString::new($sym).ok()?;
+                        let Some(cname) = CString::new($sym).ok() else {
+                            libc::dlclose(handle);
+                            return None;
+                        };
                         let ptr = libc::dlsym(handle, cname.as_ptr());
                         if ptr.is_null() {
+                            libc::dlclose(handle);
                             return None;
                         }
                         std::mem::transmute::<*mut c_void, $ty>(ptr)
@@ -313,6 +313,7 @@ mod linux_layer {
                 if (api.is_supported)() != 0 {
                     Some(api)
                 } else {
+                    libc::dlclose(handle);
                     None
                 }
             })

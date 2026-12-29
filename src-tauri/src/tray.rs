@@ -69,9 +69,8 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
                 );
             }
             "quit_app" => {
-                let state = app.state::<AppState>();
-                state.quitting.store(true, Ordering::SeqCst);
-                app.exit(0);
+                show_main_window(app);
+                let _ = app.emit_to("main", "lmcode://quit-requested", ());
             }
             _ => {}
         })
@@ -95,7 +94,19 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn quit_app(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
+pub fn hide_to_tray(app: AppHandle) -> Result<bool, String> {
+    if !crate::voice_agent::should_hide_to_tray(&app) {
+        return Ok(false);
+    }
+    let window = app.get_webview_window("main").ok_or("Main window unavailable")?;
+    window.hide().map_err(|error| error.to_string())?;
+    app.state::<crate::live_voice::Calls>().disconnect();
+    let _ = app.emit_to("main", "live-voice-disconnect", ());
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn finish_quit(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
     state.quitting.store(true, Ordering::SeqCst);
     app.exit(0);
     Ok(())

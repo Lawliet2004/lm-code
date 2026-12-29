@@ -163,7 +163,9 @@ export function ProjectPicker({
     }
   }
 
-  const label = projectName || 'No Project';
+  const ambiguous = projectPath && (projects.filter(p => p.name === projectName).length > 1 ||
+    (projects.length > 0 && !projects.some(p => p.path === projectPath)));
+  const label = ambiguous ? projectPath : projectName || 'No Project';
   const title = projectPath || projectName || 'Select project';
 
   return (
@@ -187,6 +189,9 @@ export function ProjectPicker({
 
       {menuOpen && (
         <div className="project-picker-popover" role="dialog" aria-label="Select project">
+          <div className="project-picker-path" aria-label="Current workspace">
+            {projectPath || 'No project folder attached'}
+          </div>
           <div className="project-picker-search">
             <div className="project-picker-search-field">
               <Search size={14} className="project-picker-search-icon" aria-hidden="true" />

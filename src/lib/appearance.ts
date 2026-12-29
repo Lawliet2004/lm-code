@@ -149,14 +149,48 @@ export function normalizeAppearance(value: unknown): AppearancePreferences {
   };
 }
 
-export function loadAppearance(): AppearancePreferences {
+let cachedRawAppearance: string | null | undefined = undefined;
+let cachedLegacyTheme: string | null | undefined = undefined;
+let cachedAppearance: AppearancePreferences | null = null;
+let lastAppliedSignature = '';
+
+export function loadAppearance(fresh = false): AppearancePreferences {
   try {
     const saved = localStorage.getItem(APPEARANCE_STORAGE_KEY);
-    if (saved) {
-      try { return normalizeAppearance(JSON.parse(saved)); } catch { /* Fall back to the previous theme preference. */ }
+    if (!fresh && cachedAppearance && saved !== null && saved === cachedRawAppearance) {
+      return cachedAppearance;
     }
-    return normalizeAppearance({ theme: localStorage.getItem('lmcode-theme') });
-  } catch { return { ...defaultAppearance }; }
+    if (saved) {
+      try {
+        cachedRawAppearance = saved;
+        cachedLegacyTheme = undefined;
+        cachedAppearance = normalizeAppearance(JSON.parse(saved));
+        return cachedAppearance;
+      } catch { /* Fall back to the previous theme preference. */ }
+    }
+    const legacy = localStorage.getItem('lmcode-theme');
+    if (!fresh && cachedAppearance && cachedRawAppearance === null && legacy === cachedLegacyTheme) {
+      return cachedAppearance;
+    }
+    cachedRawAppearance = null;
+    cachedLegacyTheme = legacy;
+    cachedAppearance = normalizeAppearance({ theme: legacy });
+    return cachedAppearance;
+  } catch {
+    cachedRawAppearance = undefined;
+    cachedLegacyTheme = undefined;
+    cachedAppearance = null;
+    return { ...defaultAppearance };
+  }
+}
+
+export function cacheAppearance(preferences: AppearancePreferences): void {
+  cachedAppearance = preferences;
+  try {
+    cachedRawAppearance = localStorage.getItem(APPEARANCE_STORAGE_KEY);
+  } catch {
+    cachedRawAppearance = undefined;
+  }
 }
 
 export function systemPrefersDark(): boolean {
@@ -174,6 +208,9 @@ export function resolveTheme(theme: ThemePreference, dark = systemPrefersDark())
 
 export function applyAppearance(preferences: AppearancePreferences, theme = resolveTheme(preferences.theme)): void {
   const root = document.documentElement;
+  const sig = `${theme}|${preferences.accent}|${preferences.glossiness}|${preferences.tint}|${preferences.thinking}|${preferences.syntax}|${preferences.codeFont}|${preferences.boldKeywords}|${preferences.italicComments}|${preferences.density}|${preferences.motion}|${preferences.motionSpeed}|${preferences.palette}|${preferences.chatWidth}|${preferences.chatFont}|${preferences.homeWallpaper}|${preferences.customWallpaper.length}|${preferences.customWallpaper.slice(0, 32)}|${JSON.stringify(preferences.lightColors)}|${JSON.stringify(preferences.darkColors)}`;
+  if (sig === lastAppliedSignature && root.dataset.theme === theme) return;
+  lastAppliedSignature = sig;
   root.dataset.theme = theme;
   root.dataset.accent = preferences.accent;
   root.dataset.finish = finishForGlossiness(preferences.glossiness);

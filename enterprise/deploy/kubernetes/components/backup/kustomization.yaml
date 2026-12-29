@@ -1,0 +1,5 @@
+# A daily dump of the in-cluster database. Copy the volume to another place as
+# well: a backup next to the database does not survive the loss of the cluster.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources: [backup.yaml]

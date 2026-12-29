@@ -15,7 +15,7 @@ export function ToolResultExtras({ name, result, conversationId }: { name: strin
     let disposed = false;
     api.getArtifact(id).then(artifact => {
       if (disposed) return;
-      if (!artifact || artifact.conversationId !== conversationId || artifact.mimeType !== 'application/json') throw new Error('Full tool result is unavailable in this conversation.');
+      if (!artifact || artifact.conversationId !== conversationId || artifact.mimeType !== 'application/json') throw new Error('Full tool result is unavailable in this thread.');
       const value: unknown = JSON.parse(artifact.content);
       if (value && typeof value === 'object' && !Array.isArray(value)) setFull(value as Record<string, unknown>);
     }).catch(e => { if (!disposed) setError(errorMessage(e)); });

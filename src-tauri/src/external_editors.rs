@@ -1097,14 +1097,10 @@ pub(crate) fn detect_editors_with(env: &DetectionEnv) -> Vec<(DetectedEditor, La
                 executable: win_path,
                 args: Vec::new(),
             })
-        } else if let Some(extra_bin) = find_spec_binary(spec, &combined_dirs) {
-            Some(LaunchCommand::Binary {
+        } else { find_spec_binary(spec, &combined_dirs).map(|extra_bin| LaunchCommand::Binary {
                 executable: extra_bin,
                 args: Vec::new(),
-            })
-        } else {
-            None
-        };
+            }) };
 
         if let Some(cmd) = launch {
             result.push((
@@ -1158,16 +1154,52 @@ pub(crate) fn spawn_editor_command(launch: &LaunchCommand, target: &Path) -> Res
         cmd.creation_flags(0x08000000 | 0x00000200);
     }
 
-    cmd.spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Could not launch editor: {e}"))
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Could not launch editor: {e}"))?;
+    // Reap the launcher process asynchronously so Unix launchers do not accumulate as zombies.
+    std::thread::Builder::new()
+        .name("editor-reaper".into())
+        .spawn(move || {
+            let _ = child.wait();
+        })
+        .ok();
+    Ok(())
+}
+
+fn cached_live_editors(force_refresh: bool) -> Vec<(DetectedEditor, LaunchCommand)> {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<(DetectedEditor, LaunchCommand)>)>>> =
+        OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if !force_refresh {
+        if let Ok(guard) = cache.lock() {
+            if let Some((at, list)) = guard.as_ref() {
+                if at.elapsed() < Duration::from_secs(60) {
+                    return list.clone();
+                }
+            }
+        }
+    }
+    let env = live_detection_env();
+    let detected = detect_editors_with(&env);
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), detected.clone()));
+    }
+    detected
 }
 
 #[tauri::command]
 pub async fn detect_editors() -> Result<Vec<DetectedEditor>, String> {
-    tokio::task::spawn_blocking(detect_editors_sync)
-        .await
-        .map_err(|e| format!("Editor detection failed: {e}"))
+    tokio::task::spawn_blocking(|| {
+        cached_live_editors(false)
+            .into_iter()
+            .map(|(editor, _)| editor)
+            .collect()
+    })
+    .await
+    .map_err(|e| format!("Editor detection failed: {e}"))
 }
 
 #[tauri::command]
@@ -1185,9 +1217,18 @@ pub async fn open_in_editor(
     }
 
     tokio::task::spawn_blocking(move || {
-        let env = live_detection_env();
-        let detected = detect_editors_with(&env);
-        let (_, launch) = detected
+        let detected = cached_live_editors(false);
+        let found = detected
+            .into_iter()
+            .find(|(editor, _)| editor.id == requested_id);
+        if let Some((_, launch)) = found {
+            if spawn_editor_command(&launch, &canonical).is_ok() {
+                return Ok(());
+            }
+        }
+        // Cache miss or launcher moved/uninstalled: re-probe once before failing.
+        let fresh = cached_live_editors(true);
+        let (_, launch) = fresh
             .into_iter()
             .find(|(editor, _)| editor.id == requested_id)
             .ok_or_else(|| format!("The selected editor ({requested_id}) is not installed."))?;

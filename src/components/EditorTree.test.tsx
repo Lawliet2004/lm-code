@@ -28,6 +28,24 @@ describe('EditorTree', () => {
     expect(onOpenFile).toHaveBeenCalledWith('main.rs');
   });
 
+  it('keeps the list on screen while the same folder is read again', async () => {
+    let finish!: (value: unknown) => void;
+    mocks.workspaceInspect
+      .mockResolvedValueOnce({ entries: [{ name: 'old.rs', kind: 'file' }], truncated: false })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockImplementation(() => new Promise(() => {}));
+    const view = render(tree({ revision: 1 }));
+    await screen.findByText('old.rs');
+    view.rerender(tree({ revision: 2 }));
+    expect(screen.getByText('old.rs')).toBeInTheDocument();
+    await act(async () => finish({ entries: [{ name: 'new.rs', kind: 'file' }], truncated: false }));
+    expect(screen.getByText('new.rs')).toBeInTheDocument();
+    expect(screen.queryByText('old.rs')).toBeNull();
+    // Another folder never shows the previous one's files.
+    view.rerender(tree({ revision: 2, root: 'C:/other' }));
+    expect(screen.queryByText('new.rs')).toBeNull();
+  });
+
   it('searches the whole workspace and opens a file inside a collapsed directory', async () => {
     const user = userEvent.setup();
     mocks.workspaceInspect.mockResolvedValue({ entries: [{ name: 'src', kind: 'directory' }], truncated: false });

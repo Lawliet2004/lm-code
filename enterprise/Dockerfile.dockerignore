@@ -1,0 +1,12 @@
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!tsconfig.node.json
+!src
+!enterprise
+enterprise/target
+enterprise/admin/dist
+**/node_modules
+**/*.test.ts
+**/*.test.tsx

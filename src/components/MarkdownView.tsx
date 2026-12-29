@@ -3,9 +3,6 @@ import { PanelRight } from 'lucide-react';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import type { PluggableList } from 'unified';
 import remarkGfm from 'remark-gfm';
-import remarkMath from 'remark-math';
-import rehypeKatex from 'rehype-katex';
-import 'katex/dist/katex.min.css';
 import { citationPlugin } from '../lib/sources';
 import { MarkdownBlockBuffer } from '../lib/markdownBlocks';
 import { mathMarkdown } from '../lib/mathMarkdown';
@@ -226,28 +223,39 @@ const MARKDOWN_COMPONENTS: Components = {
   },
 };
 
+const MathMarkdown = lazy(() => import('./MathMarkdown'));
+
+function mightContainMath(text: string): boolean {
+  return text.includes('$') || text.includes('\\(') || text.includes('\\[') || text.includes('\\begin{');
+}
+
 /**
  * The one markdown renderer for assistant prose, user messages and exposed
  * reasoning. Unclosed fences from a still-streaming block already parse as
  * code, so incomplete markdown stays readable without rewriting the source.
  */
-const MarkdownBlockView = memo(function MarkdownBlockView({ content, context, plugins }: {
+const MarkdownBlockView = memo(function MarkdownBlockView({ content, context, plainPlugins }: {
   content: string;
   context: Omit<MarkdownViewProps, 'content'>;
-  plugins: PluggableList;
+  plainPlugins: PluggableList;
 }) {
-  const renderedContent = useMemo(() => mathMarkdown(content), [content]);
+  const hasMath = mightContainMath(content);
+  const renderedContent = useMemo(() => (hasMath ? mathMarkdown(content) : content), [content, hasMath]);
   return <MarkdownContext.Provider value={context}><div className="markdown-block">
-    <ReactMarkdown remarkPlugins={plugins} rehypePlugins={KATEX_PLUGINS} urlTransform={markdownUrlTransform} components={MARKDOWN_COMPONENTS}>{renderedContent}</ReactMarkdown>
+    {hasMath ? <Suspense fallback={<ReactMarkdown remarkPlugins={plainPlugins} urlTransform={markdownUrlTransform} components={MARKDOWN_COMPONENTS}>{content}</ReactMarkdown>}>
+      <MathMarkdown remarkPlugins={plainPlugins} urlTransform={markdownUrlTransform} components={MARKDOWN_COMPONENTS}>{renderedContent}</MathMarkdown>
+    </Suspense> : <ReactMarkdown remarkPlugins={plainPlugins} urlTransform={markdownUrlTransform} components={MARKDOWN_COMPONENTS}>{content}</ReactMarkdown>}
   </div></MarkdownContext.Provider>;
 });
-const KATEX_PLUGINS: PluggableList = [[rehypeKatex, { trust: false, strict: 'ignore', throwOnError: false, maxSize: 20, maxExpand: 1000 }]];
+
+const DEFAULT_PLAIN_PLUGINS: PluggableList = [remarkGfm];
 
 export const MarkdownView = memo(function MarkdownView({ content, assistant = false, allowKnowledgeArtifacts, suppressOpenUi = false, streaming = false, sourceLinks = '{}', onSendPrompt, onOpenCanvas, onOpenFile, onOpenLink, onOpenCodeSidebar, workspacePath, knownFiles, allowedLinkUrls, allowImages = true, conversationId, messageId }: MarkdownViewProps) {
   const buffer = useRef<MarkdownBlockBuffer | null>(null);
   if (!buffer.current) buffer.current = new MarkdownBlockBuffer();
   const blocks = useMemo(() => buffer.current!.update(content), [content]);
-  const plugins = useMemo<PluggableList>(() => {
+  const plainPlugins = useMemo<PluggableList>(() => {
+    if (!sourceLinks || sourceLinks === '{}') return DEFAULT_PLAIN_PLUGINS;
     let links: Record<string, string> = {};
     try {
       const parsed: unknown = JSON.parse(sourceLinks);
@@ -255,14 +263,15 @@ export const MarkdownView = memo(function MarkdownView({ content, assistant = fa
         links = Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
       }
     } catch { /* A corrupt citation map must not hide the answer. */ }
-    return [remarkGfm, [remarkMath, { singleDollarTextMath: false }], citationPlugin(links)];
+    if (Object.keys(links).length === 0) return DEFAULT_PLAIN_PLUGINS;
+    return [remarkGfm, citationPlugin(links)];
   }, [sourceLinks]);
   const headingTitlesRef = useRef<Map<string, string>>(new Map());
-  headingTitlesRef.current = useMemo(() => extractHeadingTitles(content), [content]);
+  headingTitlesRef.current = useMemo(() => (streaming ? headingTitlesRef.current : extractHeadingTitles(content)), [content, streaming]);
   const getHeadingTitle = useMemo(() => (code: string) => headingTitlesRef.current.get(code), []);
   const stableContext = useMemo(() => ({ assistant, allowKnowledgeArtifacts, suppressOpenUi, streaming: false, getHeadingTitle, onSendPrompt, onOpenCanvas, onOpenFile, onOpenLink, onOpenCodeSidebar, workspacePath, knownFiles, allowedLinkUrls, allowImages, conversationId, messageId }), [assistant, allowKnowledgeArtifacts, suppressOpenUi, getHeadingTitle, onSendPrompt, onOpenCanvas, onOpenFile, onOpenLink, onOpenCodeSidebar, workspacePath, knownFiles, allowedLinkUrls, allowImages, conversationId, messageId]);
   const liveContext = useMemo(() => ({ ...stableContext, streaming }), [stableContext, streaming]);
   return <div className="markdown">
-    {blocks.map((block, index) => <Fragment key={block.offset}>{index > 0 ? '\n' : null}<MarkdownBlockView content={block.content} context={block.stable ? stableContext : liveContext} plugins={plugins} /></Fragment>)}
+    {blocks.map((block, index) => <Fragment key={block.offset}>{index > 0 ? '\n' : null}<MarkdownBlockView content={block.content} context={block.stable ? stableContext : liveContext} plainPlugins={plainPlugins} /></Fragment>)}
   </div>;
 });

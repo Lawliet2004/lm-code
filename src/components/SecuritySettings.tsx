@@ -17,14 +17,14 @@ export function SecuritySettings({ accessMode, onAccessMode, busy, scope }: { ac
   }, []);
   async function saveOffline(value: boolean) {
     setSaving(true); setError(''); setNotice('');
-    try { await api.setOfflineMode(value); setOffline(value); setNotice(value ? 'Offline mode enabled. Web research, remote connectors, skill installs, and browser automation are blocked.' : 'External retrieval enabled for selected tools.'); }
+    try { await api.setOfflineMode(value); setOffline(value); setNotice(value ? 'Offline mode enabled. Remote connectors, skill installs, and browser automation are blocked.' : 'External retrieval enabled for selected tools.'); }
     catch (e) { setError(errorMessage(e)); } finally { setSaving(false); }
   }
   const approvalDisabled = busy || !nativeAvailable;
   return <div className="settings-page">
     <div className="page-heading"><h1>Security</h1><p>Control tool approvals, external retrieval, and what stays on this device.</p></div>
     <section className="preference-section" aria-labelledby="security-approval-heading">
-      <div className="preference-section-heading"><h2 id="security-approval-heading">Tool approval</h2><p>{scope ? `Applies to “${scope}” and new chats.` : 'Applies to new chats.'}</p></div>
+      <div className="preference-section-heading"><h2 id="security-approval-heading">Tool approval</h2><p>{scope ? `Applies to “${scope}” and new threads.` : 'Applies to new threads.'}</p></div>
       <div className="preference-group">
         <div className="preference-row preference-row-approve">
           <div className="preference-copy">
@@ -33,7 +33,7 @@ export function SecuritySettings({ accessMode, onAccessMode, busy, scope }: { ac
           </div>
           <ApprovalSegmented value={accessMode} onChange={onAccessMode} disabled={approvalDisabled} name="security-access" labelledBy="security-access-label" />
         </div>
-        <div className="settings-note"><p>{approvalNotes[accessMode]} Bash and Python can require approval even in Full access. Browser automation starts disabled and must be enabled per conversation.</p></div>
+        <div className="settings-note"><p>{approvalNotes[accessMode]} Bash and Python can require approval even in Full access. Browser automation starts disabled and must be enabled per thread.</p></div>
       </div>
     </section>
     <section className="preference-section" aria-labelledby="security-retrieval-heading">
@@ -42,7 +42,7 @@ export function SecuritySettings({ accessMode, onAccessMode, busy, scope }: { ac
         <div className="preference-row preference-toggle">
           <div className="preference-copy">
             <label htmlFor="security-offline">Offline mode</label>
-            <p id="security-offline-desc">Block web research, remote MCP connectors, skill installs, browser automation, and Gemini Live voice.</p>
+            <p id="security-offline-desc">Block remote MCP connectors, skill installs, browser automation, and Gemini Live voice.</p>
           </div>
           <input id="security-offline" className="switch" type="checkbox" aria-describedby="security-offline-desc" checked={offline} disabled={!nativeAvailable || !loaded || busy || saving} onChange={event => void saveOffline(event.target.checked)} />
         </div>
@@ -53,7 +53,7 @@ export function SecuritySettings({ accessMode, onAccessMode, busy, scope }: { ac
       <div className="preference-section-heading"><h2 id="security-data-heading">Data on this device</h2></div>
       <div className="preference-group">
         <div className="settings-note">
-          <p>Conversations and settings stay on this device; the conversation database is not encrypted at rest. API credentials use the native credential vault.</p>
+          <p>Threads and settings stay on this device; the thread database is not encrypted at rest. API credentials use the native credential vault.</p>
           <p>Local commands run with your account’s permissions — working-directory limits are not an operating-system sandbox.</p>
         </div>
       </div>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Check, Save, ShieldCheck, Trash2 } from 'lucide-react';
 import { formatProviderVersion } from '../../lib/providerHub';
 import type {
@@ -72,20 +72,19 @@ export function ProviderDetailPane({
   onTest: () => void;
   onOpenUrl: (url: string) => void;
 }) {
-  const [draft, setDraft] = useState<ProviderInstanceConfig>(instance);
-  const [launchArgsText, setLaunchArgsText] = useState(instance.launchArgs.join(' '));
+  // A probe may finish between keystrokes. Follow the live instance only
+  // while clean, and snapshot all editable fields together on the first edit.
+  const [edit, setEdit] = useState<{ draft: ProviderInstanceConfig; args: string }>();
   const [confirmRemoval, setConfirmRemoval] = useState(false);
-  const [dirty, setDirty] = useState(false);
-
-  useEffect(() => {
-    if (dirty) return;
-    setDraft(instance);
-    setLaunchArgsText(instance.launchArgs.join(' '));
-  }, [instance, dirty]);
+  const draft = edit?.draft ?? instance;
+  const launchArgsText = edit?.args ?? instance.launchArgs.join(' ');
+  const dirty = !!edit;
 
   function patchDraft(patch: Partial<ProviderInstanceConfig>) {
-    setDraft(current => ({ ...current, ...patch }));
-    setDirty(true);
+    setEdit(current => ({
+      draft: { ...(current?.draft ?? instance), ...patch },
+      args: current?.args ?? instance.launchArgs.join(' '),
+    }));
   }
 
   async function commitDraft() {
@@ -104,7 +103,7 @@ export function ProviderDetailPane({
       },
       `Saved ${draft.displayName.trim()}.`,
     );
-    if (saved) setDirty(false);
+    if (saved) setEdit(current => current === edit ? undefined : current);
   }
 
   async function commitImmediate(patch: Partial<ProviderInstanceConfig>, notice?: string) {
@@ -116,7 +115,7 @@ export function ProviderDetailPane({
         .map(s => s.trim())
         .filter(Boolean),
     };
-    if (await onSaveInstance(next, notice)) setDirty(false);
+    if (await onSaveInstance(next, notice)) setEdit(current => current === edit ? undefined : current);
   }
 
   const version = formatProviderVersion(status?.version);
@@ -170,7 +169,7 @@ export function ProviderDetailPane({
 
       {confirmRemoval && (
         <div className="t3-row-actions" role="alert">
-          <span>Remove {instance.displayName}? Existing chats will need a new account. Disconnect first to clear saved credentials.</span>
+          <span>Remove {instance.displayName}? Existing threads will need a new account. Disconnect first to clear saved credentials.</span>
           <button className="secondary" type="button" onClick={() => setConfirmRemoval(false)}>Cancel</button>
           <button className="secondary ph-danger-btn" type="button" disabled={saving} onClick={onRemoveInstance}>Remove account</button>
         </div>
@@ -261,8 +260,7 @@ export function ProviderDetailPane({
         disabled={saving}
         onChangeField={(key, value) => patchDraft({ [key]: value })}
         onChangeLaunchArgsText={value => {
-          setLaunchArgsText(value);
-          setDirty(true);
+          setEdit(current => ({ draft: current?.draft ?? instance, args: value }));
         }}
         onChangeApprovalMode={mode => patchDraft({ approvalMode: mode })}
       />
@@ -291,9 +289,7 @@ export function ProviderDetailPane({
             className="secondary t3-compact-btn"
             disabled={saving}
             onClick={() => {
-              setDraft(instance);
-              setLaunchArgsText(instance.launchArgs.join(' '));
-              setDirty(false);
+              setEdit(undefined);
             }}
           >
             Discard

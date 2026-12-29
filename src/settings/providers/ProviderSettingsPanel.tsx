@@ -35,11 +35,9 @@ export function ProviderSettingsPanel({
   initialAccountId,
   providers,
   preferredModel,
-  runtimeModelPath,
   onSavePreferredModel,
   onChanged,
   onOpenApiProviders,
-  onOpenModels,
 }: {
   hub?: ProviderHub;
   projects?: Project[];
@@ -47,12 +45,10 @@ export function ProviderSettingsPanel({
   initialAccountId?: string;
   providers?: ProviderConnection[];
   preferredModel?: ModelSelection;
-  runtimeModelPath?: string | null;
   onSavePreferredModel?: (selection: ModelSelection) => Promise<void>;
   onChanged?: (config: ExternalHarnessConfig, statuses: HarnessDetectionStatus[]) => void;
   onOpenVoice?: () => void;
   onOpenApiProviders?: () => void;
-  onOpenModels?: () => void;
 }) {
   const standalone = useProviderHub(!hub);
   const { snapshot, setSnapshot, refresh: refreshAll, loading, error: probeError } = hub ?? standalone;
@@ -284,7 +280,7 @@ export function ProviderSettingsPanel({
       setNotice(
         selection.providerId
           ? `Default model set to ${selection.modelId}.`
-          : 'Default model set to Local model.',
+          : 'Choose an API model.',
       );
     } catch (e) {
       setError(errorMessage(e));
@@ -445,16 +441,7 @@ export function ProviderSettingsPanel({
       <div className="ph-header-bar">
         <div className="ph-header-title-group">
           <h1>Connected agents</h1>
-          <button
-            type="button"
-            className="secondary t3-compact-btn"
-            aria-label="Add account"
-            title="Add a ChatGPT, Claude, Grok, Antigravity, or OpenCode account"
-            disabled={!nativeAvailable || saving || drivers.length === 0}
-            onClick={() => setAddModalOpen(true)}
-          >
-            <Plus size={14} /> Add account
-          </button>
+          <p>Each agent uses its own CLI, sign-in and permissions.</p>
         </div>
 
         <button
@@ -466,6 +453,16 @@ export function ProviderSettingsPanel({
         >
           <RefreshCw size={13} className={loading ? 't3-spin' : ''} />
           <span>{loading ? 'Checking…' : formatCheckedAgo(snapshot?.checkedAt)}</span>
+        </button>
+        <button
+          type="button"
+          className="secondary t3-compact-btn"
+          aria-label="Add account"
+          title="Add a ChatGPT, Claude, Grok, Antigravity, OpenCode, or GitHub Copilot account"
+          disabled={!nativeAvailable || saving || drivers.length === 0}
+          onClick={() => setAddModalOpen(true)}
+        >
+          <Plus size={14} /> Add account
         </button>
       </div>
 
@@ -503,7 +500,6 @@ export function ProviderSettingsPanel({
             statuses={statuses}
             providers={providers}
             preferredModel={preferredModel}
-            runtimeModelPath={runtimeModelPath}
             busy={saving}
             nativeAvailable={nativeAvailable}
             onSelectDefaultProvider={id => handleSetDefault(id)}
@@ -573,7 +569,7 @@ export function ProviderSettingsPanel({
       <section className="preference-section" aria-labelledby="native-runtime-heading">
         <div className="preference-section-heading">
           <h2 id="native-runtime-heading">Built-in tools</h2>
-          <p>Use an API key or local model as the default for new chats.</p>
+          <p>Choose a default API model for new threads.</p>
         </div>
         <div className="preference-group">
           <div className="preference-row">
@@ -584,8 +580,8 @@ export function ProviderSettingsPanel({
               </span>
               <span className="preference-desc">
                 {isNativeDefault
-                  ? `Currently active as the default chat and voice provider (${resolveDefaultProviderSummary({ config: { defaultInstanceId: 'lmcode', instances: [], projectOverrides: {}, favorites: [] }, providers, preferredModel, runtimeModelPath }).modelLabel}).`
-                  : 'Use your local llama.cpp GGUF models or direct API keys as default.'}
+                  ? `Currently active as the default chat and voice provider (${resolveDefaultProviderSummary({ config: { defaultInstanceId: 'lmcode', instances: [], projectOverrides: {}, favorites: [] }, providers, preferredModel }).modelLabel}).`
+                  : 'Connect an API provider to use the built-in tools.'}
               </span>
             </div>
             <div className="t3-row-actions">
@@ -610,15 +606,6 @@ export function ProviderSettingsPanel({
                   onClick={onOpenApiProviders}
                 >
                   API providers
-                </button>
-              )}
-              {onOpenModels && (
-                <button
-                  type="button"
-                  className="secondary t3-compact-btn"
-                  onClick={onOpenModels}
-                >
-                  Local models
                 </button>
               )}
             </div>

@@ -131,10 +131,14 @@ export function formatDriverLabel(driver: ProviderDriverKind | string): string {
       return 'Claude';
     case 'grok':
       return 'Grok';
+    case 'acp':
+      return 'Custom ACP';
     case 'antigravity':
       return 'Antigravity';
     case 'opencode':
       return 'OpenCode';
+    case 'copilot':
+      return 'GitHub Copilot';
     case 'lmcode':
       return 'LM Code';
     default:
@@ -200,7 +204,7 @@ export function formatInstanceSubtitle(
   if (!status.installed) return 'Not installed';
   if (transientAgentError(status.error) && !status.connected) return 'Connection interrupted';
   if (status.verification) return 'Verification required';
-  if (status.error) return 'Needs attention';
+  if (status.error && !(status.connected && transientAgentError(status.error))) return 'Needs attention';
   if (status.auth.status === 'authenticated') {
     const plan = status.auth.planLabel?.trim();
     return maskedEmail(status.auth.email) || plan || 'Connected';
@@ -306,11 +310,11 @@ export interface BuiltInDefaultModelOption {
   selection: ModelSelection;
 }
 
-const LOCAL_MODEL_OPTION_KEY = 'lmcode::';
+const EMPTY_MODEL_OPTION_KEY = 'lmcode::';
 
-/** Encode a built-in (API provider or local) model selection for `<select>` options. */
+/** Encode a built-in model selection for `<select>` options. */
 export function encodeBuiltInModelOption(selection: ModelSelection | null | undefined): string {
-  if (!selection?.providerId) return LOCAL_MODEL_OPTION_KEY;
+  if (!selection?.providerId) return EMPTY_MODEL_OPTION_KEY;
   return `provider::${selection.providerId}::${selection.modelId}`;
 }
 
@@ -330,16 +334,8 @@ export function decodeBuiltInModelOption(value: string): ModelSelection {
 export function listBuiltInDefaultModelOptions(
   providers: ProviderConnection[] | undefined,
   preferredModel: ModelSelection | null | undefined,
-  runtimeModelPath?: string | null,
 ): BuiltInDefaultModelOption[] {
-  const localFilename = runtimeModelPath?.split(/[\\/]/).pop()?.trim();
-  const options: BuiltInDefaultModelOption[] = [
-    {
-      value: LOCAL_MODEL_OPTION_KEY,
-      label: localFilename ? `Local · ${localFilename}` : 'Local model (llama.cpp)',
-      selection: { providerId: null, modelId: '' },
-    },
-  ];
+  const options: BuiltInDefaultModelOption[] = [];
   for (const provider of providers ?? []) {
     if (!provider.verified || isSubscriptionFormat(provider.apiFormat)) continue;
     for (const model of provider.models) {
@@ -375,13 +371,11 @@ export function resolveDefaultProviderSummary({
   statuses,
   providers,
   preferredModel,
-  runtimeModelPath,
 }: {
   config: ProviderHubConfig | null | undefined;
   statuses?: ProviderInstanceStatus[] | null;
   providers?: ProviderConnection[];
   preferredModel?: ModelSelection | null;
-  runtimeModelPath?: string | null;
 }): DefaultProviderSummary {
   const instanceId = config?.defaultInstanceId?.trim() || 'lmcode';
   if (instanceId === 'lmcode') {
@@ -395,12 +389,11 @@ export function resolveDefaultProviderSummary({
         isBuiltIn: true,
       };
     }
-    const localFilename = runtimeModelPath?.split(/[\\/]/).pop()?.trim();
     return {
       instanceId: 'lmcode',
       providerLabel: 'LM Code',
       modelId: '',
-      modelLabel: localFilename || 'Local model (llama.cpp)',
+      modelLabel: 'Choose a model',
       isBuiltIn: true,
     };
   }

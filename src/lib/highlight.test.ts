@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { escapeHtml, highlightCode, HIGHLIGHT_MAX_CHARS, languageFromPath, languageLabel, resolveLanguage } from './highlight';
+import { ensureLanguageLoaded, escapeHtml, highlightCode, HIGHLIGHT_MAX_CHARS, languageFromPath, languageLabel, resolveLanguage } from './highlight';
 
 describe('resolveLanguage', () => {
   it('resolves canonical names', () => {
@@ -80,7 +80,8 @@ describe('highlightCode', () => {
     ['rb', 'def count\n  1\nend'],
     ['php', '<?php echo "Hello";'],
     ['ps1', 'Write-Host "Hello"'],
-  ])('renders syntax colors for %s', (language, code) => {
+  ])('renders syntax colors for %s', async (language, code) => {
+    await ensureLanguageLoaded(language);
     const result = highlightCode(code, language);
     expect(result.language).not.toBeNull();
     expect(result.html).toContain('hljs-');

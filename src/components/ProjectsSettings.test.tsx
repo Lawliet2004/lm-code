@@ -207,6 +207,28 @@ describe('ProjectsSettings', () => {
     expect(onWorkspaceChange).toHaveBeenCalled();
   });
 
+  it('discards a renamed draft on Escape and keeps settings open, and saves once on Enter', async () => {
+    const closeSettings = vi.fn();
+    render(
+      <div onKeyDown={closeSettings}>
+        <ProjectsSettings projects={PROJECTS} activeProjectId="p1" workspaceIndex={WORKSPACE_INDEX} onWorkspaceChange={vi.fn()} onChooseWorkspace={vi.fn()} />
+      </div>,
+    );
+    const input = screen.getByLabelText('Name');
+    input.focus();
+    fireEvent.change(input, { target: { value: 'abandoned' } });
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(input).toHaveValue('dynavec');
+    expect(input).not.toHaveFocus();
+    expect(closeSettings).not.toHaveBeenCalled();
+    expect(apiMocks.saveProject).not.toHaveBeenCalled();
+    input.focus();
+    fireEvent.change(input, { target: { value: 'kept' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(apiMocks.saveProject).toHaveBeenCalledWith(expect.objectContaining({ name: 'kept' })));
+    expect(apiMocks.saveProject).toHaveBeenCalledOnce();
+  });
+
   it('persists icon, pin, archive, model, workspace, and grouping settings and syncs with ProjectPicker', () => {
     const { unmount } = render(
       <ProjectsSettings
@@ -318,9 +340,9 @@ describe('ProjectsSettings', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove project' }));
 
-    await waitFor(() => expect(apiMocks.removeProject).toHaveBeenCalledWith('p1'));
+    await waitFor(() => expect(apiMocks.removeProject).toHaveBeenCalledWith('p1', ['conv-1']));
     expect(apiMocks.confirm).toHaveBeenCalled();
-    expect(onDeleteConversations).toHaveBeenCalledWith(['conv-1']);
+    expect(onDeleteConversations).toHaveBeenCalledWith(['conv-1'], true);
     expect(onWorkspaceChange).toHaveBeenCalled();
     expect(loadProjectSettingsMap().p1).toBeUndefined();
     expect(loadProjectActions(PROJECTS[0].path)).toHaveLength(0);

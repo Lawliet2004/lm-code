@@ -87,6 +87,25 @@ it('uses honest verbs for pending, running, denied, and completed file edits', (
   expect(screen.getByLabelText('Edited app.ts')).toBeInTheDocument();
 });
 
+it('names what happened to the file instead of calling every change an edit', () => {
+  const view = render(<CommandRunCard toolName="write_file" status="running" arguments={{ path: 'src/new.ts' }} />);
+  expect(screen.getByLabelText('Writing src/new.ts')).toBeInTheDocument();
+  view.rerender(<CommandRunCard toolName="write_file" status="completed" change="create" arguments={{ path: 'src/new.ts' }} />);
+  expect(screen.getByLabelText('Created src/new.ts')).toBeInTheDocument();
+  view.rerender(<CommandRunCard toolName="workspace_delete_file" status="awaiting_approval" arguments={{ path: 'old.ts' }} />);
+  expect(screen.getByLabelText('Delete old.ts')).toBeInTheDocument();
+  view.unmount();
+  render(<CommandRunCard toolName="move_file" status="completed" change="move" arguments={{ path: 'a.ts', destination: 'b.ts' }}
+    edits={[{ path: 'b.ts', kind: 'create', diff: '@@ -0,0 +1 @@\n+a' }, { path: 'a.ts', kind: 'delete', diff: '@@ -1 +0,0 @@\n-a' }]} />);
+  expect(screen.getByLabelText('Moved a.ts → b.ts')).toBeInTheDocument();
+  expect(screen.queryByText('+1')).not.toBeInTheDocument();
+});
+
+it('reads long durations in minutes', () => {
+  render(<CommandRunCard toolName="shell_run" command="npm test" status="completed" exitCode={0} durationMs={125_300} />);
+  expect(screen.getByText('2m 5s')).toBeInTheDocument();
+});
+
 it('renders exit 0 badge on successful command execution', () => {
   render(
     <CommandRunCard
@@ -298,6 +317,10 @@ it('leads with the timeout message and keeps output-free runs compact', () => {
     durationMs={440.245288} error="The command exceeded its time limit." errorCode="timeout"
     resultStatus="not_requested" envelopeStatus="failure" />);
   expect(screen.getByTestId('status-failed')).toHaveTextContent('Timed out');
+  // The row states the reason; the log stays closed until asked for.
+  expect(screen.getByTestId('command-run-card')).not.toHaveAttribute('open');
+  expect(screen.getByText('The command exceeded its time limit.')).toHaveClass('activity-reason');
+  openInspector();
   expect(screen.getByText('440ms')).toBeVisible();
   expect(screen.getByRole('alert')).toHaveTextContent('The command exceeded its time limit.');
   expect(screen.queryByRole('button', { name: 'Output' })).not.toBeInTheDocument();
@@ -366,6 +389,7 @@ it('shows only a stderr channel when the command produced no stdout', () => {
       stderr="error: missing file"
     />
   );
+  openInspector();
   const channels = screen.getByTestId('terminal-viewport').querySelectorAll('.output-channel');
   expect(channels).toHaveLength(1);
   expect(channels[0]).toHaveClass('channel-stderr');
@@ -461,14 +485,15 @@ it('shows the most recent 2000 lines when expanded and keeps the full copy avail
   fireEvent.click(screen.getByTitle('Copy terminal output'));
   expect(writeText).toHaveBeenCalledWith(output);
 });
-it('reveals failures after a running row was collapsed without a duplicate stop control', () => {
+it('states a failure on the row without opening it or adding a stop control', () => {
   const view = render(<CommandRunCard toolName="execute_command" command="test" status="running" />);
   expect(screen.queryByRole('button', { name: /Stop/ })).toBeNull();
   const row = screen.getByTestId('command-run-card');
   (row as HTMLDetailsElement).open = false;
   fireEvent(row, new Event('toggle'));
   view.rerender(<CommandRunCard toolName="execute_command" command="test" status="failed" exitCode={2} error="Test failed" />);
-  expect(row).toHaveAttribute('open'); expect(screen.getByRole('alert')).toHaveTextContent('Test failed');
+  expect(row).not.toHaveAttribute('open');
+  expect(screen.getByText('Test failed')).toHaveClass('activity-reason');
 });
 it('does not infer a search count from arbitrary log lines', () => {
   render(<CommandRunCard toolName="search_files" status="completed" stdout="Scanning…\nDone" />);

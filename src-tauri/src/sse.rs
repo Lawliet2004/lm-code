@@ -17,42 +17,59 @@ impl SseDecoder {
 
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>, String> {
         let mut events = Vec::new();
-        for byte in bytes {
+        let limit = self.event_limit.unwrap_or(1_048_576);
+        let mut pos = 0;
+        while pos < bytes.len() {
             if self.skip_lf {
                 self.skip_lf = false;
-                if *byte == b'\n' {
+                if bytes[pos] == b'\n' {
+                    pos += 1;
                     continue;
                 }
             }
-            self.event_size += 1;
-            if self.event_size > self.event_limit.unwrap_or(1_048_576) {
-                return Err("Stream event exceeds its byte limit.".into());
-            }
-            if *byte != b'\n' && *byte != b'\r' {
-                self.pending.push(*byte);
-                continue;
-            }
-            // CR, LF and CRLF are all SSE line endings. Remember CR across
-            // network chunks so its optional LF does not become a blank line.
-            self.skip_lf = *byte == b'\r';
-            let mut line =
-                std::str::from_utf8(&self.pending).map_err(|_| "Invalid UTF-8 in event stream.")?;
-            // SSE permits one leading BOM, even split across network chunks.
-            if !self.started {
-                self.started = true;
-                line = line.strip_prefix('\u{feff}').unwrap_or(line);
-            }
-            if line.is_empty() {
-                if !self.data.is_empty() {
-                    events.push(self.data.join("\n"));
-                    self.data.clear();
+            let rest = &bytes[pos..];
+            match rest.iter().position(|&b| b == b'\n' || b == b'\r') {
+                None => {
+                    self.event_size += rest.len();
+                    if self.event_size > limit {
+                        return Err("Stream event exceeds its byte limit.".into());
+                    }
+                    self.pending.extend_from_slice(rest);
+                    break;
                 }
-                self.event_size = 0;
-            } else if let ("data", value) = line.split_once(':').unwrap_or((line, "")) {
-                self.data
-                    .push(value.strip_prefix(' ').unwrap_or(value).to_owned());
+                Some(rel_nl) => {
+                    let nl_byte = rest[rel_nl];
+                    self.event_size += rel_nl + 1;
+                    if self.event_size > limit {
+                        return Err("Stream event exceeds its byte limit.".into());
+                    }
+                    if rel_nl > 0 {
+                        self.pending.extend_from_slice(&rest[..rel_nl]);
+                    }
+                    pos += rel_nl + 1;
+                    // CR, LF and CRLF are all SSE line endings. Remember CR across
+                    // network chunks so its optional LF does not become a blank line.
+                    self.skip_lf = nl_byte == b'\r';
+                    let mut line = std::str::from_utf8(&self.pending)
+                        .map_err(|_| "Invalid UTF-8 in event stream.")?;
+                    // SSE permits one leading BOM, even split across network chunks.
+                    if !self.started {
+                        self.started = true;
+                        line = line.strip_prefix('\u{feff}').unwrap_or(line);
+                    }
+                    if line.is_empty() {
+                        if !self.data.is_empty() {
+                            events.push(self.data.join("\n"));
+                            self.data.clear();
+                        }
+                        self.event_size = 0;
+                    } else if let ("data", value) = line.split_once(':').unwrap_or((line, "")) {
+                        self.data
+                            .push(value.strip_prefix(' ').unwrap_or(value).to_owned());
+                    }
+                    self.pending.clear();
+                }
             }
-            self.pending.clear();
         }
         Ok(events)
     }

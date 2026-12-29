@@ -111,7 +111,7 @@ impl ModelSelection {
             }
             validate_model_id(&self.model_id)?;
         } else if self.model_id.len() > 32_768 || self.model_id.chars().any(char::is_control) {
-            return Err("Local model selection is invalid.".into());
+            return Err("The saved model selection is invalid.".into());
         }
         Ok(())
     }
@@ -154,6 +154,7 @@ pub fn credential_id(provider_id: &str) -> String {
 }
 
 /// The caller holds AppState::operation while changing a connection or secret.
+#[cfg(test)]
 pub fn save_connection(
     store: &crate::store::Store,
     vault: &crate::vault::Vault,
@@ -234,6 +235,7 @@ pub fn save_connection(
     Ok(provider)
 }
 
+#[cfg(test)]
 pub fn delete_api_key(
     store: &crate::store::Store,
     vault: &crate::vault::Vault,
@@ -249,6 +251,7 @@ pub fn delete_api_key(
     vault.clear(&credential_id(id))
 }
 
+#[cfg(test)]
 pub fn delete_connection(
     store: &crate::store::Store,
     vault: &crate::vault::Vault,
@@ -644,6 +647,7 @@ pub async fn list_models(
     key: &str,
 ) -> Result<ModelListResult, String> {
     let base_url = validate_base_url(&provider.base_url)?;
+    crate::enterprise::model::endpoint(&base_url, None)?;
     // Anthropic serves GET {base}/v1/models with the same `{data:[{id}]}`
     // envelope, authenticated by x-api-key + anthropic-version — never Bearer.
     let claude = is_claude_format(&provider.api_format);
@@ -866,6 +870,7 @@ pub async fn test_inference(
 ) -> Result<ProviderTestResult, String> {
     validate_model_id(model_id)?;
     let base_url = validate_base_url(&provider.base_url)?;
+    crate::enterprise::model::endpoint(&base_url, Some(model_id))?;
     let claude = is_claude_format(&provider.api_format);
     let responses = provider.api_format == OPENAI_RESPONSES;
     let payload = configured_inference_test_payload(provider, model_id)?;

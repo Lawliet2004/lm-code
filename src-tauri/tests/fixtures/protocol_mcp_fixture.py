@@ -26,6 +26,14 @@ for line in sys.stdin:
         result = {"tools": [{"name": name, "description": "Fixture echo", "inputSchema": {
             "type": "object", "properties": {"input": {"type": "string"}},
             "required": ["input"], "additionalProperties": False}}]}
+    elif mode == "delegated" and method in ("tools/call", "tasks/get"):
+        seed = method == "tools/call"
+        result = {"taskId": "fixture-task", "status": "working" if seed else "completed",
+                  "resultType": "task" if seed else "complete", "pollIntervalMs": 250, "ttlMs": 60000,
+                  "createdAt": "2026-01-01T00:00:00Z", "lastUpdatedAt": "2026-01-01T00:00:01Z"}
+        if not seed:
+            assert params["taskId"] == "fixture-task"
+            result["result"] = {"content": [{"type": "text", "text": "delegated result"}]}
     elif method == "tools/call":
         if mode == "input-roundtrip" and "inputResponses" not in params:
             result = {"resultType": "input_required", "inputRequests": {"ask": {

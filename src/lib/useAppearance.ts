@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useState } from 'react';
-import { APPEARANCE_STORAGE_KEY, applyAppearance, defaultAppearance, loadAppearance, normalizeAppearance, resolveTheme, systemPrefersDark, type AppearancePreferences } from './appearance';
+import { APPEARANCE_STORAGE_KEY, applyAppearance, cacheAppearance, defaultAppearance, loadAppearance, normalizeAppearance, resolveTheme, systemPrefersDark, type AppearancePreferences } from './appearance';
 
 export function useAppearance() {
   const [preferences, setPreferences] = useState(loadAppearance);
@@ -21,7 +21,7 @@ export function useAppearance() {
   useEffect(() => {
     const sync = (event: StorageEvent) => {
       if (event.key === APPEARANCE_STORAGE_KEY || event.key === 'lmcode-theme' || event.key === null) {
-        setPreferences(loadAppearance());
+        setPreferences(loadAppearance(true));
         setSaveError('');
       }
     };
@@ -35,6 +35,7 @@ export function useAppearance() {
     // so editing layout or motion does not trigger a computed color read.
     if (!patch.lightColors) next.lightColors = preferences.lightColors;
     if (!patch.darkColors) next.darkColors = preferences.darkColors;
+    cacheAppearance(next);
     setPreferences(next);
     try {
       localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(next));

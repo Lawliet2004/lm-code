@@ -45,12 +45,6 @@ const chats = [];
 let originalPreferences;
 try {
   originalPreferences = (await invoke('bootstrap')).preferences;
-  await page.getByRole('button', { name: 'Local models', exact: true }).click();
-  if (await page.getByRole('button', { name: 'Load model', exact: true }).count()) {
-    await expect(page.getByRole('button', { name: 'Load model', exact: true })).toBeEnabled({ timeout: 30000 });
-    await page.getByRole('button', { name: 'Load model', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Unload', exact: true })).toBeVisible({ timeout: 180000 });
-  }
   await invoke('save_preferences', { preferences: { ...(await invoke('bootstrap')).preferences, temperature: 0, maxTokens: 2048 } });
   id = `local-${randomUUID()}`;
   await invoke('save_local_connector', {

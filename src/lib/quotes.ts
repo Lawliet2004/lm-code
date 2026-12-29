@@ -1,10 +1,14 @@
 export interface QuotedSelection {
   id: string;
   text: string;
+  /** User feedback is sent outside the quoted source block. */
+  comment?: string;
 }
 
-const MAX_QUOTE_CHARS = 8000;
-const MAX_QUOTES_PER_DRAFT = 6;
+export type AttachContext = (source: string, comment?: string) => string | undefined;
+
+export const MAX_QUOTE_CHARS = 8000;
+export const MAX_QUOTES_PER_DRAFT = 6;
 
 export function normalizeQuotedText(raw: string): string {
   return raw
@@ -27,10 +31,8 @@ export function appendQuote(current: QuotedSelection[], raw: string): QuotedSele
   const next = createQuote(raw);
   if (!next) return current;
   if (current.some(item => item.text === next.text)) return current;
-  const trimmed = current.length >= MAX_QUOTES_PER_DRAFT
-    ? current.slice(current.length - MAX_QUOTES_PER_DRAFT + 1)
-    : current;
-  return [...trimmed, next];
+  if (current.length >= MAX_QUOTES_PER_DRAFT) return current;
+  return [...current, next];
 }
 
 export function quotePreviewText(text: string, maxLength = 64): string {
@@ -41,12 +43,13 @@ export function quotePreviewText(text: string, maxLength = 64): string {
 
 export function formatQuotedBlock(quotes: QuotedSelection[]): string {
   return quotes
-    .map(quote =>
-      quote.text
+    .map(quote => {
+      const source = quote.text
         .split('\n')
         .map(line => (line.trim() ? `> ${line}` : '>'))
-        .join('\n'),
-    )
+        .join('\n');
+      return quote.comment ? `${source}\n\n${quote.comment}` : source;
+    })
     .join('\n\n');
 }
 

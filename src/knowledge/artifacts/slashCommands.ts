@@ -92,7 +92,7 @@ export const KNOWLEDGE_SLASH_COMMANDS: KnowledgeSlashCommand[] = [
     label: 'Compact',
     category: 'session',
     action: 'compact',
-    description: 'Compact older conversation history to free up context window',
+    description: 'Compact older thread history to free up context window',
     placeholder: '/compact',
   },
   {
@@ -166,6 +166,12 @@ export const KNOWLEDGE_SLASH_COMMANDS: KnowledgeSlashCommand[] = [
     placeholder: '/summary Key risks and trade-offs from our discussion',
   },
 ];
+
+/** Connected agents own their workflows, skills and /compact. Offer only what
+ * LM Code itself handles: plan mode, sketching, and visuals it renders. */
+export function availableToConnectedAgents(command: KnowledgeSlashCommand): boolean {
+  return command.category === 'visual' || command.action === 'plan';
+}
 
 function normalizeSlashQuery(raw: string): string {
   return raw.slice(1).toLowerCase().replace(/\s+/g, ' ').trimStart();

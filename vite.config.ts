@@ -1,5 +1,6 @@
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import path from "node:path";
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
 
@@ -22,6 +23,17 @@ function stripLegacyKatexFonts(): Plugin {
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [stripLegacyKatexFonts(), react()],
+  resolve: {
+    dedupe: ["katex", "mermaid", "roughjs"],
+    alias: [
+      // Force rehype-katex (CJS) and mermaid (ESM) onto one ESM katex module
+      // instead of emitting two duplicate ~258 KB katex bundles.
+      { find: /^katex$/, replacement: path.resolve(import.meta.dirname, "node_modules/katex/dist/katex.mjs") },
+      // Force @excalidraw/mermaid-to-excalidraw (which nests mermaid 11.x) onto
+      // the single top-level mermaid package instead of bundling mermaid twice (~4-5 MB).
+      { find: /^mermaid$/, replacement: path.resolve(import.meta.dirname, "node_modules/mermaid/dist/mermaid.core.mjs") },
+    ],
+  },
   worker: { format: "es" },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`

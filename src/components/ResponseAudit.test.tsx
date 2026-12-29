@@ -37,7 +37,7 @@ describe('response audit regressions', () => {
       tool('b', 'file_write', { path: 'b.md' }, { ok: true }),
     ]} renderTool={m => <span>{m.id}</span>} renderMessage={m => <span>{m.content}</span>} />);
     expect(screen.queryByText('Read 2 files')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Edited files' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edited 2 files' }));
     expect(screen.getByText('a')).toBeInTheDocument();
     expect(screen.getByText('b')).toBeInTheDocument();
   });

@@ -1,0 +1,8 @@
+[advisories]
+ignore = [
+  # rsa: timing leak in private key operations. The server has no RSA private
+  # key. openidconnect uses the crate to verify signatures with public keys.
+  # openidconnect 4.1.0 is the newest release and needs rsa 0.9. Remove this
+  # entry when a release with rsa 0.10 exists.
+  "RUSTSEC-2023-0071",
+]

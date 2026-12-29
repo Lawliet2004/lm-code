@@ -2,8 +2,6 @@ import React from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import ReactDOM from "react-dom/client";
 import "./tokens.css";
-import App from "./App";
-import { VoicePillWindow } from "./components/VoicePill";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { applyAppearance, loadAppearance } from "./lib/appearance";
 
@@ -20,10 +18,20 @@ const isVoicePill =
   typeof window !== "undefined" &&
   new URLSearchParams(window.location.search).get("window") === "voice-pill";
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    <ErrorBoundary>
-      {isVoicePill ? <VoicePillWindow /> : <App />}
-    </ErrorBoundary>
-  </React.StrictMode>,
-);
+// Resolve the selected window before React's first commit. An empty Suspense
+// fallback here delayed the whole application, even with cached local assets.
+const windowModule = isVoicePill
+  ? import("./components/VoicePill").then(m => m.VoicePillWindow)
+  : import("./App").then(m => m.default);
+
+function mount(WindowContent: React.ComponentType) {
+  ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+    <React.StrictMode>
+      <ErrorBoundary>
+        <React.Suspense fallback={null}><WindowContent /></React.Suspense>
+      </ErrorBoundary>
+    </React.StrictMode>,
+  );
+}
+
+void windowModule.then(mount, error => mount(() => { throw error; }));

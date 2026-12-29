@@ -1,0 +1,16 @@
+{
+	admin off
+	auto_https disable_redirects
+}
+
+{$LMCODE_HOST} {
+	# "tls internal", "tls <certificate> <key>", or empty for a public authority.
+	{$LMCODE_TLS}
+	header Strict-Transport-Security "max-age=31536000"
+	# Metrics are for the internal network only.
+	respond /metrics 404
+	reverse_proxy server:8787 {
+		# Streamed model answers pass through at once.
+		flush_interval -1
+	}
+}

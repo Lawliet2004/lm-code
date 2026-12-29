@@ -13,14 +13,7 @@ import {
   type SendShortcutMode,
   type ToolCallsVisibility,
 } from '../lib/chatSettings';
-import type {
-  ModelSelection,
-  Preferences,
-  ProviderConnection,
-  ProviderHubSnapshot,
-} from '../lib/types';
-import { DefaultProviderControl } from '../settings/providers/DefaultProviderControl';
-import type { Page } from './Sidebar';
+import type { Preferences } from '../lib/types';
 import { PresentationDefaults } from './PresentationDefaults';
 import './ProjectsSettings.css';
 import './ChatSettings.css';
@@ -32,15 +25,6 @@ export interface ChatSettingsProps {
   busy: boolean;
   nativeAvailable: boolean;
   onSave: (preferences: Preferences) => Promise<void>;
-  providerHub?: { snapshot: ProviderHubSnapshot | null };
-  providers?: ProviderConnection[];
-  preferredModel?: ModelSelection;
-  runtimeModelPath?: string | null;
-  onSetDefaultProvider?: (
-    instanceId: string,
-    options?: { modelId?: string; preferredModel?: ModelSelection; applyToDraft?: boolean },
-  ) => Promise<void>;
-  onNavigate?: (page: Page) => void;
 }
 
 export function ChatSettings({
@@ -48,34 +32,10 @@ export function ChatSettings({
   busy,
   nativeAvailable,
   onSave,
-  providerHub,
-  providers,
-  preferredModel,
-  runtimeModelPath,
-  onSetDefaultProvider,
-  onNavigate,
 }: ChatSettingsProps) {
   const chatSettings = useChatSettings();
   const [composerAdvancedOpen, setComposerAdvancedOpen] = useState(true);
   const [generationOpen, setGenerationOpen] = useState(false);
-  const [savingDefault, setSavingDefault] = useState(false);
-  const [defaultError, setDefaultError] = useState('');
-
-  async function updateDefaultProvider(
-    instanceId: string,
-    options?: { modelId?: string; preferredModel?: ModelSelection },
-  ) {
-    if (!onSetDefaultProvider || savingDefault) return;
-    setSavingDefault(true);
-    setDefaultError('');
-    try {
-      await onSetDefaultProvider(instanceId, { ...options, applyToDraft: true });
-    } catch (e) {
-      setDefaultError(errorMessage(e));
-    } finally {
-      setSavingDefault(false);
-    }
-  }
 
   const [systemPrompt, setSystemPrompt] = useState(preferences.systemPrompt);
   const [temperature, setTemperature] = useState(String(preferences.temperature));
@@ -88,13 +48,13 @@ export function ChatSettings({
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    setSystemPrompt(preferences.systemPrompt);
-    setTemperature(String(preferences.temperature));
-    setTopP(String(preferences.topP));
-    setMaxTokens(String(preferences.maxTokens));
-    setReasoningMode(preferences.reasoningMode ?? 'auto');
-  }, [preferences]);
+  // Each finished chat turn reloads app data and passes an equal but new
+  // object. Following values, not the object, keeps text that is being typed.
+  useEffect(() => setSystemPrompt(preferences.systemPrompt), [preferences.systemPrompt]);
+  useEffect(() => setTemperature(String(preferences.temperature)), [preferences.temperature]);
+  useEffect(() => setTopP(String(preferences.topP)), [preferences.topP]);
+  useEffect(() => setMaxTokens(String(preferences.maxTokens)), [preferences.maxTokens]);
+  useEffect(() => setReasoningMode(preferences.reasoningMode ?? 'auto'), [preferences.reasoningMode]);
 
   const disabled = busy || saving || !nativeAvailable;
 
@@ -141,34 +101,10 @@ export function ChatSettings({
 
   return (
     <div className="settings-page chat-settings chat-settings-page">
-      {providerHub?.snapshot?.config && onSetDefaultProvider && (
-        <>
-          <DefaultProviderControl
-            variant="settings"
-            config={providerHub.snapshot.config}
-            statuses={providerHub.snapshot.statuses}
-            providers={providers}
-            preferredModel={preferredModel}
-            runtimeModelPath={runtimeModelPath}
-            busy={busy || savingDefault}
-            nativeAvailable={nativeAvailable}
-            onSelectDefaultProvider={id => updateDefaultProvider(id)}
-            onSelectDefaultExternalModel={(id, modelId) =>
-              updateDefaultProvider(id, { modelId })
-            }
-            onSelectDefaultBuiltInModel={selection =>
-              updateDefaultProvider('lmcode', { preferredModel: selection })
-            }
-            onOpenHarnesses={onNavigate ? () => onNavigate('harnesses') : undefined}
-            onOpenApiProviders={onNavigate ? () => onNavigate('api-providers') : undefined}
-          />
-          {defaultError && (
-            <p className="settings-error" role="alert">
-              {defaultError}
-            </p>
-          )}
-        </>
-      )}
+      <div className="page-heading">
+        <h1>Chat</h1>
+        <p>Writing, follow-ups and what appears in the thread.</p>
+      </div>
 
       {/* Composer */}
       <section className="projects-section" aria-labelledby="chat-composer-heading">
@@ -283,7 +219,7 @@ export function ChatSettings({
                 Follow-up behavior
               </label>
               <p className="projects-row-desc">
-                Queue follow-ups while the agent runs or steer the current run. Press Ctrl + Enter to do the opposite for one message.
+                Queue a follow-up or send it immediately. Sending immediately stops the response unless live steering is available. Press Ctrl + Enter to switch for one message.
               </p>
             </div>
             <div className="projects-row-controls">
@@ -529,7 +465,7 @@ export function ChatSettings({
                       Custom system instructions
                     </label>
                     <p className="projects-row-desc">
-                      Prepended to API provider conversations. Connected CLI agents (ChatGPT, Antigravity, Claude, Grok, OpenCode) use their own profile instructions.
+                      Prepended to API provider threads. Connected CLI agents (ChatGPT, Antigravity, Claude, Grok, OpenCode, GitHub Copilot) use their own profile instructions.
                     </p>
                   </div>
                   <textarea
@@ -538,7 +474,7 @@ export function ChatSettings({
                     rows={4}
                     value={systemPrompt}
                     disabled={disabled}
-                    placeholder="Optional instructions for API provider chats…"
+                    placeholder="Optional instructions for API provider threads…"
                     onChange={event => setSystemPrompt(event.target.value)}
                   />
                   <div className="field-row">

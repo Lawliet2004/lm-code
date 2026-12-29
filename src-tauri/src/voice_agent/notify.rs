@@ -150,7 +150,6 @@ pub fn send_notification(
                 let _ = send_linux_notify_send_fallback(&title, &body, urgency).await;
             }
         });
-        return;
     }
 
     #[cfg(target_os = "macos")]

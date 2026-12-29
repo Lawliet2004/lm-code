@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { RefreshCw, SlidersHorizontal } from 'lucide-react';
 import type { ProviderHub } from '../hooks/useProviderHub';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 import type { ProviderConnection } from '../lib/types';
 import {
+  axisMax,
   categories,
+  chartSeries,
   usageSources,
   isApi,
   modelKey,
@@ -39,7 +41,7 @@ function load(): Preferences {
   return { prices: {} };
 }
 
-const count = (n: number) => n.toLocaleString();
+const count = (n: number) => n.toLocaleString('en-US');
 const money = (n: number) =>
   n > 0 && n < 0.000001
     ? '<$0.000001'
@@ -53,7 +55,8 @@ const hour = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-di
 const metrics = { Turns: 'turns', Tokens: 'tokens', Cost: 'cost' } as const;
 type View = keyof typeof metrics | 'Limits';
 type Metric = (typeof metrics)[keyof typeof metrics];
-const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
+// Always K / M / B: regional grouping such as 4,25,92,886 is easy to misread.
+const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 const labels = { turns: 'Chat turns', tokens: 'Reported tokens', cost: 'Estimated API cost' };
 
 function available(t: Totals, metric: Metric) {
@@ -65,8 +68,14 @@ function available(t: Totals, metric: Metric) {
 function display(t: Totals, metric: Metric) {
   if (metric === 'turns') return count(t.turns);
   if (!available(t, metric)) return metric === 'cost' && t.apiTokens ? 'Unpriced' : '—';
-  if (metric === 'tokens') return count(t.tokens);
+  if (metric === 'tokens') return compact.format(t.tokens);
   return money(t.cost) + (t.missing || t.apiUnreported ? ' *' : '');
+}
+
+interface Series {
+  key: string;
+  name: string;
+  groups: Map<string, Totals>;
 }
 
 function UsageChart({
@@ -74,33 +83,43 @@ function UsageChart({
   total,
   times,
   groups,
+  series,
   hourly,
 }: {
   metric: Metric;
   total: Totals;
   times: number[];
   groups: Map<string, Totals>;
+  series: (Series & { slot: number })[];
   hourly: boolean;
 }) {
   const [hover, setHover] = useState<number>();
-  const values = times.map((time) => groups.get(String(time)));
-  const max = Math.max(...values.map((t) => t?.[metric] ?? 0));
+  const value = (t?: Totals) => (t && available(t, metric) ? t[metric] : 0);
+  const max = Math.max(...times.map((time) => value(groups.get(String(time)))));
+  const top = axisMax(max, 4, metric !== 'cost');
+  const tick = (n: number) =>
+    metric === 'cost' ? (n < 1 && n > 0 ? '$' + +n.toPrecision(2) : '$' + compact.format(n)) : compact.format(n);
   const date = hourly ? hour : day;
   const ticks = times.length === 7 ? 7 : 4;
-  const hovered = hover == null ? undefined : values[hover];
-  const summary = display(total, metric);
   const unavailable = !available(total, metric);
+  const shown = series.filter((s) => times.some((time) => value(s.groups.get(String(time))) > 0));
+  const reread = total.tokens ? Math.round((100 * total.counts.cached) / total.tokens) : 0;
+  const hoverTime = hover == null ? undefined : times[hover];
+  const hovered = hoverTime == null ? undefined : groups.get(String(hoverTime));
   return (
     <div className="preference-group usage-chart">
-      <div className="usage-line">
-        <div>
-          <span>{labels[metric]}</span>
-          <strong>{unavailable ? 'Unavailable' : summary}</strong>
-        </div>
-        {!unavailable && hover != null && times[hover] != null && (
-          <span>
-            {date(times[hover])} · {hovered ? display(hovered, metric) : '0'}
-          </span>
+      <div className="usage-headline">
+        <span>{labels[metric]}</span>
+        <strong title={metric === 'tokens' && !unavailable ? count(total.tokens) + ' tokens' : undefined}>
+          {unavailable ? 'Unavailable' : display(total, metric)}
+        </strong>
+        {metric === 'tokens' && !unavailable && total.requests > 0 && (
+          <p>
+            {count(total.requests)} model {total.requests === 1 ? 'request' : 'requests'}, and each one re-sends
+            the thread.
+            {reread > 0 &&
+              ` ${reread}% of these tokens (${compact.format(total.counts.cached)}) were re-read from cache. New input and output: ${compact.format(total.tokens - total.counts.cached)}.`}
+          </p>
         )}
       </div>
       {unavailable ? (
@@ -112,33 +131,69 @@ function UsageChart({
               : 'No direct API calls with reported tokens in this selection.'}
         </p>
       ) : (
-        <div
-          className="usage-plot"
-          role="img"
-          aria-label={labels[metric] + ' by ' + (hourly ? 'hour' : 'day')}
-          onMouseLeave={() => setHover(undefined)}
-        >
-          <div className="usage-bars" data-dense={times.length > 30}>
-            {times.map((time, index) => {
-              const t = values[index];
-              const n = t?.[metric] ?? 0;
-              const amount = t ? display(t, metric) : '0';
-              return (
-                <div key={time} onMouseEnter={() => setHover(index)} title={date(time) + ' · ' + amount}>
-                  {times.length === 7 && t && (
-                    <small>{metric === 'tokens' && n > 0 ? compact.format(n) : amount}</small>
-                  )}
-                  {n > 0 && <span style={{ height: (n / max) * 100 + '%' }} />}
-                </div>
-              );
-            })}
+        <>
+          {shown.length > 1 && (
+            <ul className="usage-legend" aria-label="Chart legend">
+              {shown.map((s) => (
+                <li key={s.key}>
+                  <i data-series={s.slot} />
+                  {s.name}
+                </li>
+              ))}
+            </ul>
+          )}
+          <div
+            className="usage-plot"
+            role="img"
+            aria-label={labels[metric] + ' by ' + (hourly ? 'hour' : 'day')}
+            onMouseLeave={() => setHover(undefined)}
+          >
+            <div className="usage-grid" aria-hidden="true">
+              {[4, 3, 2, 1, 0].map((line) => (
+                <span key={line}>{tick((top * line) / 4)}</span>
+              ))}
+            </div>
+            <div className="usage-bars" data-dense={times.length > 30}>
+              {times.map((time, index) => {
+                const parts = shown
+                  .map((s) => ({ ...s, n: value(s.groups.get(String(time))) }))
+                  .filter((s) => s.n > 0);
+                return (
+                  <div key={time} data-active={hover === index || undefined} onMouseEnter={() => setHover(index)}>
+                    {parts.map((s) => (
+                      <span key={s.key} data-series={s.slot} style={{ height: (s.n / top) * 100 + '%' }} />
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+            <div className="usage-axis" data-week={ticks === 7}>
+              {Array.from({ length: ticks }, (_, i) => (
+                <span key={i}>{date(times[Math.round((i * (times.length - 1)) / (ticks - 1))])}</span>
+              ))}
+            </div>
+            {hover != null && hoverTime != null && (
+              <div
+                className="usage-tooltip"
+                data-side={hover > times.length / 2 ? 'left' : 'right'}
+                style={{ '--at': (hover + 0.5) / times.length } as CSSProperties}
+              >
+                <strong>{date(hoverTime)}</strong>
+                {shown.map((s) => {
+                  const t = s.groups.get(String(hoverTime));
+                  return t && value(t) > 0 ? (
+                    <div key={s.key}>
+                      <i data-series={s.slot} />
+                      <span>{s.name}</span>
+                      <b>{display(t, metric)}</b>
+                    </div>
+                  ) : null;
+                })}
+                {!value(hovered) && <span>No activity</span>}
+              </div>
+            )}
           </div>
-          <div className="usage-axis" data-week={ticks === 7}>
-            {Array.from({ length: ticks }, (_, i) => (
-              <span key={i}>{date(times[Math.round((i * (times.length - 1)) / (ticks - 1))])}</span>
-            ))}
-          </div>
-        </div>
+        </>
       )}
     </div>
   );
@@ -200,7 +255,7 @@ function MonthlyTargets({
   );
 }
 
-function UsageNotes({ total }: { total: Totals }) {
+function UsageNotes({ total, cost = false }: { total: Totals; cost?: boolean }) {
   return (
     <div className="usage-notes">
       {!!total.unreported && (
@@ -209,8 +264,8 @@ function UsageNotes({ total }: { total: Totals }) {
           counts. These turns appear only in activity totals.
         </p>
       )}
-      {!!total.missing && (
-        <p>* Cost excludes {count(total.missing)} API tokens with missing prices or inconsistent counts.</p>
+      {cost && !!total.missing && (
+        <p>* Cost excludes {compact.format(total.missing)} API tokens with missing prices or inconsistent counts.</p>
       )}
       {!!total.incomplete && (
         <p>
@@ -281,6 +336,15 @@ export function UsageSettings({ providers, hub }: { providers: ProviderConnectio
   );
   const { times, key: bucket } = timeBuckets(start, now, hourly);
   const { total, groups } = summarize(selected, price, bucket);
+  const colored = useMemo(() => chartSeries(history), [history]);
+  const slotOf = (row: UsageRow) => colored.indexOf(modelKey(row));
+  const series = [...colored.keys(), -1].flatMap((slot) => {
+    const rows = selected.filter((row) => slotOf(row) === slot);
+    if (!rows.length) return [];
+    const source = sources.get(providerKey(rows[0]))?.name;
+    const name = slot < 0 ? 'Other models' : `${rows[0].model.split('/').pop() || 'Provider default'} · ${source}`;
+    return [{ key: String(slot), slot, name, groups: summarize(rows, price, bucket).groups }];
+  });
   const groupByTime = group === 'Day';
   const models = new Map(selected.map((row) => [modelKey(row), row]));
   const byModel = summarize(selected, price, modelKey).groups;
@@ -296,7 +360,7 @@ export function UsageSettings({ providers, hub }: { providers: ProviderConnectio
     <div className="settings-page usage-page">
       <div className="page-heading">
         <div className="usage-line">
-          <h1>Usage limits</h1>
+          <h1>Usage</h1>
           {nativeAvailable && (
             <button
               className="secondary"
@@ -315,7 +379,7 @@ export function UsageSettings({ providers, hub }: { providers: ProviderConnectio
         <p>
           {limits
             ? 'Account quotas and monthly targets for this device.'
-            : 'Activity from saved LM Code chats on this device.'}
+            : 'What your LM Code threads used on this device.'}
         </p>
       </div>
       {!nativeAvailable ? (
@@ -374,14 +438,21 @@ export function UsageSettings({ providers, hub }: { providers: ProviderConnectio
           ) : limits ? (
             <>
               <MonthlyTargets prefs={prefs} save={save} total={total} start={start} />
-              <UsageNotes total={total} />
+              <UsageNotes total={total} cost />
             </>
           ) : !selected.length ? (
             <p className="panel-empty">No recorded usage in this period.</p>
           ) : (
             <>
               <section className="preference-section" aria-label="Activity">
-                <UsageChart metric={metric} total={total} times={times} groups={groups} hourly={hourly} />
+                <UsageChart
+                  metric={metric}
+                  total={total}
+                  times={times}
+                  groups={groups}
+                  series={series}
+                  hourly={hourly}
+                />
                 <UsageNotes total={total} />
               </section>
               <section className="preference-section" aria-labelledby="usage-breakdown">
@@ -440,9 +511,15 @@ export function UsageSettings({ providers, hub }: { providers: ProviderConnectio
                               )}
                             </th>
                             <td>{count(t.turns)}</td>
-                            <td>{display(t, 'tokens')}</td>
+                            <td title={t.tokens ? count(t.tokens) + ' tokens' : undefined}>{display(t, 'tokens')}</td>
                             <td>{display(t, 'cost')}</td>
-                            <td className="usage-share">{share == null ? '—' : share.toFixed(1) + '%'}</td>
+                            <td className="usage-share">
+                              {share == null ? '—' : (
+                                <span className="usage-meter" style={{ '--share': share + '%' } as CSSProperties}>
+                                  {share.toFixed(share < 10 ? 1 : 0)}%
+                                </span>
+                              )}
+                            </td>
                           </tr>
                         );
                       })}
@@ -451,6 +528,8 @@ export function UsageSettings({ providers, hub }: { providers: ProviderConnectio
                 </div>
                 <p className="preference-footnote">
                   Estimates cover direct API calls only. A dash means no count or cost is available.
+                  {!!total.missing &&
+                    ` * Cost excludes ${compact.format(total.missing)} API tokens with missing prices or inconsistent counts.`}
                 </p>
               </section>
               {total.tokens > 0 && (
@@ -474,7 +553,7 @@ export function UsageSettings({ providers, hub }: { providers: ProviderConnectio
                             <i data-kind={key} />
                             {names[key]}
                           </span>
-                          <span>{count(total.counts[key])}</span>
+                          <span title={count(total.counts[key])}>{compact.format(total.counts[key])}</span>
                           {total.apiTokens > 0 && (
                             <span>
                               {!total.apiCounts[key]

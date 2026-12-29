@@ -191,10 +191,16 @@ async fn wall_clock_endurance() {
                 !crate::tool_envelope::failed(result) && result["isError"] != true,
                 "read {index} failed: {result}"
             );
+            // Compaction can leave just a reference in the persisted audit row.
+            let content = if let Some(id) = result["_artifactId"].as_str() {
+                let artifact = store.artifact(id).unwrap().expect("missing read artifact");
+                assert_eq!(artifact.conversation_id, owner);
+                artifact.content
+            } else {
+                result.to_string()
+            };
             assert!(
-                result
-                    .to_string()
-                    .contains(&format!("file {index}, line 0")),
+                content.contains(&format!("file {index}, line 0")),
                 "read {index} did not return its actual file data: {result}"
             );
         }

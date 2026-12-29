@@ -1,12 +1,15 @@
 import { useRef, useState } from 'react';
-import { Cloud, Eye, EyeOff, Plus } from 'lucide-react';
+import { Eye, EyeOff, Plus } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
+import { resolveApiProviderBrand } from '../lib/providerHub';
+import { ProviderIcon } from '../settings/providers/ProviderIcon';
 import { isSubscriptionFormat, LOCAL_PROVIDER_PRESETS, MAX_PROVIDER_MODELS, parseProviderBaseUrl, PROVIDER_PRESETS, providerRequiresApiKey, remoteModelReady } from '../lib/providers';
 import type { ApiFormat, ModelControls, ModelSelection, ProviderConnection, ProviderDraft, RemoteModel, ToolSupport } from '../lib/types';
+import './Providers.css';
 
 const EDITABLE_FORMATS: { value: ApiFormat; label: string; hint: string }[] = [
-  { value: 'openai-chat-completions', label: 'OpenAI-compatible', hint: 'POST /chat/completions — llama.cpp servers, OpenAI, OpenRouter, and most hosted endpoints.' },
-  { value: 'openai-responses', label: 'OpenAI Responses', hint: 'Native Responses API (POST /v1/responses) with function calls and stateless conversation history.' },
+  { value: 'openai-chat-completions', label: 'OpenAI-compatible', hint: 'POST /chat/completions — OpenAI, OpenRouter, and most hosted endpoints.' },
+  { value: 'openai-responses', label: 'OpenAI Responses', hint: 'Native Responses API (POST /v1/responses) with function calls and stateless message history.' },
   { value: 'claude-messages', label: 'Claude', hint: 'Native Messages API (POST /v1/messages) authenticated with x-api-key.' },
 ];
 const FORMAT_LABELS: Record<string, string> = {
@@ -19,6 +22,11 @@ const FORMAT_LABELS: Record<string, string> = {
 };
 const TOOL_LABELS: Record<ToolSupport, string> = { unknown: 'tools unknown', supported: 'tools', unsupported: 'no tools' };
 
+/** The backend records seconds; older rows may hold milliseconds. */
+function testedDate(value: number): string {
+  return new Date(value < 1e11 ? value * 1000 : value)
+    .toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
 function formatTokens(value: number): string {
   return value >= 1024 ? `${Math.round(value / 1024)}k` : String(value);
 }
@@ -355,6 +363,7 @@ export function Providers({ providers, selection, busy = false, onSaveSelection,
   const [error, setError] = useState('');
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [modelQueries, setModelQueries] = useState<Record<string, string>>({});
   const actionInFlight = useRef(false);
   const actionsDisabled = busy || !nativeAvailable || editing !== null;
@@ -412,7 +421,7 @@ export function Providers({ providers, selection, busy = false, onSaveSelection,
         await api.deleteProviderApiKey(provider.id);
         setConfirmDeleteKey(null);
         if (editing !== 'new' && editing?.id === provider.id) setEditing(null);
-        if (await refresh()) setNotice(`${provider.name}: API key deleted. Provider settings and chat history were kept.`);
+        if (await refresh()) setNotice(`${provider.name}: API key deleted. Provider settings and thread history were kept.`);
       } catch (e) { setError(`${provider.name}: ${errorMessage(e)}`); await refresh(); }
     });
   }
@@ -425,10 +434,15 @@ export function Providers({ providers, selection, busy = false, onSaveSelection,
     const query = modelQueries[provider.id] ?? '';
     const matches = provider.models.filter(model => model.id.toLowerCase().includes(query.trim().toLowerCase()));
     const unconfigured = provider.models.filter(model => !model.contextLength).length;
+    // Lead with models that can be used; the rest wait behind one button.
+    const usable = matches.filter(model => remoteModelReady(provider, model)
+      || (selection.providerId === provider.id && selection.modelId === model.id));
+    const collapsed = !query.trim() && !expanded[provider.id] && usable.length > 0 && matches.length - usable.length > 2;
+    const listed = collapsed ? usable : matches;
     return <>
       {provider.models.length > 10 && <label className="provider-model-search">Find a model<input type="search" aria-label={`Find models in ${provider.name}`} value={query} onChange={event => setModelQueries(current => ({ ...current, [provider.id]: event.target.value }))} placeholder="Search model IDs" /></label>}
       <ul className="provider-models" aria-label={`${provider.name} models`}>
-        {matches.slice(0, 20).map(model => {
+        {listed.slice(0, 20).map(model => {
           const ready = remoteModelReady(provider, model);
           const inUse = selection.providerId === provider.id && selection.modelId === model.id;
           const meta = [
@@ -446,18 +460,19 @@ export function Providers({ providers, selection, busy = false, onSaveSelection,
           </li>;
         })}
       </ul>
-      {matches.length > 20 && <p className="provider-hint">Showing 20 of {matches.length} models. Search to find another model.</p>}
+      {collapsed && <button type="button" className="provider-more" onClick={() => setExpanded(current => ({ ...current, [provider.id]: true }))}>Show {matches.length - usable.length} models that need setup</button>}
+      {listed.length > 20 && <p className="provider-hint">Showing 20 of {listed.length} models. Search to find another model.</p>}
       {matches.length === 0 && <p className="provider-hint" role="status">No models match “{query}”.</p>}
-      {manageable && provider.verified && unconfigured > 0 &&
+      {manageable && provider.verified && unconfigured > 0 && !collapsed &&
         <p className="provider-hint">Set a context capacity under Edit for {unconfigured === 1 ? 'the unconfigured model' : `${unconfigured} unconfigured models`} before {unconfigured === 1 ? 'it' : 'they'} can be selected.</p>}
     </>;
   }
   function card(provider: ProviderConnection, manageable: boolean) {
-    const tested = provider.lastTestedAt ? `Last tested ${new Date(provider.lastTestedAt).toLocaleString()}` : 'Not tested yet';
+    const tested = provider.lastTestedAt ? `Tested ${testedDate(provider.lastTestedAt)}` : 'Not tested yet';
     const credential = provider.hasApiKey ? 'API key saved' : providerRequiresApiKey(provider.apiFormat, provider.baseUrl) ? 'No API key saved' : 'No key required';
     return <section className="provider-card" key={provider.id} aria-label={provider.name}>
       <div className="provider-card-head">
-        <span className="provider-icon"><Cloud size={18} /></span>
+        <span className="provider-icon"><ProviderIcon driver={resolveApiProviderBrand(provider)} /></span>
         <div className="provider-title">
           <strong>{provider.name}</strong>
           <small>{FORMAT_LABELS[provider.apiFormat] ?? provider.apiFormat} · <code>{provider.baseUrl}</code></small>
@@ -496,8 +511,7 @@ export function Providers({ providers, selection, busy = false, onSaveSelection,
     <div className="section-heading provider-heading">
       <div>
         <h3>API providers</h3>
-        <p className="provider-sub">Connect a Chat Completions, Responses or Claude endpoint — hosted or on this computer. Verified models with a context capacity can be selected for chat; selecting one sends requests to its endpoint.</p>
-        <p className="provider-sub">Default for new chats: <strong>{defaultLabel}</strong></p>
+                <p className="provider-sub">API model: <strong>{defaultLabel}</strong></p>
       </div>
       {editing === null && custom.length > 0 && <button type="button" className="secondary" onClick={() => { setError(''); setNotice(''); setEditing('new'); }}><Plus size={14} />Add provider</button>}
     </div>
@@ -511,9 +525,8 @@ export function Providers({ providers, selection, busy = false, onSaveSelection,
     {notice && <p className="success" role="status">{notice}</p>}
     {error && <p className="error" role="alert">{error}</p>}
     {!custom.length && editing === null && <div className="provider-empty">
-      <Cloud size={28} />
       <h3>No API providers yet</h3>
-      <p>Add an OpenAI-compatible or Claude endpoint — a hosted API or a local engine like llama.cpp — and verified models appear in the chat model picker.</p>
+      <p>Connect an API endpoint. Verified models appear in the chat model picker.</p>
       <button type="button" className="primary" onClick={() => { setError(''); setNotice(''); setEditing('new'); }}><Plus size={14} />Add provider</button>
     </div>}
     {custom.length > 0 && <div className="provider-list">{custom.map(provider => card(provider, true))}</div>}

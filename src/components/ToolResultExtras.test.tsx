@@ -26,5 +26,5 @@ it.each(['run_code', 'execute_command'])('previews %s output through its bound w
 it('rejects a full tool artifact from another conversation', async () => {
   fixture.get.mockResolvedValue({ conversationId: 'other', mimeType: 'application/json', content: '{}' });
   render(<ToolResultExtras name="get_weather" result={{ _artifactId: 'foreign' }} conversationId="chat" />);
-  expect(await screen.findByRole('alert')).toHaveTextContent('unavailable in this conversation');
+  expect(await screen.findByRole('alert')).toHaveTextContent('unavailable in this thread');
 });

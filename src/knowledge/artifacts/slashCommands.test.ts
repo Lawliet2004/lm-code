@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  availableToConnectedAgents,
   KNOWLEDGE_SLASH_COMMANDS,
   matchSlashCommands,
   parseLeadingSlashCommand,
@@ -7,6 +8,12 @@ import {
 } from './slashCommands';
 
 describe('slashCommands', () => {
+  it('offers connected agents only what LM Code itself handles', () => {
+    const offered = KNOWLEDGE_SLASH_COMMANDS.filter(availableToConnectedAgents).map(c => c.command);
+    expect(offered).toEqual(expect.arrayContaining(['/plan', '/diagram', '/chart']));
+    for (const own of ['/review', '/goal', '/compact', '/catchup']) expect(offered).not.toContain(own);
+  });
+
   it('includes all harness workflow, design, session, and visual commands', () => {
     const names = KNOWLEDGE_SLASH_COMMANDS.map((c) => c.command);
     for (const expected of [

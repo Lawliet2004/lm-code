@@ -5,29 +5,38 @@ import {
   Blocks,
   BookOpen,
   Bot,
+  BrainCircuit,
+  Building2,
   CalendarClock,
   FileCode2,
   FolderGit2,
   GitBranch,
   GitPullRequest, CircleDot, ChartNoAxesCombined,
   Globe,
+  HardDrive,
   GraduationCap,
   Info,
   Keyboard,
   KeyRound,
+  Laptop,
   LayoutPanelLeft,
+  Library,
+  ListChecks,
   Lock,
   MessageSquare,
   MessageSquareText,
   Mic,
   Palette,
   Plug,
+  RefreshCw,
   Scan,
-  Search,
+  ScrollText,
+  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   SquareTerminal,
   Terminal,
+  Users,
   Webhook,
   Wrench,
 } from 'lucide-react';
@@ -39,14 +48,21 @@ export interface SettingsNavItem {
   group: SettingsGroupName;
   keywords: string;
   icon: ComponentType<{ size?: number }>;
+  /** Shown as a tab of this page instead of as its own navigation entry. */
+  parent?: Page;
+  /** Navigation name when the entry covers several tabs. */
+  navLabel?: string;
+  /** Shown only while an organization manages this device. */
+  managed?: boolean;
 }
 
 export const SETTINGS_GROUPS = [
   'General',
   'Agents',
+  'API harness',
   'Code',
-  'Connections',
   'System',
+  'Organization',
 ] as const;
 
 export type SettingsGroupName = (typeof SETTINGS_GROUPS)[number];
@@ -76,8 +92,8 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
   },
   {
     page: 'knowledge',
-    label: 'Saved visuals',
-    group: 'General',
+    label: 'Saved visuals', parent: 'archive',
+    group: 'System',
     keywords: 'study learning quiz flashcard data flow graph saved visuals diagrams plots simulations charts flashcards quizzes research progress',
     icon: GraduationCap,
   },
@@ -90,8 +106,8 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
   },
   {
     page: 'snapshots',
-    label: 'SnapShots',
-    group: 'General',
+    label: 'Snapshots', parent: 'archive',
+    group: 'System',
     keywords: 'snapshots checkpoints revert restore backup history undo file changes',
     icon: Scan,
   },
@@ -99,7 +115,7 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
     page: 'harnesses',
     label: 'Connected agents',
     group: 'Agents',
-    keywords: 'connected agents connections providers api keys external harnesses claude code codex chatgpt grok antigravity opencode connector authorize oauth profiles accounts',
+    keywords: 'connected agents connections providers api keys external harnesses claude code codex chatgpt grok antigravity opencode github copilot connector authorize oauth profiles accounts',
     icon: Bot,
   },
   {
@@ -110,13 +126,13 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
     icon: MessageSquareText,
   },
   {
-    page: 'usage', label: 'Usage limits', group: 'Agents', icon: ChartNoAxesCombined,
-    keywords: 'cost tokens spending budget cache model prices quotas',
+    page: 'usage', label: 'Usage', group: 'Agents', icon: ChartNoAxesCombined,
+    keywords: 'limits cost tokens spending budget cache model prices quotas',
   },
   {
     page: 'api-providers',
     label: 'API providers',
-    group: 'Agents',
+    group: 'API harness',
     keywords: 'api keys openai claude endpoint ollama lm studio custom providers',
     icon: KeyRound,
   },
@@ -130,16 +146,9 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
   {
     page: 'browser-use',
     label: 'Browser',
-    group: 'Agents',
+    group: 'API harness',
     keywords: 'browser use automation playwright chrome edge headless websites tabs engine',
     icon: Globe,
-  },
-  {
-    page: 'web-search',
-    label: 'Web Search',
-    group: 'Agents',
-    keywords: 'searxng search retrieval cache fast balanced deep connection provider',
-    icon: Search,
   },
   {
     page: 'scheduled-tasks',
@@ -170,78 +179,78 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
   },
   {
     page: 'worktrees',
-    label: 'Worktrees',
+    label: 'Worktrees', parent: 'git',
     group: 'Code',
     keywords: 'git worktrees parallel branches checkout isolated workspace prune',
     icon: FolderGit2,
   },
   {
     page: 'execution',
-    label: 'Execution',
-    group: 'Code',
+    label: 'Execution', navLabel: 'Code execution',
+    group: 'API harness',
     keywords: 'terminal python node powershell interpreters web search',
     icon: Terminal,
   },
   {
     page: 'bash',
-    label: 'Bash',
-    group: 'Code',
+    label: 'Bash', parent: 'execution',
+    group: 'API harness',
     keywords: 'shell commands terminal environment timeout approval executable',
     icon: SquareTerminal,
   },
   {
     page: 'python',
-    label: 'Python',
-    group: 'Code',
+    label: 'Python', parent: 'execution',
+    group: 'API harness',
     keywords: 'scripts virtual environment venv interpreter timeout approval',
     icon: FileCode2,
   },
   {
     page: 'hooks',
-    label: 'Hooks',
-    group: 'Code',
+    label: 'Hooks', parent: 'tools',
+    group: 'API harness',
     keywords: 'hooks pre post tool use shell commands',
     icon: Webhook,
   },
   {
+    page: 'plugins',
+    label: 'Plugins',
+    group: 'API harness',
+    keywords: 'plugin marketplace add bundle rules mcp skills github linear notion command tool extension custom deploy',
+    icon: Blocks,
+  },
+  {
     page: 'connectors',
-    label: 'Connectors',
-    group: 'Connections',
+    label: 'Connectors', parent: 'plugins',
+    group: 'API harness',
     keywords: 'mcp servers integrations accounts',
     icon: Plug,
   },
   {
     page: 'skills',
-    label: 'Skills',
-    group: 'Connections',
+    label: 'Skills', parent: 'plugins',
+    group: 'API harness',
     keywords: 'instructions workflows packages',
     icon: BookOpen,
   },
   {
-    page: 'plugins',
-    label: 'Plugin tools',
-    group: 'Connections',
-    keywords: 'plugin command tool extension custom deploy',
-    icon: Blocks,
-  },
-  {
     page: 'tools',
-    label: 'Tools',
-    group: 'Connections',
+    label: 'Tools', navLabel: 'Tools & permissions',
+    group: 'API harness',
     keywords: 'approval access workspace files security',
     icon: ShieldCheck,
   },
   {
     page: 'permission-rules',
-    label: 'Permission rules',
-    group: 'Connections',
+    label: 'Permission rules', parent: 'tools',
+    group: 'API harness',
     keywords: 'allow deny ask rule command path host approval access',
     icon: KeyRound,
   },
   {
     page: 'security',
     label: 'Security',
-    group: 'Connections',
+    group: 'System',
     keywords: 'offline external retrieval permissions privacy approval local data',
     icon: Lock,
   },
@@ -249,12 +258,19 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
     page: 'maintenance',
     label: 'Maintenance',
     group: 'System',
-    keywords: 'cleanup cache artifacts storage reset defaults maintenance database',
+    keywords: 'cleanup cache reset defaults maintenance database',
     icon: Wrench,
   },
   {
+    page: 'storage',
+    label: 'Storage', parent: 'maintenance',
+    group: 'System',
+    keywords: 'storage size disk space artifacts snapshots checkpoints cleanup retention',
+    icon: HardDrive,
+  },
+  {
     page: 'diagnostics',
-    label: 'Diagnostics',
+    label: 'Diagnostics', parent: 'maintenance',
     group: 'System',
     keywords: 'diagnostics health status providers agents workspace offline troubleshooting',
     icon: Activity,
@@ -268,12 +284,36 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
   },
   {
     page: 'archive',
-    label: 'Archive',
+    label: 'Archive and Trash', navLabel: 'Saved data',
     group: 'System',
-    keywords: 'archive archived chats threads conversations restore delete',
+    keywords: 'archive archived chats threads conversations restore delete trash recover removed projects',
     icon: Archive,
   },
+  {
+    page: 'organization',
+    label: 'Organization',
+    group: 'Organization',
+    keywords: 'enterprise company team managed join sign in sso leave switch',
+    icon: Building2,
+  },
+  ...([
+    ['org-members', 'Members and teams', 'people roles invite departments projects', Users],
+    ['org-policies', 'Managed policies', 'rules restrictions templates rollback', ScrollText],
+    ['org-ai', 'AI providers and models', 'approved endpoints gateway', BrainCircuit],
+    ['org-tools', 'Tool permissions', 'allowed blocked approval', ListChecks],
+    ['org-devices', 'Devices', 'computers revoke', Laptop],
+    ['org-sync', 'Policy synchronization', 'offline update server', RefreshCw],
+    ['org-security', 'Security status', 'inspection audit approval budget', ShieldAlert],
+    ['org-shared', 'Shared resources', 'library skills prompts templates shared conversations', Library],
+  ] as const).map(([page, label, keywords, icon]) => ({ page, label, keywords: `enterprise ${keywords}`, icon, group: 'Organization' as const, parent: 'organization' as const, managed: true })),
 ];
+
+/** Sibling pages shown as tabs, or none when the page stands alone. */
+export function getSettingsTabs(page: Page): SettingsNavItem[] {
+  const root = getSettingsNavItem(page)?.parent ?? page;
+  const tabs = SETTINGS_REGISTRY.filter(item => item.page === root || item.parent === root);
+  return tabs.length > 1 ? tabs.sort((a, b) => Number(!!a.parent) - Number(!!b.parent)) : [];
+}
 
 export function getSettingsNavItem(page: Page): SettingsNavItem | undefined {
   return SETTINGS_REGISTRY.find(item => item.page === page);

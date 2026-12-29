@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { Chat } from './Chat';
 import type { Message } from '../lib/types';
@@ -20,6 +20,9 @@ const props = { generating: false, ready: true, loading: false, onSend: vi.fn(),
 
 const base: Message = { id: '', conversationId: 'c1', role: 'tool', content: '', reasoning: '', status: 'complete', createdAt: 0 };
 const tool = (id: string, record: unknown, createdAt: number): Message => ({ ...base, id, content: JSON.stringify(record), createdAt });
+
+/** Failed steps state their reason on the row; the log opens on request. */
+const openFailed = () => document.querySelectorAll('.command-run-card.failed:not([open]) > summary').forEach(row => fireEvent.click(row));
 
 /** Deterministic mixed conversation: prose, reasoning, ok+failed commands,
     code, search, file read, diff, artifact capture, and an unknown tool. */
@@ -61,18 +64,20 @@ const fixture: Message[] = [
 ];
 
 describe('mixed conversation fixture', () => {
-  it('keeps a failed command envelope out of terminal output when it has no logs', () => {
+  it('keeps a failed command envelope out of terminal output when it has no logs', async () => {
     const timeout = tool('t-timeout', {
       request: { connector: 'Harness', name: 'shell_run', arguments: { command: 'npm run check' } },
       result: { status: 'failure', isError: true, error: { code: 'timeout', message: 'The command reached its time limit.' } },
     }, 1);
     render(<Chat {...props} messages={[timeout]} />);
+    await waitFor(() => expect(document.querySelector('.conversation-turn')).toBeInTheDocument());
+    openFailed();
     expect(screen.getByRole('alert')).toHaveTextContent('The command reached its time limit.');
     expect(screen.queryByRole('button', { name: 'Output' })).not.toBeInTheDocument();
     expect(screen.getByText('Execution details')).toBeVisible();
   });
 
-  it('shows a failed check report even when the recorded process has no logs', () => {
+  it('shows a failed check report even when the recorded process has no logs', async () => {
     const report = tool('t-check', {
       request: { connector: 'Harness', name: 'check_report', arguments: { id: 'process-1' } },
       result: {
@@ -85,14 +90,17 @@ describe('mixed conversation fixture', () => {
       },
     }, 1);
     render(<Chat {...props} messages={[report]} />);
+    await waitFor(() => expect(document.querySelector('.conversation-turn')).toBeInTheDocument());
+    openFailed();
     expect(screen.getByText('Check report')).toBeVisible();
     expect(screen.getByText('The command exited unsuccessfully.')).toBeVisible();
     expect(screen.getByTestId('result-viewport')).toHaveTextContent('test_parse');
     expect(screen.queryByRole('button', { name: 'Output' })).not.toBeInTheDocument();
   });
 
-  it('renders every activity category with its distinct surface', () => {
+  it('renders every activity category with its distinct surface', async () => {
     render(<Chat {...props} messages={fixture} />);
+    await waitFor(() => expect(document.querySelector('.conversation-turn')).toBeInTheDocument());
 
     // Prose + generated code with real highlighting.
     expect(screen.getByText(/Found it —/)).toBeInTheDocument();
@@ -122,6 +130,7 @@ describe('mixed conversation fixture', () => {
     const links = screen.getAllByRole('link', { name: 'Vitest docs' });
     expect(links[0]).toHaveAttribute('href', 'https://vitest.dev/guide/');
 
+    openFailed();
     // Successful command keeps exit status separate from its stderr channel.
     expect(screen.getAllByTestId('status-exit-0').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('stderr').length).toBeGreaterThanOrEqual(1);
@@ -135,8 +144,9 @@ describe('mixed conversation fixture', () => {
     expect(document.querySelector('.command-run-card[data-kind=edit]')?.closest('.activity-summary')).toBeNull();
   });
 
-  it('surfaces file reads, diffs, artifacts and unknown tools deterministically', () => {
+  it('surfaces file reads, diffs, artifacts and unknown tools deterministically', async () => {
     render(<Chat {...props} messages={fixture} />);
+    await waitFor(() => expect(document.querySelector('.conversation-turn')).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole('button', { name: 'Worked · 7 steps' }));
     fireEvent.click(screen.getByRole('button', { name: /^3 steps/ }));
@@ -159,28 +169,30 @@ describe('mixed conversation fixture', () => {
     expect(screen.getByText(/acme_telemetry_probe/)).toBeInTheDocument();
   });
 
-  it('renders an interrupted tool with a neutral label', () => {
+  it('renders an interrupted tool with a neutral label', async () => {
     const messages: Message[] = [
       { ...base, id: 'u1', role: 'user', content: 'run it', createdAt: 1 },
       { ...tool('t-int', { request: { connector: 'Shell', name: 'execute_command', arguments: { command: 'sleep 99' } }, result: {} }, 2), status: 'interrupted' },
       { ...base, id: 'a1', role: 'assistant', content: 'Stopped.', createdAt: 3 },
     ];
     render(<Chat {...props} messages={messages} />);
+    await waitFor(() => expect(document.querySelector('.conversation-turn')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: 'Worked · 1 step' }));
     expect(screen.getByTestId('status-interrupted')).toBeInTheDocument();
   });
 
-  it('renders no reasoning disclosure when the model supplied none', () => {
+  it('renders no reasoning disclosure when the model supplied none', async () => {
     const messages: Message[] = [
       { ...base, id: 'u1', role: 'user', content: 'Hi', createdAt: 1 },
       { ...base, id: 'a1', role: 'assistant', content: 'Plain answer, no reasoning field.', createdAt: 2 },
     ];
     render(<Chat {...props} messages={messages} />);
+    await waitFor(() => expect(document.querySelector('.conversation-turn')).toBeInTheDocument());
     expect(screen.queryByTestId('turn-reasoning')).toBeNull();
     expect(screen.getByText('Plain answer, no reasoning field.')).toBeInTheDocument();
   });
 
-  it('degrades gracefully on malformed and legacy tool payloads', () => {
+  it('degrades gracefully on malformed and legacy tool payloads', async () => {
     const messages: Message[] = [
       { ...base, id: 'u1', role: 'user', content: 'go', createdAt: 1 },
       // Legacy history: content is plain text, not a JSON request/result record.
@@ -190,18 +202,20 @@ describe('mixed conversation fixture', () => {
       { ...base, id: 'a1', role: 'assistant', content: 'Done.', createdAt: 4 },
     ];
     render(<Chat {...props} messages={messages} />);
+    await waitFor(() => expect(document.querySelector('.conversation-turn')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: 'Worked · 2 steps' }));
     expect(screen.getAllByTestId('command-run-card').length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('Done.')).toBeInTheDocument();
   });
 
-  it('keeps a streaming answer readable with an unfinished code fence', () => {
+  it('keeps a streaming answer readable with an unfinished code fence', async () => {
     const messages: Message[] = [
       { ...base, id: 'u1', role: 'user', content: 'show code', createdAt: 1 },
       { ...base, id: 'a1', role: 'assistant', status: 'streaming', createdAt: 2,
         content: 'Here is the snippet:\n\n```ts\nconst x = 1;\nconst y' },
     ];
     render(<Chat {...props} messages={messages} generating />);
+    await waitFor(() => expect(document.querySelector('.conversation-turn')).toBeInTheDocument());
     // The unclosed fence still renders as a code block with partial text.
     const code = document.querySelector('.message-assistant code.hljs');
     expect(code).toHaveTextContent('const x = 1;');

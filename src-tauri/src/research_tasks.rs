@@ -446,7 +446,6 @@ pub(crate) fn settle_turn(
     store.save_research_task(&task)
 }
 
-#[allow(dead_code)]
 /// Called from application startup and from `restart_generation`.
 pub fn recover_interrupted(
     store: &crate::store::Store,

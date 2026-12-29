@@ -183,11 +183,6 @@ export function isEmptyEditState(state: ImageEditState): boolean {
   return isFullCrop(state.crop) && state.shapes.length === 0;
 }
 
-export function isSameEditState(a: ImageEditState, b: ImageEditState): boolean {
-  if (!cropsEqual(a.crop, b.crop) || a.shapes.length !== b.shapes.length) return false;
-  return JSON.stringify(a.shapes) === JSON.stringify(b.shapes);
-}
-
 /** Resolve pixel aspect ratio (width / height) for a crop preset. */
 export function resolveCropPresetRatio(
   preset: CropPresetId,

@@ -11,10 +11,12 @@
 //! decided in one file instead of being present at some call sites and
 //! missing at others.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// How an outbound request may behave.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Policy {
     /// Total time budget for the request, when there is one.
     pub timeout: Option<Duration>,
@@ -70,12 +72,26 @@ impl Policy {
     }
 }
 
-/// Build a client for `policy`.
+/// Build or reuse a connection-pooled client for `policy`.
 ///
-/// `error` is the message used when the client cannot be built; each call
-/// site names its own so the failure stays actionable in context.
+/// Clients are cached per exact `Policy` key so identical security/timeout
+/// configurations share warm DNS, TCP, and TLS connection pools without
+/// bleeding redirect, proxy, or HTTPS settings across policies.
 pub fn client(policy: Policy, error: &str) -> Result<reqwest::Client, String> {
-    builder(policy).build().map_err(|_| error.to_string())
+    static POOL: OnceLock<Mutex<HashMap<Policy, reqwest::Client>>> = OnceLock::new();
+    let pool = POOL.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = pool.lock() {
+        if let Some(existing) = guard.get(&policy) {
+            return Ok(existing.clone());
+        }
+    }
+    let built = builder(policy.clone()).build().map_err(|_| error.to_string())?;
+    if let Ok(mut guard) = pool.lock() {
+        if guard.len() < 32 {
+            guard.insert(policy, built.clone());
+        }
+    }
+    Ok(built)
 }
 
 /// Start a client builder from `policy`.
@@ -83,7 +99,11 @@ pub fn client(policy: Policy, error: &str) -> Result<reqwest::Client, String> {
 /// A caller that needs one extra knob — a cookie store, a proxy, an
 /// extra header — starts here rather than writing the whole policy again.
 pub fn builder(policy: Policy) -> reqwest::ClientBuilder {
-    let mut builder = reqwest::Client::builder();
+    let mut builder = reqwest::Client::builder()
+        .tcp_nodelay(true)
+        .tcp_keepalive(Duration::from_secs(60))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(8);
     builder = match policy.timeout {
         Some(timeout) => builder.timeout(timeout),
         None => builder,
@@ -108,14 +128,21 @@ pub fn builder(policy: Policy) -> reqwest::ClientBuilder {
 /// The client used for model providers.
 ///
 /// Redirects are refused so a provider cannot silently redirect a request
-/// carrying an API key to another host, and the timeout is generous because
-/// a long generation is a normal outcome. This deadline includes the entire
-/// response body; keep it aligned with the chat's ten-minute request budget.
+/// carrying an API key to another host. Only time out stalled reads so an
+/// active response can stream for longer than ten minutes.
 pub fn model_provider() -> Result<reqwest::Client, String> {
-    client(
-        Policy::no_redirects(Duration::from_secs(600)),
-        "Could not create the provider HTTP client.",
-    )
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            builder(Policy {
+                timeout: None,
+                ..Policy::no_redirects(Duration::from_secs(600))
+            })
+            .read_timeout(Duration::from_secs(600))
+            .build()
+            .map_err(|_| "Could not create the provider HTTP client.".into())
+        })
+        .clone()
 }
 
 /// The client used for a local model server.
@@ -123,10 +150,14 @@ pub fn model_provider() -> Result<reqwest::Client, String> {
 /// The proxy configuration is bypassed: a local endpoint must be reached
 /// directly.
 pub fn local_model() -> Result<reqwest::Client, String> {
-    client(
-        Policy::no_redirects(Duration::from_secs(600)).no_proxy(),
-        "Could not create the local model HTTP client.",
-    )
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            builder(Policy::no_redirects(Duration::from_secs(600)).no_proxy())
+                .build()
+                .map_err(|_| "Could not create the local model HTTP client.".into())
+        })
+        .clone()
 }
 
 #[cfg(test)]

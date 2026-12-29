@@ -68,7 +68,6 @@ export interface ThreadsSettingsProps {
   providerHub?: ProviderHub;
   providers?: ProviderConnection[];
   preferredModel?: ModelSelection;
-  runtimeModelPath?: string | null;
 }
 
 function effortLabel(effort: string | undefined, compact = true): string {
@@ -144,7 +143,6 @@ export function ThreadsSettings({
   providerHub,
   providers,
   preferredModel,
-  runtimeModelPath,
 }: ThreadsSettingsProps) {
   const projectSettingsMap = useProjectSettings();
   const threadSettings = useThreadSettings();
@@ -246,8 +244,8 @@ export function ThreadsSettings({
   );
 
   const builtInModelOptions = useMemo(
-    () => listBuiltInDefaultModelOptions(providers, preferredModel, runtimeModelPath),
-    [providers, preferredModel, runtimeModelPath],
+    () => listBuiltInDefaultModelOptions(providers, preferredModel),
+    [providers, preferredModel],
   );
 
   const globalDefaultSummary = useMemo(
@@ -257,9 +255,8 @@ export function ThreadsSettings({
         statuses: snapshot?.statuses,
         providers,
         preferredModel,
-        runtimeModelPath,
       }),
-    [snapshot?.config, snapshot?.statuses, providers, preferredModel, runtimeModelPath],
+    [snapshot?.config, snapshot?.statuses, providers, preferredModel],
   );
 
   function resolveModelDisplay(
@@ -274,7 +271,7 @@ export function ThreadsSettings({
           ? providers?.find(p => p.id === override.providerId)
           : undefined;
         const driver = override.providerId ? resolveApiProviderBrand(provider) : 'lmcode';
-        const fallbackLabel = override.modelId || override.label || 'Local model';
+        const fallbackLabel = override.modelId || override.label || 'Choose a model';
         return {
           label: formatCompactModelName(override.label || fallbackLabel),
           driver,
@@ -1042,7 +1039,7 @@ export function ThreadsSettings({
                 Resume after usage limits
               </label>
               <p className="projects-row-desc">
-                Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread.
+                Send “Continue” in the open thread when the provider reports a reset time. You can cancel in the thread.
               </p>
             </div>
             <div className="projects-row-controls">

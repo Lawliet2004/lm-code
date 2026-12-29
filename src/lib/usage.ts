@@ -116,6 +116,8 @@ export function defaultRates(row: UsageRow, baseUrl?: string): Rates {
 export function emptyTotals() {
   return {
     turns: 0,
+    /** Model calls. One turn makes many, and each re-sends the conversation. */
+    requests: 0,
     unreported: 0,
     apiTokens: 0,
     apiUnreported: 0,
@@ -141,6 +143,7 @@ export function addUsage(sum: Totals, row: UsageRow, rates: Rates) {
     if (api) sum.apiUnreported++;
     return;
   }
+  sum.requests++;
   const cached = row.cached ?? 0;
   const writes = row.writes ?? 0;
   const input = row.input ?? cached + writes;
@@ -188,6 +191,28 @@ export function summarize(
     groups.set(key, entry);
   }
   return { total, groups };
+}
+
+export const CHART_SERIES = 4;
+
+/** Top of a readable axis: 1, 2, 2.5 or 5 times a power of ten per gridline. */
+export function axisMax(max: number, lines = 4, whole = false) {
+  if (!(max > 0)) return lines;
+  const raw = max / lines;
+  const unit = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map(n => n * unit).find(n => n >= raw * (1 - 1e-9) && (!whole || Number.isInteger(n)));
+  return (step ?? Math.ceil(raw)) * lines;
+}
+
+/** The models that get their own chart color, by all-time activity, so a
+ * filter or date range never repaints them. The rest share "Other". */
+export function chartSeries(history: UsageRow[]) {
+  const size = new Map<string, number>();
+  for (const row of history) {
+    const key = modelKey(row);
+    size.set(key, (size.get(key) ?? 0) + (row.firstInTurn === false ? 0 : 1));
+  }
+  return [...size].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, CHART_SERIES).map(([key]) => key);
 }
 
 export const periods = ['Past 24h', '7 days', '30 days', '90 days'] as const;

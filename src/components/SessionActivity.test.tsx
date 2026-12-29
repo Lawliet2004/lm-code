@@ -42,7 +42,7 @@ it('shows typed live events immediately and merges the committed journal without
   await act(async () => { publishTurnItem(item); });
   expect(view.result.current.events).toEqual([item]);
   mocks.load.mockResolvedValueOnce([preceding, item]);
-  await act(async () => { await vi.advanceTimersByTimeAsync(750); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
   expect(view.result.current.events).toEqual([preceding, item]);
   await act(async () => { publishTurnItem(item); });
   expect(view.result.current.events).toHaveLength(2);
@@ -59,7 +59,7 @@ it('releases a listener that resolves after the conversation has changed', async
 });
 
 it('loads recent activity first and fetches earlier pages independently of the live cursor', async () => {
-  const latest = Array.from({ length: 500 }, (_, index) => ({ ...event, seq: 501 + index }));
+  const latest = Array.from({ length: 500 }, (_, index) => ({ ...event, seq: 501 + index, eventType: index === 0 ? 'turn_start' : event.eventType }));
   mocks.load.mockResolvedValueOnce(latest);
   const view = renderHook(() => useSessionActivity('one', false));
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
@@ -84,5 +84,17 @@ it('batches token bursts and flushes them in order before completion', async () 
   expect(view.result.current.events).toHaveLength(0);
   act(() => publishTurnItem({ ...event, seq: 101, eventType: 'item.completed' }));
   expect(view.result.current.events.map(item => item.seq)).toEqual(Array.from({ length: 101 }, (_, i) => i + 1));
+  view.unmount();
+});
+
+it('reads back to the start of a long turn before showing it', async () => {
+  const page = (from: number, startsTurn = false) => Array.from({ length: 500 }, (_, index) => ({ ...event, id: String(from + index), seq: from + index, eventType: startsTurn && index === 0 ? 'turn_start' : 'tool_call' }));
+  mocks.load.mockResolvedValueOnce(page(1001)).mockResolvedValueOnce(page(501, true));
+  const view = renderHook(() => useSessionActivity('one', false));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(mocks.load).toHaveBeenNthCalledWith(2, 'one', null, 500, { beforeSeq: 1001 });
+  expect(mocks.load).toHaveBeenCalledTimes(2);
+  expect(view.result.current.events).toHaveLength(1000);
+  expect(view.result.current.hasEarlier).toBe(true);
   view.unmount();
 });

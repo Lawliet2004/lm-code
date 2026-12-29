@@ -59,6 +59,47 @@ pub fn initialize(connection: &rusqlite::Connection) -> Result<(), String> {
             );",
         )
         .map_err(|e| format!("Knowledge storage init failed: {e}"))?;
+    let needs_migration: bool = connection
+        .query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM knowledge_learning_progress
+                WHERE id != json_array(conversation_id, message_id, kind, trim(artifact_key))
+             )",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| format!("Knowledge progress migration check failed: {e}"))?;
+    if needs_migration {
+        connection
+            .execute_batch(
+                "DELETE FROM knowledge_learning_progress
+                 WHERE EXISTS (
+                   SELECT 1 FROM knowledge_learning_progress other
+                   WHERE json_array(other.conversation_id, other.message_id, other.kind, trim(other.artifact_key))
+                         = json_array(knowledge_learning_progress.conversation_id, knowledge_learning_progress.message_id, knowledge_learning_progress.kind, trim(knowledge_learning_progress.artifact_key))
+                     AND (
+                       other.updated_at > knowledge_learning_progress.updated_at
+                       OR (
+                         other.updated_at = knowledge_learning_progress.updated_at
+                         AND (
+                           (other.id = json_array(other.conversation_id, other.message_id, other.kind, trim(other.artifact_key))
+                            AND knowledge_learning_progress.id != json_array(knowledge_learning_progress.conversation_id, knowledge_learning_progress.message_id, knowledge_learning_progress.kind, trim(knowledge_learning_progress.artifact_key)))
+                           OR (
+                             (other.id = json_array(other.conversation_id, other.message_id, other.kind, trim(other.artifact_key)))
+                             = (knowledge_learning_progress.id = json_array(knowledge_learning_progress.conversation_id, knowledge_learning_progress.message_id, knowledge_learning_progress.kind, trim(knowledge_learning_progress.artifact_key)))
+                             AND other.rowid > knowledge_learning_progress.rowid
+                           )
+                         )
+                       )
+                     )
+                 );
+                 UPDATE knowledge_learning_progress
+                 SET id = json_array(conversation_id, message_id, kind, trim(artifact_key)),
+                     artifact_key = trim(artifact_key)
+                 WHERE id != json_array(conversation_id, message_id, kind, trim(artifact_key));",
+            )
+            .map_err(|e| format!("Knowledge progress migration failed: {e}"))?;
+    }
     Ok(())
 }
 
@@ -286,6 +327,12 @@ impl Store {
         &self,
         conversation_id: Option<&str>,
     ) -> Result<Vec<LearningProgress>, String> {
+        self.learning_progress(conversation_id, None)
+    }
+
+    pub fn learning_progress(
+        &self, conversation_id: Option<&str>, target: Option<(&str, &str, Option<&str>)>,
+    ) -> Result<Vec<LearningProgress>, String> {
         let mut out = Vec::new();
         let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<LearningProgress> {
             let state_raw: String = r.get(6)?;
@@ -305,7 +352,17 @@ impl Store {
                 updated_at: r.get(10)?,
             })
         };
-        if let Some(cid) = conversation_id.filter(|v| !v.is_empty()) {
+        if let Some((key, kind, message)) = target {
+            let conv_id = conversation_id.filter(|v| !v.trim().is_empty());
+            let message = message.filter(|v| !v.trim().is_empty());
+            let mut stmt = self.connection.prepare(
+                "SELECT id, conversation_id, message_id, artifact_key, kind, title, state_json, score, total, mastered, updated_at
+                 FROM knowledge_learning_progress WHERE id=json_array(?1,?2,?3,?4)"
+            ).map_err(|e| e.to_string())?;
+            for row in stmt.query_map(params![conv_id, message, kind, key.trim()], map_row).map_err(|e| e.to_string())? {
+                out.push(row.map_err(|e| e.to_string())?);
+            }
+        } else if let Some(cid) = conversation_id.filter(|v| !v.is_empty()) {
             let mut stmt = self
                 .connection
                 .prepare(
@@ -358,11 +415,12 @@ impl Store {
         }
         let now = crate::store::now();
         let conv_id = input.conversation_id.filter(|v| !v.trim().is_empty());
-        let id = format!(
-            "{}:{}",
-            conv_id.as_deref().unwrap_or("global"),
-            input.artifact_key.trim()
-        );
+        let message_id = input.message_id.filter(|v| !v.trim().is_empty());
+        let id: String = self.connection.query_row(
+            "SELECT json_array(?1,?2,?3,?4)",
+            params![conv_id, message_id, input.kind, input.artifact_key.trim()],
+            |row| row.get(0),
+        ).map_err(|error| error.to_string())?;
         let title: String = input.title.trim().chars().take(240).collect();
         self.connection
             .execute(
@@ -379,7 +437,7 @@ impl Store {
                 params![
                     &id,
                     conv_id.as_deref(),
-                    input.message_id.as_deref(),
+                    message_id.as_deref(),
                     input.artifact_key.trim(),
                     &input.kind,
                     &title,
@@ -395,7 +453,7 @@ impl Store {
         Ok(LearningProgress {
             id,
             conversation_id: conv_id,
-            message_id: input.message_id,
+            message_id,
             artifact_key: input.artifact_key.trim().to_string(),
             kind: input.kind,
             title,
@@ -497,5 +555,96 @@ impl Store {
             .execute("DELETE FROM knowledge_templates WHERE id = ?1", [id])
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn migrates_legacy_progress_rows_and_isolates_duplicate_slugs_across_messages_and_kinds() {
+        let store = Store::open_memory().unwrap();
+        let conv = store.create_conversation().unwrap().id;
+        // Seed a legacy row using the old "{conv}:{artifact_key}" id format.
+        store
+            .connection
+            .execute(
+                "INSERT INTO knowledge_learning_progress
+                 (id, conversation_id, message_id, artifact_key, kind, title, state_json, score, total, mastered, updated_at)
+                 VALUES (?1, ?2, 'm0', 'topic', 'flashcards', 'Legacy Deck', '{\"status\":{\"c1\":\"known\"}}', 50.0, 2, 1, 100)",
+                params![format!("{conv}:topic"), &conv],
+            )
+            .unwrap();
+        // Re-running initialize migrates legacy ids to canonical json_array keys.
+        initialize(&store.connection).unwrap();
+        let migrated = store
+            .learning_progress(Some(&conv), Some(("topic", "flashcards", Some("m0"))))
+            .unwrap();
+        assert_eq!(migrated.len(), 1);
+        assert_eq!(migrated[0].title, "Legacy Deck");
+        assert_eq!(migrated[0].state["status"]["c1"], "known");
+
+        // Save flashcards in m1 and a quiz in m2 (plus quiz in m1) with the same artifact key.
+        store
+            .save_learning_progress(LearningProgressInput {
+                conversation_id: Some(conv.clone()),
+                message_id: Some("m1".into()),
+                artifact_key: "topic".into(),
+                kind: "flashcards".into(),
+                title: "Deck M1".into(),
+                state: json!({"status": {"a": "known"}}),
+                score: Some(100.0),
+                total: Some(1),
+                mastered: 1,
+            })
+            .unwrap();
+        store
+            .save_learning_progress(LearningProgressInput {
+                conversation_id: Some(conv.clone()),
+                message_id: Some("m2".into()),
+                artifact_key: "topic".into(),
+                kind: "quiz".into(),
+                title: "Quiz M2".into(),
+                state: json!({"answers": {"q1": true}, "submitted": true}),
+                score: Some(100.0),
+                total: Some(1),
+                mastered: 1,
+            })
+            .unwrap();
+        store
+            .save_learning_progress(LearningProgressInput {
+                conversation_id: Some(conv.clone()),
+                message_id: Some("m1".into()),
+                artifact_key: "topic".into(),
+                kind: "quiz".into(),
+                title: "Quiz M1".into(),
+                state: json!({"answers": {"q1": false}, "submitted": false}),
+                score: None,
+                total: Some(1),
+                mastered: 0,
+            })
+            .unwrap();
+
+        let all = store.list_learning_progress(Some(&conv)).unwrap();
+        assert_eq!(all.len(), 4);
+        let deck_m1 = store
+            .learning_progress(Some(&conv), Some(("topic", "flashcards", Some("m1"))))
+            .unwrap();
+        assert_eq!(deck_m1.len(), 1);
+        assert_eq!(deck_m1[0].title, "Deck M1");
+        assert_eq!(deck_m1[0].kind, "flashcards");
+        let quiz_m2 = store
+            .learning_progress(Some(&conv), Some(("topic", "quiz", Some("m2"))))
+            .unwrap();
+        assert_eq!(quiz_m2.len(), 1);
+        assert_eq!(quiz_m2[0].title, "Quiz M2");
+        assert_eq!(quiz_m2[0].kind, "quiz");
+        let quiz_m1 = store
+            .learning_progress(Some(&conv), Some(("topic", "quiz", Some("m1"))))
+            .unwrap();
+        assert_eq!(quiz_m1.len(), 1);
+        assert_eq!(quiz_m1[0].title, "Quiz M1");
     }
 }

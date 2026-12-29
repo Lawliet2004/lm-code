@@ -1,3 +1,4 @@
+import { ChevronRight } from 'lucide-react';
 import type { Message } from '../lib/types';
 import { responseRates, sumMetric } from '../lib/responseMetrics';
 
@@ -21,7 +22,7 @@ export function ResponseMetrics({ message }: { message: Message }) {
   const cachedTokens = sumMetric(rounds, 'cachedTokens');
   const reasoningDurations = rounds.flatMap(round => typeof round.reasoningMs === 'number' && Number.isFinite(round.reasoningMs) && round.reasoningMs >= 0 ? [round.reasoningMs] : []);
   return <details className="response-metrics">
-    <summary aria-label="Inference performance details">Response diagnostics</summary>
+    <summary aria-label="Inference performance details">Response details<ChevronRight size={13} aria-hidden="true" /></summary>
     <dl>
       <div><dt>Generation rate</dt><dd>{speed(rates.generation)}</dd></div>
       <div><dt>Prompt rate</dt><dd>{speed(rates.prompt)}</dd></div>

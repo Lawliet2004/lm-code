@@ -1,9 +1,10 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ScheduledTasksSettings } from './ScheduledTasksSettings';
 import { SettingsNavigation } from './SettingsNavigation';
 import { SETTINGS_REGISTRY } from '../settings/registry';
+import { api } from '../lib/api';
 import { SCHEDULED_TASKS_STORAGE_KEY } from '../lib/scheduledTasks';
 import type { ProviderHub } from '../hooks/useProviderHub';
 import type { Project } from '../lib/types';
@@ -184,12 +185,17 @@ describe('ScheduledTasksSettings', () => {
 
     const dialog = screen.getByRole('dialog', { name: 'New task' });
     expect(dialog).toBeVisible();
-    expect(within(dialog).getByText(/Run a prompt automatically on an interval/i)).toBeVisible();
+    expect(within(dialog).getByText(/Timers and webhooks are inactive/i)).toBeVisible();
 
     await waitFor(() => {
       expect(apiMocks.workspaceGit).toHaveBeenCalledWith(undefined, '/workspace/dynavec');
-      expect(within(dialog).getByRole('button', { name: 'Base branch' })).toHaveTextContent('From development (remote)');
+      expect(within(dialog).getByRole('button', { name: 'Base branch' })).toHaveTextContent('From origin/development');
     });
+
+    const branchButton = within(dialog).getByRole('button', { name: 'Base branch' });
+    await user.click(branchButton);
+    expect(within(dialog).getByRole('option', { name: /From feature\/alerts/ })).toHaveTextContent('Local branch');
+    await user.click(branchButton);
 
     expect(within(dialog).getByRole('button', { name: 'Runs on' })).toHaveTextContent('This computer');
     expect(within(dialog).getByRole('button', { name: 'Destination' })).toHaveTextContent('New thread each run');
@@ -240,11 +246,13 @@ describe('ScheduledTasksSettings', () => {
     await user.click(screen.getByRole('option', { name: 'All projects' }));
     expect(screen.getByText('Check for Sentry issues')).toBeVisible();
 
-    // Run launches the prompt in chat.
-    await user.click(screen.getByRole('button', { name: 'Run Check for Sentry issues now' }));
+    // Opening a draft must not record an execution.
+    await user.click(screen.getByRole('button', { name: 'Draft Check for Sentry issues in chat' }));
     expect(onStartInChat).toHaveBeenCalledWith(
       'Check open Sentry errors from the last hour and summarize top issues.',
     );
+
+    expect(JSON.parse(localStorage.getItem(SCHEDULED_TASKS_STORAGE_KEY)!)[0].lastRunAt).toBeNull();
 
     // Toggle pause and delete.
     const toggle = screen.getByRole('switch', { name: 'Enable Check for Sentry issues' });
@@ -294,6 +302,103 @@ describe('ScheduledTasksSettings', () => {
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog', { name: 'New task' })).not.toBeInTheDocument();
     expect(onParentEscape).not.toHaveBeenCalled();
+  });
+
+  it('keeps the draft on validation and storage failures and allows retry', async () => {
+    const user = userEvent.setup();
+    render(<ScheduledTasksSettings projects={projects} activeProjectId={null} nativeAvailable={false} providerHub={mockHub} />);
+    await user.click(screen.getByRole('button', { name: /New task/i }));
+    const dialog = within(screen.getByRole('dialog'));
+    await user.type(dialog.getByLabelText('Name'), 'Review');
+    const prompt = dialog.getByLabelText('Prompt');
+    const save = dialog.getByRole('button', { name: 'Create task' });
+    fireEvent.change(prompt, { target: { value: 'x'.repeat(8001) } });
+    await user.click(save);
+    expect(dialog.getByRole('alert')).toHaveTextContent('8,000');
+    fireEvent.change(prompt, { target: { value: 'Review changes' } });
+    const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota');
+    });
+    try {
+      await user.click(save);
+      expect(dialog.getByRole('alert')).toHaveTextContent('Could not save tasks');
+      expect(prompt).toHaveValue('Review changes');
+      expect(localStorage.getItem(SCHEDULED_TASKS_STORAGE_KEY)).toBeNull();
+    } finally {
+      storage.mockRestore();
+    }
+    await user.click(save);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(JSON.parse(localStorage.getItem(SCHEDULED_TASKS_STORAGE_KEY)!)[0].prompt).toBe('Review changes');
+  });
+
+  it('preserves unreadable task storage', () => {
+    localStorage.setItem(SCHEDULED_TASKS_STORAGE_KEY, '{broken');
+    render(<ScheduledTasksSettings projects={projects} activeProjectId={null} nativeAvailable={false} providerHub={mockHub} />);
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not read saved tasks');
+    expect(localStorage.getItem(SCHEDULED_TASKS_STORAGE_KEY)).toBe('{broken');
+  });
+
+  it('uses the saved checkpoint to confirm and advance the waiting run', async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(SCHEDULED_TASKS_STORAGE_KEY, JSON.stringify([{
+      id: 'existing', name: 'Deploy', prompt: 'Check', enabled: true, projectId: 'proj-dynavec',
+      steps: ['old draft'], schedule: { kind: 'webhook', token: 'legacy' },
+      model: { instanceId: 'lmcode', providerId: 'fixture-loopback', modelId: 'fixture-model', label: 'Test' },
+    }]));
+    const command = vi.fn().mockResolvedValue({
+      jobs: { existing: { name: 'Deploy', steps: ['Review', 'Verify result'] } },
+      runs: [{ id: 'run-1', taskId: 'existing', status: 'waiting', step: 1, at: 10 }],
+    });
+    Object.assign(api, { scheduledTasks: command, onScheduler: async () => vi.fn() });
+    try {
+      render(<ScheduledTasksSettings projects={projects} activeProjectId="proj-dynavec" nativeAvailable providerHub={mockHub} />);
+      const button = await screen.findByText('Review and continue');
+      expect(screen.getByText('Verify result')).toBeVisible();
+      expect(screen.queryByText('Run now')).toBeNull();
+      apiMocks.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      await user.click(button);
+      expect(command).toHaveBeenCalledExactlyOnceWith('list');
+      await user.click(button);
+      expect(apiMocks.confirm).toHaveBeenLastCalledWith('Verify result', expect.anything());
+      expect(command).toHaveBeenLastCalledWith('approveStep', 'run-1', { step: 1 });
+    } finally {
+      Reflect.deleteProperty(api, 'scheduledTasks');
+      Reflect.deleteProperty(api, 'onScheduler');
+    }
+  });
+
+  it('requires activation for legacy tasks and revokes the webhook when paused', async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(SCHEDULED_TASKS_STORAGE_KEY, JSON.stringify([{
+      id:'existing', name:'Deploy', prompt:'Check', enabled:true, projectId:'proj-dynavec',
+      schedule:{kind:'webhook',token:'legacy'}, model:{instanceId:'lmcode',providerId:'fixture-loopback',modelId:'fixture-model',label:'Stale label'},
+    }]));
+    const empty = {jobs:{},runs:[]};
+    const command = vi.fn().mockResolvedValue(empty);
+    const stop = vi.fn();
+    Object.assign(api,{scheduledTasks:command,onScheduler:async()=>stop});
+    try {
+      render(<ScheduledTasksSettings projects={projects} activeProjectId="proj-dynavec" nativeAvailable providerHub={mockHub} />);
+      const toggle = await screen.findByRole('switch',{name:'Enable Deploy'});
+      await waitFor(()=>expect(toggle).toBeEnabled());
+      expect(toggle).not.toBeChecked();
+      apiMocks.confirm.mockResolvedValueOnce(false);
+      await user.click(toggle);
+      expect(apiMocks.confirm).toHaveBeenCalledWith(expect.stringContaining('fixture-loopback · fixture-model'), expect.anything());
+      expect(command).toHaveBeenCalledExactlyOnceWith('list');
+      command.mockResolvedValueOnce({jobs:{existing:{name:'Deploy',endpoint:'http://127.0.0.1:47831/hooks/tasks/new'}},runs:[]});
+      await user.click(toggle);
+      expect(toggle).toBeChecked();
+      expect(screen.getByLabelText('Active webhook URL')).toHaveValue('http://127.0.0.1:47831/hooks/tasks/new');
+      expect(screen.getByRole('button',{name:'Edit Deploy'})).toBeDisabled();
+      await user.click(toggle);
+      expect(command).toHaveBeenLastCalledWith('pause','existing',undefined);
+      expect(screen.queryByLabelText('Active webhook URL')).toBeNull();
+    } finally {
+      Reflect.deleteProperty(api,'scheduledTasks');
+      Reflect.deleteProperty(api,'onScheduler');
+    }
   });
 
   it('supports editing an existing webhook task', async () => {

@@ -1,4 +1,5 @@
-import { lazy, Suspense } from 'react';
+import type { DeleteChats } from '../lib/removeProject';
+import { lazy, useEffect, useState } from 'react';
 import type { ProviderHub } from '../hooks/useProviderHub';
 import type { Page } from '../components/Sidebar';
 import type {
@@ -9,7 +10,6 @@ import type {
   ModelSelection,
   Preferences,
   Project,
-  RuntimeConfig,
   ToolSelection,
   VoiceStateSnapshot,
 } from '../lib/types';
@@ -17,17 +17,22 @@ import type { AppearancePreferences, ResolvedTheme } from '../lib/appearance';
 import { GeneralSettings } from '../components/GeneralSettings';
 import { AppearanceSettings } from '../components/AppearanceSettings';
 import { ProviderSettingsPanel } from './providers';
+import { Section } from '../components/Section';
+import { getSettingsNavItem } from './registry';
+import { ManagedNotice } from '../enterprise/ManagedNotice';
 
+const OrganizationSettings = lazy(() => import('../enterprise/settings'));
+const StorageSettings = lazy(() => import('../components/StorageSettings'));
 const UsageSettings = lazy(() => import('../components/UsageSettings').then(m => ({ default: m.UsageSettings })));
 const GitHubSettings = lazy(() => import('../components/GitHubSettings').then(m => ({ default: m.GitHubSettings })));
 const KnowledgeWorkspace = lazy(() => import('../knowledge/KnowledgeWorkspace').then(m => ({ default: m.KnowledgeWorkspace })));
-const ToolsSettings = lazy(() => import('../components/ToolControls').then(m => ({ default: m.ToolsSettings })));
+const ToolsSettings = lazy(() => import('../components/ToolsSettings').then(m => ({ default: m.ToolsSettings })));
 const Providers = lazy(() => import('../components/Providers').then(m => ({ default: m.Providers })));
 const SecuritySettings = lazy(() => import('../components/SecuritySettings').then(m => ({ default: m.SecuritySettings })));
 const GitSettings = lazy(() => import('../components/GitSettings').then(m => ({ default: m.GitSettings })));
 const WorktreesSettings = lazy(() => import('../components/WorktreesSettings').then(m => ({ default: m.WorktreesSettings })));
 const AboutSettings = lazy(() => import('../components/WorkspaceFeatureSettings').then(m => ({ default: m.AboutSettings })));
-const ArchiveSettings = lazy(() => import('../components/WorkspaceFeatureSettings').then(m => ({ default: m.ArchiveSettings })));
+const ArchiveSettings = lazy(() => import('../components/ArchiveSettings').then(m => ({ default: m.ArchiveSettings })));
 const DiagnosticsSettings = lazy(() => import('../components/WorkspaceFeatureSettings').then(m => ({ default: m.DiagnosticsSettings })));
 const KeybindingsSettings = lazy(() => import('../components/WorkspaceFeatureSettings').then(m => ({ default: m.KeybindingsSettings })));
 const MaintenanceSettings = lazy(() => import('../components/WorkspaceFeatureSettings').then(m => ({ default: m.MaintenanceSettings })));
@@ -42,7 +47,7 @@ const AutomationSettings = lazy(() => import('../components/AutomationSettings')
 const ScheduledTasksSettings = lazy(() => import('../components/ScheduledTasksSettings').then(m => ({ default: m.ScheduledTasksSettings })));
 const Connectors = lazy(() => import('../components/Connectors').then(m => ({ default: m.Connectors })));
 const PermissionRulesSettings = lazy(() => import('../components/PermissionRulesSettings').then(m => ({ default: m.PermissionRulesSettings })));
-const PluginSettings = lazy(() => import('../components/PluginSettings').then(m => ({ default: m.PluginSettings })));
+const PluginsPage = lazy(() => import('../components/PluginsPage').then(m => ({ default: m.PluginsPage })));
 const Skills = lazy(() => import('../components/Skills').then(m => ({ default: m.Skills })));
 const VoiceAgentSettings = lazy(() => import('../components/VoiceAgentSettings').then(m => ({ default: m.VoiceAgentSettings })));
 
@@ -79,27 +84,29 @@ export interface SettingsRouterProps {
   onAppearanceReset: () => void;
   appearanceSaveError: string;
   onChooseWorkspace: (path: string) => Promise<string>;
+  /** Start a new thread in this folder, leaving the current one where it is. */
+  onOpenWorktree: (path: string) => Promise<void>;
   runningConversations: string[];
   data: Bootstrap;
   modelSelection: ModelSelection;
   requestedModel?: string;
   onRequestedModelHandled: () => void;
   onRefreshBootstrap: () => Promise<void>;
-  onLoadModel: () => void;
-  onUnloadModel: () => void;
   onSaveModelSelection: (selection: ModelSelection) => Promise<void>;
   onSavePreferredModel: (selection: ModelSelection) => Promise<void>;
   onSetDefaultProvider: (
     instanceId: string,
     options?: { modelId?: string; preferredModel?: ModelSelection; applyToDraft?: boolean },
   ) => Promise<void>;
-  onSaveConfig: (config: RuntimeConfig) => Promise<void>;
   onSavePreferences: (preferences: Preferences) => Promise<void>;
   onOpenGitReview: () => void;
   workspaceIndex?: import('../lib/types').WorkspaceIndex;
   onWorkspaceChange?: (index: import('../lib/types').WorkspaceIndex) => void;
+  sessionRuns?: Record<string, import('../hooks/useSessionRuns').SessionRun>;
+  onOpenRun?: (id: string) => void;
   onUnarchiveConversation?: (conversationId: string) => Promise<void>;
-  onDeleteConversations?: (ids: string[]) => void;
+  onTrashConversation?: (conversationId: string) => Promise<void>;
+  onDeleteConversations?: DeleteChats;
 }
 
 /** Modular router for all Settings modal views. */
@@ -135,6 +142,7 @@ export function SettingsRouter({
   onAppearanceReset,
   appearanceSaveError,
   onChooseWorkspace,
+  onOpenWorktree,
   runningConversations,
   data,
   onRefreshBootstrap,
@@ -144,9 +152,14 @@ export function SettingsRouter({
   onOpenGitReview,
   workspaceIndex,
   onWorkspaceChange,
-  onUnarchiveConversation,
-  onDeleteConversations,
+  onUnarchiveConversation, sessionRuns, onOpenRun,
+  onTrashConversation, onDeleteConversations,
 }: SettingsRouterProps) {
+  // The Projects page can open the Git pages for a folder other than the active one.
+  const [pickedRoot, setPickedRoot] = useState<string>();
+  const gitPage = page === 'git' || page === 'issues' || page === 'pull-requests' || page === 'worktrees';
+  useEffect(() => { if (!gitPage) setPickedRoot(undefined); }, [gitPage]);
+  const gitRoot = pickedRoot ?? activeProjectPath;
   const renderGeneral = () => (
     <GeneralSettings
       accessMode={accessMode}
@@ -161,7 +174,6 @@ export function SettingsRouter({
       providerHub={providerHub}
       providers={data.providers}
       preferredModel={data.preferredModel}
-      runtimeModelPath={data.runtime.modelPath}
       onSetDefaultProvider={onSetDefaultProvider}
       onChooseWorkspace={onChooseWorkspace}
       onPage={navigate}
@@ -181,7 +193,6 @@ export function SettingsRouter({
           hub={providerHub}
           providers={data.providers}
           preferredModel={data.preferredModel}
-          runtimeModelPath={data.runtime.modelPath}
           onSavePreferredModel={onSavePreferredModel}
           onOpenApiProviders={() => navigate('api-providers')}
         />
@@ -196,7 +207,6 @@ export function SettingsRouter({
           providerHub={providerHub}
           providers={data.providers}
           preferredModel={data.preferredModel}
-          runtimeModelPath={data.runtime.modelPath}
         />
       );
     case 'voice-agent':
@@ -217,7 +227,7 @@ export function SettingsRouter({
           providerHub={providerHub}
           providers={data.providers}
           preferredModel={data.preferredModel}
-          runtimeModelPath={data.runtime.modelPath}
+          onOpenRun={onOpenRun}
           onStartInChat={onStartInChat}
         />
       );
@@ -226,7 +236,7 @@ export function SettingsRouter({
         <div className="settings-page models-page">
           <div className="page-heading">
             <h1>API providers</h1>
-            <p>Use your own keys with LM Code’s built-in tools and permission settings. Pick a default model for new chats.</p>
+            <p>Use your own keys with LM Code’s built-in tools and permission settings. Pick a default model for new threads.</p>
           </div>
           <Providers providers={data.providers} selection={data.preferredModel}
             busy={busy} onSaveSelection={onSavePreferredModel} onRefresh={onRefreshBootstrap} selectionLabel="Default" actionLabel="Set as default" />
@@ -273,17 +283,11 @@ export function SettingsRouter({
           busy={busy}
           nativeAvailable={nativeAvailable}
           onSave={onSavePreferences}
-          providerHub={providerHub}
-          providers={data.providers}
-          preferredModel={data.preferredModel}
-          runtimeModelPath={data.runtime.modelPath}
-          onSetDefaultProvider={onSetDefaultProvider}
-          onNavigate={navigate}
         />
       );
     case 'diagnostics':
       return (
-        <DiagnosticsSettings
+        <DiagnosticsSettings sessionRuns={sessionRuns} onOpenRun={onOpenRun}
           data={data}
           providerHub={providerHub}
           activeProjectPath={activeProjectPath}
@@ -305,17 +309,18 @@ export function SettingsRouter({
       return <UsageSettings providers={data.providers} hub={providerHub} />;
     case 'issues':
     case 'pull-requests':
-      return <GitHubSettings key={page} pulls={page === 'pull-requests'} root={activeProjectPath} projects={projects} />;
+      return <GitHubSettings conversation={activeConversationId} key={page} pulls={page === 'pull-requests'} root={gitRoot} chatRoot={activeProjectPath} projects={projects} onStartInChat={onStartInChat} />;
     case 'git':
       return (
         <GitSettings
-          root={activeProjectPath}
-          onOpenReview={onOpenGitReview}
+          root={gitRoot}
+          onOpenReview={gitRoot === activeProjectPath ? onOpenGitReview : undefined}
           onOpenWorktrees={() => navigate('worktrees')}
+          onOpenPulls={() => navigate('pull-requests')}
         />
       );
     case 'worktrees':
-      return <WorktreesSettings root={activeProjectPath} />;
+      return <WorktreesSettings projects={projects} root={gitRoot} onOpen={onOpenWorktree} />;
     case 'snapshots':
       return (
         <SnapshotsSettings
@@ -335,13 +340,14 @@ export function SettingsRouter({
           onWorkspaceChange={onWorkspaceChange}
           onDeleteConversations={onDeleteConversations}
           onChooseWorkspace={onChooseWorkspace}
-          onOpenGit={() => navigate('git')}
+          onOpenGit={(target, root) => { setPickedRoot(root); navigate(target); }}
           providerHub={providerHub}
           providers={data.providers}
           preferredModel={data.preferredModel}
-          runtimeModelPath={data.runtime.modelPath}
         />
       );
+    case 'storage':
+      return <StorageSettings />;
     case 'maintenance':
       return (
         <MaintenanceSettings
@@ -358,11 +364,11 @@ export function SettingsRouter({
           conversations={data.conversations}
           workspaceIndex={workspaceIndex}
           onUnarchive={onUnarchiveConversation}
+          onWorkspaceChange={onWorkspaceChange}
+          onTrash={onTrashConversation}
           onDelete={onDeleteConversations}
         />
       );
-    case 'web-search':
-      return <Execution key={page} section="web-search" />;
     case 'execution':
       return <Execution key={page} />;
     case 'hooks':
@@ -383,13 +389,31 @@ export function SettingsRouter({
     case 'permission-rules':
       return <PermissionRulesSettings />;
     case 'plugins':
-      return <PluginSettings />;
+      return (
+        <PluginsPage
+          selectedConnectors={selectedConnectors}
+          onSelectConnectors={ids => onChangeTools(ids, selectedTools)}
+          busy={busy || savingTools}
+          onNavigate={navigate}
+          onStartInChat={onStartInChat}
+        />
+      );
     case 'skills':
       return <Skills />;
+    case 'organization':
+    case 'org-members':
+    case 'org-policies':
+    case 'org-ai':
+    case 'org-tools':
+    case 'org-devices':
+    case 'org-sync':
+    case 'org-security':
+    case 'org-shared':
+      return <OrganizationSettings page={page} navigate={navigate} projectPath={activeProjectPath} onStartInChat={onStartInChat} />;
     default:
       return renderGeneral();
     }
   })();
 
-  return <Suspense fallback={null}>{content}</Suspense>;
+  return <Section key={page} name={getSettingsNavItem(page)?.label ?? 'Settings'}><ManagedNotice page={page} />{content}</Section>;
 }

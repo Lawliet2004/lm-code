@@ -79,7 +79,7 @@ pub fn compute_rms_level(pcm: &[u8]) -> f32 {
         return 0.0;
     }
     let mut sum_sq: f64 = 0.0;
-    for pair in pcm.chunks_exact(2) {
+    for pair in pcm.as_chunks::<2>().0 {
         let sample = i16::from_le_bytes([pair[0], pair[1]]) as f64;
         sum_sq += sample * sample;
     }
@@ -272,7 +272,7 @@ pub fn audio_capture_candidates(device: &str) -> Vec<CaptureCandidate> {
     candidates
 }
 
-pub fn list_audio_inputs() -> Vec<AudioInputDevice> {
+pub async fn list_audio_inputs() -> Vec<AudioInputDevice> {
     let mut devices = vec![AudioInputDevice {
         id: String::new(),
         label: "System default microphone".into(),
@@ -281,11 +281,15 @@ pub fn list_audio_inputs() -> Vec<AudioInputDevice> {
 
     #[cfg(target_os = "linux")]
     {
+        const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
         if let Some(pactl) = resolve_binary(Some("pactl"), "") {
-            if let Ok(output) = std::process::Command::new(pactl)
-                .args(["list", "short", "sources"])
-                .output()
-            {
+            let mut cmd = Command::new(pactl);
+            cmd.args(["list", "short", "sources"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            if let Ok(Ok(output)) = tokio::time::timeout(PROBE_TIMEOUT, cmd.output()).await {
                 if output.status.success() {
                     let stdout = String::from_utf8_lossy(&output.stdout);
                     for line in stdout.lines() {
@@ -313,7 +317,13 @@ pub fn list_audio_inputs() -> Vec<AudioInputDevice> {
             }
         }
         if let Some(arecord) = resolve_binary(Some("arecord"), "") {
-            if let Ok(output) = std::process::Command::new(arecord).arg("-L").output() {
+            let mut cmd = Command::new(arecord);
+            cmd.arg("-L")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            if let Ok(Ok(output)) = tokio::time::timeout(PROBE_TIMEOUT, cmd.output()).await {
                 if output.status.success() {
                     let stdout = String::from_utf8_lossy(&output.stdout);
                     for line in stdout.lines() {

@@ -1,10 +1,10 @@
 import { fromMarkdown } from 'mdast-util-from-markdown';
 
-interface ProtectedRange {
-  start: number;
-  end: number;
-  isHtml: boolean;
-}
+export interface SourceSpan { start: number; end: number }
+
+export interface ProtectedRange extends SourceSpan { isHtml: boolean }
+
+type MarkdownTree = ReturnType<typeof fromMarkdown>;
 
 /** Display math environments supported natively by KaTeX when emitted bare
  * (outside $$...$$ or \[...\]) by models. */
@@ -38,9 +38,17 @@ function isDigit(ch: string | undefined): boolean {
 }
 
 function collectProtectedRanges(source: string): ProtectedRange[] {
+  // Fast path: when no code fence/span, HTML tag, link/definition, or indented
+  // code line exists, skip invoking a redundant full mdast parse.
+  if (!/[`~<\[]|^(?: {4}|\t)/m.test(source)) {
+    return [];
+  }
+  return protectedRanges(fromMarkdown(source));
+}
+
+export function protectedRanges(tree: MarkdownTree): ProtectedRange[] {
   const ranges: ProtectedRange[] = [];
-  const tree = fromMarkdown(source);
-  function visit(node: typeof tree | (typeof tree.children)[number]): void {
+  function visit(node: MarkdownTree | MarkdownTree['children'][number]): void {
     if (['code', 'inlineCode', 'html', 'link', 'image', 'definition'].includes(node.type)) {
       const start = node.position?.start.offset;
       const end = node.position?.end.offset;
@@ -57,17 +65,43 @@ function collectProtectedRanges(source: string): ProtectedRange[] {
 }
 
 function findContainingRange(ranges: readonly ProtectedRange[], index: number): ProtectedRange | undefined {
-  for (const range of ranges) {
-    if (range.start > index) break;
-    if (index < range.end) return range;
+  let lo = 0;
+  let hi = ranges.length - 1;
+  let candidate = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (ranges[mid].start <= index) {
+      candidate = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  for (let j = candidate; j >= 0; j--) {
+    if (index < ranges[j].end) return ranges[j];
+    // Ranges are non-overlapping AST leaves/subtrees; stop once past start.
+    if (j < candidate && ranges[j].end <= ranges[candidate].start) break;
   }
   return undefined;
 }
 
 function isInsideOpaqueRange(ranges: readonly ProtectedRange[], index: number): boolean {
-  for (const range of ranges) {
-    if (range.start > index) break;
+  let lo = 0;
+  let hi = ranges.length - 1;
+  let candidate = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (ranges[mid].start <= index) {
+      candidate = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  for (let j = candidate; j >= 0; j--) {
+    const range = ranges[j];
     if (!range.isHtml && index < range.end) return true;
+    if (j < candidate && range.end <= ranges[candidate].start) break;
   }
   return false;
 }
@@ -121,8 +155,12 @@ function findMatchingEnvEnd(
 /** Normalizes all common LaTeX math representations — $inline$, $$display$$,
  * \(inline\), \[display\], and bare \begin{env}...\end{env} — into canonical
  * remark-math $$ delimiters outside protected Markdown ranges (code, links,
- * images, definitions, and HTML tags) while keeping currency literal. */
-export function mathMarkdown(source: string): string {
+ * images, definitions, and HTML tags) while keeping currency literal.
+ *
+ * `scan` lets a caller that already parsed the source reuse its ranges, and
+ * collects where each formula sits so the caller never splits one. A formula
+ * that is still open extends to the end of the source. */
+export function mathMarkdown(source: string, scan?: { ranges: ProtectedRange[]; formulas: SourceSpan[] }): string {
   const firstDollar = source.indexOf('$');
   const hasPairedDollar = firstDollar !== -1 && source.indexOf('$', firstDollar + 1) !== -1;
   if (
@@ -134,7 +172,7 @@ export function mathMarkdown(source: string): string {
     return source;
   }
 
-  const ranges = collectProtectedRanges(source);
+  const ranges = scan?.ranges ?? collectProtectedRanges(source);
   const out: string[] = [];
   let i = 0;
 
@@ -160,6 +198,8 @@ export function mathMarkdown(source: string): string {
         }
         j++;
       }
+      // remark-math reads an unclosed $$ line as display math up to the end.
+      scan?.formulas.push({ start: i, end: close === -1 ? source.length : close + 2 });
       if (close !== -1) {
         const body = source.slice(i + 2, close);
         const before = getLinePrefix(source, i);
@@ -195,6 +235,8 @@ export function mathMarkdown(source: string): string {
         }
         j++;
       }
+      // Without a close, j is the end, or the code or link that ruled it out.
+      scan?.formulas.push({ start: i, end: close === -1 ? j + 1 : close + 2 });
       if (close !== -1) {
         const body = source.slice(i + 2, close);
         const before = getLinePrefix(source, i);
@@ -220,6 +262,7 @@ export function mathMarkdown(source: string): string {
         }
         j++;
       }
+      scan?.formulas.push({ start: i, end: close === -1 ? j + 1 : close + 2 });
       if (close !== -1) {
         const body = source.slice(i + 2, close);
         out.push(`$$${body}$$`);
@@ -233,6 +276,7 @@ export function mathMarkdown(source: string): string {
       const envMatch = /^\\begin\{([A-Za-z]+\*?)\}/.exec(source.slice(i));
       if (envMatch && DISPLAY_ENVIRONMENTS.has(envMatch[1])) {
         const closeEnd = findMatchingEnvEnd(source, i + envMatch[0].length, envMatch[1], ranges);
+        scan?.formulas.push({ start: i, end: closeEnd === -1 ? source.length : closeEnd });
         if (closeEnd !== -1) {
           const block = source.slice(i, closeEnd);
           const before = getLinePrefix(source, i);

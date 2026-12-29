@@ -1,0 +1,60 @@
+development	context	Where is space left for the reply?	response_budget|reserve|max_tokens
+development	context	How to avoid prompts exceeding the context window	context window|validate_budget|exceeds.*context
+development	memory	What limits the size of recalled facts?	recall.*fact|fact.*(limit|max|bytes)
+development	memory	How does the initial repository survey work?	survey|ingest_repo|ingest
+development	document_index	Which project documents can I select?	project documents|document_index|select.*document
+development	document_index	How are relevant excerpts from text files ranked?	excerpt|rank|score
+development	history	How are old tool calls replayed?	replay
+development	history	Restore the assistant message from native provider history	native.*history|restore.*assistant|native_tool_rounds
+development	prompt	Which instructions are stable between turns?	stable|frozen|prefix
+development	prompt	Where is the scratchpad appended to a draft?	scratchpad
+development	tool_spec	How are tool output schemas validated?	output_schema|validate_output
+development	tool_spec	What limits tool argument length?	argument.*(bytes|limit|length)|MAX_ARG
+development	attachments	Can a user attach a PDF?	application/pdf|pdf
+development	attachments	Reject network image attachments	image.*(http|remote|network)|data:image
+development	plans	How are numbered lists converted to todos?	numbered|parse_plan|todo
+development	plans	Determine the current task shown to the user	current_task|in_progress
+development	local_only	How to block external retrieval while offline	offline|local_only
+development	local_only	Why are subscription endpoints refused?	subscription
+development	session_runs	How can I stop a running conversation?	fn (stop|cancel)|cancel_generation
+development	session_runs	How many active conversations exist?	active_count|active.*conversations
+development	tool_discovery	Find a deferred connector tool by name	deferred|tool_search
+development	tool_discovery	Which tools stay visible for coding?	CODING|advertised|visible.*tool
+development	tool_envelope	What does a successful tool result look like?	tool-envelope|fn success|envelope
+development	tool_envelope	Where is a failure converted to a normalized error?	normalize_error|normalized
+development	workspace_search	Where is glob recursion bounded?	glob.*(depth|limit|bound)|MAX_.*DEPTH
+development	workspace_search	How to continue a text search after a page of results	nextCursor|cursor
+development	permission_rules	Which paths require user approval?	Effect::Ask|require.*approval
+development	permission_rules	How do deny rules apply to folders?	deny.*(folder|directory|path)|Effect::Deny
+development	compaction	How do we prune bulky old tool outputs?	prune
+development	compaction	Preserve recent turns when summarizing a conversation	keep_last|recent turns|summar
+development	artifacts	How can a tool return an oversized result?	oversized|bound_tool_result|too large
+development	artifacts	Open an execution preview artifact	preview.*artifact|execution_artifact
+development	ProjectDocuments	Where do I enable document search in settings?	document.*search|documentIndex
+development	ProjectDocuments	What happens after clicking save on project documents?	saveDocumentIndex|Project documents
+development	EditorTree	Filter files by name in explorer	filter.*file|explorer
+development	EditorTree	What controls expanded folders in the file tree?	expanded
+development	MemorySettings	Where can I forget a memory from settings?	forget
+development	MemorySettings	How does a user add a new remembered fact?	teachFact|remember.*fact
+development	tool_validation	Reject invalid tool arguments before execution	invalid.*argument|validate.*arg
+development	tool_validation	How do we check required fields of a JSON schema?	"required"|required
+held-out	context	Estimate the size of a request to a hosted language model	estimate.*token
+held-out	memory	Where can a user teach the assistant something permanently?	teach
+held-out	document_index	Detach hand-picked reference files when removing a workspace	remove.*(workspace|project)|forget_project
+held-out	history	Reconstruct the assistant response from a saved message	reconstruct|model_history|saved.*message
+held-out	prompt	How is the cached prefix fingerprint made?	fingerprint
+held-out	tool_spec	Which operations advertise an output contract?	output contract|with_output
+held-out	attachments	Convert a picture into multimodal content for the assistant	image_url|input_image
+held-out	plans	Validate the user's objective before creating a checklist	validate.*(goal|objective)|goal
+held-out	local_only	Does a loopback server count as local?	loopback
+held-out	session_runs	Where can the user interrupt pending generation?	interrupt|pending_generation
+held-out	tool_discovery	How are connectors attached just for this turn?	attach_for_turn|attach.*turn
+held-out	tool_envelope	Identify a failed operation from its normalized response	fn failed|normalize
+held-out	workspace_search	Turn a pagination cursor back into the previous position	decode.*cursor|cursor
+held-out	permission_rules	Load the workspace access rules and report a parsing error	load_checked|permission.*rules
+held-out	compaction	Recover the handoff after trimming long conversations	handoff
+held-out	artifacts	How are previews cut off at a valid Unicode boundary?	char_boundary|truncate_utf8
+held-out	ProjectDocuments	Select individual paths to use as extra project references	reference.*path|project documents
+held-out	EditorTree	How can I collapse a directory?	collapse|expanded
+held-out	PresentationDefaults	Where does the user control response presentation?	presentation
+held-out	tool_validation	Prevent expensive recursive validation of cyclic schemas	cyclic|recursion|recursive

@@ -1,5 +1,7 @@
+import type { AttachContext } from '../lib/quotes';
 import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, Copy, ExternalLink, RotateCw, Save } from 'lucide-react';
+import { discardEditorCopy, editorCopy, saveEditorCopy, type EditorCopy } from '../lib/editorRecovery';
 import { api, errorMessage } from '../lib/api';
 import { languageFromPath } from '../lib/highlight';
 import { detectPreviewKind, hasCodeMirrorGrammar, isSvgPreview, prettyFormatJson } from '../lib/sidebarLinks';
@@ -17,7 +19,8 @@ const CodeEditor = lazy(() => import('./CodeEditor').then(module => ({ default: 
 const UniversalFileViewer = lazy(() => import('./sidebar/UniversalFileViewer').then(module => ({ default: module.UniversalFileViewer })));
 
 export interface EditorHandle { save: () => Promise<boolean>; dirty: () => boolean; saving: () => boolean }
-export function FileEditor({ root, path, active, focusLine, onDirty, onSaved, register, requestDialog, onOpenFile, onOpenLink }: {
+export function FileEditor({ root, path, active, focusLine, onDirty, onSaved, register, requestDialog, onOpenFile, onOpenLink, onAttachContext }: {
+  onAttachContext?: AttachContext;
   root: string; path: string; active: boolean;
   focusLine?: { line: number; seq: number } | null;
   onDirty: (dirty: boolean) => void; onSaved: () => void;
@@ -44,6 +47,8 @@ export function FileEditor({ root, path, active, focusLine, onDirty, onSaved, re
   const [mode, setMode] = useState<'preview' | 'edit'>(defaultMode);
   const [loaded, setLoaded] = useState<{ content: string; sha256: string; ending: string; key: string } | null>(null);
   const [content, setContent] = useState('');
+  const [recovery, setRecovery] = useState<EditorCopy | null>(null);
+  const [recoveryWarning, setRecoveryWarning] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [fallbackPreview, setFallbackPreview] = useState(false);
@@ -69,16 +74,26 @@ export function FileEditor({ root, path, active, focusLine, onDirty, onSaved, re
 
   useEffect(() => {
     let cancelled = false;
+    setRecovery(null); setRecoveryWarning(false);
     setLoaded(null); setError(''); setNotice(''); setFallbackPreview(false);
     api.editorRead(root, path).then(doc => {
       if (cancelled) return;
       const normalized = doc.content.replace(/\r\n/g, '\n');
+      const copy = editorCopy(root, path);
+      if (copy && copy.content !== normalized) setRecovery(copy);
+      else if (copy) discardEditorCopy(root, path);
       setContent(normalized);
       setLoaded({ content: normalized, sha256: doc.sha256, ending: doc.content.includes('\r\n') ? '\r\n' : '\n', key: `${root}:${path}:${reload}` });
       setCursor({ line: 1, column: 1 });
     }).catch(e => {
       if (cancelled) return;
       const msg = errorMessage(e);
+      const copy = editorCopy(root, path);
+      if (copy) {
+        setRecovery(copy);
+        setError(msg);
+        return;
+      }
       if (
         typeof api.editorPreviewFile === 'function'
         && /binary|not UTF-8|exceeds the 2 MiB|UTF-8 text files up to 2 MiB/i.test(msg)
@@ -94,16 +109,36 @@ export function FileEditor({ root, path, active, focusLine, onDirty, onSaved, re
   useEffect(() => { onDirtyRef.current(dirty); }, [dirty]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
+  function remember(value: string, hash: string) {
+    saveEditorCopy(root, path, value, hash, () => { if (mounted.current) setRecoveryWarning(true); });
+  }
+
+  function change(value: string) {
+    current.current.content = value;
+    setContent(value);
+    setNotice('');
+    if (!loaded) return;
+    if (value === loaded.content) discardEditorCopy(root, path);
+    else remember(value, loaded.sha256);
+  }
+
   function save(): Promise<boolean> {
     if (savePromise.current) return savePromise.current;
-    const snapshot = current.current;
+    const snapshot = { ...current.current };
     if (!snapshot.loaded || snapshot.loaded.content === snapshot.content) return Promise.resolve(!!snapshot.loaded);
     setSaving(true); setError(''); setNotice('');
     const pending = api.editorSave(root, path, snapshot.content.replace(/\n/g, snapshot.loaded.ending), snapshot.loaded.sha256)
       .then(doc => {
         if (mounted.current) {
-          setLoaded({ ...snapshot.loaded!, content: snapshot.content, sha256: doc.sha256 });
-          setNotice('Saved'); onSaved();
+          const saved = { ...snapshot.loaded!, content: snapshot.content, sha256: doc.sha256 };
+          current.current.loaded = saved;
+          setLoaded(saved);
+          setRecoveryWarning(false);
+          if (current.current.content === snapshot.content) {
+            discardEditorCopy(root, path);
+            setNotice('Saved');
+          } else remember(current.current.content, doc.sha256);
+          onSaved();
         }
         // Typing can continue during a save; closing requires every edit saved.
         return current.current.content === snapshot.content;
@@ -115,10 +150,12 @@ export function FileEditor({ root, path, active, focusLine, onDirty, onSaved, re
   }
   const saveRef = useRef(save);
   saveRef.current = save;
+  const registerRef = useRef(register);
+  registerRef.current = register;
   useEffect(() => {
-    register({ save: () => saveRef.current(), dirty: () => !!current.current.loaded && current.current.content !== current.current.loaded.content, saving: () => savePromise.current !== null });
-    return () => register(null);
-  }, [register]);
+    registerRef.current({ save: () => saveRef.current(), dirty: () => !!current.current.loaded && current.current.content !== current.current.loaded.content, saving: () => savePromise.current !== null });
+    return () => registerRef.current(null);
+  }, []);
 
   async function reloadFile() {
     if (saving) return;
@@ -126,6 +163,7 @@ export function FileEditor({ root, path, active, focusLine, onDirty, onSaved, re
       const result = await requestDialog({ title: 'Reload file?', message: `Reloading ${path} will discard your unsaved edits.`, confirm: 'Discard & reload', destructive: true });
       if (result.action !== 'confirm') return;
     }
+    if (dirty) discardEditorCopy(root, path);
     setReload(n => n + 1);
   }
 
@@ -189,8 +227,37 @@ export function FileEditor({ root, path, active, focusLine, onDirty, onSaved, re
     </div>
     {error && <div className="editor-error" role="alert">{error}<button onClick={() => void reloadFile()} disabled={saving}>Reload from disk</button></div>}
     {!loaded && !error && <p className="tree-loading" role="status">Opening file…</p>}
-    {loaded && shownMode === 'edit' && <Suspense fallback={<p role="status">Loading editor…</p>}><CodeEditor key={loaded.key} initialContent={content} path={path} focusLine={focusLine} onChange={value => { setContent(value); setNotice(''); }} onSave={() => void saveRef.current()} onCursor={(line, column) => setCursor({ line, column })} /></Suspense>}
-    {loaded && shownMode === 'preview' && (
+    {recoveryWarning && <p className="editor-error" role="alert">Recovery storage is full or unavailable. Save this file before closing.</p>}
+    {!loaded && recovery && <div className="editor-recovery">
+      <strong>Unsaved edits from {new Date(recovery.updated).toLocaleString()}</strong>
+      <p>The disk version is unavailable. Copy these edits somewhere safe or reload to compare.</p>
+      <pre>{recovery.content}</pre>
+      <div className="editor-empty-actions">
+        <button type="button" className="file-open" onClick={() => void navigator.clipboard.writeText(recovery.content)
+          .then(() => setNotice('Copied')).catch(e => setError(errorMessage(e)))}>Copy recovered edits</button>
+        <button type="button" className="secondary" onClick={() => {
+          discardEditorCopy(root, path); setRecovery(null);
+        }}>Discard recovered edits</button>
+      </div>
+    </div>}
+    {loaded && recovery && <div className="editor-recovery">
+      <strong>{loaded.sha256 === recovery.sha256 ? 'Unsaved edits recovered' : 'The file changed on disk after your last edit'}</strong>
+      <p>Compare both versions before continuing. Restoring edits leaves the file on disk unchanged until you save.</p>
+      <div className="editor-recovery-versions">
+        <section><h3>On disk</h3><pre>{loaded.content}</pre></section>
+        <section><h3>Recovered · {new Date(recovery.updated).toLocaleString()}</h3><pre>{recovery.content}</pre></section>
+      </div>
+      <div className="editor-empty-actions">
+        <button type="button" className="file-open" onClick={() => {
+          setMode('edit'); change(recovery.content); setRecovery(null);
+        }}>Restore edits</button>
+        <button type="button" className="secondary" onClick={() => {
+          discardEditorCopy(root, path); setRecovery(null);
+        }}>Discard recovered edits</button>
+      </div>
+    </div>}
+    {loaded && !recovery && shownMode === 'edit' && <Suspense fallback={<p role="status">Loading editor…</p>}><CodeEditor key={loaded.key} onAttachContext={onAttachContext} initialContent={content} path={path} focusLine={focusLine} onChange={change} onSave={() => void saveRef.current()} onCursor={(line, column) => setCursor({ line, column })} /></Suspense>}
+    {loaded && !recovery && shownMode === 'preview' && (
       <div className="sidebar-doc-body">
         {previewKind === 'markdown' && (
           <div className="sidebar-doc-prose">
@@ -214,7 +281,7 @@ export function FileEditor({ root, path, active, focusLine, onDirty, onSaved, re
         )}
         {previewKind === 'diff' && (
           <div className="diff-viewport sidebar-doc-diff">
-            <DiffLines diff={content} path={path} />
+            <DiffLines diff={content} path={path} onAttachContext={onAttachContext} />
           </div>
         )}
         {previewKind === 'table' && (

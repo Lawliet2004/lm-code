@@ -1,104 +1,60 @@
+import { AttachmentChips } from './AttachmentChips';
+import { FindBar } from './FindBar';
+import { ComposerMentions, ComposerQuotes } from './ComposerChips';
+import { ComposerSetupHint } from './ComposerSetupHint';
+import { MentionSuggestions, SlashSuggestions } from './ComposerSuggestions';
+import { useFindInThread } from '../hooks/useFindInThread';
+import { VirtualTurns, type TurnWindow } from './VirtualTurns';
+import { usePromptStash } from '../hooks/usePromptStash';
+const PromptStashMenu = lazy(() => import('./PromptStashMenu').then(m => ({ default: m.PromptStashMenu })));
 import { useDraftHistory } from '../hooks/useDraftHistory';
+import { FollowUpQueue } from './FollowUpQueue';
 import { ChatMark } from './ChatMark';
-import {
-  COMPACT_EFFORT_LABELS,
-  computeAccountBadges,
-  formatCompactModelName,
-  resolveApiProviderBrand,
-  resolveModelInfo,
-  transientAgentError,
-} from '../lib/providerHub';
+import { COMPACT_EFFORT_LABELS, computeAccountBadges, formatCompactModelName, resolveApiProviderBrand, resolveModelInfo, transientAgentError } from '../lib/providerHub';
 import { ProviderIcon } from '../settings/providers/ProviderIcon';
-import { useCopyFeedback } from '../hooks/useCopyFeedback';
-import { useOwnedProcess } from '../lib/ownedProcess';
-import { useToolOutput } from '../lib/toolOutput';
-import { changedFiles, imageArtifactIds, toolKindOf, toolRecord } from '../lib/toolActivity';
-import { reduceTurnItems, type TurnItem } from '../lib/turnItems';
-import { FileResult } from './FileResult';
-import { partitionActivity } from '../lib/activity';
-import { WorkSummary } from './WorkSummary';
-import { AnswerSources, useAnswerEvidence, answerSourceLinks } from './AnswerSources';
-import { MessageCopyIcon, UserMessageCopyIcon, UserMessageEditIcon } from './MessageCopyIcon';
-import { TraceIcon } from './TraceIcon';
-import { ScreenshotPreview } from './ScreenshotPreview';
-import { ImageLightbox, ImageLightboxAttachContext, ImagePreviewDialog, type EditedImageAttachInput } from './ImageLightbox';
+import { toolKindOf, toolRecord } from '../lib/toolActivity';
+import { reduceTurnItems } from '../lib/turnItems';
+import { useTranscript } from '../hooks/useTranscript';
+import { useStableList } from '../hooks/useStableList';
+import { ImageLightboxAttachContext, ImagePreviewDialog, type EditedImageAttachInput } from './ImageLightbox';
 import { applyImageEditSave, restoreImageEditVersion } from '../lib/imageEditor';
 import { Suspense, lazy, type Dispatch, type SetStateAction, type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, ChevronRight, Clock, FileText, GitBranch, GitFork, Mic, Play, Square, Upload, X } from 'lucide-react';
-import { formatClockTime, formatTurnTimestamp, normalizeEpochMs, shouldShowTurnTimestamp } from '../lib/messageTime';
+import { ArrowDown, ArrowUp, Clock, GitBranch, Mic, Play, Square, Upload, X } from 'lucide-react';
 import { collectKnownFiles, sameFileMap } from '../lib/fileLinks';
-import { languageFromPath } from '../lib/highlight';
-import { isPdfPath } from '../lib/sidebarLinks';
 import { useSidebarRouter } from '../lib/sidebarContext';
-import { CodeBlock } from './CodeBlock';
-import { FileTypeIcon } from './FileTypeIcon';
-import { computeWorkMeta } from '../lib/workSummary';
-import {
-  attachmentAccept,
-  clipboardImageToFile,
-  composeMessage,
-  extractClipboardFiles,
-  extractDroppedFiles,
-  hasClipboardImageUri,
-  isFileDrag,
-  readAttachment,
-  userMessageParts,
-  type Attachment,
-} from '../lib/attachments';
+import { friendlyResponseError } from '../lib/friendlyError';
+import { attachmentAccept, clipboardImageToFile, composeMessage, extractClipboardFiles, extractDroppedFiles, hasClipboardImageUri, isFileDrag, readAttachment, type Attachment } from '../lib/attachments';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 import { GIT_BRANCH_CHANGED_EVENT } from '../lib/gitEvents';
 import { prefersReducedMotion } from '../lib/appearance';
-import type {
-  Message,
-  Project,
-  ContextUsage,
-  ModelSelection,
-  ProviderConnection,
-  PreflightBreakdown,
-  ToolSelection,
-  ExternalHarnessConfig,
-  FavoriteModel,
-  HarnessDetectionStatus,
-  HarnessKind,
-  HarnessSelectionChange,
-  SkillView,
-  VoiceStateSnapshot,
-} from '../lib/types';
+import { afterMotion } from '../lib/motion';
+import type { Message, Project, ContextUsage, ModelSelection, ProviderConnection, PreflightBreakdown, ToolSelection, ExternalHarnessConfig, FavoriteModel, HarnessDetectionStatus, HarnessKind, HarnessSelectionChange, SkillView, VoiceStateSnapshot } from '../lib/types';
 import { HarnessModelPicker } from './HarnessModelPicker';
 import { ProjectPicker } from './ProjectPicker';
 import { ComposerTools } from './ComposerTools';
-import { ResponseMetrics } from './ResponseMetrics';
-import { ToolResultExtras } from './ToolResultExtras';
-import type { InstalledModel } from '../lib/types';
-import { ActivityTimeline, activityTools, useSessionActivity } from './ActivityTimeline';
-import { ActivityLabel, isModelActivity, pauseHiddenMotion, ThinkingIndicator } from './ActivityIndicator';
-import { ReasoningDisclosure } from './ReasoningDisclosure';
+import { activityTools } from '../lib/activityTools';
+import { protectPaste } from '../lib/contextTransfer';
+import { QuotaRecovery } from './QuotaRecovery';
+import { useSessionActivity } from '../hooks/useSessionActivity';
+import { isModelActivity, pauseHiddenMotion, ThinkingIndicator } from './ActivityIndicator';
+import { LiveToolRow } from './LiveToolRow';
 import { ContextControl } from './ContextControl';
-import { CommandRunCard } from './CommandRunCard';
 import { isPlanStateTool, PlanChecklist, todosFromPlanEvents, useConversationTodos } from './PlanChecklist';
-import { AnswerNavigation } from './AnswerNavigation';
 import { TurnNavigator } from './TurnNavigator';
-import { CanvasPanel } from './CanvasPanel';
+const ConversationTurn = lazy(() => import('./ConversationTurn').then(m => ({ default: m.ConversationTurn })));
+const MessageBody = lazy(() => import('./ConversationTurn').then(m => ({ default: m.MessageBody })));
+const CanvasPanel = lazy(() => import('./CanvasPanel').then(m => ({ default: m.CanvasPanel })));
 import { artifactVersions, extractArtifacts, findArtifact } from '../lib/canvas';
 import type { PendingTurn, RunRecord, SessionEvent, TaskOutcome } from '../lib/types';
-import { MessageRenderer } from '../genui/MessageRenderer';
-import { ResearchContext, type HostClaim } from '../genui/grounding';
 import { usePresentationMode } from '../hooks/usePresentationMode';
 import { usePopoverFit } from '../hooks/usePopoverFit';
-import { matchSlashCommands, parseLeadingSlashCommand, stripLeadingSketchCommand, type KnowledgeSlashCommand } from '../knowledge/artifacts/slashCommands';
-import {
-  extractFileMentions,
-  findActiveMention,
-  formatMentionPath,
-  normalizeMentionPath,
-  rankWorkspaceSuggestions,
-  removeFileMention,
-} from '../lib/mentions';
+import { availableToConnectedAgents, matchSlashCommands, parseLeadingSlashCommand, stripLeadingSketchCommand, type KnowledgeSlashCommand } from '../knowledge/artifacts/slashCommands';
+import { extractFileMentions, findActiveMention, formatMentionPath, normalizeMentionPath, rankWorkspaceSuggestions, removeFileMention } from '../lib/mentions';
 import { useChatSettings } from '../lib/chatSettings';
 import { nextSketchFilename, type SketchElement, type SketchRenderResult } from '../lib/sketch';
 const SketchPad = lazy(() => import('./SketchPad').then(module => ({ default: module.SketchPad })));
 import { SelectionQuoteToolbar } from './SelectionQuoteToolbar';
-import { appendQuote, prependQuotesToDraft, quotePreviewText, type QuotedSelection } from '../lib/quotes';
+import { MAX_QUOTES_PER_DRAFT, appendQuote, prependQuotesToDraft, type QuotedSelection } from '../lib/quotes';
 
 const ACTIVITY_STATE_LABELS: Record<string, string> = {
   Preparing: 'Preparing',
@@ -122,12 +78,25 @@ interface Props {
   composerPermissions?: ReactNode;
   reasoningMode?: 'auto' | 'quick' | 'think';
   conversationKey?: string;
+  searchHit?: string | null;
+  sourceToolId?: string;
+  onSearchHitShown?: (id: string) => void;
+  /** Set while newer messages exist that are not loaded, as after opening an old search result. */
+  loadNewerMessages?: () => Promise<void>;
+  /** Replaces the loaded page with the newest one, or the one around a message. */
+  openTranscript?: (around?: string) => Promise<Message[] | undefined>;
+  /** Changes when find is asked for from outside, such as the command palette. */
+  findRequest?: number;
+  loadOlderMessages?: () => Promise<void>;
+  loadingOlderMessages?: boolean;
   draftOwner?: string;
   draftProjectId?: string | null;
   pendingTurn?: PendingTurn | null;
   recoveryBusy?: boolean;
   onRecoverPending?: () => void;
   onDiscardPending?: () => void;
+  quoteDrafts?: Record<string, QuotedSelection[]>;
+  onQuoteDraftsChange?: Dispatch<SetStateAction<Record<string, QuotedSelection[]>>>;
   attachmentDrafts?: Record<string, Attachment[]>;
   onAttachmentDraftsChange?: Dispatch<SetStateAction<Record<string, Attachment[]>>>;
   externalDragActive?: boolean;
@@ -148,13 +117,22 @@ interface Props {
   connectorTools?: ToolSelection[];
   onSend: (content: string, options?: { planMode?: boolean }) => Promise<void>;
   onCancel: () => void;
+  onQuotaSnooze?: (time: number) => Promise<void>;
+  liveSteering?: boolean;
+  onFollowUp?: (content: string, steer: boolean) => void;
+  followUps?: readonly import('../hooks/useSessionRuns').FollowUp[];
+  onSteerQueued?: (item: import('../hooks/useSessionRuns').FollowUp) => void;
+  onChangeQueue?: (items: import('../hooks/useSessionRuns').FollowUp[]) => void;
+  onPauseQueue?: () => void;
+  queueWarning?: string;
+  queueReason?: string;
+  onResumeQueue?: () => void;
   onResume?: (taskId?: string) => void;
   onContinueFailed?: (messageId: string) => void;
   paused?: boolean;
   onConfigure: () => void;
   planMode?: boolean;
   onTogglePlanMode?: (enabled: boolean) => void;
-  onConfigureLocalModel?: (filename: string) => void;
   liveActivity?: { state?: string; activity?: string } | null;
   providers?: ProviderConnection[];
   onSelectModel?: (selection: ModelSelection) => Promise<void>;
@@ -191,507 +169,29 @@ interface Props {
   onToggleVoice?: () => void;
   onSideQuestion?: (text: string) => void;
   onOpenFile?: (path: string, line?: number) => void;
-  onOpenReview?: () => void;
+  onOpenReview?: (turn: import('./TurnReview').TurnReviewData) => void;
   onForkMessage?: (messageId: string) => void;
   forkBusy?: boolean;
 }
 
-const ToolMessage = memo(function ToolMessage({ message }: { message: Message }) {
-  const output = useToolOutput(message.conversationId, message.id);
-  const inspectingRead = useRef(false);
-  const record: Record<string, unknown> = toolRecord(message);
-  const request = record.request && typeof record.request === 'object' ? (record.request as Record<string, unknown>) : record;
-  const name = typeof request.name === 'string' ? request.name : 'Tool';
-  const connector = typeof request.connector === 'string' ? request.connector : 'Connector';
-  const displayConnector = connector === 'Harness' ? 'Local' : connector;
-  const localName = typeof request.localServerName === 'string' && request.localServerName ? request.localServerName : undefined;
-  const result = record.result;
-  const resultRecord = result !== null && typeof result === 'object' && !Array.isArray(result) ? (result as Record<string, unknown>) : null;
-  const dataRecord = resultRecord && resultRecord.data && typeof resultRecord.data === 'object' && !Array.isArray(resultRecord.data) ? (resultRecord.data as Record<string, unknown>) : null;
-  const payload = dataRecord ?? resultRecord;
-  const processData = payload?.process && typeof payload.process === 'object' ? payload.process as Record<string, unknown> : payload;
-  const processId = ['process_start', 'shell_run', 'process_poll', 'process_write', 'process_stop', 'check_run', 'check_report', 'verification_run', 'verification_report'].includes(name)
-    ? typeof processData?.id === 'string' ? processData.id : typeof payload?.processId === 'string' ? payload.processId : typeof resultRecord?.processId === 'string' ? resultRecord.processId : undefined : undefined;
-  const nativeProcess = resultRecord?.metadata && typeof resultRecord.metadata === 'object'
-    ? (resultRecord.metadata as Record<string, unknown>).family === 'harness' : request.connector === 'Harness';
-  const savedProcessState = processData?.state ?? payload?.processState ?? payload?.processStatus ?? payload?.status;
-  const ownedProcess = useOwnedProcess(message.conversationId, nativeProcess && (savedProcessState === 'running' || !savedProcessState) ? processId : undefined);
-  const process = ownedProcess.snapshot ?? processData;
-  const processState = processId ? String(process?.state ?? payload?.processState ?? payload?.processStatus ?? payload?.status
-    ?? (resultRecord?.isError ? 'failed' : 'exited')) : undefined;
-  const frames = Array.isArray(process?.output) ? process.output as { stream?: string; text?: string }[] : [];
-  const processStdout = frames.filter(frame => frame.stream !== 'stderr').map(frame => frame.text ?? '').join('');
-  const processStderr = frames.filter(frame => frame.stream === 'stderr').map(frame => frame.text ?? '').join('');
-  const logsRecord = dataRecord && dataRecord.logs && typeof dataRecord.logs === 'object' && !Array.isArray(dataRecord.logs) ? (dataRecord.logs as Record<string, unknown>) : null;
-  // A tool result is either the `lmcode.tool-envelope/1` envelope (whose
-  // payload lives under `data`) or a legacy bare object. Both shapes are
-  // read here so a result is never silently dropped from the transcript.
-  const isStructured = (value: Record<string, unknown> | null) =>
-    !!value && (typeof value.answer === 'string' || value.sources !== undefined || value.documents !== undefined);
-  const checkReport = payload?.report && typeof payload.report === 'object'
-    && ['check_run', 'check_report'].includes(name) ? payload.report : undefined;
-  const structuredResult = checkReport ?? (dataRecord && 'result' in dataRecord
-    ? dataRecord.result
-    : isStructured(dataRecord)
-    ? dataRecord
-    : isStructured(resultRecord)
-    ? resultRecord
-    : undefined);
-  const resultStatus = dataRecord && typeof dataRecord.resultStatus === 'string' ? dataRecord.resultStatus : undefined;
-  const singleChange = Array.isArray(payload?.changes) && payload.changes.length === 1 ? payload.changes[0] : null;
-  const diff = typeof payload?.diff === 'string' ? payload.diff
-    : typeof resultRecord?.diff === 'string' ? resultRecord.diff
-    : typeof singleChange?.diff === 'string' ? singleChange.diff : null;
-  const stdout = processStdout || (message.status === 'streaming' && output.stdout ? output.stdout : typeof logsRecord?.stdout === 'string' ? logsRecord.stdout : resultRecord && typeof resultRecord.stdout === 'string' ? resultRecord.stdout : typeof dataRecord?.stdout === 'string' ? dataRecord.stdout : '');
-  const stderr = processStderr || (message.status === 'streaming' && output.stderr ? output.stderr : typeof logsRecord?.stderr === 'string' ? logsRecord.stderr : resultRecord && typeof resultRecord.stderr === 'string' ? resultRecord.stderr : typeof dataRecord?.stderr === 'string' ? dataRecord.stderr : '');
-  const exitCode = typeof process?.exitCode === 'number' ? process.exitCode : dataRecord && typeof dataRecord.exitCode === 'number' ? dataRecord.exitCode : resultRecord && typeof resultRecord.exitCode === 'number' ? resultRecord.exitCode : null;
-  const durationMs = typeof process?.durationMs === 'number' ? process.durationMs : typeof dataRecord?.durationMs === 'number' ? dataRecord.durationMs : resultRecord && typeof resultRecord.durationMs === 'number' ? resultRecord.durationMs : undefined;
-  const errorRecord = resultRecord && resultRecord.error && typeof resultRecord.error === 'object' && !Array.isArray(resultRecord.error) ? (resultRecord.error as Record<string, unknown>) : null;
-  const error = typeof ownedProcess.snapshot?.error === 'string' ? ownedProcess.snapshot.error : typeof errorRecord?.message === 'string' ? errorRecord.message : resultRecord && typeof resultRecord.error === 'string' ? resultRecord.error : null;
-  const errorCode = typeof errorRecord?.code === 'string' ? errorRecord.code : undefined;
-  const envelopeStatus = resultRecord && typeof resultRecord.status === 'string' ? resultRecord.status : undefined;
-  const isError = resultRecord !== null && resultRecord.isError === true;
-  const failed = message.status === 'error' || isError || Boolean(error) || (exitCode !== null && exitCode !== 0) || ['error', 'failed', 'failure', 'denied', 'cancelled', 'unknown'].includes(envelopeStatus ?? '');
-  const decision = typeof request.decision === 'string' ? request.decision : undefined;
-  const status = ownedProcess.notice && processState === 'running' ? 'interrupted' : processState === 'running' ? 'running' : ['stopped', 'unknown'].includes(processState ?? '') ? 'interrupted' : ['failed', 'timed_out'].includes(processState ?? '') ? 'failed' : message.status === 'interrupted'
-    ? 'interrupted'
-    : decision === 'denied'
-    ? 'failed'
-    : decision === 'pending'
-    ? 'awaiting_approval'
-    : message.status === 'streaming'
-    ? 'running'
-    : failed
-    ? 'failed'
-    : 'completed';
-  const args = request.arguments as Record<string, unknown> | undefined;
-  const command = typeof args?.command === 'string' ? args.command : undefined;
-  const code = typeof args?.code === 'string' ? args.code : undefined;
-  const language = typeof args?.language === 'string' ? args.language : undefined;
-  const cwd = typeof args?.cwd === 'string' ? args.cwd : undefined;
-  const artifactId = resultRecord && typeof resultRecord._artifactId === 'string' ? resultRecord._artifactId : null;
-  const originalBytes = resultRecord && typeof resultRecord._originalBytes === 'number' ? resultRecord._originalBytes : null;
-  const authorization = typeof request.authorization === 'string' ? request.authorization : undefined;
+function singleLineText(value: string): string {
+  return value.replace(/\s+/g, ' ').trim();
+}
 
-  const diagnosticResult = status === 'failed' && command && !stdout && !stderr && structuredResult == null ? resultRecord : null;
-  const hasRecord = Object.keys(record).length > 0;
-  const legacyOutput = message.status === 'streaming' ? '' : typeof result === 'string' ? result : hasRecord ? '' : message.content;
-  const displayOutput = stdout || legacyOutput;
-  // Keep structured records out of the terminal channel so log excerpts show
-  // actual output, including for shell tools that return without a log.
-  const rawResult = message.status !== 'streaming' && !displayOutput && !stderr && !diff && !diagnosticResult && !processId
-    ? resultRecord?.data ?? result ?? (hasRecord ? record : undefined) : undefined;
-  const resultValue = structuredResult ?? rawResult;
-  const structuredJson = resultValue == null ? null : JSON.stringify(resultValue, null, 2);
-
-  if (/^(workspace_read_file|read_file|view_file|file_read)$/.test(name) && status === 'completed' && typeof resultRecord?._artifactId !== 'string' && typeof payload?.content === 'string') {
-    const args = request.arguments as Record<string, unknown> | undefined;
-    const totalLines = typeof payload.totalLines === 'number' ? payload.totalLines : undefined;
-    const start = args?.start_line ?? (args?.line_count !== undefined ? 1 : undefined);
-    const first = payload.content.match(/^(\d+): /)?.[1];
-    const last = payload.content.match(/(?:^|\n)(\d+): [^\n]*$/)?.[1];
-    const lineRange = typeof start === 'number' && Number(first) === start && last
-      ? first === last ? `line ${first}` : `lines ${first}–${last}` : undefined;
-    return <article className="message message-tool" aria-label="tool message"><FileResult initiallyOpen={inspectingRead.current} path={String(payload.path ?? args?.path ?? 'File')} content={payload.content} totalLines={totalLines} lineRange={lineRange} sha256={typeof payload.sha256 === 'string' ? payload.sha256 : undefined} raw={record} /></article>;
-  }
-
-  return (
-    <article className="message message-tool" aria-label="tool message">
-      <ToolResultExtras name={name} result={resultRecord} conversationId={message.conversationId} />
-      {ownedProcess.notice && <p className="process-notice" role="status">{ownedProcess.notice}</p>}
-      {ownedProcess.snapshot?.truncated && <p className="process-notice">Earlier output was truncated. Showing retained process output.</p>}
-      <CommandRunCard
-        onInspect={open => { inspectingRead.current = open; }}
-        onStopProcess={processId && nativeProcess && nativeAvailable && !ownedProcess.notice ? () => void ownedProcess.stop() : undefined}
-        toolName={name}
-        command={command}
-        code={code}
-        language={language}
-        cwd={cwd}
-        environment={localName ?? displayConnector}
-        localServerId={localName ? connector : undefined}
-        status={status}
-        lifecycleState={processState}
-        decision={decision}
-        isError={isError}
-        exitCode={exitCode}
-        stdout={displayOutput}
-        stderr={stderr}
-        diff={diff}
-        durationMs={durationMs}
-        error={error}
-        errorCode={errorCode}
-        resultStatus={resultStatus}
-        envelopeStatus={envelopeStatus}
-        resultPath={typeof singleChange?.path === 'string' ? singleChange.path : typeof payload?.path === 'string' ? payload.path : undefined}
-        structuredResult={structuredJson}
-        edits={Array.isArray(payload?.changes) && payload.changes.length > 1 ? changedFiles(message) : undefined}
-        diagnosticResult={diagnosticResult}
-        arguments={request.arguments as Record<string, unknown> | undefined}
-        artifactId={artifactId}
-        originalBytes={originalBytes}
-        authorization={authorization}
-      />
-      {imageArtifactIds(message).map(id => <ScreenshotPreview key={id} id={id} conversationId={message.conversationId} />)}
-    </article>
-  );
-});
-
-const MessageBody = memo(function MessageBody({ message, suppressReasoning = false, commentary = false, sourceLinks = '{}', onSendPrompt, onOpenCanvas, onOpenFile, workspacePath, knownFiles, onForkMessage, forkBusy = false, canAct = false, canFork = false }: {
-  message: Message; suppressReasoning?: boolean; commentary?: boolean; sourceLinks?: string;
-  onSendPrompt?: (text: string) => void; onOpenCanvas?: (code: string, language: string) => void;
-  onOpenFile?: (path: string, line?: number) => void; workspacePath?: string; knownFiles?: ReadonlyMap<string, string>;
-  onForkMessage?: (messageId: string) => void; forkBusy?: boolean; canAct?: boolean; canFork?: boolean;
-}) {
-  const { text: displayContent, attachments: attached } = useMemo(() => message.role === 'user'
-    ? userMessageParts(message.content)
-    : { text: message.content, attachments: [] }, [message.role, message.content]);
-  const article = useRef<HTMLElement>(null);
-  const { copied, copyError, copyText } = useCopyFeedback();
-  const sidebar = useSidebarRouter();
-  const [editing, setEditing] = useState(false);
-  const [editText, setEditText] = useState(displayContent);
-
-  const streaming = message.status === 'streaming';
-  if (streaming && !displayContent.trim() && !message.presentation && !message.metrics && !attached.length && (suppressReasoning || !message.reasoning)) return null;
-
-  const isUser = message.role === 'user';
-  const attachedImages = isUser ? attached.filter(file => Boolean(file.imageUrl)) : [];
-  const attachedFiles = isUser ? attached.filter(file => !file.imageUrl) : attached;
-  const userEpochMs = isUser ? normalizeEpochMs(message.createdAt) : null;
-  const userClockTime = userEpochMs !== null ? formatClockTime(userEpochMs) : '';
-
-  const submitEdit = () => {
-    const trimmed = editText.trim();
-    if (!trimmed || !onSendPrompt) return;
-    setEditing(false);
-    if (attached.length > 0) {
-      try {
-        onSendPrompt(composeMessage(trimmed, attached.map((file, idx) => ({ id: `edit-${idx}`, name: file.name, size: (file.content ?? '').length, content: file.content ?? '', imageUrl: file.imageUrl }))));
-        return;
-      } catch { /* Fall back to plain edited text if attachments exceed limit. */ }
-    }
-    onSendPrompt(trimmed);
-  };
-
-  const editForm = (
-    <form
-      className="message-edit-form"
-      onSubmit={event => {
-        event.preventDefault();
-        submitEdit();
-      }}
-    >
-      <textarea
-        autoFocus
-        aria-label="Edit message"
-        rows={3}
-        value={editText}
-        onChange={e => setEditText(e.target.value)}
-        onKeyDown={e => {
-          if (e.key === 'Escape') {
-            e.preventDefault();
-            setEditing(false);
-          } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-            e.preventDefault();
-            submitEdit();
-          }
-        }}
-      />
-      <div className="message-edit-actions">
-        <button type="submit" className="primary" disabled={!editText.trim()}>Send edited</button>
-        <button type="button" className="secondary" onClick={() => setEditing(false)}>Cancel</button>
-      </div>
-    </form>
-  );
-
-  const renderedContent = (
-    <MessageRenderer
-      message={{ ...message, content: displayContent }}
-      assistant={message.role === 'assistant'}
-      streaming={streaming}
-      sourceLinks={sourceLinks}
-      onSendPrompt={onSendPrompt}
-      onOpenCanvas={onOpenCanvas}
-      onOpenFile={onOpenFile}
-      workspacePath={workspacePath}
-      knownFiles={knownFiles}
-    />
-  );
-
-  if (isUser) {
-    const hasBubble = editing || Boolean(displayContent) || attachedFiles.length > 0;
-    return (
-      <article ref={article} data-message-id={message.id} className="message message-user" aria-label="user message">
-        <span className="transcript-prompt" aria-hidden="true">&gt;</span>
-        {attachedImages.length > 0 && (
-          <div className="message-user-images" role="group" aria-label="Attached images">
-            {attachedImages.map((file, index) => (
-              <div key={index} className="message-user-image-item">
-                <ImageLightbox src={file.imageUrl} alt={file.name} />
-              </div>
-            ))}
-          </div>
-        )}
-        {hasBubble && (
-          <div className={`message-user-bubble${editing ? ' message-user-bubble-editing' : ''}`}>
-            {editing ? editForm : renderedContent}
-            {attachedFiles.length > 0 && (
-              <div className="message-attachment-list">
-                {attachedFiles.map((file, index) => {
-                  const isPdf = Boolean(file.mediaUrl?.startsWith('data:application/pdf') || isPdfPath(file.name));
-                  const canOpenSidebar = Boolean(sidebar && (isPdf ? file.mediaUrl : file.content !== undefined));
-                  if (canOpenSidebar) {
-                    return (
-                      <button
-                        key={index}
-                        type="button"
-                        className="message-attachment-btn"
-                        aria-label={`Open ${file.name} in right sidebar`}
-                        title={`Open ${file.name} in right sidebar`}
-                        onClick={() => {
-                          if (isPdf && file.mediaUrl) {
-                            sidebar!.openDocument({ kind: 'pdf', title: file.name, mediaUrl: file.mediaUrl, path: file.name });
-                          } else {
-                            sidebar!.openDocument({
-                              kind: 'document',
-                              title: file.name,
-                              content: file.content ?? '',
-                              path: file.name,
-                              language: languageFromPath(file.name),
-                            });
-                          }
-                        }}
-                      >
-                        <FileTypeIcon path={file.name} size={14} />
-                        <span>{file.name}</span>
-                      </button>
-                    );
-                  }
-                  return (
-                    <details key={index} className="message-attachment">
-                      <summary><FileTypeIcon path={file.name} size={14} /> <span>{file.name}</span></summary>
-                      {isPdf ? <p className="muted">PDF attachment</p> : <CodeBlock code={file.content ?? ''} language={languageFromPath(file.name)} defaultWrap lineNumbers ariaLabel={file.name} />}
-                    </details>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-        {(message.status === 'interrupted' || message.status === 'error') && (
-          <p className={`message-state message-state-${message.status}`} role="status">{message.error || (message.status === 'interrupted' ? 'Response stopped before it finished.' : 'The response stopped because of an error.')}</p>
-        )}
-        {message.content && !commentary && message.status !== 'streaming' && !editing && (
-          <div className="message-user-meta">
-            {userClockTime && userEpochMs !== null && (
-              <time className="message-user-time" dateTime={new Date(userEpochMs).toISOString()}>
-                {userClockTime}
-              </time>
-            )}
-            <button
-              type="button"
-              className="icon-button message-user-action copy-message"
-              aria-label="Copy message"
-              title={copied ? 'Copied' : 'Copy message'}
-              onClick={() => void copyText('message', displayContent)}
-            >
-              <UserMessageCopyIcon copied={Boolean(copied)} size={14} />
-            </button>
-            {canAct && onSendPrompt && (
-              <button
-                type="button"
-                className="icon-button message-user-action edit-message"
-                aria-label="Edit and resend"
-                title="Edit and resend"
-                onClick={() => {
-                  setEditText(displayContent);
-                  setEditing(true);
-                }}
-              >
-                <UserMessageEditIcon size={14} />
-              </button>
-            )}
-          </div>
-        )}
-        {copyError && <small role="alert">Could not access the clipboard. Select the text to copy it.</small>}
-      </article>
-    );
-  }
-
-  return (
-    <article ref={article} data-message-id={message.id} className={`message message-${message.role}${commentary ? ' message-commentary' : ''}`} aria-label={commentary ? 'Assistant update' : `${message.role} message`}>
-      {message.role === 'assistant' && !commentary && <AnswerNavigation article={article} content={streaming ? '' : displayContent} />}
-      {message.reasoning && !suppressReasoning && (
-        <ReasoningDisclosure text={message.reasoning} active={streaming && !displayContent.trim()} />
-      )}
-      {editing ? editForm : renderedContent}
-      {attached.length > 0 && <div className="markdown">{attached.map((file, index) => {
-        if (file.imageUrl) {
-          return <details key={index} className="message-attachment"><summary>{file.name}</summary><ImageLightbox src={file.imageUrl} alt={file.name} /></details>;
-        }
-        const isPdf = Boolean(file.mediaUrl?.startsWith('data:application/pdf') || isPdfPath(file.name));
-        if (sidebar && (isPdf ? file.mediaUrl : file.content !== undefined)) {
-          return (
-            <button
-              key={index}
-              type="button"
-              className="message-attachment-btn"
-              aria-label={`Open ${file.name} in right sidebar`}
-              title={`Open ${file.name} in right sidebar`}
-              onClick={() => {
-                if (isPdf && file.mediaUrl) {
-                  sidebar.openDocument({ kind: 'pdf', title: file.name, mediaUrl: file.mediaUrl, path: file.name });
-                } else {
-                  sidebar.openDocument({
-                    kind: 'document',
-                    title: file.name,
-                    content: file.content ?? '',
-                    path: file.name,
-                    language: languageFromPath(file.name),
-                  });
-                }
-              }}
-            >
-              <FileTypeIcon path={file.name} size={14} />
-              <span>{file.name}</span>
-            </button>
-          );
-        }
-        return <details key={index} className="message-attachment"><summary><FileTypeIcon path={file.name} size={14} /> <span>{file.name}</span></summary>{isPdf ? <p className="muted">PDF attachment</p> : <CodeBlock code={file.content ?? ''} language={languageFromPath(file.name)} defaultWrap lineNumbers ariaLabel={file.name} />}</details>;
-      })}</div>}
-      {message.metrics && <ResponseMetrics message={message} />}
-      {(message.status === 'interrupted' || message.status === 'error') && (
-        <p className={`message-state message-state-${message.status}`} role="status">{message.error || (message.status === 'interrupted' ? 'Response stopped before it finished.' : 'The response stopped because of an error.')}</p>
-      )}
-      {message.content && !commentary && message.status !== 'streaming' && !editing && (
-        <div className="message-actions">
-          <button
-            type="button"
-            className="icon-button message-action-icon copy-message"
-            aria-label="Copy message"
-            title={copied ? 'Copied' : 'Copy message'}
-            onClick={() => void copyText('message', displayContent)}
-          >
-            <MessageCopyIcon copied={Boolean(copied)} />
-          </button>
-          {message.role === 'assistant' && onForkMessage && (
-            <button
-              type="button"
-              className="icon-button message-action-icon fork-message"
-              aria-label="Fork conversation from here"
-              title="Fork conversation from here"
-              disabled={!canFork || forkBusy}
-              onClick={() => onForkMessage(message.id)}
-            >
-              <GitFork size={18} strokeWidth={1.75} aria-hidden="true" />
-            </button>
-          )}
-        </div>
-      )}
-      {copyError && <small role="alert">Could not access the clipboard. Select the text to copy it.</small>}
-    </article>
-  );
-});
-
-const ConversationTurn = memo(function ConversationTurn({ messages, events, liveItems, liveTools, run, latest, generating, waiting, canAct, canFork, forkBusy, workspacePath, knownFiles, previousUserCreatedAt, onSendPrompt, onOpenCanvas, onOpenFile, onOpenReview, onForkMessage, onResume }: {
-  liveItems?: TurnItem[]; liveTools?: Message[];
-  messages: Message[]; events: SessionEvent[]; run?: RunRecord | null; latest: boolean; generating: boolean; waiting: boolean; canAct: boolean; canFork: boolean; forkBusy: boolean;
-  workspacePath?: string; knownFiles?: ReadonlyMap<string, string>; previousUserCreatedAt?: number;
-  onSendPrompt: (text: string) => void; onOpenCanvas: (code: string, language: string) => void;
-  onOpenFile?: (path: string, line?: number) => void; onOpenReview?: () => void; onForkMessage?: (messageId: string) => void;
-  onResume?: (taskId?: string) => void;
-}) {
-  const evidence = useAnswerEvidence(messages, events);
-  const sourceLinks = useMemo(() => answerSourceLinks(evidence.sources), [evidence.sources]);
-  const research = useMemo(() => {
-    const claims: HostClaim[] = events.filter(event => event.eventType === 'verification').flatMap(event => {
-      const claims = (event.payload as { claims?: unknown[] })?.claims;
-      return Array.isArray(claims) ? claims.slice(0, 100).flatMap(raw => {
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
-        const claim = raw as { claim?: unknown; status?: unknown; sources?: unknown };
-        return typeof claim.claim === 'string' && typeof claim.status === 'string' ? [{ claim: claim.claim.slice(0, 4000), verdict: claim.status,
-          citations: Array.isArray(claim.sources) ? claim.sources.filter((id): id is string => typeof id === 'string').flatMap(reference => evidence.sources.find(source => source.url === reference)?.ids ?? [reference]).slice(0, 32) : [] }] : [];
-      }) : [];
-    });
-    return { sources: evidence.sources, claims };
-  }, [events, evidence.sources]);
-  const user = messages.find(message => message.role === 'user');
-  const turnItems = useMemo(() => liveItems ?? reduceTurnItems(events), [liveItems, events]);
-  const turnTools = useMemo(() => liveTools ?? activityTools(events, messages, turnItems, generating), [liveTools, events, messages, turnItems, generating]);
-  const workMeta = useMemo(() => computeWorkMeta(turnTools.length, events, run), [turnTools.length, events, run]);
-  const renderMessage = useCallback((message: Message, variant?: 'commentary') => (
-    <MessageBody
-      message={message}
-      suppressReasoning
-      commentary={variant === 'commentary'}
-      sourceLinks={sourceLinks}
-      onSendPrompt={onSendPrompt}
-      onOpenCanvas={onOpenCanvas}
-      onOpenFile={onOpenFile}
-      workspacePath={workspacePath}
-      knownFiles={knownFiles}
-      onForkMessage={variant === 'commentary' ? undefined : onForkMessage}
-      forkBusy={forkBusy}
-      canAct={canAct}
-      canFork={canFork}
-    />
-  ), [sourceLinks, onSendPrompt, onOpenCanvas, onOpenFile, workspacePath, knownFiles, onForkMessage, forkBusy, canAct, canFork]);
-  const renderTool = useCallback((message: Message) => <ToolMessage message={message} />, []);
-  const userEpochMs = user ? normalizeEpochMs(user.createdAt) : null;
-  const showTurnTimestamp = user ? shouldShowTurnTimestamp(user.createdAt, previousUserCreatedAt) : false;
-  return <div className="conversation-turn" data-latest={latest}>
-    {showTurnTimestamp && user && userEpochMs !== null && (
-      <div className="turn-timestamp">
-        <time dateTime={new Date(userEpochMs).toISOString()}>{formatTurnTimestamp(userEpochMs)}</time>
-      </div>
-    )}
-    {user && <MessageBody message={user} onSendPrompt={onSendPrompt} onOpenFile={onOpenFile} workspacePath={workspacePath} knownFiles={knownFiles} canAct={canAct} />}
-    <ResearchContext.Provider value={research}>
-      <WorkSummary
-        turnTools={turnTools}
-        messages={messages}
-        events={events}
-        run={run}
-        onResume={onResume}
-        onOpenFile={onOpenFile}
-        onOpenReview={onOpenReview}
-        undoRoot={latest && canFork && nativeAvailable ? workspacePath : undefined}
-        showActivity={!generating}
-        hideWorkLine
-      >
-        {fileDetails => <ActivityTimeline
-          turnItems={turnItems}
-          turnTools={turnTools}
-          fileDetails={fileDetails}
-          completed={run?.status === 'completed' || workMeta.outcome?.status === 'complete'}
-          events={events}
-          messages={messages}
-          generating={generating}
-          waiting={waiting}
-          renderMessage={renderMessage}
-          renderTool={renderTool}
-          workLabel={workMeta.toggleLabel}
-          collapseWork
-        />}
-      </WorkSummary>
-    </ResearchContext.Provider>
-    <AnswerSources messages={messages} events={events} evidence={evidence} />
-    {run && ['failed', 'outcome_unknown', 'paused', 'cancelled'].includes(run.status) && <p role="status" className="run-outcome">Run {run.status.replace(/_/g, ' ')}. Review the activity above before retrying.</p>}
-  </div>;
-});
-
-export function Chat({
+export const Chat = memo(function Chat({
+  quoteDrafts: controlledQuotes,
+  onQuoteDraftsChange,
   attachmentDrafts: controlledAttachments,
   onAttachmentDraftsChange,
   externalDragActive = false,
   composerPermissions,
   reasoningMode,
   conversationKey = 'new',
+  searchHit, sourceToolId, onSearchHitShown, loadNewerMessages, openTranscript, findRequest = 0, loadOlderMessages, loadingOlderMessages,
   draftOwner = conversationKey,
   draftProjectId,
   contextUsage,
-  modelLabel = 'Local model',
+  modelLabel = 'Choose a model',
   modelIdentity = modelLabel,
   selectionIssue = false,
   messages,
@@ -704,6 +204,16 @@ export function Chat({
   connectorTools = EMPTY_TOOLS,
   onSend,
   onCancel,
+  onQuotaSnooze,
+  liveSteering,
+  onFollowUp,
+  followUps = [],
+  onSteerQueued,
+  onChangeQueue,
+  onPauseQueue,
+  queueWarning,
+  queueReason,
+  onResumeQueue,
   pendingTurn,
   recoveryBusy = false,
   onRecoverPending,
@@ -714,7 +224,6 @@ export function Chat({
   onConfigure,
   planMode = false,
   onTogglePlanMode,
-  onConfigureLocalModel,
   draft: controlledDraft,
   onDraftChange,
   onRestoreDraft,
@@ -755,19 +264,30 @@ export function Chat({
   onForkMessage,
   forkBusy = false,
 }: Props) {
+  // The last loaded turn is the latest one only when nothing newer is unloaded.
+  // Retry, continue, undo and review all act on the latest turn.
+  const atLatest = !loadNewerMessages;
   const presentation = usePresentationMode(conversationKey);
   const sidebar = useSidebarRouter();
   const sidebarRef = useRef(sidebar);
   sidebarRef.current = sidebar;
   const { events: sessionActivity, hasEarlier, loadingEarlier, historyError, loadEarlier } = useSessionActivity(conversationKey, generating);
   const knownFilesRef = useRef<Map<string, string>>(new Map());
+  const toolMessagesRef = useRef<Message[]>([]);
+  const toolMessages = useMemo(() => {
+    const next = messages.filter(m => m.role === 'tool');
+    const prev = toolMessagesRef.current;
+    if (next.length === prev.length && next.every((m, i) => m === prev[i])) return prev;
+    toolMessagesRef.current = next;
+    return next;
+  }, [messages]);
   const knownFiles = useMemo(() => {
-    const next = collectKnownFiles(messages, sessionActivity, projectPath);
+    const next = collectKnownFiles(toolMessages, sessionActivity, projectPath);
     if (sameFileMap(knownFilesRef.current, next)) return knownFilesRef.current;
     knownFilesRef.current = next;
     return next;
-  }, [messages, sessionActivity, projectPath]);
-  const planFallback = todosFromPlanEvents(sessionActivity);
+  }, [toolMessages, sessionActivity, projectPath]);
+  const planFallback = useMemo(() => todosFromPlanEvents(sessionActivity), [sessionActivity]);
   const todos = useConversationTodos(conversationKey, generating, planFallback);
   const [localAttachments, setLocalAttachments] = useState<Record<string, Attachment[]>>({});
   const [latestRun, setLatestRun] = useState<RunRecord | null>(null);
@@ -777,7 +297,7 @@ export function Chat({
     let disposed = false;
     api.getConversationRun(conversationKey).then(run => { if (!disposed) setLatestRun(run); }).catch(() => { /* Older backends may not have run records. */ });
     return () => { disposed = true; };
-  }, [conversationKey, generating, messages.length]);
+  }, [conversationKey, generating]);
   const attachmentDrafts = controlledAttachments ?? localAttachments;
   const setAttachmentDrafts = onAttachmentDraftsChange ?? setLocalAttachments;
   const latestDraftOwner = useRef(draftOwner);
@@ -814,9 +334,15 @@ export function Chat({
     }));
     return true;
   }, [attachmentDrafts, setAttachmentDrafts]);
-  const [quoteDrafts, setQuoteDrafts] = useState<Record<string, QuotedSelection[]>>({});
+  const [localQuotes, setLocalQuotes] = useState<Record<string, QuotedSelection[]>>({});
+  const quoteDrafts = controlledQuotes ?? localQuotes;
+  const setQuoteDrafts = onQuoteDraftsChange ?? setLocalQuotes;
   const quotes = quoteDrafts[draftOwner] ?? EMPTY_QUOTES;
   const addQuote = useCallback((text: string) => {
+    if (quotes.length >= MAX_QUOTES_PER_DRAFT) {
+      setAttachmentError('This draft has six excerpts. Remove one or stash the draft first.');
+      return;
+    }
     const owner = latestDraftOwner.current;
     setQuoteDrafts(current => {
       const existing = current[owner] ?? EMPTY_QUOTES;
@@ -825,7 +351,7 @@ export function Chat({
       return { ...current, [owner]: next };
     });
     input.current?.focus();
-  }, []);
+  }, [quotes.length, setQuoteDrafts]);
   const removeQuote = useCallback((id: string) => {
     const owner = latestDraftOwner.current;
     setQuoteDrafts(current => {
@@ -839,7 +365,7 @@ export function Chat({
       }
       return { ...current, [owner]: next };
     });
-  }, []);
+  }, [setQuoteDrafts]);
   const [attachmentError, setAttachmentError] = useState('');
   useEffect(() => {
     setAttachmentError('');
@@ -879,33 +405,28 @@ export function Chat({
     document.addEventListener('keydown', escape);
     return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', escape); };
   }, [showModelPicker]);
-  const downloadedModels: InstalledModel[] = [];
-  const libraryError = '';
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const isHome = !loading && !messages.length && !generating && !pendingTurn;
   const showComposerMeta = isHome && conversationKey === 'new';
   const [gitBranch, setGitBranch] = useState<string | null>(null);
   useEffect(() => {
-    if (!showComposerMeta || !nativeAvailable || !projectPath || typeof api.workspaceGit !== 'function') {
-      setGitBranch(null);
-      return;
-    }
-    let disposed = false;
-    const refreshBranch = () => {
-      void api
-        .workspaceGit(undefined, projectPath)
-        .then(info => {
-          if (!disposed) setGitBranch(info?.branch?.trim() || null);
-        })
-        .catch(() => {
-          if (!disposed) setGitBranch(null);
-        });
+    setGitBranch(null);
+    if (!showComposerMeta || !nativeAvailable || !projectPath || !api.workspaceGitAction) return;
+    let revision = 0;
+    const refreshBranch = async () => {
+      const request = ++revision;
+      try {
+        const { branch } = await api.workspaceGitAction<{ branch: string }>(projectPath, { action: 'currentBranch' });
+        if (request === revision) setGitBranch(branch.trim() || null);
+      } catch {
+        if (request === revision) setGitBranch(null);
+      }
     };
-    refreshBranch();
+    void refreshBranch();
     window.addEventListener('focus', refreshBranch);
     window.addEventListener(GIT_BRANCH_CHANGED_EVENT, refreshBranch);
     return () => {
-      disposed = true;
+      revision++;
       window.removeEventListener('focus', refreshBranch);
       window.removeEventListener(GIT_BRANCH_CHANGED_EVENT, refreshBranch);
     };
@@ -923,7 +444,7 @@ export function Chat({
   }, [draftOwner]);
 
   async function attach(files: File[]) {
-    if (reading.current || generating || loading || disabled || submitting.current.has(draftOwner)) return;
+    if (reading.current || loading || disabled || (!generating && submitting.current.has(draftOwner))) return;
     if (attachments.length + files.length > 8) {
       setAttachmentError('Attach up to 8 files per message.');
       return;
@@ -946,7 +467,7 @@ export function Chat({
   }
 
   async function attachFromNativeClipboard() {
-    if (!nativeAvailable || reading.current || generating || loading || disabled || submitting.current.has(draftOwner)) return;
+    if (!nativeAvailable || reading.current || loading || disabled || (!generating && submitting.current.has(draftOwner))) return;
     try {
       const image = await api.readClipboardImage();
       if (!image || latestDraftOwner.current !== draftOwner) return;
@@ -971,6 +492,8 @@ export function Chat({
       window.clearTimeout(pasteFallbackTimer.current);
       pasteFallbackTimer.current = null;
     }
+    protectPaste(event, setDraft, setAttachmentError);
+    if (event.defaultPrevented) return;
     const files = extractClipboardFiles(event.clipboardData);
     if (files.length) {
       event.preventDefault();
@@ -1007,11 +530,6 @@ export function Chat({
   const draft = controlledDraft ?? localDraft;
   const setDraft = onDraftChange ?? setLocalDraft;
   const history = useDraftHistory(draftOwner, draft, setDraft);
-  const [queuedDrafts, setQueuedDrafts] = useState<string[]>([]);
-  const prevGenerating = useRef(generating);
-  useEffect(() => {
-    setQueuedDrafts([]);
-  }, [conversationKey]);
   const chatSettings = useChatSettings();
   const [sketchOpen, setSketchOpen] = useState(false);
   const [sketchError, setSketchError] = useState('');
@@ -1138,18 +656,21 @@ export function Chat({
     return () => { cancelled = true; };
   }, [mentionMatch?.trigger, slashSkillQuery, skillCatalog]);
 
+  const connectedAgent = activeHarness !== 'lmcode';
+  const slashPopoverRef = useRef<HTMLDivElement>(null);
+  const mentionPopoverRef = useRef<HTMLDivElement>(null);
   const slashItems = useMemo(() => {
-    const commands = slashMatches.map(command => ({
+    const available = connectedAgent ? slashMatches.filter(availableToConnectedAgents) : slashMatches;
+    const commands = available.map(command => ({
       kind: 'command' as const,
       key: command.command,
       command,
       label: command.command,
-      tag: command.category === 'workflow' || command.category === 'design' || command.action === 'sketch'
-        ? command.label
-        : undefined,
-      description: command.description,
+      tag: undefined as string | undefined,
+      description: singleLineText(command.description),
     }));
-    if (slashSkillQuery === null) return commands;
+    // LM Code's skills run in its own API loop. A connected agent has its own.
+    if (slashSkillQuery === null || connectedAgent) return commands;
     const skills = (skillCatalog ?? [])
       .filter(s => `${s.id} ${s.description}`.toLowerCase().includes(slashSkillQuery))
       .slice(0, 6)
@@ -1159,10 +680,10 @@ export function Chat({
         skillId: skill.id,
         label: `/${skill.id}`,
         tag: 'Skill',
-        description: skill.description,
+        description: singleLineText(skill.description),
       }));
     return [...commands, ...skills];
-  }, [slashMatches, slashSkillQuery, skillCatalog]);
+  }, [slashMatches, slashSkillQuery, skillCatalog, connectedAgent]);
   const showSlashPopover = !generating && !loading && slashItems.length > 0 && slashDismissedFor !== draft;
   const activeSlashIndex = slashItems.length ? Math.min(slashIndex, slashItems.length - 1) : 0;
 
@@ -1175,16 +696,33 @@ export function Chat({
         return { label: item.path, detail: dir, inChat: item.inChat };
       });
     }
+    if (connectedAgent) return [];
     const q = mentionMatch.query.toLowerCase();
     return (skillCatalog ?? [])
       .filter(s => `${s.id} ${s.description}`.toLowerCase().includes(q))
       .slice(0, 8)
-      .map(s => ({ label: s.id, detail: s.description }));
-  }, [mentionMatch, projectPath, rawFilePaths, knownFiles, skillCatalog]);
+      .map(s => ({ label: s.id, detail: singleLineText(s.description) }));
+  }, [mentionMatch, projectPath, rawFilePaths, knownFiles, skillCatalog, connectedAgent]);
 
   const showNoProjectMentionHint = !showSlashPopover && !loading && mentionMatch?.trigger === '@' && !projectPath && mentionDismissedFor !== draft;
   const showMentionPopover = !showSlashPopover && !loading && Boolean(mentionMatch) && mentionSuggestions.length > 0 && mentionDismissedFor !== draft;
   const activeMentionIndex = mentionSuggestions.length ? Math.min(mentionIndex, mentionSuggestions.length - 1) : 0;
+
+  useEffect(() => {
+    if (!showSlashPopover) return;
+    const active = slashPopoverRef.current?.querySelector<HTMLElement>('.kw-slash-option.is-active');
+    if (active && typeof active.scrollIntoView === 'function') {
+      active.scrollIntoView({ block: 'nearest' });
+    }
+  }, [showSlashPopover, activeSlashIndex]);
+
+  useEffect(() => {
+    if (!showMentionPopover) return;
+    const active = mentionPopoverRef.current?.querySelector<HTMLElement>('.kw-slash-option.is-active');
+    if (active && typeof active.scrollIntoView === 'function') {
+      active.scrollIntoView({ block: 'nearest' });
+    }
+  }, [showMentionPopover, activeMentionIndex]);
 
   function openSketchPadFromDraft() {
     setSketchError('');
@@ -1274,10 +812,19 @@ export function Chat({
     follow.current = !browsingTurns.current;
     target.tabIndex = -1;
     target.focus({ preventScroll: true });
-    viewport.scrollTo({ top, behavior: prefersReducedMotion() ? 'instant' : 'smooth' });
+    viewport.scrollTo({ top, behavior: target.closest('.virtual-turns') || prefersReducedMotion() ? 'instant' : 'smooth' });
   }, []);
   const input = useRef<HTMLTextAreaElement>(null);
   const submitting = useRef(new Set<string>());
+  const stash = usePromptStash(draftOwner, { draft, attachments, quotes },
+    Boolean(loading || disabled || readingFiles), next => {
+      setAttachmentError('');
+      setAttachmentDrafts(current => ({ ...current, [draftOwner]: next.attachments }));
+      setQuoteDrafts(current => ({ ...current, [draftOwner]: next.quotes }));
+      setDraft(next.draft);
+      setCaret(next.draft.length);
+    }, () => input.current?.focus());
+  const canStash = nativeAvailable && !!api.stashPrompt;
 
   async function handleCompact() {
     if (conversationKey === 'new' || compacting || loading || generating) return;
@@ -1294,34 +841,36 @@ export function Chat({
     }
   }
 
-  const lastPrompt = [...messages].reverse().find(message => message.role === 'user');
-  const lastResponse = [...messages].reverse().find(message => message.role === 'assistant');
-  const lastTool = [...messages].reverse().find(message => message.role === 'tool');
-  const canRetry = lastPrompt && lastResponse && (
+  const { lastPrompt, lastResponse, lastTool } = useMemo(() => {
+    let prompt: Message | undefined;
+    let response: Message | undefined;
+    let tool: Message | undefined;
+    for (let i = messages.length - 1; i >= 0 && (!prompt || !response || !tool); i -= 1) {
+      const m = messages[i];
+      if (!prompt && m.role === 'user') prompt = m;
+      else if (!response && m.role === 'assistant') response = m;
+      else if (!tool && m.role === 'tool') tool = m;
+    }
+    return { lastPrompt: prompt, lastResponse: response, lastTool: tool };
+  }, [messages]);
+  const canRetry = atLatest && lastPrompt && lastResponse && (
     ['error', 'interrupted'].includes(lastResponse.status) ||
     (lastTool && ['error', 'streaming'].includes(lastTool.status))
   );
-  const previousTurns = useRef<Message[][]>([]);
-  const previousActivity = useRef<SessionEvent[][]>([]);
-  const turns = useMemo(() => {
-    const grouped: Message[][] = [];
-    for (const message of messages) {
-      if (message.role === 'user' || !grouped.length) grouped.push([]);
-      grouped[grouped.length - 1].push(message);
-    }
-    const previous = new Map(previousTurns.current.map(turn => [turn[0]?.id, turn]));
-    const stable = grouped.map(turn => { const old = previous.get(turn[0]?.id); return old && old.length === turn.length && old.every((message, i) => message === turn[i]) ? old : turn; });
-    previousTurns.current = stable;
-    return stable;
-  }, [messages]);
-  const turnActivity = useMemo(() => {
-    const next = partitionActivity(turns, sessionActivity).map((events, index) => {
-      const old = previousActivity.current[index];
-      return old && old.length === events.length && old.every((event, i) => event === events[i]) ? old : events;
-    });
-    previousActivity.current = next;
-    return next;
-  }, [turns, sessionActivity]);
+  const windowRef = useRef<TurnWindow>(null);
+  const { turns, ids: turnIds, activity: turnActivity, first, showEarlier, reveal } =
+    useTranscript(messages, sessionActivity, conversationKey, searchHit, scroll, !atLatest);
+  const revealTurn = useCallback((index: number) => {
+    if (index < first) reveal(index);
+    windowRef.current?.show(index);
+  }, [first, reveal]);
+  const find = useFindInThread({
+    conversationKey, turns, busy: loading || generating, paging: Boolean(loadingOlderMessages),
+    viewport: scroll, content: messagesRef, request: findRequest, openTranscript,
+    showTurn: index => { follow.current = false; browsingTurns.current = true; revealTurn(index); },
+  });
+  const findTurn = find.turnIndex;
+  const findText = findTurn >= 0 ? find.text : undefined;
   const resumableRuns = useMemo(() => {
     const lastSegments = new Map<string, SessionEvent>();
     for (const event of sessionActivity) {
@@ -1332,7 +881,7 @@ export function Chat({
     }
     return new Set([...lastSegments.values()].filter(event => (event.payload as TaskOutcome).resumeTaskId).map(event => event.runId));
   }, [sessionActivity]);
-  const recoverable = lastResponse?.status === 'error' && sessionActivity.some(event => {
+  const recoverable = atLatest && lastResponse?.status === 'error' && sessionActivity.some(event => {
     if (event.eventType !== 'turn_end') return false;
     const payload = event.payload as { messageId?: string; recoveryAvailable?: boolean };
     return payload.messageId === lastResponse.id && payload.recoveryAvailable === true;
@@ -1426,6 +975,10 @@ export function Chat({
     setShowJumpToLatest(false);
   }, [conversationKey]);
 
+  useLayoutEffect(() => {
+    if (searchHit) follow.current = false;
+  }, [conversationKey, searchHit]);
+
   // One writer, before paint. Token changes that don't resize the transcript
   // should never force a synchronous layout or interrupt a user's scroll.
   useLayoutEffect(() => {
@@ -1445,24 +998,36 @@ export function Chat({
     return () => observer.disconnect();
   }, [conversationKey, loading, Boolean(messages.length || generating || pendingTurn)]);
 
+  const lastHeightMeasureRef = useRef<{ key: string; lines: number; len: number }>({ key: '', lines: 0, len: 0 });
   useEffect(() => {
     const el = input.current;
     if (!el) return;
     // Empty draft resets to CSS min-height without forcing a scrollHeight read.
     if (!draft) {
-      el.style.height = '';
+      lastHeightMeasureRef.current = { key: conversationKey, lines: 0, len: 0 };
+      if (el.style.height) el.style.height = '';
       return;
     }
+    let lines = 1;
+    for (let i = 0; i < draft.length; i++) if (draft.charCodeAt(i) === 10) lines++;
+    const prev = lastHeightMeasureRef.current;
+    // Skip forced synchronous layout when editing within the same short line count.
+    if (prev.key === conversationKey && prev.lines === lines && Math.abs(draft.length - prev.len) < 12 && draft.length < 72 && el.style.height) {
+      return;
+    }
+    lastHeightMeasureRef.current = { key: conversationKey, lines, len: draft.length };
     el.style.height = 'auto';
     el.style.height = `${el.scrollHeight}px`;
   }, [draft, conversationKey]);
 
   useEffect(() => {
     let disposed = false;
-    setContextPreview(null); setPreflightIssue('');
-    if (activeHarness !== 'lmcode') return;
+    if (activeHarness !== 'lmcode') { setContextPreview(null); setPreflightIssue(''); return; }
     const draftWithQuotes = prependQuotesToDraft(draft, quotes);
-    if ((!draftWithQuotes.trim() && !attachments.length) || !ready || loading || generating) return;
+    if ((!draftWithQuotes.trim() && !attachments.length) || !ready || loading || generating) {
+      setContextPreview(null); setPreflightIssue('');
+      return;
+    }
     const timer = setTimeout(() => {
       let payload: string;
       try { payload = composeMessage(draftWithQuotes, attachments); } catch { return; }
@@ -1475,24 +1040,17 @@ export function Chat({
     return () => { disposed = true; clearTimeout(timer); };
   }, [activeHarness, draft, quotes, attachments, ready, loading, generating, conversationKey, draftOwner, draftProjectId, connectorIds, connectorTools, preset, planMode, reasoningMode, modelIdentity, preflightRevision, presentation.effectiveMode]);
 
-  // Auto-send queued follow-ups in FIFO order once generation finishes cleanly
-  useEffect(() => {
-    const wasGenerating = prevGenerating.current;
-    prevGenerating.current = generating;
-    if (wasGenerating && !generating && queuedDrafts.length > 0 && ready && !loading && !disabled && !chatError) {
-      const [next, ...rest] = queuedDrafts;
-      setQueuedDrafts(rest);
-      void onSend(next);
-    }
-  }, [generating, queuedDrafts, ready, loading, disabled, chatError, onSend]);
-
-  async function submit() {
+  const canSteer = liveSteering && !attachments.some(file => file.imageUrl || file.mediaUrl);
+  const steerDefault = chatSettings.followUpBehavior === 'steer';
+  async function submit(steer = steerDefault) {
+    if (stash.notice || stash.error) stash.dismiss();
     const parsedSlash = parseLeadingSlashCommand(draft);
     if (parsedSlash?.command.action === 'sketch') {
       openSketchPadFromDraft();
       return;
     }
-    if (!generating && parsedSlash?.command.action === 'compact') {
+    // Agents have their own /compact; it must reach them as typed.
+    if (!generating && !connectedAgent && parsedSlash?.command.action === 'compact') {
       setDraft('');
       void handleCompact();
       return;
@@ -1511,25 +1069,8 @@ export function Chat({
       effectiveDraft = parsedSlash.rest;
     }
     const draftWithQuotes = prependQuotesToDraft(effectiveDraft, quotes);
-    if (generating) {
-      if (attachments.length > 0) {
-        setAttachmentError('Wait for the current response to finish before sending attachments.');
-        return;
-      }
-      if (draftWithQuotes.trim()) {
-        setQueuedDrafts(current => [...current, draftWithQuotes.trim()]);
-        setDraft('');
-        if (quotes.length > 0) {
-          setQuoteDrafts(current => {
-            const next = { ...current };
-            delete next[draftOwner];
-            return next;
-          });
-        }
-      }
-      return;
-    }
-    if ((!draftWithQuotes.trim() && !attachments.length) || !ready || loading || disabled || preflightIssue || reading.current || submitting.current.has(draftOwner)) return;
+    if ((!draftWithQuotes.trim() && !attachments.length) || reading.current || loading || disabled) return;
+    if (generating ? !onFollowUp : !ready || preflightIssue || submitting.current.has(draftOwner)) return;
     let content: string;
     try {
       content = composeMessage(draftWithQuotes, attachments);
@@ -1537,7 +1078,6 @@ export function Chat({
       setAttachmentError((error as Error).message);
       return;
     }
-    submitting.current.add(draftOwner);
     const originalDraft = draft;
     const originalQuotes = quotes;
     setAttachmentError('');
@@ -1550,6 +1090,11 @@ export function Chat({
       });
     }
     setDraft('');
+    if (generating) {
+      onFollowUp?.(content, steer);
+      return;
+    }
+    submitting.current.add(draftOwner);
     try {
       if (planModeOverride !== undefined) {
         await onSend(content, { planMode: planModeOverride });
@@ -1571,7 +1116,7 @@ export function Chat({
   }
 
   const account = externalHarnesses?.find(status => status.id === activeHarness);
-  const external = activeHarness !== 'lmcode';
+  const external = connectedAgent;
   const accountName = account?.name || activeHarness;
   const connected = externalHarnesses?.filter(status => status.connected && status.enabled) ?? [];
   const railHarnesses = useMemo(
@@ -1614,7 +1159,8 @@ export function Chat({
   const reasoningIsVisible = genericActivity && Boolean(streamingAnswer?.reasoning.trim()) && !answerHasText;
   const currentEvents = turnActivity[turns.length - 1];
   const currentItems = useMemo(() => reduceTurnItems(currentEvents ?? []), [currentEvents]);
-  const currentTools = useMemo(() => activityTools(currentEvents ?? [], currentTurn, currentItems, generating), [currentEvents, currentTurn, currentItems, generating]);
+  const currentToolMessages = useStableList(currentTurn.filter(message => message.role === 'tool'));
+  const currentTools = useMemo(() => activityTools(currentEvents ?? [], currentToolMessages, currentItems, generating), [currentEvents, currentToolMessages, currentItems, generating]);
   const awaitingApproval = currentTools.some(tool => tool.status === 'streaming' && toolRecord(tool).request?.decision === 'pending');
   const working = generating && (currentTools.some(tool => tool.status === 'streaming') ||
     currentItems.some(item => item.kind === 'tool' && item.status === 'running'));
@@ -1623,7 +1169,7 @@ export function Chat({
   const toolStatus = /^(Executing|Running|Finished) (\S+)$/.exec(liveActivity?.activity ?? '');
   const toolIsActive = toolStatus?.[1] !== 'Finished';
   const toolPhase = /^executing[ _]?tools$/i.test(liveActivity?.state ?? '');
-  const runningCommand = !waiting && toolIsActive && (toolStatus
+  const runningCommand = !genericActivity && !waiting && toolIsActive && (toolStatus
     ? toolKindOf(toolStatus[2].replace(/[… .]+$/, '')) === 'command'
     : toolPhase || /^Running /i.test(liveActivity?.activity ?? ''));
   const toolInProgress = generating && !isHome && !waiting && (working || toolPhase || runningCommand);
@@ -1644,13 +1190,33 @@ export function Chat({
 
   const isDropActive = dragging || externalDragActive;
 
+  // Draft edits and composer popovers do not alter the visible transcript.
+  const transcriptRows = useMemo(() => (
+    <Suspense fallback={<p role="status">Loading messages…</p>}>
+      <VirtualTurns key={conversationKey} ref={windowRef} viewport={scroll} turns={turns} ids={turnIds} first={first} hit={searchHit} targetId={sourceToolId} onHitShown={loading ? undefined : onSearchHitShown}>
+        {(turn, turnIndex) => {
+          const latest = atLatest && turnIndex === turns.length - 1;
+          const events = turnActivity[turnIndex];
+          const previousUserCreatedAt = turnIndex > 0 ? turns[turnIndex - 1].find(message => message.role === 'user')?.createdAt : undefined;
+          const canResume = !generating && !pendingTurn && (latest || events.some(event => event.eventType === 'turn_end' && resumableRuns.has(event.runId)));
+          return <ConversationTurn findText={turnIndex === findTurn ? findText : undefined} searchHit={searchHit && turn.some(m => m.id === searchHit) ? sourceToolId ?? searchHit : undefined} key={turn[0].id} liveItems={latest ? currentItems : undefined} liveTools={latest ? currentTools : undefined} messages={turn} events={events} run={latest ? latestRun : undefined} latest={latest} generating={generating && latest} waiting={latest && (waiting || awaitingApproval)} canAct={ready && !generating && !loading && !disabled} canFork={!generating && !loading && !disabled} forkBusy={forkBusy} workspacePath={projectPath} knownFiles={knownFiles} previousUserCreatedAt={previousUserCreatedAt} onSendPrompt={sendTranscriptPrompt} onOpenCanvas={openCanvas} onOpenFile={onOpenFile} onOpenReview={onOpenReview} onForkMessage={onForkMessage} onResume={canResume ? onResume : undefined} />;
+        }}
+      </VirtualTurns>
+    </Suspense>
+  ), [
+    conversationKey, turns, turnIds, first, findTurn, findText, searchHit, sourceToolId, loading, onSearchHitShown, turnActivity,
+    generating, pendingTurn, resumableRuns, currentItems, currentTools, latestRun, waiting,
+    awaitingApproval, atLatest, ready, disabled, forkBusy, projectPath, knownFiles, sendTranscriptPrompt,
+    openCanvas, onOpenFile, onOpenReview, onForkMessage, onResume,
+  ]);
+
   return (
     <ImageLightboxAttachContext.Provider value={attachEditedImage}>
     <div
       className="chat-shell"
       id="active-session-content"
       role="tabpanel"
-      aria-label="Active conversation"
+      aria-label="Active thread"
       data-drop-zone="chat"
       data-drop-active={isDropActive ? 'true' : undefined}
       onPaste={handlePaste}
@@ -1699,27 +1265,35 @@ export function Chat({
           onCancel();
         }}
       >
+      <FindBar find={find} onClosed={() => input.current?.focus()} />
       {!loading && turns.length > 1 && <TurnNavigator
         key={conversationKey}
         turns={turns}
         activity={turnActivity}
         scrollRef={scroll}
         messagesRef={messagesRef}
+        first={first}
+        reveal={revealTurn}
         onNavigate={navigateTurn}
       />}
       <div
         className="chat-scroll"
         ref={scroll}
         role={isHome ? undefined : 'region'}
-        aria-label={isHome ? undefined : 'Conversation transcript'}
+        aria-label={isHome ? undefined : 'Thread transcript'}
         tabIndex={isHome ? undefined : 0}
         onClickCapture={event => {
           const target = event.target as HTMLElement;
           const summary = target.closest('summary');
           if (target.closest('.activity-batch-toggle[aria-expanded=false], .turn-work-toggle[aria-expanded=false], .file-changes-more, .file-changes-summary-btn') ||
-            (summary && !target.closest('button, a') && !summary.closest('details')?.open)) {
+            (summary && !target.closest('button, a') && !summary.parentElement?.matches('[open]:not([data-closing])'))) {
             follow.current = false;
-            setShowJumpToLatest(true);
+            // Measure once the row has finished opening. Short disclosures
+            // often still fit; one frame in, every disclosure would.
+            const messages = messagesRef.current;
+            requestAnimationFrame(() => messages && afterMotion(messages, () => {
+              if (scroll.current && !follow.current) handleTranscriptScroll();
+            }));
           }
         }}
         onWheel={event => {
@@ -1732,49 +1306,52 @@ export function Chat({
         onScroll={handleTranscriptScroll}
       >
         {loading ? (
-          <p className="loading-state" role="status">Opening conversation…</p>
+          <p className="loading-state" role="status">Opening thread…</p>
         ) : messages.length || generating || pendingTurn ? (
           <div className="messages" ref={messagesRef}>
             {hasEarlier && <div className="earlier-activity">
               <button type="button" className="secondary" disabled={loadingEarlier} onClick={loadEarlier}>{loadingEarlier ? 'Loading earlier activity…' : 'Load earlier activity'}</button>
               {historyError && <p role="status">{historyError}</p>}
             </div>}
-            {turns.map((turn, turnIndex) => {
-              const latest = turnIndex === turns.length - 1;
-              const events = turnActivity[turnIndex];
-              const previousUserCreatedAt = turnIndex > 0 ? turns[turnIndex - 1].find(message => message.role === 'user')?.createdAt : undefined;
-              const canResume = !generating && !pendingTurn && (latest || events.some(event => event.eventType === 'turn_end' && resumableRuns.has(event.runId)));
-              return <ConversationTurn key={turn[0].id} liveItems={latest ? currentItems : undefined} liveTools={latest ? currentTools : undefined} messages={turn} events={events} run={latest ? latestRun : undefined} latest={latest} generating={generating && latest} waiting={latest && (waiting || awaitingApproval)} canAct={ready && !generating && !loading && !disabled} canFork={!generating && !loading && !disabled} forkBusy={forkBusy} workspacePath={projectPath} knownFiles={knownFiles} previousUserCreatedAt={previousUserCreatedAt} onSendPrompt={sendTranscriptPrompt} onOpenCanvas={openCanvas} onOpenFile={onOpenFile} onOpenReview={onOpenReview} onForkMessage={onForkMessage} onResume={canResume ? onResume : undefined} />;
-            })}
-            {pendingTurn && !generating && <section className="saved-request" aria-label="Saved unsent request">
-              <h2>Unsent request saved</h2>
-              <p>This request was saved before sending. Review it, then send it with the current model and tool settings or discard it.</p>
-              <details><summary>Review request</summary><MessageBody message={{ id: pendingTurn.id, conversationId: pendingTurn.conversationId, role: 'user', content: pendingTurn.content, reasoning: '', status: 'complete', createdAt: pendingTurn.createdAt }} /></details>
+            {first === 0 && loadOlderMessages && <div className="earlier-activity">
+              <button className="secondary" type="button" disabled={loadingOlderMessages || generating} onClick={() => {
+                follow.current = false;
+                showEarlier();
+                void loadOlderMessages();
+              }}>{loadingOlderMessages ? 'Loading earlier messages…' : 'Load earlier messages'}</button>
+            </div>}
+            {first > 0 && <div className="earlier-activity">
+              <button className="secondary" type="button" onClick={() => { follow.current = false; showEarlier(); }}>
+                Show earlier messages ({first} turns)
+              </button>
+            </div>}
+            {transcriptRows}
+            {loadNewerMessages && <div className="earlier-activity">
+              <button className="secondary" type="button" disabled={loadingOlderMessages || generating} onClick={()=>void loadNewerMessages()}>Load newer messages</button>
+            </div>}
+            {pendingTurn && !generating && <Suspense fallback={<p role="status">Loading saved request…</p>}><section className="saved-request" aria-label="Saved unsent request">
+              <h2>This message was not sent</h2>
+              <p>{ready ? 'It is saved here, ready to send.' : 'It is saved here. Connect an account or choose a model below to send it.'}</p>
+              <div className="saved-request-body"><MessageBody message={{ id: pendingTurn.id, conversationId: pendingTurn.conversationId, role: 'user', content: pendingTurn.content, reasoning: '', status: 'complete', createdAt: pendingTurn.createdAt }} /></div>
               <div className="saved-request-actions">
-                <button type="button" className="secondary" disabled={!ready || loading || recoveryBusy} onClick={onRecoverPending}>Send saved request</button>
-                <button type="button" className="secondary" disabled={loading || recoveryBusy} onClick={onDiscardPending}>Discard saved request</button>
+                <button type="button" className="primary" aria-label="Send saved request" disabled={!ready || loading || recoveryBusy} onClick={onRecoverPending}>Send now</button>
+                <button type="button" className="secondary" disabled={loading || recoveryBusy} aria-label="Discard saved request" onClick={onDiscardPending}>Discard</button>
               </div>
-            </section>}
+            </section></Suspense>}
             {showLiveStatus && (
               <div className="activity-live" data-between-tools={betweenTools} role="status">
                 {genericActivity || waiting || !(toolPhase || toolStatus || runningCommand) ? <>
                   {genericActivity && <ThinkingIndicator />}
                   <span className="activity-live-text">{liveLabel}</span>
                   {waiting && phase && !liveLabel.toLowerCase().startsWith(phase.toLowerCase()) && <span className="activity-badge">{phase}</span>}
-                </> : <details className="live-tool-details" key={liveLabel}>
-                  <summary>
-                    <TraceIcon kind={runningCommand ? 'command' : 'tool'} size={17} />
-                    <ActivityLabel>{liveLabel}</ActivityLabel>
-                    <ChevronRight size={14} aria-hidden="true" />
-                  </summary>
-                </details>}
+                </> : <LiveToolRow key={liveLabel} kind={runningCommand ? 'command' : 'tool'} label={liveLabel} />}
               </div>
             )}
           </div>
         ) : (
           <div className="welcome">
             <ChatMark />
-            <h1 aria-label="New conversation">What are we working on?</h1>
+            <h1 aria-label="New thread">What are we working on?</h1>
           </div>
         )}
       </div>
@@ -1788,7 +1365,7 @@ export function Chat({
       {!isHome && planMode && <footer className="transcript-status" aria-label="Transcript status">
         <span className="composer-plan-label">Plan before acting</span>
       </footer>}
-      {!isHome && showJumpToLatest && (
+      {!isHome && !loading && (showJumpToLatest || !atLatest) && (
         <button
           type="button"
           className={`transcript-jump${generating ? ' is-running' : ''}`}
@@ -1797,6 +1374,12 @@ export function Chat({
           data-running={generating ? 'true' : undefined}
           onClick={() => {
             if (!scroll.current) return;
+            if (!atLatest) {
+              browsingTurns.current = false;
+              follow.current = true;
+              void openTranscript?.();
+              return;
+            }
             scroll.current.scrollTo({ top: scroll.current.scrollHeight, behavior: prefersReducedMotion() ? 'instant' : 'smooth' });
             browsingTurns.current = false;
             follow.current = true;
@@ -1818,10 +1401,16 @@ export function Chat({
       </div>
 
       <div className="composer-region">
+        {atLatest && latestRun?.status === 'failed' && latestRun.conversationId === conversationKey && latestRun.modelProvider === activeHarness
+          && activeHarness && onQuotaSnooze && !generating && /usage limit|rate limit|quota exceeded/i.test(latestRun.error ?? '')
+          && messages[messages.length - 1]?.status === 'error' &&
+          <QuotaRecovery key={latestRun.id} run={latestRun} account={activeHarness}
+            blocked={!!(currentTools.length || currentItems.some(item => item.kind === 'tool') || voiceActive || pendingTurn || awaitingApproval || disabled || loading || !ready || draft || attachments.length || quotes.length || followUps.length || planMode || (latestRun.modelId && activeHarnessModel && latestRun.modelId !== activeHarnessModel))}
+            onSend={() => onSend('Continue')} onSnooze={onQuotaSnooze} />}
         {chatNotice && <div className="setup-hint" role="status">{chatNotice}</div>}
         {chatError && (
-          <div className="error-banner" role="alert" style={{ margin: '8px 0' }}>
-            <span>{chatError}</span>
+          <div className="error-banner composer-error" role="alert">
+            <span title={chatError}>{friendlyResponseError(chatError).summary}</span>
             {onDismissError && (
               <button type="button" className="icon-button" onClick={onDismissError} aria-label="Dismiss error">
                 <X size={16} />
@@ -1837,34 +1426,9 @@ export function Chat({
           </div>
         )}
         {!ready && !loading && !generating && (
-          <div className="setup-hint" aria-live="polite">
-            {refreshingHarnesses ? <span>Checking accounts…</span> : external && account?.connected ? (
-              <>
-                <span>{account.models.some(m => !m.hidden && !m.isCustom) ? 'Choose an available model for this account.' : 'No available models for this account.'}</span>
-                <button onClick={() => openPicker(activeHarness)}>Choose model</button>
-                <button onClick={() => void onRefreshHarnesses?.()}>Refresh</button>
-              </>
-            ) : external ? (
-              <>
-                <span>{!account ? 'This account is unavailable.' : !account.enabled ? `${accountName} is disabled.` :
-                  !account.installed ? `Install the CLI for ${accountName} to connect.` :
-                  account.verificationRequired ? `Complete Google verification for ${accountName} in Manage accounts.` :
-                  transientAgentError(account.error) ? `${accountName} is temporarily unavailable.` :
-                  `Sign in to ${accountName} to continue.`}</span>
-                {account?.enabled && transientAgentError(account.error) && onRefreshHarnesses &&
-                  <button onClick={() => void onRefreshHarnesses()}>Reconnect</button>}
-                <button onClick={() => onConfigureHarnesses?.(activeHarness)}>Manage accounts</button>
-              </>
-            ) : selectionIssue ? (
-              <><span>Choose a verified provider with model limits.</span><button onClick={onConfigureApi ?? onConfigure}>API providers</button></>
-            ) : (
-              <>
-                <span>Connect an account or add an API provider to start chatting.</span>
-                {onConfigureHarnesses && <button onClick={chooseAgent}>{connected.length ? 'Choose an agent' : 'Connect an agent'}</button>}
-                <button onClick={onConfigureApi ?? onConfigure}>Add an API provider</button>
-              </>
-            )}
-          </div>
+          <ComposerSetupHint refreshing={refreshingHarnesses} external={external} account={account} accountName={accountName}
+            hasAgents={connected.length > 0} selectionIssue={Boolean(selectionIssue)} onChooseModel={() => openPicker(activeHarness)} onChooseAgent={chooseAgent}
+            onRefresh={onRefreshHarnesses} onManageAccounts={onConfigureHarnesses && (() => onConfigureHarnesses(activeHarness))} onAddProvider={onConfigureApi ?? onConfigure} />
         )}
         <div className="codex-composer-wrapper">
           {voicePanel}
@@ -1889,231 +1453,45 @@ export function Chat({
               aria-label="Attach files"
               accept={attachmentAccept}
               multiple
-              disabled={readingFiles || generating || loading || disabled}
+              disabled={readingFiles || loading || disabled}
               onChange={event => {
                 void attach(Array.from(event.target.files ?? []));
                 event.target.value = '';
               }}
             />
-            {quotes.length > 0 && (
-              <div className="composer-quotes" aria-label="Quoted excerpts">
-                {quotes.map(quote => (
-                  <div className="composer-quote-chip" key={quote.id} title={quote.text}>
-                    <span className="composer-quote-mark" aria-hidden="true">“</span>
-                    <span className="composer-quote-text">{quotePreviewText(quote.text)}</span>
-                    <button
-                      type="button"
-                      className="icon-button composer-quote-remove"
-                      aria-label="Remove quote"
-                      title="Remove quote"
-                      onClick={() => removeQuote(quote.id)}
-                    >
-                      <X size={13} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-            {attachments.length > 0 && (
-              <div className="attachment-list" aria-label="Attached files">
-                {attachments.map(file => (
-                  <div className="attachment-chip" key={file.id}>
-                    {file.imageUrl ? (
-                      <button
-                        type="button"
-                        className="attachment-preview-trigger"
-                        aria-label={`Preview ${file.name}`}
-                        title={`Preview ${file.name}`}
-                        onClick={() => setPreviewImage({ attachmentId: file.id, src: file.imageUrl!, alt: file.name })}
-                      >
-                        <img src={file.imageUrl} alt="" width={40} height={40} className="attachment-thumb" />
-                        <span>
-                          <strong>{file.name}</strong>
-                          <small>
-                            {Math.max(1, Math.ceil(file.size / 1024))} KB · Image
-                            {file.imageEdit && file.imageUrl !== file.imageEdit.originalImageUrl && (
-                              <span className="attachment-edited-note"> · Edited</span>
-                            )}
-                          </small>
-                        </span>
-                      </button>
-                    ) : sidebar && !file.mediaUrl?.startsWith('data:video/') ? (
-                      <button
-                        type="button"
-                        className="attachment-preview-trigger"
-                        aria-label={`Open ${file.name} in right sidebar`}
-                        title={`Open ${file.name} in right sidebar`}
-                        onClick={() => {
-                          if (file.mediaUrl?.startsWith('data:application/pdf') || isPdfPath(file.name)) {
-                            sidebar.openDocument({
-                              kind: 'pdf',
-                              title: file.name,
-                              mediaUrl: file.mediaUrl,
-                              path: file.name,
-                              bytes: file.size,
-                            });
-                          } else {
-                            sidebar.openDocument({
-                              kind: 'document',
-                              title: file.name,
-                              content: file.content,
-                              path: file.name,
-                              language: languageFromPath(file.name),
-                              bytes: file.size,
-                            });
-                          }
-                        }}
-                      >
-                        <FileTypeIcon path={file.name} size={20} />
-                        <span>
-                          <strong>{file.name}</strong>
-                          <small>{Math.max(1, Math.ceil(file.size / 1024))} KB · {file.mediaUrl ? 'PDF' : languageFromPath(file.name) || 'Text'}</small>
-                        </span>
-                      </button>
-                    ) : (
-                      <>
-                        {file.mediaUrl?.startsWith('data:video/') ? <FileText size={18} /> : <FileTypeIcon path={file.name} size={20} />}
-                        <span>
-                          <strong>{file.name}</strong>
-                          <small>{Math.max(1, Math.ceil(file.size / 1024))} KB · {file.mediaUrl?.startsWith('data:video/') ? 'Video' : file.mediaUrl ? 'PDF' : 'Text'}</small>
-                        </span>
-                      </>
-                    )}
-                    <button
-                      type="button"
-                      className="icon-button"
-                      aria-label={`Remove ${file.name}`}
-                      disabled={readingFiles}
-                      onClick={() =>
-                        setAttachmentDrafts(current => ({
-                          ...current,
-                          [draftOwner]: attachments.filter(item => item.id !== file.id),
-                        }))
-                      }
-                    >
-                      <X size={14} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
+            <ComposerQuotes quotes={quotes} onRemove={removeQuote} onEditEnd={() => input.current?.focus()}
+              onComment={(id, comment) => setQuoteDrafts(current => ({ ...current, [draftOwner]: current[draftOwner].map(item =>
+                item.id === id ? { ...item, comment } : item) }))} />
+            <AttachmentChips files={attachments} disabled={readingFiles}
+              onPreviewImage={file => setPreviewImage({ attachmentId: file.id, src: file.imageUrl!, alt: file.name })}
+              onRemove={id => setAttachmentDrafts(current => ({ ...current, [draftOwner]: attachments.filter(item => item.id !== id) }))} />
+            {stash.notice && <p role="status" className="stash-notice">{stash.notice}</p>}
+            {stash.error && !stash.entries && <p role="alert" className="attachment-error">{stash.error}</p>}
             {attachmentError && <p className="attachment-error" role="alert">{attachmentError}</p>}
-            {queuedDrafts.length > 0 && (
-              <div className="queued-message-banner" role="status">
-                <Clock size={13} aria-hidden="true" />
-                <span className="queued-message-text">
-                  Queued next{queuedDrafts.length > 1 ? ` (${queuedDrafts.length})` : ''}: {queuedDrafts[0]}
-                </span>
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label="Cancel queued message"
-                  title="Cancel next queued message"
-                  onClick={() => {
-                    const [first, ...rest] = queuedDrafts;
-                    setDraft(current => current || first);
-                    setQueuedDrafts(rest);
-                  }}
-                >
-                  <X size={13} />
-                </button>
-              </div>
+            {followUps.length > 0 && onChangeQueue && onPauseQueue && (
+              <FollowUpQueue key={conversationKey} items={followUps} onChange={onChangeQueue}
+                onSteer={generating && liveSteering && !awaitingApproval ? onSteerQueued : undefined}
+                onPause={onPauseQueue} onResume={onResumeQueue} paused={Boolean(onResumeQueue)}
+                warning={queueWarning} reason={queueReason} disabled={!ready || loading || disabled} />
             )}
-            {mentionedFiles.length > 0 && (
-              <div className="composer-quotes composer-mentions" aria-label="Prioritized files">
-                {mentionedFiles.map(file => {
-                  const { name } = formatMentionPath(file.path);
-                  const display = file.lineSpec ? `${name}:${file.lineSpec}` : name;
-                  const parsedLine = file.lineSpec ? Number.parseInt(file.lineSpec, 10) : undefined;
-                  return (
-                    <div className="composer-quote-chip composer-mention-chip" key={file.raw} title={`Prioritized file: ${file.path}${file.lineSpec ? `:${file.lineSpec}` : ''}`}>
-                      <FileTypeIcon path={file.path} size={13} />
-                      {onOpenFile ? (
-                        <button
-                          type="button"
-                          className="composer-mention-link"
-                          onClick={() => onOpenFile(file.path, Number.isFinite(parsedLine) ? parsedLine : undefined)}
-                        >
-                          {display}
-                        </button>
-                      ) : (
-                        <span className="composer-quote-text">{display}</span>
-                      )}
-                      <button
-                        type="button"
-                        className="icon-button composer-quote-remove"
-                        aria-label={`Remove ${file.path}`}
-                        title={`Remove @${file.raw}`}
-                        onClick={() => {
-                          setDraft(current => removeFileMention(current, file.raw));
-                          input.current?.focus();
-                        }}
-                      >
-                        <X size={13} />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+            <ComposerMentions files={mentionedFiles} onOpenFile={onOpenFile} onRemove={raw => {
+              setDraft(current => removeFileMention(current, raw));
+              input.current?.focus();
+            }} />
             {showNoProjectMentionHint && (
               <div className="kw-slash-popover" role="note" aria-label="Workspace files">
                 <div className="kw-slash-empty">Open a project folder to mention workspace files with @.</div>
               </div>
             )}
-            {showMentionPopover && (
-              <div className="kw-slash-popover" role="listbox" aria-label={mentionMatch?.trigger === '@' ? 'Workspace files' : 'Skills'}>
-                {mentionSuggestions.map((item, idx) => {
-                  const isFile = mentionMatch?.trigger === '@';
-                  const { name } = isFile ? formatMentionPath(item.label) : { name: `${mentionMatch?.trigger}${item.label}` };
-                  return (
-                    <button
-                      key={item.label}
-                      id={`mention-opt-${idx}`}
-                      type="button"
-                      role="option"
-                      aria-selected={idx === activeMentionIndex}
-                      className={`kw-slash-option${idx === activeMentionIndex ? ' is-active' : ''}`}
-                      onMouseEnter={() => setMentionIndex(idx)}
-                      onClick={() => applyMention(item)}
-                      title={item.label}
-                    >
-                      {isFile && <FileTypeIcon path={item.label} size={14} />}
-                      <span className="kw-slash-cmd">{isFile ? name : `${mentionMatch?.trigger}${item.label}`}</span>
-                      {isFile && item.inChat && <span className="kw-slash-tag">In chat</span>}
-                      {item.detail && <span className="kw-slash-desc">{item.detail}</span>}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-            {showSlashPopover && (
-              <div className="kw-slash-popover" role="listbox" aria-label="Chat shortcuts">
-                {slashItems.map((item, idx) => (
-                  <button
-                    key={item.key}
-                    id={`kw-slash-opt-${idx}`}
-                    type="button"
-                    role="option"
-                    aria-selected={idx === activeSlashIndex}
-                    className={`kw-slash-option${idx === activeSlashIndex ? ' is-active' : ''}`}
-                    onMouseEnter={() => setSlashIndex(idx)}
-                    onClick={() => applySlashItem(item)}
-                  >
-                    <span className="kw-slash-cmd">{item.label}</span>
-                    {item.tag && item.tag.toLowerCase() !== item.label.slice(1).toLowerCase() && (
-                      <span className="kw-slash-tag">{item.tag}</span>
-                    )}
-                    <span className="kw-slash-desc">{item.description}</span>
-                  </button>
-                ))}
-              </div>
-            )}
+            {showMentionPopover && mentionMatch && <MentionSuggestions ref={mentionPopoverRef} trigger={mentionMatch.trigger}
+              items={mentionSuggestions} active={activeMentionIndex} onHover={setMentionIndex} onPick={applyMention} />}
+            {showSlashPopover && <SlashSuggestions ref={slashPopoverRef} items={slashItems} active={activeSlashIndex}
+              onHover={setSlashIndex} onPick={applySlashItem} />}
           <textarea
             ref={input}
             aria-label="Message"
             aria-activedescendant={showSlashPopover ? `kw-slash-opt-${activeSlashIndex}` : showMentionPopover ? `mention-opt-${activeMentionIndex}` : undefined}
-            placeholder={planMode ? 'Describe the task to plan…' : generating ? 'Type a follow-up to queue…' : isHome ? 'Ask anything…' : 'Ask a follow-up…'}
+            placeholder={planMode ? 'Describe the task to plan…' : generating ? (steerDefault ? (canSteer ? 'Steer now or queue a follow-up…' : 'Stop and send or queue a follow-up…') : 'Queue a follow-up…') : isHome ? 'Ask anything…' : 'Ask a follow-up…'}
             value={draft}
             rows={1}
             maxLength={100000}
@@ -2121,6 +1499,7 @@ export function Chat({
             onPaste={e => history.remember(e.currentTarget)}
             onCut={e => history.remember(e.currentTarget)}
             onChange={e => {
+              if (stash.notice || stash.error) stash.dismiss();
               history.record(e.currentTarget, (e.nativeEvent as InputEvent).inputType);
               setCaret(e.target.selectionStart ?? e.target.value.length);
             }}
@@ -2128,6 +1507,13 @@ export function Chat({
             onKeyUp={e => setCaret(e.currentTarget.selectionStart ?? draft.length)}
             onSelect={e => setCaret(e.currentTarget.selectionStart ?? draft.length)}
             onKeyDown={e => {
+              if (canStash && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey &&
+                  e.key.toLowerCase() === 's' && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!e.repeat) void stash.run('shortcut');
+                return;
+              }
               if (history.keyDown(e)) return;
               if (showMentionPopover && !e.nativeEvent.isComposing) {
                 if (e.key === 'ArrowDown') {
@@ -2190,8 +1576,9 @@ export function Chat({
                 }
               }
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                if (!generating && chatSettings.sendShortcut === 'modEnter' && !e.ctrlKey && !e.metaKey) return;
                 e.preventDefault();
-                void submit();
+                void submit(e.ctrlKey || e.metaKey ? !steerDefault : steerDefault);
               }
             }}
           />
@@ -2218,10 +1605,7 @@ export function Chat({
                 onRefreshHarnesses={onRefreshHarnesses}
                 refreshingHarnesses={refreshingHarnesses}
                 providers={providers}
-                downloadedModels={downloadedModels}
-                libraryError={libraryError}
                 onSelectModel={onSelectModel}
-                onConfigureLocalModel={onConfigureLocalModel}
                 onConfigureHarnesses={onConfigureHarnesses}
                 onConfigureApi={onConfigureApi}
                 modelSelection={modelSelection}
@@ -2234,13 +1618,18 @@ export function Chat({
             <div className="composer-bottom-left">
               <ComposerTools
                 disabled={disabled || loading}
-                canAttach={!readingFiles && !generating}
+                canAttach={!readingFiles}
                 onAttach={() => fileInput.current?.click()}
+                onStash={canStash && stash.hasPrompt ? () => void stash.run('save') : undefined}
+                onOpenStash={canStash ? () => void stash.run('open') : undefined}
                 onLiveVoice={!generating && !voicePanel ? onLiveVoice : undefined}
                 onMention={nativeAvailable && projectPath ? () => insertShortcut('@') : undefined}
-                onSkill={nativeAvailable ? () => insertShortcut('$') : undefined}
+                onSkill={nativeAvailable && !connectedAgent ? () => insertShortcut('$') : undefined}
                 onCommand={!draft && !generating ? () => insertShortcut('/') : undefined}
               />
+              {stash.entries && <div className="composer-tools stash-anchor">
+                <Suspense fallback={null}><PromptStashMenu stash={stash} /></Suspense>
+              </div>}
               {!external && (!isHome || ready || contextUsage) && <ContextControl
                 conversationId={conversationKey}
                 busy={generating || loading}
@@ -2292,11 +1681,14 @@ export function Chat({
               {paused && !generating && onResume && !pendingTurn && !turnActivity[turnActivity.length - 1]?.some(event => event.eventType === 'turn_end') && <button type="button" className="send-button" aria-label="Resume response" onClick={() => onResume()}><Play size={15} fill="currentColor" /></button>}
               {generating ? (
                 <>
-                  {(draft.trim() || quotes.length > 0) && !attachments.length && (
-                    <button type="submit" className="icon-button composer-queue-btn" aria-label="Queue follow-up" title="Queue follow-up (Enter)">
+                  {onFollowUp && (draft.trim() || quotes.length > 0 || attachments.length > 0) && <>
+                    <button type="button" className="icon-button composer-queue-btn" disabled={readingFiles || loading || disabled} aria-label="Queue follow-up" title={`Queue after this response (${steerDefault ? 'Ctrl + Enter' : 'Enter'})`} onClick={() => void submit(false)}>
                       <Clock size={15} />
                     </button>
-                  )}
+                    <button type="button" className="send-button" disabled={readingFiles || loading || disabled} aria-label={canSteer ? 'Steer now' : 'Stop and send'} title={`${canSteer ? "Correct the running turn" : "Stop this response and send now"} (${steerDefault ? 'Enter' : 'Ctrl + Enter'})`} onClick={() => void submit(true)}>
+                      <ArrowUp size={18} />
+                    </button>
+                  </>}
                   {!toolInProgress && <button type="button" className="send-button send-stop" aria-label="Stop response" onClick={onCancel}><Square size={15} fill="currentColor" /></button>}
                 </>
               ) : (
@@ -2374,57 +1766,61 @@ export function Chat({
       )}
     </div>
     {canvasArtifact && (
-      <CanvasPanel
-        artifact={canvasArtifact}
-        versionCount={canvasVersions.length}
-        conversationId={conversationKey === 'new' ? undefined : conversationKey}
-        onVersion={version => setCanvasSel({ group: canvasArtifact.groupKey, version })}
-        onClose={() => setCanvasSel(null)}
-        onFollowUp={sendFromUi}
+      <Suspense fallback={null}>
+        <CanvasPanel
+          artifact={canvasArtifact}
+          versionCount={canvasVersions.length}
+          conversationId={conversationKey === 'new' ? undefined : conversationKey}
+          onVersion={version => setCanvasSel({ group: canvasArtifact.groupKey, version })}
+          onClose={() => setCanvasSel(null)}
+          onFollowUp={sendFromUi}
+        />
+      </Suspense>
+    )}
+    {previewImage && (
+      <ImagePreviewDialog
+        open={true}
+        src={activePreviewAttachment?.imageUrl ?? previewImage.src}
+        alt={activePreviewAttachment?.name ?? previewImage.alt}
+        editHistory={activePreviewAttachment?.imageEdit}
+        onSaveEdit={
+          activePreviewAttachment
+            ? payload => {
+                const targetId = activePreviewAttachment.id;
+                const owner = latestDraftOwner.current;
+                setAttachmentDrafts(current => ({
+                  ...current,
+                  [owner]: (current[owner] ?? EMPTY_ATTACHMENTS).map(item => {
+                    if (item.id !== targetId || !item.imageUrl) return item;
+                    const updated = applyImageEditSave(item.imageUrl, item.size, item.imageEdit, payload);
+                    return { ...item, ...updated };
+                  }),
+                }));
+                setPreviewImage(prev => (prev?.attachmentId === targetId ? { ...prev, src: payload.imageUrl } : prev));
+              }
+            : undefined
+        }
+        onRestoreVersion={
+          activePreviewAttachment
+            ? target => {
+                const targetId = activePreviewAttachment.id;
+                const owner = latestDraftOwner.current;
+                setAttachmentDrafts(current => ({
+                  ...current,
+                  [owner]: (current[owner] ?? EMPTY_ATTACHMENTS).map(item => {
+                    if (item.id !== targetId) return item;
+                    const restored = restoreImageEditVersion(item.imageEdit, target);
+                    if (!restored) return item;
+                    return { ...item, ...restored };
+                  }),
+                }));
+              }
+            : undefined
+        }
+        onClose={() => setPreviewImage(null)}
       />
     )}
-    <ImagePreviewDialog
-      open={Boolean(previewImage)}
-      src={activePreviewAttachment?.imageUrl ?? previewImage?.src}
-      alt={activePreviewAttachment?.name ?? previewImage?.alt}
-      editHistory={activePreviewAttachment?.imageEdit}
-      onSaveEdit={
-        activePreviewAttachment
-          ? payload => {
-              const targetId = activePreviewAttachment.id;
-              const owner = latestDraftOwner.current;
-              setAttachmentDrafts(current => ({
-                ...current,
-                [owner]: (current[owner] ?? EMPTY_ATTACHMENTS).map(item => {
-                  if (item.id !== targetId || !item.imageUrl) return item;
-                  const updated = applyImageEditSave(item.imageUrl, item.size, item.imageEdit, payload);
-                  return { ...item, ...updated };
-                }),
-              }));
-              setPreviewImage(prev => (prev?.attachmentId === targetId ? { ...prev, src: payload.imageUrl } : prev));
-            }
-          : undefined
-      }
-      onRestoreVersion={
-        activePreviewAttachment
-          ? target => {
-              const targetId = activePreviewAttachment.id;
-              const owner = latestDraftOwner.current;
-              setAttachmentDrafts(current => ({
-                ...current,
-                [owner]: (current[owner] ?? EMPTY_ATTACHMENTS).map(item => {
-                  if (item.id !== targetId) return item;
-                  const restored = restoreImageEditVersion(item.imageEdit, target);
-                  if (!restored) return item;
-                  return { ...item, ...restored };
-                }),
-              }));
-            }
-          : undefined
-      }
-      onClose={() => setPreviewImage(null)}
-    />
     </div>
     </ImageLightboxAttachContext.Provider>
   );
-}
+});

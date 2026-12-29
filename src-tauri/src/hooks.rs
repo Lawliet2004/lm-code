@@ -121,6 +121,7 @@ async fn run_hook(
     if !workspace_available(workspace) {
         return Err("The execution workspace is unavailable.".into());
     }
+    crate::enterprise::guard::feature(lmcode_enterprise_core::policy::ToolCategory::Hook)?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs.into());
     let mut process = tokio::process::Command::new(&config.bash_path);
     let stem = std::path::Path::new(&config.bash_path)
@@ -335,13 +336,14 @@ pub fn run_finished(
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_hooks(state: tauri::State<'_, crate::AppState>) -> Result<Vec<Hook>, String> {
-    let store = state.database()?;
-    Ok(hooks(&store))
+    // Unreadable hooks are an error here: an empty list in the editor would
+    // be saved over them.
+    state.database()?.setting(HOOKS_KEY)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_hooks(
     state: tauri::State<'_, crate::AppState>,
     hooks: Vec<Hook>,

@@ -93,7 +93,7 @@ pub async fn survey_repo(path: &std::path::Path) -> Result<String, String> {
     Ok(digest)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_facts(
     state: tauri::State<'_, crate::AppState>,
     scope: String,
@@ -102,7 +102,7 @@ pub fn list_facts(
     state.database()?.recall_facts(&scope, limit.unwrap_or(20))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn teach_fact_cmd(
     state: tauri::State<'_, crate::AppState>,
     scope: String,
@@ -111,9 +111,13 @@ pub fn teach_fact_cmd(
     state.database()?.teach_fact(&scope, &fact, "ui")
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn forget_fact(state: tauri::State<'_, crate::AppState>, id: String) -> Result<bool, String> {
-    state.database()?.forget_fact(&id)
+    let store = state.database()?;
+    let forgotten = store.forget_fact(&id)?;
+    // The fact is gone either way. A vector left behind is purged with the next one.
+    let _ = crate::retrieval::recall::purge(&store);
+    Ok(forgotten)
 }
 
 #[tauri::command]

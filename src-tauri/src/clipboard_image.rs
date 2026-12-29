@@ -160,57 +160,154 @@ pub fn read_image_from_uris(uris: &[String]) -> Result<Option<ClipboardImage>, S
 }
 
 #[cfg(target_os = "linux")]
-fn read_linux_clipboard_on_main_thread() -> Result<Option<ClipboardImage>, String> {
-    let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
-    let Some(targets) = clipboard.wait_for_targets() else {
-        return Ok(None);
-    };
-    let target_names: Vec<String> = targets.iter().map(|atom| atom.name().to_string()).collect();
+fn read_linux_clipboard_async(
+    tx: tokio::sync::oneshot::Sender<Result<Option<ClipboardImage>, String>>,
+) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
-    // 1. Prefer raw PNG/JPEG/WebP targets to preserve original bytes without re-encoding.
-    for (mime, default_name) in [
-        ("image/png", "pasted-image.png"),
-        ("image/jpeg", "pasted-image.jpg"),
-        ("image/webp", "pasted-image.webp"),
-    ] {
-        if target_names.iter().any(|name| name == mime) {
-            let atom = gtk::gdk::Atom::intern(mime);
-            if let Some(selection) = clipboard.wait_for_contents(&atom) {
-                let data = selection.data();
-                if !data.is_empty() && sniff_image_mime(&data).is_some() {
-                    return build_clipboard_image(&data, Some(default_name)).map(Some);
-                }
+    let sender = Rc::new(RefCell::new(Some(tx)));
+    type ImageSender = tokio::sync::oneshot::Sender<Result<Option<ClipboardImage>, String>>;
+    let finish = |sender: &Rc<RefCell<Option<ImageSender>>>,
+                  result: Result<Option<ClipboardImage>, String>| {
+        if let Some(tx) = sender.borrow_mut().take() {
+            let _ = tx.send(result);
+        }
+    };
+
+    let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+    let cb_for_targets = clipboard.clone();
+    let sender_targets = sender.clone();
+    let targets_atom = gtk::gdk::Atom::intern("TARGETS");
+    clipboard.request_contents(&targets_atom, move |_cb, selection| {
+        let target_names: Vec<String> = selection
+            .targets()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|atom| atom.name().to_string())
+            .collect();
+
+        // 1. Prefer raw PNG/JPEG/WebP targets to preserve original bytes without re-encoding.
+        for (mime, default_name) in [
+            ("image/png", "pasted-image.png"),
+            ("image/jpeg", "pasted-image.jpg"),
+            ("image/webp", "pasted-image.webp"),
+        ] {
+            if target_names.iter().any(|name| name == mime) {
+                let atom = gtk::gdk::Atom::intern(mime);
+                let sender_raw = sender_targets.clone();
+                let default_name = default_name.to_string();
+                cb_for_targets.request_contents(&atom, move |_cb, selection| {
+                    let data = selection.data();
+                    if !data.is_empty() && sniff_image_mime(&data).is_some() {
+                        finish(&sender_raw, build_clipboard_image(&data, Some(&default_name)).map(Some));
+                    } else {
+                        finish(&sender_raw, Ok(None));
+                    }
+                });
+                return;
             }
         }
-    }
 
-    // 2. Fall back to GTK pixbuf decoding (handles BMP, TIFF, raw RGBA, etc.) and encode as PNG.
-    if target_names.iter().any(|name| name.starts_with("image/")) {
-        if let Some(pixbuf) = clipboard.wait_for_image() {
-            let png_bytes = pixbuf
-                .save_to_bufferv("png", &[])
-                .map_err(|e| format!("Could not encode clipboard image: {e}"))?;
-            return build_clipboard_image(&png_bytes, Some("pasted-image.png")).map(Some);
+        // 2. Fall back to GTK pixbuf decoding (handles BMP, TIFF, raw RGBA, etc.) and encode as PNG.
+        if target_names.iter().any(|name| name.starts_with("image/")) {
+            let sender_img = sender_targets.clone();
+            cb_for_targets.request_image(move |_cb, pixbuf| {
+                let Some(pixbuf) = pixbuf else {
+                    finish(&sender_img, Ok(None));
+                    return;
+                };
+                // Guard against massive uncompressed clipboard bitmaps before PNG encoding.
+                const MAX_CLIPBOARD_PIXELS: u64 = 25_000_000; // ~100 MiB RGBA ceiling
+                let w = pixbuf.width().max(0) as u64;
+                let h = pixbuf.height().max(0) as u64;
+                if w == 0 || h == 0 || w.saturating_mul(h) > MAX_CLIPBOARD_PIXELS {
+                    finish(
+                        &sender_img,
+                        Err("Clipboard image dimensions are too large to encode safely.".to_string()),
+                    );
+                    return;
+                }
+                let result = pixbuf
+                    .save_to_bufferv("png", &[])
+                    .map_err(|e| format!("Could not encode clipboard image: {e}"))
+                    .and_then(|png_bytes| build_clipboard_image(&png_bytes, Some("pasted-image.png")).map(Some));
+                finish(&sender_img, result);
+            });
+            return;
         }
-    }
 
-    // 3. Fall back to copied image file URIs (e.g. from Nautilus, Dolphin, Thunar).
-    if target_names.iter().any(|name| name == "text/uri-list") {
-        let uris: Vec<String> = clipboard
-            .wait_for_uris()
-            .into_iter()
-            .map(|value| value.to_string())
-            .collect();
-        if !uris.is_empty() {
-            return read_image_from_uris(&uris);
+        // 3. Fall back to copied image file URIs (e.g. from Nautilus, Dolphin, Thunar).
+        if target_names.iter().any(|name| name == "text/uri-list") {
+            let sender_uri = sender_targets.clone();
+            let atom = gtk::gdk::Atom::intern("text/uri-list");
+            cb_for_targets.request_contents(&atom, move |_cb, selection| {
+                let uris: Vec<String> = selection
+                    .uris()
+                    .into_iter()
+                    .map(|value| value.to_string())
+                    .collect();
+                if uris.is_empty() {
+                    finish(&sender_uri, Ok(None));
+                } else {
+                    finish(&sender_uri, read_image_from_uris(&uris));
+                }
+            });
+            return;
         }
-    }
 
-    Ok(None)
+        finish(&sender_targets, Ok(None));
+    });
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+async fn run_clipboard_helper_bounded(
+    program: &str,
+    args: &[&str],
+) -> Result<Option<Vec<u8>>, String> {
+    use tokio::io::AsyncReadExt;
+    const HELPER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+    // Base64 of MAX_CLIPBOARD_IMAGE_BYTES (10 MiB) is ~13.4 MiB; cap at 16 MiB.
+    const MAX_STDOUT_BYTES: usize = 16 * 1024 * 1024;
+    let mut child = tokio::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("Could not inspect clipboard: {e}"))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Could not read clipboard helper output.".to_string())?;
+    let read_fut = async {
+        let mut buf = Vec::new();
+        let mut limited = (&mut stdout).take(MAX_STDOUT_BYTES as u64 + 1);
+        limited
+            .read_to_end(&mut buf)
+            .await
+            .map_err(|e| format!("Could not read clipboard output: {e}"))?;
+        if buf.len() > MAX_STDOUT_BYTES {
+            let _ = child.start_kill();
+            return Err("Clipboard image exceeds the 10 MB limit.".to_string());
+        }
+        let status = child
+            .wait()
+            .await
+            .map_err(|e| format!("Could not inspect clipboard: {e}"))?;
+        if !status.success() {
+            return Ok(None);
+        }
+        Ok(Some(buf))
+    };
+    tokio::time::timeout(HELPER_TIMEOUT, read_fut)
+        .await
+        .map_err(|_| "Reading clipboard image timed out.".to_string())?
 }
 
 #[cfg(target_os = "macos")]
-fn read_macos_clipboard_blocking() -> Result<Option<ClipboardImage>, String> {
+async fn read_macos_clipboard() -> Result<Option<ClipboardImage>, String> {
     let script = r#"
 ObjC.import('AppKit');
 ObjC.import('Foundation');
@@ -230,14 +327,10 @@ if (pngData && pngData.length > 0) {
   }
 }
 "#;
-    let output = std::process::Command::new("osascript")
-        .args(["-l", "JavaScript", "-e", script])
-        .output()
-        .map_err(|e| format!("Could not inspect clipboard: {e}"))?;
-    if !output.status.success() {
+    let Some(stdout) = run_clipboard_helper_bounded("osascript", &["-l", "JavaScript", "-e", script]).await? else {
         return Ok(None);
-    }
-    let encoded = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    };
+    let encoded = String::from_utf8_lossy(&stdout).trim().to_string();
     if encoded.is_empty() {
         return Ok(None);
     }
@@ -248,7 +341,7 @@ if (pngData && pngData.length > 0) {
 }
 
 #[cfg(target_os = "windows")]
-fn read_windows_clipboard_blocking() -> Result<Option<ClipboardImage>, String> {
+async fn read_windows_clipboard() -> Result<Option<ClipboardImage>, String> {
     let script = r#"
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -264,14 +357,15 @@ if ($null -ne $img) {
   }
 }
 "#;
-    let output = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script])
-        .output()
-        .map_err(|e| format!("Could not inspect clipboard: {e}"))?;
-    if !output.status.success() {
+    let Some(stdout) = run_clipboard_helper_bounded(
+        "powershell",
+        &["-NoProfile", "-NonInteractive", "-STA", "-Command", script],
+    )
+    .await?
+    else {
         return Ok(None);
-    }
-    let encoded = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    };
+    let encoded = String::from_utf8_lossy(&stdout).trim().to_string();
     if encoded.is_empty() {
         return Ok(None);
     }
@@ -287,25 +381,23 @@ pub async fn read_clipboard_image(app: tauri::AppHandle) -> Result<Option<Clipbo
     {
         let (tx, rx) = tokio::sync::oneshot::channel();
         app.run_on_main_thread(move || {
-            let _ = tx.send(read_linux_clipboard_on_main_thread());
+            read_linux_clipboard_async(tx);
         })
         .map_err(|e| format!("Could not access clipboard on main thread: {e}"))?;
-        rx.await
+        tokio::time::timeout(std::time::Duration::from_secs(3), rx)
+            .await
+            .map_err(|_| "Reading clipboard image timed out.".to_string())?
             .map_err(|_| "Clipboard read was interrupted.".to_string())?
     }
     #[cfg(target_os = "macos")]
     {
         let _ = app;
-        tokio::task::spawn_blocking(read_macos_clipboard_blocking)
-            .await
-            .map_err(|_| "Clipboard read was interrupted.".to_string())?
+        read_macos_clipboard().await
     }
     #[cfg(target_os = "windows")]
     {
         let _ = app;
-        tokio::task::spawn_blocking(read_windows_clipboard_blocking)
-            .await
-            .map_err(|_| "Clipboard read was interrupted.".to_string())?
+        read_windows_clipboard().await
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {

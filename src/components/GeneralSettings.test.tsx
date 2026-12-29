@@ -161,7 +161,7 @@ describe('GeneralSettings default provider and model controls', () => {
 
     expect(screen.getByLabelText('Default provider')).toHaveValue('opencode');
     expect(screen.getByLabelText('Default model')).toHaveValue('opencode/beam-free');
-    expect(screen.getByText(/New chats start with/)).toHaveTextContent('OpenCode · beam-free (opencode)');
+    expect(screen.getByText(/New threads start with/)).toHaveTextContent('OpenCode · beam-free (opencode)');
 
     await userEvent.selectOptions(screen.getByLabelText('Default provider'), 'codex');
     expect(onSetDefaultProvider).toHaveBeenCalledWith('codex', { applyToDraft: true });

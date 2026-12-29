@@ -15,8 +15,6 @@ pub(crate) const GUIDANCE: &str = "Some authorized tools are deferred. Use tool_
 const CORE: &[&str] = &[
     SEARCH,
     INVOKE,
-    "finish",
-    "update_context",
     "artifact_read",
     "system_time",
     "ptc_run",
@@ -29,6 +27,7 @@ const EVERYDAY: &[&str] = &[
     "workspace_read_files",
     "workspace_outline",
     "workspace_search_content",
+    "workspace_semantic_search",
     "workspace_glob_files",
     "workspace_create_file",
     "workspace_write_file",
@@ -51,8 +50,6 @@ const EVERYDAY: &[&str] = &[
     "todo_update",
     "compact_conversation",
     "ask_user",
-    "web_search",
-    "search",
     "plan_submit",
 ];
 
@@ -69,6 +66,7 @@ const CODING: &[&str] = &[
     "workspace_read_files",
     "workspace_outline",
     "workspace_search_content",
+    "workspace_semantic_search",
     "workspace_glob_files",
     "workspace_apply_patch",
     "workspace_edit_file",
@@ -94,10 +92,7 @@ const CODING: &[&str] = &[
     "todo_add",
     "todo_update",
     "compact_conversation",
-    "web_search",
     "ptc_run",
-    "finish",
-    "update_context",
 ];
 
 pub fn registry() -> Vec<crate::tool_spec::ToolSpec> {
@@ -299,7 +294,7 @@ pub fn resolve<'a>(
         .ok_or("Missing discovered tool name.")?;
     if matches!(
         name,
-        SEARCH | INVOKE | "finish" | "update_context" | "ptc_run"
+        SEARCH | INVOKE | "ptc_run"
     ) {
         return Err("Discovery wrappers and turn-control tools must be called directly.".into());
     }
@@ -482,8 +477,6 @@ mod catalog_tests {
     fn bounded_advertisement_keeps_every_authorized_tool_and_core_control() {
         let mut tools = synthetic(100);
         for name in [
-            "finish",
-            "update_context",
             "artifact_read",
             "system_time",
             "ptc_run",
@@ -495,7 +488,7 @@ mod catalog_tests {
             });
         }
         assert!(attach(&mut tools).unwrap());
-        assert_eq!(tools.len(), 107);
+        assert_eq!(tools.len(), 105);
         let selected = advertised(tools.iter());
         assert_eq!(selected.len(), MAX_ADVERTISED);
         for core in CORE {
@@ -563,8 +556,6 @@ mod catalog_tests {
             "unselected_secret_service",
             SEARCH,
             INVOKE,
-            "finish",
-            "update_context",
             "ptc_run",
         ] {
             assert!(

@@ -1,8 +1,9 @@
-import { act, render, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TerminalPanel, closeTerminalForTab } from './TerminalPanel';
 
 const mocks = vi.hoisted(() => ({
+  next: vi.fn(), previous: vi.fn(), clear: vi.fn(),
   terminalOpen: vi.fn(),
   terminalAttach: vi.fn(),
   terminalClose: vi.fn(),
@@ -10,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   terminalResize: vi.fn(),
   terminalAck: vi.fn(),
   attachHandlers: new Map<string, (e: { type: string; data?: string; seq?: number; cwd?: string | null; home?: string | null; title?: string | null; processName?: string | null }) => void>(),
-  instances: [] as { write: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn>; options: Record<string, unknown> }[],
+  instances: [] as { select: (text: string) => void; getSelection: ReturnType<typeof vi.fn>; selectionDispose: ReturnType<typeof vi.fn>; write: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn>; options: Record<string, unknown> }[],
 }));
 
 vi.mock('../lib/api', () => ({
@@ -39,10 +40,29 @@ vi.mock('@xterm/xterm', () => ({
     clear = vi.fn();
     dispose = vi.fn();
     loadAddon = vi.fn();
+    selected = '';
+    onSelected = () => {};
+    selectionDispose = vi.fn();
+    onSelectionChange = (handler: () => void) => {
+      this.onSelected = handler;
+      return { dispose: this.selectionDispose };
+    };
+    select = (text: string) => { this.selected = text; this.onSelected(); };
+    hasSelection = () => Boolean(this.selected);
+    getSelection = vi.fn(() => this.selected);
     onData = vi.fn(() => ({ dispose: vi.fn() }));
     constructor(options: Record<string, unknown>) { this.options = options; mocks.instances.push(this); }
   },
 }));
+vi.mock('@xterm/addon-search', () => ({ SearchAddon: class {
+  findNext = mocks.next;
+  findPrevious = mocks.previous;
+  clearDecorations = mocks.clear;
+  onDidChangeResults = (handler: (result: { resultIndex: number; resultCount: number }) => void) => {
+    mocks.next.mockImplementation(() => handler({ resultIndex: 0, resultCount: 3 }));
+    return { dispose: vi.fn() };
+  };
+} }));
 vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit = vi.fn(); } }));
 
 // jsdom has no ResizeObserver; the panel only needs the shape.
@@ -69,6 +89,55 @@ describe('TerminalPanel', () => {
     mocks.terminalResize.mockResolvedValue(undefined);
     mocks.terminalAck.mockResolvedValue(undefined);
   });
+  it('searches scrollback without sending keys into the PTY', async () => {
+    const view = render(<TerminalPanel tabKey="search" />);
+    await waitFor(() => expect(mocks.terminalAttach).toHaveBeenCalled());
+    fireEvent.keyDown(view.container.querySelector('.terminal-host')!, { key: 'f', ctrlKey: true });
+    const input = view.getByRole('textbox', { name: 'Find in terminal' });
+    fireEvent.change(input, { target: { value: 'failed' } });
+    expect(view.getByText('1 of 3')).toBeVisible();
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    expect(mocks.previous).toHaveBeenCalledWith('failed', expect.any(Object));
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(mocks.clear).toHaveBeenCalled();
+    expect(mocks.terminalInput).not.toHaveBeenCalled();
+  });
+  it('adds only the selected output to the current draft on request without writing to the shell', async () => {
+    const first = vi.fn(), second = vi.fn();
+    const view = render(<TerminalPanel tabKey="selection" onAttachContext={first} />);
+    await waitFor(() => expect(mocks.terminalAttach).toHaveBeenCalled());
+    const terminal = mocks.instances[0];
+    act(() => terminal.select('failure\n  line 14'));
+    expect(terminal.getSelection).not.toHaveBeenCalled();
+    view.rerender(<TerminalPanel tabKey="selection" onAttachContext={second} />);
+    fireEvent.click(view.getByLabelText('Add terminal selection to chat'));
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledWith('Terminal output\nfailure\n  line 14');
+    expect(mocks.terminalInput).not.toHaveBeenCalled();
+    expect(mocks.terminalOpen).toHaveBeenCalledTimes(1);
+    expect(view.getByRole('status')).toHaveTextContent('Added to chat draft');
+    act(() => terminal.select(''));
+    expect(view.queryByLabelText('Add terminal selection to chat')).toBeNull();
+    view.unmount();
+    expect(terminal.selectionDispose).toHaveBeenCalledOnce();
+    closeTerminalForTab('selection');
+  });
+
+  it('sends each script request once across remounts, including failed delivery', async () => {
+    const request = { command: 'echo hello', seq: 1 };
+    const mount = () => render(<TerminalPanel tabKey="script" queuedCommand={{ ...request, request }} />);
+    mocks.terminalInput.mockRejectedValueOnce(new Error('disconnected'));
+    const view = mount();
+    await view.findByText(/Script delivery failed/);
+    view.unmount();
+    const next = mount();
+    await waitFor(() => expect(mocks.terminalAttach).toHaveBeenCalledTimes(2));
+    expect(mocks.terminalInput).toHaveBeenCalledTimes(1);
+    next.rerender(<TerminalPanel tabKey="script" queuedCommand={{ ...request, seq: 2 }} />);
+    await waitFor(() => expect(mocks.terminalInput).toHaveBeenCalledTimes(2));
+    closeTerminalForTab('script');
+  });
+
   it('acknowledges a native chunk only when xterm has parsed it', async () => {
     render(<TerminalPanel tabKey="backpressure-tab" />);
     await waitFor(() => expect(mocks.terminalAttach).toHaveBeenCalled());

@@ -11,6 +11,7 @@ pub(crate) fn app_state(root: &Path) -> crate::AppState {
     let db_path = data.join("lm-code.sqlite");
     let vault = Arc::new(crate::vault::Vault::new(data.join("credentials")));
     crate::AppState {
+        retrieval: Default::default(),
         automation: Arc::new(crate::automation::Manager::default()),
         vault: vault.clone(),
         skills: tokio::sync::Mutex::new(crate::skills::Skills::new(data.join("skills"))),
@@ -18,7 +19,6 @@ pub(crate) fn app_state(root: &Path) -> crate::AppState {
         ask_user: crate::approval::ChoiceApprovals::default(),
         mcp_inputs: Arc::new(crate::mcp_input::Registry::default()),
         store: Mutex::new(crate::store::Store::open(&db_path).unwrap()),
-        runtime: tokio::sync::Mutex::new(crate::runtime::Runtime::new(data.join("runtime.log"))),
         operation: crate::OperationGate::default(),
         turns: crate::TurnLocks::default(),
         cancel: tokio::sync::watch::channel(false).0,
@@ -33,7 +33,6 @@ pub(crate) fn app_state(root: &Path) -> crate::AppState {
         previews: crate::workspace_preview::Manager::default(),
         verification_observers: crate::verification_observer::Registry::default(),
         pty_sessions: Mutex::new(std::collections::HashMap::new()),
-        web_search_cache: Mutex::new(crate::harness::WebSearchCache::default()),
         turn_budgets: Mutex::new(std::collections::HashMap::new()),
         turn_blocked: Mutex::new(std::collections::HashMap::new()),
         provider_auth: crate::provider_hub::auth::ProviderAuthManager::new(),

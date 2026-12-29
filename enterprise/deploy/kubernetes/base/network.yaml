@@ -1,0 +1,12 @@
+# The network plugin of the cluster has to support network policies.
+# Otherwise these rules have no effect.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: lmcode-server }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: lmcode-server } }
+  policyTypes: [Ingress]
+  ingress:
+    # Limit this to your ingress controller in an overlay: the server trusts
+    # the client address that its proxy reports.
+    - ports: [{ port: http }]

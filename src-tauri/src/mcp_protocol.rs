@@ -915,6 +915,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn delegated_result_polls_without_replaying_the_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut hub, id, log) = fixture(dir.path(), "delegated").await;
+        let tools = hub.selected_tools(&[], &[ToolSelection {
+            connector_id: id.clone(), tool_name: "echo".into(),
+        }]).unwrap();
+        let result = tools[0].call(json!({"input":"hello"})).await.unwrap();
+        assert_eq!(result["content"][0]["text"], "delegated result");
+        let calls=std::fs::read_to_string(log).unwrap();
+        assert_eq!(calls.matches("tools/call").count(),1);
+        assert_eq!(calls.matches("tasks/get").count(),1);
+        hub.disconnect_all().await;
+    }
+
+    #[tokio::test]
     async fn tool_call_continuation_round_trip_echoes_opaque_state_and_keys() {
         let dir = tempfile::tempdir().unwrap();
         let (mut hub, id, log) = fixture(dir.path(), "input-roundtrip").await;

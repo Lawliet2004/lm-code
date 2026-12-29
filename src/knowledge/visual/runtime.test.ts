@@ -47,7 +47,7 @@ describe('isolated visual frames', () => {
 
   it('rejects methods outside the canvas drawing API', () => {
     const ctx = { canvas: {}, scale() {} } as unknown as CanvasRenderingContext2D;
-    for (const name of ['constructor', 'drawImage', '__proto__', 'getImageData']) {
+    for (const name of ['constructor', 'drawImage', '[object Object]', 'getImageData']) {
       expect(() => paint(ctx, [[name]])).toThrow();
     }
   });

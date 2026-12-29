@@ -106,7 +106,7 @@ impl Manager {
     }
     async fn slot(&self, id: &str) -> Result<SessionSlot, String> {
         if id.is_empty() {
-            return Err("Create a conversation before using automation.".into());
+            return Err("Create a thread before using automation.".into());
         }
         let mut sessions = self.sessions.lock().await;
         if !sessions.contains_key(id) && sessions.len() >= 8 {
@@ -282,7 +282,7 @@ impl Executor {
             if !self.config.browser_enabled {
                 return Err("Browser use is disabled in Browser settings.".into());
             }
-            if let Ok(store) = crate::store::Store::open(&self.data_dir.join("lm-code.sqlite")) {
+            if let Ok(store) = crate::store::Store::open_secondary(&self.data_dir.join("lm-code.sqlite")) {
                 if store.setting::<bool>("offline_mode").unwrap_or(false) {
                     return Err("Offline mode is enabled. Turn off Offline mode in Security settings to use browser automation.".into());
                 }
@@ -436,8 +436,18 @@ pub(crate) fn sniff_image(bytes: &[u8]) -> Result<(&'static str, u64, u64), Stri
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.len() >= 24 {
         let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap()) as u64;
         let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap()) as u64;
-        image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
-            .map_err(|_| "Invalid PNG image data.".to_string())?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(16_384);
+        limits.max_image_height = Some(16_384);
+        limits.max_alloc = Some(64 * 1024 * 1024);
+        let mut reader = image::ImageReader::with_format(
+            std::io::Cursor::new(bytes),
+            image::ImageFormat::Png,
+        );
+        reader.limits(limits);
+        reader
+            .decode()
+            .map_err(|_| "Invalid or oversized PNG image data.".to_string())?;
         return Ok(("image/png", width, height));
     }
     if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
@@ -624,7 +634,7 @@ pub fn remove_model_images(messages: &mut Vec<Value>) {
     });
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_automation_config(state: tauri::State<'_, AppState>) -> Result<Config, String> {
     state.database()?.setting(KEY)
 }
@@ -789,7 +799,6 @@ pub fn load(store: &crate::store::Store) -> Result<Config, String> {
 /// removed; anything else in the folder is left alone.
 // Called from `lib.rs` at startup (see the integration note at the end of
 // this file); until that call lands the sweep is only used by the tests.
-#[allow(dead_code)]
 pub fn sweep_browser_sessions(data_dir: &std::path::Path) -> Result<usize, String> {
     let root = data_dir.join("automation/sessions");
     let entries = match std::fs::read_dir(&root) {
@@ -1165,20 +1174,3 @@ mod tests {
         fixture.abort();
     }
 }
-
-// ---------------------------------------------------------------------------
-// INTEGRATION NOTE FOR src-tauri/src/lib.rs (owned by another agent)
-// ---------------------------------------------------------------------------
-// Browser session scratch directories (Chromium user-data folders, tens of
-// megabytes each) survive a crash: `install_recovery::clean` only sweeps
-// `models` and `runtimes`. The sweep below removes them at startup.
-//
-// Add this exact line inside the `.setup(|app| { ... })` block in
-// `src-tauri/src/lib.rs`, for example right after the `install_recovery::clean`
-// loop:
-//
-//     if let Err(error) = automation::sweep_browser_sessions(&data) {
-//         eprintln!("Could not sweep stale browser sessions: {error}");
-//     }
-//
-// ---------------------------------------------------------------------------

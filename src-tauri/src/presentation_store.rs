@@ -86,9 +86,17 @@ impl Store {
         Ok(())
     }
     pub fn presentations(&self, id: &str) -> Result<Vec<Record>, String> {
-        let mut query = self.connection.prepare("SELECT p.record_json,m.id,m.content FROM message_presentations p JOIN messages m ON m.id=p.message_id WHERE m.conversation_id=?1 ORDER BY m.created_at,m.rowid").map_err(|e| e.to_string())?;
+        self.changed_presentations(id, None)
+    }
+
+    pub(crate) fn changed_presentations(&self, id: &str, since: Option<i64>) -> Result<Vec<Record>, String> {
+        let filter = if since.is_some() {
+            " AND m.id IN (SELECT message_id FROM transcript_changes WHERE conversation_id=?1 AND revision>?2)"
+        } else { " AND ?2 IS NULL" };
+        let sql = format!("SELECT p.record_json,m.id,m.content FROM message_presentations p JOIN messages m ON m.id=p.message_id WHERE m.conversation_id=?1{filter} ORDER BY m.created_at,m.rowid");
+        let mut query = self.connection.prepare_cached(&sql).map_err(|e| e.to_string())?;
         let rows = query
-            .query_map([id], |r| {
+            .query_map(params![id, since], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,

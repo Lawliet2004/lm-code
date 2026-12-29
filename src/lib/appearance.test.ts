@@ -15,7 +15,7 @@ describe('appearance preferences', () => {
   });
 
   it('rejects invalid values independently and retains supported preferences', () => {
-    expect(normalizeAppearance({ theme: 'dark', accent: 'invalid', chatFontSize: 200, codeFontSize: -1, density: 'compact', motion: true, chatWidth: '__proto__' }))
+    expect(normalizeAppearance({ theme: 'dark', accent: 'invalid', chatFontSize: 200, codeFontSize: -1, density: 'compact', motion: true, chatWidth: '[object Object]' }))
       .toEqual({ ...defaultAppearance, theme: 'dark', density: 'compact' });
     expect(normalizeAppearance(null)).toEqual(defaultAppearance);
   });

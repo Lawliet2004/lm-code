@@ -56,3 +56,13 @@ Clean-profile onboarding, machines without WebView2/runtime/model, upgrade/rollb
 - Runtime/model: pinned llama.cpp b10855 archives and the MiniCPM5-2B Q6_K community quantization are recorded in `docs/RUNTIME.md` and `catalog/runtime-assets.json`; their upstream licenses ship with the downloaded archives, not in this repository.
 
 The production npm dependency audit (`npm audit --omit=dev --json`) reported zero known vulnerabilities on this date. That result is limited to the audited npm dependencies; it is not a complete security audit of the application or native dependencies.
+
+## Local search checks
+
+Run these on each release platform. Linux results are in the [CPU benchmark](benchmarks/JINA_CPU_2026-12-27.md).
+
+- Build with the `cpu-embeddings` feature and confirm that General settings does not report a missing CPU runtime.
+- On a machine without a network, import the model folder, enable an index and search.
+- Remove the model and confirm that code and note indexes are deleted and that facts, summaries and notes remain.
+- With all sharing off, confirm that a message contains no `project_notes`, `session_summaries` or `workspace_semantic_search`.
+- Keep sharing off by default until paired agent runs show fewer input tokens with no lower completion rate.

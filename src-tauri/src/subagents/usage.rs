@@ -40,7 +40,7 @@ impl ChildRound {
     pub fn finish(&mut self, complete: bool) -> Result<(), String> {
         self.measurement.duration_ms = self.elapsed_ms();
         self.measurement.complete = complete;
-        let store = crate::store::Store::open(&self.db)?;
+        let store = crate::store::Store::open_secondary(&self.db)?;
         let payload = json!({"round":self.index,"model":self.model,"usage":self.measurement.usage,"measurement":self.measurement});
         store.append_run_event(&crate::agent_run::RunEvent {
             run_id: self.child.clone(),

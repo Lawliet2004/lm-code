@@ -1,7 +1,10 @@
+import { lightweightStartup, saveLightweightStartup } from '../lib/startup';
+import { enableRestore, restoreEnabled } from '../lib/workspaceSession';
+import { formatBytes } from '../lib/formatBytes';
+import type { RuntimeDiagnostics } from '../lib/types';
 import { useEffect, useState } from 'react';
 import {
   Activity,
-  ArchiveRestore,
   Check,
   ChevronRight,
   Copy,
@@ -9,10 +12,9 @@ import {
   Keyboard,
   RefreshCw,
   RotateCcw,
-  Trash2,
 } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
-import type { Bootstrap, Conversation, SnapshotView, StagedRevertView, WorkspaceIndex } from '../lib/types';
+import type { Bootstrap, SnapshotView, StagedRevertView } from '../lib/types';
 import type { ProviderHub } from '../hooks/useProviderHub';
 import type { Page } from './Sidebar';
 import { ChatMark } from './ChatMark';
@@ -117,14 +119,14 @@ export function SnapshotsSettings({
   return (
     <div className="settings-page">
       <div className="page-heading">
-        <h1>SnapShots</h1>
+        <h1>Snapshots</h1>
         <p>Inspect automatic file checkpoints captured before agent edits and stage safe reverts.</p>
       </div>
 
       {!nativeAvailable ? (
         <p className="catalog-notice">File snapshots are available in the desktop application.</p>
       ) : !conversationId ? (
-        <p className="catalog-notice">Open a conversation to inspect its workspace snapshots.</p>
+        <p className="catalog-notice">Open a thread to inspect its workspace snapshots.</p>
       ) : (
         <section className="preference-section" aria-labelledby="snapshots-heading">
           <div className="preference-section-heading">
@@ -208,8 +210,9 @@ export function SnapshotsSettings({
 
 const SHORTCUTS = [
   { keys: 'Ctrl / ⌘ + Shift + P', action: 'Open Command Palette', scope: 'Global' },
-  { keys: 'Ctrl / ⌘ + K', action: 'Search conversations', scope: 'Global' },
-  { keys: 'Ctrl / ⌘ + N', action: 'Start a new conversation', scope: 'Global' },
+  { keys: 'Ctrl / ⌘ + K', action: 'Search all threads', scope: 'Global' },
+  { keys: 'Ctrl / ⌘ + F', action: 'Find in the open thread', scope: 'Chat' },
+  { keys: 'Ctrl / ⌘ + N', action: 'Start a new thread', scope: 'Global' },
   { keys: 'Ctrl / ⌘ + ,', action: 'Open Settings', scope: 'Global' },
   { keys: 'Alt + Shift + V', action: 'Toggle Live Voice', scope: 'Chat' },
   { keys: 'Ctrl / ⌘ + B', action: 'Toggle sidebar', scope: 'Global' },
@@ -224,6 +227,8 @@ const SHORTCUTS = [
   { keys: '/', action: 'Focus Settings search bar', scope: 'Settings' },
   { keys: 'Esc', action: 'Close Settings modal or active overlay', scope: 'Global' },
   { keys: 'Enter', action: 'Send message (or queue follow-up while generating)', scope: 'Composer' },
+  { keys: 'Ctrl / ⌘ + Enter', action: 'Do the opposite of your follow-up setting, or send when Enter adds a line', scope: 'Composer' },
+  { keys: 'Ctrl / ⌘ + S', action: 'Stash a prompt or restore it in an empty composer', scope: 'Composer' },
   { keys: 'Shift + Enter', action: 'Insert newline in message', scope: 'Composer' },
 ];
 
@@ -270,6 +275,7 @@ export function KeybindingsSettings() {
               <kbd className="settings-search-kbd">{item.keys}</kbd>
             </div>
           ))}
+          {rows.length === 0 && <div className="preference-row" role="status">No shortcut matches “{filter.trim()}”.</div>}
         </div>
       </section>
     </div>
@@ -288,13 +294,15 @@ export function MaintenanceSettings({
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
 
+  const [lightweight, setLightweight] = useState(lightweightStartup);
+  const [restore, setRestore] = useState(restoreEnabled);
   async function reloadState() {
     setBusy(true);
     setNotice('');
     try {
       await onRefreshBootstrap();
       setNotice('Workspace and provider state reloaded.');
-    } finally {
+    } catch (e) { setNotice(errorMessage(e)); } finally {
       setBusy(false);
     }
   }
@@ -332,6 +340,22 @@ export function MaintenanceSettings({
             <button type="button" className="secondary" disabled={busy} onClick={() => void reloadState()}>
               <RefreshCw size={14} /> Reload
             </button>
+          </div>
+          <div className="preference-row">
+            <div className="preference-copy">
+              <label className="preference-title" htmlFor="lightweight-startup">Lightweight startup</label>
+              <span className="preference-desc">On next launch, wait two seconds before checking agent accounts and detect external editors only when needed. Thread history and recovery load immediately.</span>
+            </div>
+            <input id="lightweight-startup" type="checkbox" className="switch" role="switch" checked={lightweight}
+              onChange={e => { try { saveLightweightStartup(e.target.checked); setLightweight(e.target.checked); } catch (error) { setNotice(errorMessage(error)); } }} />
+          </div>
+          <div className="preference-row">
+            <div className="preference-copy">
+              <label className="preference-title" htmlFor="restore-editors">Restore open editors at startup</label>
+              <span className="preference-desc">Remember up to 20 text file paths in the last workspace. Terminals and browser tabs stay closed.</span>
+            </div>
+            <input id="restore-editors" type="checkbox" className="switch" role="switch" checked={restore}
+              onChange={e => { try { enableRestore(e.target.checked); setRestore(e.target.checked); } catch (error) { setNotice(errorMessage(error)); } }} />
           </div>
           <div className="preference-row">
             <div className="preference-copy">
@@ -373,7 +397,7 @@ export function MaintenanceSettings({
 }
 
 export function DiagnosticsSettings({
-  data,
+  data, sessionRuns, onOpenRun,
   providerHub,
   activeProjectPath,
   runningCount,
@@ -381,12 +405,15 @@ export function DiagnosticsSettings({
   onNavigate,
 }: {
   data: Bootstrap;
+  sessionRuns?: Record<string, import('../hooks/useSessionRuns').SessionRun>;
+  onOpenRun?: (id: string) => void;
   providerHub: ProviderHub;
   activeProjectPath?: string;
   runningCount: number;
   onRefresh: () => Promise<void>;
   onNavigate: (page: Page) => void;
 }) {
+  const [metrics, setMetrics] = useState<RuntimeDiagnostics>();
   const [offlineMode, setOfflineMode] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -397,7 +424,10 @@ export function DiagnosticsSettings({
     let disposed = false;
     void api.getOfflineMode().then(value => {
       if (!disposed) setOfflineMode(value);
-    }).catch(() => {});
+    }).catch(() => { if (!disposed) setNotice('Unable to read offline mode.'); });
+    if (api.runtimeDiagnostics) void api.runtimeDiagnostics().then(value => {
+      if (!disposed) setMetrics(value);
+    }).catch(e => { if (!disposed) setNotice(errorMessage(e)); });
     return () => { disposed = true; };
   }, []);
 
@@ -416,9 +446,10 @@ export function DiagnosticsSettings({
     try {
       await Promise.all([
         onRefresh(),
+        api.runtimeDiagnostics().then(setMetrics),
         providerHub.refresh(),
         nativeAvailable && typeof api.getOfflineMode === 'function'
-          ? api.getOfflineMode().then(setOfflineMode).catch(() => {})
+          ? api.getOfflineMode().then(setOfflineMode)
           : Promise.resolve(),
       ]);
       setNotice('Diagnostics refreshed.');
@@ -429,16 +460,32 @@ export function DiagnosticsSettings({
     }
   }
 
+  const operations = data.conversations.flatMap(chat => {
+    const run = sessionRuns?.[chat.id];
+    if (!run || (!run.generating && !run.approvals.length && !run.followUps.length)) return [];
+    const state = run.approvals.length ? 'Input needed' : run.activity?.state === 'queued' ? 'Queued'
+      : run.generating ? 'Working' : run.queuePaused ? 'Queue paused' : 'Pending';
+    return [{ chat, state, queued: run.followUps.length }];
+  });
+  const summary = metrics ? [
+    `Database ${formatBytes(metrics.databaseBytes)} · ${formatBytes(metrics.reusableBytes)} reusable · Search index ${metrics.indexed ? 'ready' : 'on demand'}`,
+    `${metrics.running} running · ${metrics.queued} queued · ${metrics.shells ?? 'Unknown'} terminal sessions · ${metrics.processes ?? 'Unknown'} managed processes`,
+    `Last 24 hours · ${metrics.failedTools} tool failures · ${metrics.firstTokenMs == null ? 'No first-token samples' : Math.round(metrics.firstTokenMs) + ' ms average to first token'}`,
+    ...(metrics.peakResidentBytes == null ? [] : [`Peak backend memory since launch ${formatBytes(metrics.peakResidentBytes)}`]),
+    ...(metrics.residentBytes == null ? [] : [`Backend memory ${formatBytes(metrics.residentBytes)}`]),
+  ] : [];
+
   async function copySummary() {
     const lines = [
       'LM Code Diagnostics',
       `Runtime: ${nativeAvailable ? 'Desktop (Tauri native)' : 'Browser preview'}`,
       `Offline mode: ${offlineMode === null ? 'unknown' : offlineMode ? 'enabled' : 'disabled'}`,
-      `Active workspace: ${activeProjectPath || 'None'}`,
+      `Workspace selected: ${Boolean(activeProjectPath)}`,
       `Connected agents: ${connectedAgents.length} connected / ${installedAgents.length} installed / ${statuses.length} configured`,
       `API providers: ${verifiedProviders.length} verified / ${apiProviders.length} configured`,
-      `Conversations: ${data.conversations.length} total, ${runningCount} active run(s)`,
-      ...agentErrors.map(s => `Agent issue (${s.instanceId}): ${s.error}`),
+      `Threads: ${data.conversations.length} total, ${runningCount} active run(s)`,
+      `Agent issues: ${agentErrors.length}`,
+      ...summary,
     ];
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
@@ -480,7 +527,7 @@ export function DiagnosticsSettings({
             <div className="preference-copy">
               <span className="preference-title">Offline mode</span>
               <span className="preference-desc">
-                {offlineMode ? 'Outbound network requests are blocked.' : 'Network access allowed for enabled providers and tools.'}
+                {offlineMode === null ? 'Network status unavailable.' : offlineMode ? 'Outbound network requests are blocked.' : 'Network access allowed for enabled providers and tools.'}
               </span>
             </div>
             <span className="settings-state" data-active={Boolean(offlineMode)}>
@@ -513,12 +560,18 @@ export function DiagnosticsSettings({
           </button>
           <div className="preference-row">
             <div className="preference-copy">
-              <span className="preference-title">Conversations &amp; active runs</span>
+              <span className="preference-title">Threads &amp; active runs</span>
               <span className="preference-desc">
-                {data.conversations.length} stored conversation(s) · {runningCount} active run(s)
+                {data.conversations.length} stored thread(s) · {runningCount} active run(s)
               </span>
             </div>
           </div>
+          {summary.length > 0 && <div className="preference-row">
+            <div className="preference-copy">
+              <span className="preference-title">Local performance and operations</span>
+              {summary.map(line => <span key={line} className="preference-desc">{line}</span>)}
+            </div>
+          </div>}
           <div className="preference-row">
             <div className="field-row">
               <button type="button" className="primary" disabled={busy || !nativeAvailable} onClick={() => void refreshAll()}>
@@ -532,6 +585,15 @@ export function DiagnosticsSettings({
         </div>
       </section>
 
+      {operations.length > 0 && <section className="preference-section" aria-label="Operations">
+        <div className="preference-section-heading"><h2>Operations</h2></div>
+        <div className="preference-group">{operations.map(({ chat, state, queued }) =>
+          <button key={chat.id} type="button" className="preference-row preference-nav" onClick={() => onOpenRun?.(chat.id)}>
+            <span className="preference-copy"><span className="preference-title">{chat.title}</span>
+              <span className="preference-desc">{state}{queued ? ` · ${queued} follow-ups` : ''}</span></span>
+            <ChevronRight size={16} />
+          </button>)}</div>
+      </section>}
       {agentErrors.length > 0 && (
         <section className="preference-section" aria-labelledby="diag-issues-heading">
           <div className="preference-section-heading">
@@ -581,101 +643,12 @@ export function AboutSettings() {
             <div className="preference-copy">
               <span className="preference-title">Privacy &amp; storage</span>
               <span className="preference-desc">
-                Conversations, snapshots, workspace indexes, and Git operations stay local on your machine.
+                Threads, snapshots, workspace indexes, and Git operations stay local on your machine.
               </span>
             </div>
           </div>
         </div>
       </section>
-    </div>
-  );
-}
-
-export function ArchiveSettings({
-  conversations,
-  workspaceIndex,
-  onUnarchive,
-  onDelete,
-}: {
-  conversations?: Conversation[];
-  workspaceIndex?: WorkspaceIndex;
-  onUnarchive?: (conversationId: string) => Promise<void>;
-  onDelete?: (ids: string[]) => void;
-}) {
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [error, setError] = useState('');
-  const archived = (conversations ?? []).filter(
-    conv => workspaceIndex?.tasks?.[conv.id]?.archived,
-  );
-
-  async function restore(id: string) {
-    if (!onUnarchive) return;
-    setBusyId(id);
-    setError('');
-    try {
-      await onUnarchive(id);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  return (
-    <div className="settings-page">
-      <div className="page-heading">
-        <h1>Archive</h1>
-        <p>Restore archived conversations back to your sidebar or remove them permanently.</p>
-      </div>
-      <section className="preference-section" aria-labelledby="archive-list-heading">
-        <div className="preference-section-heading">
-          <h2 id="archive-list-heading">Archived threads ({archived.length})</h2>
-        </div>
-        <div className="preference-group">
-          {archived.length === 0 ? (
-            <div className="preference-row">
-              <div className="preference-copy">
-                <span className="preference-title">No archived conversations</span>
-                <span className="preference-desc">
-                  Archived threads from the main sidebar will appear here for restoration.
-                </span>
-              </div>
-            </div>
-          ) : (
-            archived.map(conv => (
-              <div className="preference-row" key={conv.id}>
-                <div className="preference-copy">
-                  <span className="preference-title">{conv.title || 'Untitled conversation'}</span>
-                  <span className="preference-desc">Updated {new Date(conv.updatedAt).toLocaleString()}</span>
-                </div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  {onUnarchive && (
-                    <button
-                      type="button"
-                      className="secondary"
-                      disabled={busyId === conv.id}
-                      onClick={() => void restore(conv.id)}
-                    >
-                      <ArchiveRestore size={14} /> Restore
-                    </button>
-                  )}
-                  {onDelete && (
-                    <button
-                      type="button"
-                      className="secondary"
-                      aria-label={`Delete ${conv.title || 'conversation'}`}
-                      onClick={() => onDelete([conv.id])}
-                    >
-                      <Trash2 size={14} /> Delete
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      </section>
-      {error && <p className="error-banner" role="alert">{error}</p>}
     </div>
   );
 }

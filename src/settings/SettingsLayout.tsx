@@ -83,3 +83,21 @@ export function SettingsFieldRow({
     </div>
   );
 }
+
+/** Shown in place of a list that could not be read. Saying "none" instead
+ * would invite the user to save over entries they cannot see. */
+export function SettingsLoadError({ what, error, onRetry, children }: {
+  what: string; error: string; onRetry: () => void; children?: ReactNode;
+}) {
+  return (
+    <div className="preference-row" role="alert">
+      <div className="preference-copy">
+        <span className="preference-title">Could not read your {what}</span>
+        <span className="preference-desc">{error}</span>
+        {children && <span className="preference-desc">Starting a new list replaces the saved one when you save.</span>}
+      </div>
+      {children}
+      <button type="button" className="secondary" onClick={onRetry}>Try again</button>
+    </div>
+  );
+}

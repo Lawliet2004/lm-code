@@ -47,23 +47,54 @@ export function resolvePrimaryEditor(
   return editors[0];
 }
 
+let cachedSource: unknown = undefined;
+let cachedEditors: DetectedEditor[] | null = null;
+let inflightEditors: Promise<DetectedEditor[]> | null = null;
+
+export function resetDetectedEditorsCache() {
+  cachedSource = undefined;
+  cachedEditors = null;
+  inflightEditors = null;
+}
+
+async function fetchDetectedEditors(force: boolean): Promise<DetectedEditor[]> {
+  if (!nativeAvailable || typeof api.detectEditors !== 'function') {
+    cachedSource = undefined;
+    cachedEditors = [];
+    return [];
+  }
+  const source = api.detectEditors;
+  if (cachedSource !== source) {
+    cachedSource = source;
+    cachedEditors = null;
+    inflightEditors = null;
+  }
+  if (!force && cachedEditors !== null) return cachedEditors;
+  if (!force && inflightEditors) return inflightEditors;
+  const request = source()
+    .then(list => {
+      const normalized = Array.isArray(list) ? list : [];
+      if (cachedSource === source) cachedEditors = normalized;
+      return normalized;
+    })
+    .catch(() => (cachedSource === source ? cachedEditors ?? [] : []))
+    .finally(() => {
+      if (inflightEditors === request) inflightEditors = null;
+    });
+  inflightEditors = request;
+  return request;
+}
+
 export function useDetectedEditors(active: boolean) {
-  const [editors, setEditors] = useState<DetectedEditor[]>([]);
+  const [editors, setEditors] = useState<DetectedEditor[]>(() =>
+    nativeAvailable && cachedSource === api.detectEditors && cachedEditors ? cachedEditors : [],
+  );
   const [preferredId, setPreferredId] = useState<string | null>(() => loadPreferredEditorId());
 
   const refresh = useCallback(async (): Promise<DetectedEditor[]> => {
-    if (!nativeAvailable || typeof api.detectEditors !== 'function') {
-      setEditors([]);
-      return [];
-    }
-    try {
-      const list = await api.detectEditors();
-      const normalized = Array.isArray(list) ? list : [];
-      setEditors(normalized);
-      return normalized;
-    } catch {
-      return [];
-    }
+    const normalized = await fetchDetectedEditors(true);
+    setEditors(normalized);
+    return normalized;
   }, []);
 
   useEffect(() => {
@@ -83,12 +114,13 @@ export function useDetectedEditors(active: boolean) {
       setEditors([]);
       return;
     }
-    void api
-      .detectEditors()
-      .then(list => {
-        if (!disposed) setEditors(Array.isArray(list) ? list : []);
-      })
-      .catch(() => {});
+    if (cachedEditors !== null) {
+      setEditors(cachedEditors);
+      return;
+    }
+    void fetchDetectedEditors(false).then(list => {
+      if (!disposed) setEditors(list);
+    });
     return () => {
       disposed = true;
     };

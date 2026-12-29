@@ -44,15 +44,21 @@ pub enum ProviderDriverKind {
     Antigravity,
     #[serde(rename = "opencode")]
     OpenCode,
+    #[serde(rename = "copilot")]
+    Copilot,
+    #[serde(rename = "acp")]
+    Acp,
 }
 
 impl ProviderDriverKind {
-    pub const ALL_EXTERNAL: [ProviderDriverKind; 5] = [
+    pub const ALL_EXTERNAL: [ProviderDriverKind; 7] = [
         ProviderDriverKind::Codex,
         ProviderDriverKind::Claude,
         ProviderDriverKind::Grok,
         ProviderDriverKind::Antigravity,
         ProviderDriverKind::OpenCode,
+        ProviderDriverKind::Copilot,
+        ProviderDriverKind::Acp,
     ];
 
     pub const DEFAULT_SEED_DRIVERS: [Self; 2] = [Self::Codex, Self::Antigravity];
@@ -65,6 +71,8 @@ impl ProviderDriverKind {
             ProviderDriverKind::Grok => "grok",
             ProviderDriverKind::Antigravity => "antigravity",
             ProviderDriverKind::OpenCode => "opencode",
+            ProviderDriverKind::Copilot => "copilot",
+            ProviderDriverKind::Acp => "acp",
         }
     }
 
@@ -76,6 +84,8 @@ impl ProviderDriverKind {
             ProviderDriverKind::Grok => "Grok",
             ProviderDriverKind::Antigravity => "Antigravity",
             ProviderDriverKind::OpenCode => "OpenCode",
+            ProviderDriverKind::Copilot => "GitHub Copilot",
+            ProviderDriverKind::Acp => "Custom ACP",
         }
     }
 
@@ -87,6 +97,8 @@ impl ProviderDriverKind {
             ProviderDriverKind::Grok => "Stream JSON",
             ProviderDriverKind::Antigravity => "ACP",
             ProviderDriverKind::OpenCode => "CLI JSON",
+            ProviderDriverKind::Copilot => "ACP",
+            ProviderDriverKind::Acp => "ACP",
         }
     }
 
@@ -98,6 +110,8 @@ impl ProviderDriverKind {
             ProviderDriverKind::Grok => Some("grok"),
             ProviderDriverKind::Antigravity => Some("agy"),
             ProviderDriverKind::OpenCode => Some("opencode"),
+            ProviderDriverKind::Copilot => Some("copilot"),
+            ProviderDriverKind::Acp => None,
         }
     }
 
@@ -112,6 +126,8 @@ impl ProviderDriverKind {
             "antigravity" | "anti-gravity" | "agy" | "gemini" | "gemini-cli" | "google-gemini" => {
                 Some(ProviderDriverKind::Antigravity)
             }
+            "acp" => Some(ProviderDriverKind::Acp),
+            "copilot" | "github-copilot" => Some(ProviderDriverKind::Copilot),
             "opencode" | "open-code" => Some(ProviderDriverKind::OpenCode),
             _ => None,
         }
@@ -130,6 +146,8 @@ impl ProviderDriverKind {
             ProviderDriverKind::Grok => "bypassPermissions",
             ProviderDriverKind::Antigravity => "turbo",
             ProviderDriverKind::OpenCode => "auto",
+            ProviderDriverKind::Copilot => "bypassPermissions",
+            ProviderDriverKind::Acp => "default",
         }
     }
 }
@@ -683,6 +701,17 @@ impl ProviderHubConfig {
     }
 }
 
+/// One account quota window as the provider reported it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageWindow {
+    pub label: String,
+    pub used_percent: u64,
+    /// Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<i64>,
+}
+
 /// Live authentication metadata discovered from a provider CLI/protocol.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -695,6 +724,9 @@ pub struct ProviderAuthStatus {
     pub plan_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_label: Option<String>,
+    /// The same quota as separate windows, for meters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage_windows: Vec<UsageWindow>,
     #[serde(default)]
     pub method: Option<String>,
     #[serde(default)]
@@ -865,6 +897,8 @@ impl ProviderAuthFlowState {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateProviderInstanceInput {
+    #[serde(default)]
+    pub launch_args: Vec<String>,
     pub driver: ProviderDriverKind,
     #[serde(default)]
     pub id: Option<String>,
@@ -899,11 +933,15 @@ pub struct ConversationProviderOverride {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExternalEvent {
     SessionId(String),
+    /// The next text or thinking delta belongs to a new block.
+    BlockStart,
     TextDelta(String),
     /// Full message text block emitted alongside or instead of incremental deltas.
     TextSnapshot(String),
     TextFinal(String),
     ReasoningDelta(String),
+    /// Whole thinking block, repeated after its own deltas by streaming CLIs.
+    ReasoningSnapshot(String),
     ToolStarted {
         call_id: String,
         name: String,
@@ -912,9 +950,15 @@ pub enum ExternalEvent {
     },
     ToolOutput {
         call_id: String,
-        stream: String,
         chunk: String,
     },
+    /// Recorded file changes for an edit, attached before it finishes.
+    ToolChanges {
+        call_id: String,
+        changes: Value,
+    },
+    /// The agent is waiting for a decision on stdin (interactive CLIs only).
+    ControlRequest(Value),
     ToolFinished {
         call_id: String,
         exit_code: Option<i32>,
@@ -937,6 +981,10 @@ pub struct CliInvocation {
     pub env_vars: Vec<(String, String)>,
     pub env_removals: Vec<String>,
     pub stdin_prompt: Option<String>,
+    /// Keep stdin open after the prompt so approvals can be answered.
+    pub interactive: bool,
+    /// Attachment files to delete once the agent has exited.
+    pub temp_files: Vec<std::path::PathBuf>,
     pub cwd: std::path::PathBuf,
 }
 

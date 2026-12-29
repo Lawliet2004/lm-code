@@ -52,14 +52,14 @@ export function KnowledgeWorkspace({ onStartInChat }: { onStartInChat: (prompt: 
             if (!val || typeof val !== 'object') continue;
             const parts = k.split(':');
             const kind = parts[2] === 'flashcards' ? 'flashcards' : 'quiz';
-            const artifactKey = parts.slice(4).join(':') || k;
+            const artifactKey = typeof val.artifactKey === 'string' ? val.artifactKey : parts.slice(4).join(':') || k;
             const entries = kind === 'flashcards' ? val.status : val.answers;
             if (!entries || typeof entries !== 'object') continue;
             const values = Object.values(entries);
             fallbackRows.push({
               id: k,
               conversationId: parts[3] === 'global' ? null : parts[3],
-              messageId: null,
+              messageId: typeof val.messageId === 'string' ? val.messageId : null,
               artifactKey,
               kind,
               title: typeof val.title === 'string' ? val.title : artifactKey,

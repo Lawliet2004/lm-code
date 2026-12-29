@@ -10,6 +10,16 @@ const PROJECTS: Project[] = [
 ];
 
 describe('ProjectPicker', () => {
+  it('shows the full path for duplicate folder names and explicitly identifies detached chats', () => {
+    const projects = [...PROJECTS, { id: 'other', name: 'Desktop', path: '/other/Desktop' }];
+    const { rerender } = render(<ProjectPicker projects={projects} activeProjectId="other"
+      projectName="Desktop" projectPath="/other/Desktop" onSelectProject={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: '/other/Desktop' }));
+    expect(screen.getByLabelText('Current workspace')).toHaveTextContent('/other/Desktop');
+    rerender(<ProjectPicker projects={projects} activeProjectId={null} onSelectProject={vi.fn()} />);
+    expect(screen.getByLabelText('Current workspace')).toHaveTextContent('No project folder attached');
+  });
+
   it('opens the project dropdown instead of launching the folder picker directly', () => {
     const onChooseProject = vi.fn().mockResolvedValue(true);
     const onSelectProject = vi.fn();

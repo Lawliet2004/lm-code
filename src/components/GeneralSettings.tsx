@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
-import { Brain, ChevronRight, FolderOpen, Plus, ShieldCheck, Trash2 } from 'lucide-react';
-import { api, errorMessage, type MemoryFact } from '../lib/api';
+import { ChevronRight, FolderOpen, ShieldCheck } from 'lucide-react';
+import { api, errorMessage } from '../lib/api';
 import type { ProviderHub } from '../hooks/useProviderHub';
 import type {
   AccessMode,
@@ -12,7 +12,11 @@ import type {
 } from '../lib/types';
 import type { Page } from './Sidebar';
 import { ApprovalSegmented, approvalNotes } from './ApprovalSegmented';
+import { SearchSettings } from './SemanticSearch';
 import { ProjectDocuments } from './ProjectDocuments';
+import { MemorySettings } from './MemorySettings';
+import { NoteFolders } from './NoteFolders';
+import { SearchSharing } from './SearchSharing';
 import { DefaultProviderControl } from '../settings/providers/DefaultProviderControl';
 
 export function GeneralSettings({
@@ -25,7 +29,6 @@ export function GeneralSettings({
   providerHub,
   providers,
   preferredModel,
-  runtimeModelPath,
   onSetDefaultProvider,
   onChooseWorkspace,
   onPage,
@@ -42,7 +45,6 @@ export function GeneralSettings({
   providerHub?: ProviderHub;
   providers?: ProviderConnection[];
   preferredModel?: ModelSelection;
-  runtimeModelPath?: string | null;
   onSetDefaultProvider?: (
     instanceId: string,
     options?: { modelId?: string; preferredModel?: ModelSelection; applyToDraft?: boolean },
@@ -54,52 +56,8 @@ export function GeneralSettings({
   const [savingDefault, setSavingDefault] = useState(false);
   const [defaultError, setDefaultError] = useState('');
   const [workspaceError, setWorkspaceError] = useState('');
-  const [facts, setFacts] = useState<MemoryFact[]>([]);
-  const [newFact, setNewFact] = useState('');
-  const [factsError, setFactsError] = useState('');
-  const [savingFact, setSavingFact] = useState(false);
   const memoryScope = projectPath || 'global';
   const disabled = busy || !nativeAvailable;
-
-  useEffect(() => {
-    if (!nativeAvailable || typeof api.listFacts !== 'function') {
-      setFacts([]);
-      return;
-    }
-    let disposed = false;
-    setFactsError('');
-    void api.listFacts(memoryScope, 50)
-      .then(list => { if (!disposed) setFacts(Array.isArray(list) ? list : []); })
-      .catch(e => { if (!disposed) setFactsError(errorMessage(e)); });
-    return () => { disposed = true; };
-  }, [nativeAvailable, memoryScope]);
-
-  async function handleTeachFact() {
-    const trimmed = newFact.trim();
-    if (!trimmed || savingFact || !nativeAvailable || typeof api.teachFact !== 'function') return;
-    setSavingFact(true);
-    setFactsError('');
-    try {
-      const saved = await api.teachFact(memoryScope, trimmed);
-      setFacts(prev => [saved, ...prev.filter(item => item.id !== saved.id)]);
-      setNewFact('');
-    } catch (e) {
-      setFactsError(errorMessage(e));
-    } finally {
-      setSavingFact(false);
-    }
-  }
-
-  async function handleForgetFact(id: string) {
-    if (savingFact || !nativeAvailable || typeof api.forgetFact !== 'function') return;
-    setFactsError('');
-    try {
-      await api.forgetFact(id);
-      setFacts(prev => prev.filter(item => item.id !== id));
-    } catch (e) {
-      setFactsError(errorMessage(e));
-    }
-  }
 
   async function updateDefaultProvider(
     instanceId: string,
@@ -141,7 +99,7 @@ export function GeneralSettings({
     <div className="settings-page general-settings">
       <div className="page-heading">
         <h1>General</h1>
-        <p>Choose how you work, what the assistant can do and which files it can use.</p>
+        <p>The model, permissions and files new threads start with.</p>
       </div>
 
       {providerHub?.snapshot?.config && onSetDefaultProvider && (
@@ -152,7 +110,6 @@ export function GeneralSettings({
             statuses={providerHub.snapshot.statuses}
             providers={providers}
             preferredModel={preferredModel}
-            runtimeModelPath={runtimeModelPath}
             busy={busy || savingDefault}
             nativeAvailable={nativeAvailable}
             onSelectDefaultProvider={id => updateDefaultProvider(id)}
@@ -175,7 +132,7 @@ export function GeneralSettings({
 
       <section className="preference-section" aria-labelledby="permissions-heading">
         <div className="preference-section-heading">
-          <h2 id="permissions-heading"><ShieldCheck size={17} aria-hidden="true" />Permissions</h2>
+          <h2 id="permissions-heading">Permissions</h2>
         </div>
         <div className="preference-group">
           <div className="preference-row preference-row-approve">
@@ -214,13 +171,13 @@ export function GeneralSettings({
         <p className={`preference-footnote ${accessMode === 'fullAccess' ? 'permission-caution' : ''}`}>
           <ShieldCheck size={14} />
           {approvalNotes[accessMode]}{' '}
-          {scopeLabel ? `Applies to “${scopeLabel}” and new chats.` : 'Applies to new chats.'}
+          {scopeLabel ? `Applies to “${scopeLabel}” and new threads.` : 'Applies to new threads.'}
         </p>
       </section>
 
       <section className="preference-section" aria-labelledby="workspace-heading">
         <div className="preference-section-heading">
-          <h2 id="workspace-heading"><FolderOpen size={17} aria-hidden="true" />Workspace</h2>
+          <h2 id="workspace-heading">Workspace</h2>
         </div>
         <div className="preference-group">
           <div className="preference-row">
@@ -229,7 +186,7 @@ export function GeneralSettings({
                 Project folder
               </span>
               <span className="preference-desc settings-path" id="general-project-desc">
-                {projectPath || 'No workspace folder selected for this conversation.'}
+                {projectPath || 'No workspace folder selected for this thread.'}
               </span>
             </div>
             <button
@@ -250,65 +207,12 @@ export function GeneralSettings({
         )}
       </section>
 
+      {projectPath && nativeAvailable && typeof api.retrievalStatus === 'function' && <SearchSettings key={`search-${projectPath}`} root={projectPath} />}
       <ProjectDocuments key={projectPath} root={projectPath} busy={busy} />
+      {projectPath && nativeAvailable && typeof api.retrievalFolders === 'function' && <NoteFolders key={`notes-${projectPath}`} root={projectPath} />}
 
-      <section className="preference-section" aria-labelledby="memory-heading">
-        <div className="preference-section-heading">
-          <h2 id="memory-heading"><Brain size={17} aria-hidden="true" />Memory</h2>
-        </div>
-        <div className="preference-group">
-          <form
-            className="preference-row memory-add-row"
-            onSubmit={e => {
-              e.preventDefault();
-              void handleTeachFact();
-            }}
-          >
-            <input
-              type="text"
-              aria-label="Remember a fact"
-              placeholder={projectPath ? 'Add a fact for this workspace…' : 'Add a global fact…'}
-              value={newFact}
-              disabled={disabled || savingFact}
-              maxLength={500}
-              onChange={e => setNewFact(e.target.value)}
-            />
-            <button type="submit" className="secondary" disabled={disabled || savingFact || !newFact.trim()}>
-              <Plus size={14} aria-hidden="true" />
-              <span>Save</span>
-            </button>
-          </form>
-          {facts.length === 0 ? (
-            <div className="preference-row">
-              <span className="preference-desc">No saved facts for {projectPath ? 'this workspace' : 'global scope'} yet.</span>
-            </div>
-          ) : (
-            facts.map(item => (
-              <div className="preference-row memory-fact-row" key={item.id}>
-                <span className="preference-copy">
-                  <span className="preference-title">{item.fact}</span>
-                  <span className="preference-desc">{item.source}</span>
-                </span>
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label={`Forget fact: ${item.fact}`}
-                  title="Forget fact"
-                  disabled={disabled}
-                  onClick={() => void handleForgetFact(item.id)}
-                >
-                  <Trash2 size={14} />
-                </button>
-              </div>
-            ))
-          )}
-        </div>
-        {factsError && (
-          <p className="settings-error" role="alert">
-            {factsError}
-          </p>
-        )}
-      </section>
+      <MemorySettings key={`memory-${memoryScope}`} root={projectPath} disabled={disabled} nativeAvailable={nativeAvailable} />
+      {projectPath && nativeAvailable && typeof api.retrievalSharing === 'function' && <SearchSharing key={`sharing-${projectPath}`} root={projectPath} />}
     </div>
   );
 }

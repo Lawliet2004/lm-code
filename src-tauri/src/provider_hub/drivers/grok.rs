@@ -81,6 +81,7 @@ pub fn parse_grok_models_output(raw: &str) -> (Option<ProviderAuthStatus>, Vec<P
             auth = Some(ProviderAuthStatus {
                 status: "unauthenticated".into(),
                 usage_label: None,
+                usage_windows: Vec::new(),
                 email: None,
                 plan_label: None,
                 method: None,
@@ -100,6 +101,7 @@ pub fn parse_grok_models_output(raw: &str) -> (Option<ProviderAuthStatus>, Vec<P
             auth = Some(ProviderAuthStatus {
                 status: "authenticated".into(),
                 usage_label: None,
+                usage_windows: Vec::new(),
                 email: None,
                 plan_label: Some(plan_label.clone()),
                 method: Some("grok".into()),
@@ -387,13 +389,20 @@ impl ProviderDriver for GrokDriver {
             _ => {}
         }
         args.extend(instance.launch_args.iter().cloned());
+        // Headless Grok takes text on stdin, so give it readable image paths.
+        let (mut prompt, temp_files) = crate::provider_hub::process::plain_prompt(prompt)?;
+        for file in &temp_files {
+            prompt.push_str(&format!("\n\nAttached image: {}", file.display()));
+        }
 
         Ok(CliInvocation {
+            interactive: false,
+            temp_files,
             executable,
             args,
             env_vars,
             env_removals: Vec::new(),
-            stdin_prompt: Some(prompt.to_string()),
+            stdin_prompt: Some(prompt),
             cwd: cwd.to_path_buf(),
         })
     }

@@ -149,7 +149,8 @@ fn migrate_from_legacy(legacy: LegacyExternalHarnessConfig) -> ProviderHubConfig
     let mut instances = Vec::new();
     for driver in ProviderDriverKind::ALL_EXTERNAL {
         let id = driver.id().to_string();
-        if driver == ProviderDriverKind::OpenCode
+        if driver == ProviderDriverKind::Acp { continue; }
+        if matches!(driver, ProviderDriverKind::OpenCode | ProviderDriverKind::Copilot)
             && !legacy.connectors.contains_key(&id)
             && resolve_binary(driver.default_binary(), "").is_none()
         {
@@ -228,6 +229,18 @@ pub fn load_config(store: &Store, vault: Option<&Vault>) -> Result<ProviderHubCo
     } else {
         seed_default_config().normalized()
     };
+
+    if let Some(base) = store
+        .connection
+        .path()
+        .and_then(|p| std::path::Path::new(p).parent())
+    {
+        for inst in &mut cfg.instances {
+            if let Some(found) = relocated_account_home(&inst.home_path, base) {
+                inst.home_path = found;
+            }
+        }
+    }
 
     // Hydrate `has_value` for sensitive env vars from the encrypted Vault without
     // ever decrypting or returning secret plaintext to UI callers.
@@ -340,6 +353,207 @@ pub fn save_config(
     Ok(normalized)
 }
 
+/// Async variant of [`save_config`] that never holds `AppState.store` across
+/// blocking OS keyring D-Bus / vault file I/O, running all vault operations on
+/// Tokio's blocking thread pool.
+pub async fn save_config_async(
+    state: &crate::AppState,
+    config: &ProviderHubConfig,
+) -> Result<ProviderHubConfig, String> {
+    let mut normalized = config.clone().normalized();
+    normalized.validate()?;
+
+    let previous = {
+        let store = state.database()?;
+        store
+            .setting::<Option<ProviderHubConfig>>(CONFIG_KEY_V2)?
+            .unwrap_or_default()
+    };
+
+    let vault = state.vault.clone();
+    let (normalized, active_vault_keys, vault_backups, cleared_keys) =
+        tokio::task::spawn_blocking(move || -> Result<_, String> {
+            let mut active_vault_keys = HashSet::new();
+            let mut vault_backups: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+            let mut cleared_keys: Vec<String> = Vec::new();
+            for inst in &mut normalized.instances {
+                for var in &mut inst.env {
+                    if var.sensitive {
+                        let key = env_vault_key(&inst.id, &var.name);
+                        active_vault_keys.insert(key.clone());
+                        if !var.value.is_empty() {
+                            let prev_bytes = if vault.contains(&key).unwrap_or(false) {
+                                vault.load(&key).ok().flatten()
+                            } else {
+                                None
+                            };
+                            if let Err(error) = vault.save(&key, var.value.as_bytes()) {
+                                rollback_vault_entries(&vault, &vault_backups);
+                                return Err(error);
+                            }
+                            vault_backups.push((key.clone(), prev_bytes));
+                            var.has_value = true;
+                        } else if !var.has_value {
+                            cleared_keys.push(key);
+                        } else {
+                            var.has_value = vault.contains(&key).unwrap_or(false);
+                        }
+                        var.value.clear();
+                    } else {
+                        var.has_value = !var.value.is_empty();
+                    }
+                }
+            }
+            Ok((normalized, active_vault_keys, vault_backups, cleared_keys))
+        })
+        .await
+        .map_err(|error| error.to_string())??;
+
+    let save_res = {
+        let store = state.database()?;
+        let res = store.save_setting(CONFIG_KEY_V2, &normalized);
+        if res.is_ok() {
+            let _ = store.save_setting(DEFAULT_FULL_ACCESS_MIGRATED_KEY, &true);
+        }
+        res
+    };
+    if let Err(error) = save_res {
+        let vault = state.vault.clone();
+        let _ = tokio::task::spawn_blocking(move || rollback_vault_entries(&vault, &vault_backups))
+            .await;
+        return Err(error);
+    }
+
+    let vault = state.vault.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        for key in cleared_keys {
+            let _ = vault.clear(&key);
+        }
+        for old_inst in &previous.instances {
+            for old_var in &old_inst.env {
+                if old_var.sensitive {
+                    let old_key = env_vault_key(&old_inst.id, &old_var.name);
+                    if !active_vault_keys.contains(&old_key) {
+                        let _ = vault.clear(&old_key);
+                    }
+                }
+            }
+        }
+    })
+    .await;
+
+    Ok(normalized)
+}
+
+/// Async variant of [`resolve_instance_env`] that keeps blocking keyring reads
+/// off Tokio worker threads.
+pub async fn resolve_instance_env_async(
+    instance: &ProviderInstanceConfig,
+    vault: Option<std::sync::Arc<Vault>>,
+) -> Vec<(String, String)> {
+    let instance = instance.clone();
+    tokio::task::spawn_blocking(move || resolve_instance_env(&instance, vault.as_deref()))
+        .await
+        .unwrap_or_default()
+}
+
+/// Async variant of [`create_instance`] that avoids holding `AppState.store`
+/// across vault keyring I/O.
+pub async fn create_instance_async(
+    state: &crate::AppState,
+    input: CreateProviderInstanceInput,
+) -> Result<(ProviderHubConfig, ProviderInstanceConfig), String> {
+    if !input.driver.is_external() {
+        return Err("Built-in LM Code cannot be added as an external instance.".into());
+    }
+    let (mut cfg, id, display_name, home_path) = {
+        let store = state.database()?;
+        let cfg = load_config(&store, None)?;
+        let mut id = allocate_instance_id(
+            &cfg.instances,
+            input.driver,
+            input.id.as_deref(),
+            &input.display_name,
+        );
+        if store.setting::<bool>(&format!("provider_hub.retired:{id}"))? {
+            id = format!("{}-{}", input.driver.id(), uuid::Uuid::new_v4());
+        }
+        let base_name = if input.display_name.trim().is_empty() {
+            input.driver.display_name().to_string()
+        } else {
+            input.display_name.trim().to_string()
+        };
+        let display_name = allocate_display_name(&cfg.instances, &base_name);
+        let mut home_path = input.home_path.trim().to_string();
+        if home_path.is_empty()
+            && input.shadow_home_path.trim().is_empty()
+            && cfg.instances.iter().any(|i| i.driver == input.driver)
+        {
+            home_path = isolated_account_home(&store, &id)?;
+        }
+        (cfg, id, display_name, home_path)
+    };
+    let inst = ProviderInstanceConfig {
+        id: id.clone(),
+        driver: input.driver,
+        display_name,
+        enabled: input.enabled.unwrap_or(true),
+        binary_path: input.binary_path.trim().to_string(),
+        home_path,
+        shadow_home_path: input.shadow_home_path.trim().to_string(),
+        launch_args: input.launch_args,
+        env: Vec::new(),
+        model: String::new(),
+        reasoning_effort: String::new(),
+        approval_mode: input.driver.default_approval_mode().into(),
+        custom_models: Vec::new(),
+        hidden_models: Vec::new(),
+    };
+    cfg.instances.push(inst.clone());
+    let saved = save_config_async(state, &cfg).await?;
+    let created = saved.instance(&id).cloned().unwrap_or(inst);
+    Ok((saved, created))
+}
+
+/// Async variant of [`upsert_instance`] that avoids holding `AppState.store`
+/// across vault keyring I/O.
+pub async fn upsert_instance_async(
+    state: &crate::AppState,
+    instance: ProviderInstanceConfig,
+) -> Result<ProviderHubConfig, String> {
+    let mut cfg = {
+        let store = state.database()?;
+        load_config(&store, None)?
+    };
+    if let Some(slot) = cfg.instance_mut(&instance.id) {
+        *slot = instance;
+    } else {
+        cfg.instances.push(instance);
+    }
+    save_config_async(state, &cfg).await
+}
+
+/// Async variant of [`remove_instance`] that avoids holding `AppState.store`
+/// across vault keyring I/O.
+pub async fn remove_instance_async(
+    state: &crate::AppState,
+    instance_id: &str,
+) -> Result<ProviderHubConfig, String> {
+    let mut cfg = {
+        let store = state.database()?;
+        let mut cfg = load_config(&store, None)?;
+        let before = cfg.instances.len();
+        cfg.instances.retain(|i| i.id != instance_id);
+        if cfg.instances.len() == before {
+            return Err(format!("Provider instance '{instance_id}' not found."));
+        }
+        store.save_setting(&format!("provider_hub.retired:{instance_id}"), &true)?;
+        cfg
+    };
+    cfg.favorites.retain(|f| f.instance_id != instance_id);
+    save_config_async(state, &cfg).await
+}
+
 /// Resolve all effective environment variables for spawning a provider instance,
 /// decrypting any sensitive values from `Vault` strictly in-process.
 pub fn resolve_instance_env(
@@ -449,6 +663,18 @@ fn allocate_display_name(existing: &[ProviderInstanceConfig], desired: &str) -> 
     desired.to_string()
 }
 
+/// Account folders are saved as absolute paths. When the app's data folder is
+/// moved or renamed, follow the account there instead of signing in to an empty
+/// folder at the old location.
+fn relocated_account_home(home: &str, base: &std::path::Path) -> Option<String> {
+    let old = std::path::Path::new(home.trim());
+    if !old.is_absolute() || old.exists() || old.parent()?.file_name()? != "accounts" {
+        return None;
+    }
+    let moved = base.join("accounts").join(old.file_name()?);
+    moved.is_dir().then(|| moved.to_string_lossy().into_owned())
+}
+
 /// Persist the path, not credentials. A new profile always has a fresh directory,
 /// including after reinstallation or deletion of an account with the same name.
 fn isolated_account_home(store: &Store, instance_id: &str) -> Result<String, String> {
@@ -505,7 +731,7 @@ pub fn create_instance(
         binary_path: input.binary_path.trim().to_string(),
         home_path,
         shadow_home_path: input.shadow_home_path.trim().to_string(),
-        launch_args: Vec::new(),
+        launch_args: input.launch_args,
         env: Vec::new(),
         model: String::new(),
         reasoning_effort: String::new(),
@@ -567,23 +793,50 @@ pub fn conversation_override(
     if val.is_null() {
         return Ok(None);
     }
-    if let Ok(full) = serde_json::from_value::<ConversationProviderOverride>(val.clone()) {
-        if !full.instance_id.trim().is_empty() {
-            return Ok(Some(full));
-        }
-    }
+    parse_override(val).map(Some).ok_or_else(|| {
+        "The saved agent selection is invalid. Select an account or API provider again.".into()
+    })
+}
+
+fn parse_override(val: Value) -> Option<ConversationProviderOverride> {
     if let Some(s) = val.as_str() {
         let trimmed = s.trim();
-        if !trimmed.is_empty() {
-            return Ok(Some(ConversationProviderOverride {
-                instance_id: trimmed.to_string(),
-                model: None,
-                reasoning_effort: None,
-                approval_mode: None,
-            }));
+        return (!trimmed.is_empty()).then(|| ConversationProviderOverride {
+            instance_id: trimmed.to_string(),
+            model: None,
+            reasoning_effort: None,
+            approval_mode: None,
+        });
+    }
+    serde_json::from_value::<ConversationProviderOverride>(val)
+        .ok()
+        .filter(|full| !full.instance_id.trim().is_empty())
+}
+
+/// The agent saved for every conversation, keyed by conversation ID. Labels
+/// the thread list, so an unreadable row is skipped instead of failing it all.
+pub fn conversation_agents(store: &Store) -> Result<BTreeMap<String, String>, String> {
+    let prefix = conv_override_key("");
+    // ';' follows ':' in the binary key index, so this reads only these rows.
+    let end = format!("{};", prefix.trim_end_matches(':'));
+    let mut stmt = store
+        .connection
+        .prepare_cached("SELECT key,value FROM settings WHERE key>=?1 AND key<?2")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([&prefix, &end], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut agents = BTreeMap::new();
+    for row in rows {
+        let (key, text) = row.map_err(|e| e.to_string())?;
+        let saved = serde_json::from_str(&text).ok().and_then(parse_override);
+        if let Some(saved) = saved {
+            agents.insert(key[prefix.len()..].to_string(), saved.instance_id);
         }
     }
-    Ok(None)
+    Ok(agents)
 }
 
 pub fn set_conversation_override(
@@ -733,6 +986,32 @@ mod tests {
     }
 
     #[test]
+    fn lists_the_saved_agent_of_each_conversation() {
+        let (_dir, store, _vault) = temp_store_and_vault();
+        let pick = |id: &str| ConversationProviderOverride {
+            instance_id: id.into(),
+            model: Some("some-model".into()),
+            reasoning_effort: None,
+            approval_mode: None,
+        };
+        set_conversation_override(&store, "a", Some(pick("codex"))).unwrap();
+        set_conversation_override(&store, "b", Some(pick("lmcode"))).unwrap();
+        set_conversation_override(&store, "cleared", None).unwrap();
+        store.save_setting(&conv_override_key("legacy"), &"antigravity").unwrap();
+        store.save_setting(&conv_override_key("damaged"), &42).unwrap();
+        // Neighbouring keys share the start of the prefix but are not agents.
+        store.save_setting(&conv_session_key("a", "codex"), &"session").unwrap();
+        store.save_setting("external_harnesses.convoy", &"codex").unwrap();
+
+        let agents = conversation_agents(&store).unwrap();
+        let expected = [("a", "codex"), ("b", "lmcode"), ("legacy", "antigravity")]
+            .map(|(id, agent)| (id.to_string(), agent.to_string()));
+        assert_eq!(agents, BTreeMap::from(expected));
+        assert!(conversation_override(&store, "damaged").is_err());
+        assert!(conversation_override(&store, "cleared").unwrap().is_none());
+    }
+
+    #[test]
     fn removed_account_never_rebinds_conversations_or_sessions() {
         let (_dir, store, _vault) = temp_store_and_vault();
         let add = || {
@@ -740,6 +1019,7 @@ mod tests {
                 &store,
                 None,
                 CreateProviderInstanceInput {
+                    launch_args: Vec::new(),
                     driver: ProviderDriverKind::Codex,
                     id: None,
                     display_name: "Work".into(),
@@ -875,6 +1155,7 @@ mod tests {
             &store,
             Some(&vault),
             CreateProviderInstanceInput {
+                launch_args: Vec::new(),
                 driver: ProviderDriverKind::Antigravity,
                 id: None,
                 display_name: "Antigravity".into(),
@@ -891,6 +1172,7 @@ mod tests {
             &store,
             Some(&vault),
             CreateProviderInstanceInput {
+                launch_args: Vec::new(),
                 driver: ProviderDriverKind::Antigravity,
                 id: None,
                 display_name: "Antigravity Personal".into(),
@@ -902,6 +1184,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(third.id, "antigravity-personal");
+    }
+
+    #[test]
+    fn account_folder_follows_a_renamed_data_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().join("new-name");
+        let old = temp.path().join("old-name/accounts/agent-2");
+        let old = old.to_str().unwrap();
+        assert_eq!(relocated_account_home(old, &base), None);
+        let moved = base.join("accounts/agent-2");
+        std::fs::create_dir_all(&moved).unwrap();
+        assert_eq!(
+            relocated_account_home(old, &base).as_deref(),
+            moved.to_str()
+        );
+        // A folder that still exists, or one the user chose elsewhere, stays.
+        std::fs::create_dir_all(old).unwrap();
+        assert_eq!(relocated_account_home(old, &base), None);
+        assert_eq!(relocated_account_home("/gone/agent-2", &base), None);
+        assert_eq!(relocated_account_home("", &base), None);
     }
 
     #[test]
@@ -918,6 +1220,7 @@ mod tests {
             &store,
             Some(&vault),
             CreateProviderInstanceInput {
+                launch_args: Vec::new(),
                 driver: ProviderDriverKind::Codex,
                 id: None,
                 display_name: "Codex Work".into(),
@@ -950,6 +1253,7 @@ mod tests {
             &store,
             Some(&vault),
             CreateProviderInstanceInput {
+                launch_args: Vec::new(),
                 driver: ProviderDriverKind::Antigravity,
                 id: None,
                 display_name: "Antigravity".into(),

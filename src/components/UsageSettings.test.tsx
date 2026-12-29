@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { api } from '../lib/api';
 import type { ProviderHub } from '../hooks/useProviderHub';
 import type { ProviderConnection } from '../lib/types';
-import { modelKey, type UsageRow } from '../lib/usage';
+import { axisMax, chartSeries, modelKey, type UsageRow } from '../lib/usage';
 import { UsageSettings } from './UsageSettings';
 
 vi.mock('../lib/api', () => ({
@@ -163,4 +163,23 @@ it('excludes old account and local model turns from API estimates even with a sa
   expect(within(table).getByText('Antigravity 3')).toBeVisible();
   expect(table).not.toHaveTextContent('$');
   expect(screen.queryByText('Model prices')).toBeNull();
+});
+
+it('shows large totals as K, M or B and explains how much was re-read from cache', async () => {
+  const round = { ...kimi, input: 6_000_000, cached: 5_500_000, output: 100_000 };
+  vi.mocked(api.usageHistory).mockResolvedValue(
+    Array.from({ length: 7 }, (_, i) => ({ ...round, firstInTurn: i === 0 })),
+  );
+  render(<UsageSettings providers={[river]} hub={hub} />);
+  await screen.findByRole('table');
+  fireEvent.click(screen.getByRole('button', { name: 'Tokens' }));
+  expect(screen.getAllByTitle('42,700,000 tokens')[0]).toHaveTextContent('42.7M');
+  expect(screen.getByText(/7 model requests.*90% of these tokens \(38\.5M\).*output: 4\.2M/)).toBeVisible();
+});
+
+it('keeps chart colors stable and the axis readable', () => {
+  const rows = ['a', 'b', 'b', 'c', 'd', 'e'].map((model) => ({ ...gemini, model }));
+  expect(chartSeries(rows)).toHaveLength(4);
+  expect(chartSeries(rows)[0]).toBe(modelKey(rows[1]));
+  expect([axisMax(42), axisMax(3, 4, true), axisMax(0), axisMax(39_800_000)]).toEqual([60, 4, 4, 40_000_000].map((n, i) => (i === 0 ? 80 : n)));
 });

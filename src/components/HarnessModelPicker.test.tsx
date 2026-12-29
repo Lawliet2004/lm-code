@@ -142,7 +142,7 @@ describe('HarnessModelPicker', () => {
     const select = vi.fn(async () => {});
     render(<HarnessModelPicker externalHarnesses={sampleHarnesses} externalHarnessConfig={sampleConfig}
       activeHarness="codex" activeHarnessModel="gpt-6-luna" activeHarnessEffort="medium"
-      onSelectHarnessSelection={select} providers={[]} downloadedModels={[]}
+      onSelectHarnessSelection={select} providers={[]}
       onConfigure={vi.fn()} onClose={vi.fn()} />);
     const thinking = screen.getByRole('listbox', { name: 'Thinking level' });
     expect(within(thinking).getByRole('option', { name: 'Medium' })).toHaveAttribute('aria-selected', 'true');
@@ -170,7 +170,6 @@ describe('HarnessModelPicker', () => {
         onToggleFavorite={onToggleFavorite}
         onConfigureHarnesses={onConfigureHarnesses}
         providers={[]}
-        downloadedModels={[]}
         onConfigure={vi.fn()}
         onClose={onClose}
       />,
@@ -211,7 +210,7 @@ describe('HarnessModelPicker', () => {
   it('identifies a signed-in Google account that cannot serve prompts', () => {
     const blocked = { ...sampleHarnesses[0], id: 'antigravity-3', name: 'Antigravity 3', connected: false, verificationRequired: true };
     render(<HarnessModelPicker externalHarnesses={[blocked]} externalHarnessConfig={sampleConfig}
-      activeHarness={blocked.id} onSelectHarnessSelection={vi.fn()} providers={[]} downloadedModels={[]}
+      activeHarness={blocked.id} onSelectHarnessSelection={vi.fn()} providers={[]}
       onConfigure={vi.fn()} onClose={vi.fn()} />);
     expect(screen.getByRole('button', { name: /Antigravity 3 Verification required/ })).toBeDisabled();
     expect(screen.queryByText('GPT-6-Luna')).toBeNull();
@@ -226,7 +225,6 @@ describe('HarnessModelPicker', () => {
         activeHarness="codex"
         onSelectHarnessSelection={vi.fn(async () => {})}
         providers={[]}
-        downloadedModels={[]}
         onConfigure={vi.fn()}
         onClose={vi.fn()}
       />,
@@ -244,7 +242,7 @@ describe('HarnessModelPicker', () => {
         { ...account.models[0], isCustom: true }, { ...account.models[1], hidden: true },
       ] }, sampleHarnesses[2]]}
       externalHarnessConfig={{ ...sampleConfig, favorites: [{ harness: 'codex', modelId: account.models[0].id }] }}
-      activeHarness="codex" onSelectHarnessSelection={vi.fn()} downloadedModels={[]} onConfigure={vi.fn()} onClose={vi.fn()}
+      activeHarness="codex" onSelectHarnessSelection={vi.fn()} onConfigure={vi.fn()} onClose={vi.fn()}
     />);
     expect(screen.getByText(/No models available/)).toBeInTheDocument();
     expect(screen.queryByText(/Luna|Hydrogen|CLI default|^Local model$/i)).not.toBeInTheDocument();
@@ -260,7 +258,6 @@ describe('HarnessModelPicker', () => {
         activeHarnessEffort="medium"
         onSelectHarnessSelection={vi.fn(async () => {})}
         providers={[]}
-        downloadedModels={[]}
         onConfigure={vi.fn()}
         onClose={vi.fn()}
       />,
@@ -350,7 +347,6 @@ describe('HarnessModelPicker', () => {
         activeHarnessEffort="high"
         onSelectHarnessSelection={onSelectHarnessSelection}
         providers={[]}
-        downloadedModels={[]}
         onConfigure={vi.fn()}
         onClose={onClose}
       />,
@@ -393,7 +389,6 @@ describe('HarnessModelPicker', () => {
             setSelection(next);
           }}
           providers={[]}
-          downloadedModels={[]}
           onConfigure={vi.fn()}
           onClose={onClose}
         />
@@ -443,7 +438,7 @@ it('identifies accounts and scopes Astra search and rename to the selected profi
   const work = { ...personal, name: 'Work', id: 'codex-work', authLabel: 'ChatGPT Pro · work@example.org',
     models: [{ ...personal.models[0], id: 'gpt-6.3-astra', name: 'GPT-6.3-Astra' }] };
   render(<HarnessModelPicker externalHarnesses={[personal, work]} activeHarness="codex"
-    downloadedModels={[]} onConfigureHarnesses={configure} onConfigure={vi.fn()} onClose={vi.fn()}
+    onConfigureHarnesses={configure} onConfigure={vi.fn()} onClose={vi.fn()}
     onSelectHarnessSelection={vi.fn()} />);
   expect(screen.queryByText('GPT-6.3-Astra')).not.toBeInTheDocument();
   await chooseAccount(/^Work/);
@@ -528,7 +523,6 @@ it('shows the default provider badge and lets the user set any provider or model
           models: [{ id: 'gpt-4o', contextLength: 128000, maxOutputTokens: 16384, toolSupport: 'supported' }],
         },
       ]}
-      downloadedModels={[]}
       onConfigure={vi.fn()}
       onClose={vi.fn()}
     />,
@@ -556,7 +550,7 @@ it('shows the default provider badge and lets the user set any provider or model
 it('selects a model from another provider directly from search', async () => {
   const select = vi.fn();
   render(<HarnessModelPicker externalHarnesses={sampleHarnesses} activeHarness="codex"
-    downloadedModels={[]} onConfigure={vi.fn()} onClose={vi.fn()} onSelectHarnessSelection={select} />);
+    onConfigure={vi.fn()} onClose={vi.fn()} onSelectHarnessSelection={select} />);
   const search = screen.getByRole('searchbox');
   await userEvent.type(search, 'Gemini 4 Hydrogen{Enter}');
   expect(select).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
@@ -598,7 +592,6 @@ it('supports the Favorites rail tab, multi-account badges (AN/A2/A3), and Ctrl+1
       activeHarnessEffort="medium"
       onSelectHarnessSelection={select}
       providers={[]}
-      downloadedModels={[]}
       onConfigure={vi.fn()}
       onClose={onClose}
     />,

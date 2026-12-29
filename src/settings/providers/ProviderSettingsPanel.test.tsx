@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -900,8 +900,9 @@ it('shows saved accounts before the slowest CLI finishes and preserves their sel
 it('rejects ambiguous account names without saving or losing the edit', async () => {
   render(<ProviderSettingsPanel />);
   const input = await screen.findByLabelText('Display name');
-  await userEvent.clear(input);
-  await userEvent.type(input, 'gRoK{Enter}');
+  fireEvent.change(input, { target: { value: 'gRoK' } });
+  expect(input).toHaveValue('gRoK');
+  fireEvent.keyDown(input, { key: 'Enter' });
   expect(await screen.findByRole('alert')).toHaveTextContent('already uses this name');
   expect(input).toHaveValue('gRoK');
   expect(mocks.saveProviderHubConfig).not.toHaveBeenCalled();
@@ -1000,4 +1001,18 @@ it('switches default provider and default model from the top banner and offers a
   await userEvent.click(screen.getAllByRole('button', { name: 'Add account' })[0]);
   expect(screen.getByRole('radio', { name: /Claude/ })).toBeInTheDocument();
   expect(screen.getByRole('radio', { name: /Grok/ })).toBeInTheDocument();
+});
+
+it('keeps an empty edited name through a background refresh and discards to the latest saved name', async () => {
+  const hub = { snapshot: makeInitialSnapshot(), loading: false, error: '', refresh: vi.fn(), setSnapshot: vi.fn() };
+  const { rerender } = render(<ProviderSettingsPanel hub={hub} />);
+  const name = screen.getByLabelText('Display name');
+  fireEvent.change(name, { target: { value: '' } });
+  const snapshot = makeInitialSnapshot();
+  snapshot.config.instances[0].displayName = 'Updated account';
+  rerender(<ProviderSettingsPanel hub={{ ...hub, snapshot }} />);
+  expect(name).toHaveValue('');
+  fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+  expect(name).toHaveValue('Updated account');
+  expect(mocks.saveProviderHubConfig).not.toHaveBeenCalled();
 });

@@ -1,5 +1,5 @@
 import { render, screen, fireEvent } from '@testing-library/react';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { ActivityTimeline, activityTools } from './ActivityTimeline';
 import type { Message, SessionEvent } from '../lib/types';
 const event = (seq: number, eventType: string, payload: unknown, toolCallId?: string, runId = 'run'): SessionEvent => ({ id: String(seq), conversationId: 'chat', runId, seq, eventType, payload, toolCallId, createdAt: seq, ignorable: false });
@@ -170,12 +170,45 @@ it('shows a tool request while arguments are being written, then hands off to th
   const end = event(3, 'item.completed', { itemId: 'draft', status: 'completed', endedAt: 4 });
   const call = event(4, 'tool_call', { name: 'edit_file', arguments: { path: 'src/App.tsx' } }, 'call');
   const view = render(<ActivityTimeline {...props} messages={[message]} events={[start]} generating />);
-  expect(screen.getByText('Preparing edit request')).toBeInTheDocument();
+  expect(screen.getByText('Preparing edit')).toBeInTheDocument();
   view.rerender(<ActivityTimeline {...props} messages={[message]} events={[start, update]} generating />);
   expect(screen.getByText('src/App.tsx')).toBeInTheDocument();
   view.rerender(<ActivityTimeline {...props} messages={[message]} events={[start, update, end, call]} generating />);
-  expect(screen.queryByText('Preparing edit request')).not.toBeInTheDocument();
+  expect(screen.queryByText('Preparing edit')).not.toBeInTheDocument();
   expect(screen.getByText('edit_file')).toBeInTheDocument();
+});
+
+it('counts the lines of a file while it is being written, without an arrow that opens nothing', () => {
+  const message = { ...assistant('streaming'), content: '', reasoning: '' };
+  const start = event(1, 'item.started', { item: { id: 'draft', runId: 'run', round: 0, kind: 'tool', status: 'running', startedAt: 1, payload: { name: 'write_file', arguments: { path: 'src/new.ts' } } } });
+  const update = event(2, 'item.updated', { itemId: 'draft', payload: { name: 'write_file', arguments: { path: 'src/new.ts' }, lines: 1240 } });
+  const end = event(3, 'item.completed', { itemId: 'draft', status: 'interrupted', endedAt: 4 });
+  const { container, rerender } = render(<ActivityTimeline {...props} messages={[message]} events={[start, update]} generating />);
+  expect(container.querySelector('.live-tool-row')).toHaveTextContent('Preparing file src/new.ts');
+  expect(container.querySelector('.live-tool-detail')).toHaveTextContent(`${(1240).toLocaleString()} lines`);
+  expect(container.querySelector('.live-tool-row .lucide-chevron-right')).toBeNull();
+  rerender(<ActivityTimeline {...props} messages={[message]} events={[start, update, end]} />);
+  expect(container.querySelector('.live-tool-detail')).toBeNull();
+});
+
+it('does not rerender finished steps or notes while the answer streams', () => {
+  const events = [
+    event(1, 'model_response', { content: 'Looking at the files now.', final: false }),
+    event(2, 'tool_call', { name: 'read_file', arguments: { path: 'a.ts' } }, 'a'), event(3, 'tool_result', { result: {} }, 'a'),
+    event(4, 'tool_call', { name: 'edit_file', arguments: { path: 'b.ts' } }, 'b'), event(5, 'tool_result', { result: {} }, 'b'),
+  ];
+  const renderTool = vi.fn((m: Message) => <p>{m.id}</p>);
+  const notes = new Set<Message>();
+  const renderMessage = (m: Message, variant?: string) => { if (variant) notes.add(m); return <p>{m.content}</p>; };
+  const answer = (text: string) => [{ ...assistant('streaming'), reasoning: '', content: `Looking at the files now.\n\n${text}` }];
+  const view = render(<ActivityTimeline events={events} messages={answer('One')} generating renderTool={renderTool} renderMessage={renderMessage} />);
+  const calls = renderTool.mock.calls.length;
+  expect(calls).toBeGreaterThan(0);
+  for (const text of ['One two', 'One two three']) {
+    view.rerender(<ActivityTimeline events={events} messages={answer(text)} generating renderTool={renderTool} renderMessage={renderMessage} />);
+  }
+  expect(renderTool).toHaveBeenCalledTimes(calls);
+  expect(notes.size).toBe(1);
 });
 
 it('does not imply an incomplete tool request executed', () => {
@@ -203,7 +236,7 @@ it('does not group exploration across an unfinished tool request', () => {
     event(4, 'tool_call', { name: 'read_second', arguments: { path: 'b.ts' } }, 'second'),
     event(5, 'tool_result', { name: 'read_second', result: {} }, 'second')];
   const { container } = render(<ActivityTimeline {...props} messages={[message]} events={events} generating />);
-  expect(container.textContent).toMatch(/read_first.*Preparing edit request.*read_second/s);
+  expect(container.textContent).toMatch(/read_first.*Preparing edit.*read_second/s);
   expect(container.querySelector('.activity-summary')).toBeNull();
 });
 
@@ -338,7 +371,7 @@ it('folds historical process starts and compactions under a completed timer', ()
   render(<ActivityTimeline {...props} completed collapseWork workLabel="Worked for 25m" messages={[assistant()]} events={events} />);
   expect(screen.getByText('Answer first.')).toBeVisible();
   expect(screen.queryByText(/Context compacted/)).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Worked for 25m' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Worked for 25m · 1 step' }));
   expect(screen.getByText('Context compacted ×2')).toBeVisible();
   expect(screen.getByText('shell_run')).toBeVisible();
 });
@@ -361,9 +394,9 @@ it('bounds mixed live work, pages its history, and leaves the answer untouched',
   fireEvent.click(history);
   view.rerender(<ActivityTimeline {...props} renderTool={renderTool} messages={[...tools, assistant()]} events={[]} collapseWork workLabel="Worked for 25m" />);
   expect(screen.getByText('Answer first.')).toBeVisible();
-  expect(screen.getByRole('button', { name: 'Worked for 25m' })).toHaveAttribute('aria-expanded', 'false');
-  fireEvent.click(screen.getByText('Worked for 25m'));
-  expect(screen.getByRole('button', { name: /102 steps/ })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Worked for 25m · 102 steps' })).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(screen.getByText('Worked for 25m · 102 steps'));
+  expect(screen.getByRole('button', { name: /^102 steps/ })).toBeVisible();
 });
 
 it('keeps decisions, errors, and running calls separate from compact history', () => {
@@ -376,4 +409,34 @@ it('keeps decisions, errors, and running calls separate from compact history', (
   render(<ActivityTimeline {...props} renderTool={tool => <p>{tool.id}</p>} messages={rows} events={[]} collapseWork generating />);
   expect(screen.getByRole('button', { name: /4 steps/ })).toBeVisible();
   for (const id of [4, 5, 6]) expect(screen.getByText('step-' + id)).toBeVisible();
+});
+
+it('separates progress notes from the answer when a long turn loaded without its start', () => {
+  const note = 'I am checking the remaining call sites now.';
+  const content = `First note from an unloaded page.${note}The final answer.`;
+  render(<ActivityTimeline {...props} collapseWork messages={[{ ...assistant(), content, reasoning: '' }]} events={[
+    event(900, 'model_response', { content: note, final: false }),
+    event(901, 'tool_call', { name: 'read_file' }, 'late'),
+    event(902, 'tool_result', { result: {} }, 'late'),
+  ]} />);
+  expect(screen.getByText('The final answer.')).toBeVisible();
+  expect(screen.queryByText(/First note/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /^Worked/ }));
+  expect(screen.getByText('First note from an unloaded page.')).toBeVisible();
+  expect(screen.getByText(note)).toBeVisible();
+});
+
+it('reveals a search hit inside collapsed long activity and keeps it accessible', () => {
+  const tools: Message[] = Array.from({ length: 40 }, (_, i) => ({
+    ...assistant(), id: 'tool-' + i, role: 'tool', reasoning: '',
+    content: JSON.stringify({ request: { name: 'read_file', arguments: { path: i + '.ts' } }, result: {} }),
+  }));
+  const timeline = (searchHit?: string) => <ActivityTimeline {...props} renderTool={m => <span>{m.id}</span>}
+    messages={[...tools, assistant()]} events={[]} collapseWork searchHit={searchHit} />;
+  const view = render(timeline());
+  expect(screen.queryByText('tool-32')).toBeNull();
+  view.rerender(timeline('tool-32'));
+  expect(screen.getByText('tool-32')).toBeVisible();
+  view.rerender(timeline());
+  expect(screen.getByText('tool-32')).toBeVisible();
 });

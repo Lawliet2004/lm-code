@@ -1,0 +1,28 @@
+f01	Use pnpm for every install in this repository; npm lockfiles are rejected in review.
+f02	The billing export runs nightly through the SQLite job and writes a CSV to the finance share.
+f03	We decided against Redis. Sessions stay in PostgreSQL so there is one store to back up.
+f04	Release builds are signed on the Windows runner only, because the certificate lives there.
+f05	Never squash migration commits. Each schema step must stay separately revertible.
+f06	The response-mode dropdown was removed from the composer on purpose. Do not add it back.
+f07	Dates in the API are UTC in ISO 8601. The client converts them for display.
+f08	Integration tests need a database role that can create databases but is not a superuser.
+f09	The mobile layout breaks below 360 px, which we accept.
+f10	Error messages should say what to do next and never show a stack trace.
+f11	We keep two weeks of logs because the storage quota is 50 GB.
+f12	Uploads over 25 MB go straight to object storage through a presigned link.
+f13	The search index is rebuilt after every deploy, which takes about four minutes.
+f14	Colors come from tokens.css. Do not write hex values in components.
+f15	Customer names must not appear in analytics events.
+f16	The retry limit for the payment gateway is three attempts with exponential backoff.
+f17	Feature flags are removed within one month of a full rollout.
+f18	The onboarding tour was dropped because nobody finished it.
+f19	Background jobs run on a single worker so that emails keep their order.
+f20	Prefer composition over inheritance in the rendering layer.
+f21	The staging server restarts every Sunday at 03:00.
+f22	Passwords are hashed with Argon2id. bcrypt hashes are upgraded at the next login.
+f23	Accessibility review is required before a new dialog ships.
+f24	The public API allows 100 requests per minute for each key.
+f25	Images are converted to WebP on upload and the original is deleted after a day.
+f26	We picked Tauri over Electron to keep the installer small.
+f27	Translations live in one JSON file per language and are sorted by key.
+f28	Pull requests need one approval, or two when they touch authentication.

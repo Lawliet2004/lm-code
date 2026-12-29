@@ -826,11 +826,22 @@ fn prompt_usage(result: &Value) -> Option<crate::inference::InferenceUsage> {
     )
 }
 
-async fn run_antigravity_acp_turn(
+pub(super) async fn run_acp_turn(
     ctx: NativeTurnContext<'_>,
 ) -> Result<ProtocolTurnResult, String> {
     let prompt = input(&ctx)?;
-    let profile_dir = profile_dir_from_args(&ctx.invocation.args);
+    // Only Antigravity has its own modes and account errors.
+    let generic = ctx.instance.driver != ProviderDriverKind::Antigravity;
+    let copilot = ctx.instance.driver == ProviderDriverKind::Copilot;
+    let label = match ctx.instance.driver {
+        ProviderDriverKind::Acp => "The ACP agent",
+        driver => driver.display_name(),
+    };
+    let profile_dir = if generic {
+        Some(ctx.invocation.executable.clone())
+    } else {
+        profile_dir_from_args(&ctx.invocation.args)
+    };
     let _session_guard = enter_session(profile_dir.as_deref());
     let state = profile_state(profile_dir.as_deref());
     let mut cancel = ctx.cancellation.clone();
@@ -851,6 +862,9 @@ async fn run_antigravity_acp_turn(
             "clientInfo": {"name":"lm-code", "title":"LM Code", "version":env!("CARGO_PKG_VERSION")},
             "clientCapabilities": {"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}
         })).await?;
+        if generic && info["protocolVersion"] != 1 {
+            return Err("Unsupported ACP protocol version.".into());
+        }
         let mut params = json!({"cwd":ctx.cwd,"mcpServers":[]});
         let setup = if let Some(saved) = ctx.resume_session_id {
             params["sessionId"] = json!(saved);
@@ -859,6 +873,8 @@ async fn run_antigravity_acp_turn(
                 .is_some()
             {
                 "session/resume"
+            } else if generic && info.pointer("/agentCapabilities/loadSession") != Some(&json!(true)) {
+                return Err("This ACP agent cannot reopen saved sessions. Start a new chat.".into());
             } else {
                 "session/load"
             };
@@ -871,7 +887,7 @@ async fn run_antigravity_acp_turn(
         drop(startup_guard);
         let id = non_empty_str(setup.get("sessionId"))
             .or_else(|| ctx.resume_session_id.map(str::to_owned))
-            .ok_or("Antigravity did not return a session ID.")?;
+            .ok_or_else(|| format!("{label} did not return a session ID."))?;
         let config = |name: &str| {
             setup["configOptions"]
                 .as_array()
@@ -885,7 +901,7 @@ async fn run_antigravity_acp_turn(
         }
         let mode = acp_mode(ctx.approval_mode);
         for (name, value) in [
-            ("mode", Some(mode)),
+            ("mode", (!generic).then_some(mode)),
             ("model", ctx.model),
             ("thought_level", ctx.effort),
         ] {
@@ -901,6 +917,7 @@ async fn run_antigravity_acp_turn(
                     .await?;
                 }
             } else if name == "model" {
+                if generic && setup.pointer("/models/currentModelId").and_then(Value::as_str) == Some(value) { continue; }
                 rpc.call("session/set_model", json!({"sessionId":id,"modelId":value}))
                     .await?;
             } else if name == "mode" {
@@ -912,7 +929,7 @@ async fn run_antigravity_acp_turn(
                     rpc.call("session/set_mode", json!({"sessionId":id,"modeId":value}))
                         .await?;
                 }
-            } else {
+            } else if !copilot {
                 rpc.call(
                     "session/set_config_option",
                     json!({"sessionId":id,"configId":name,"value":value}),
@@ -924,6 +941,7 @@ async fn run_antigravity_acp_turn(
         let prompt_id = rpc
             .request("session/prompt", json!({"sessionId":id,"prompt":prompt}))
             .await?;
+        const RPC_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
         loop {
             if turn.result.cancelled || *turn.ctx.cancellation.borrow() {
                 turn.result.cancelled = true;
@@ -932,9 +950,14 @@ async fn run_antigravity_acp_turn(
                     .await;
                 break;
             }
+            let idle_deadline = tokio::time::Instant::now() + RPC_IDLE_TIMEOUT;
             let msg = tokio::select! {
                 biased;
                 _=turn.ctx.cancellation.changed()=>{turn.result.cancelled=true;continue;},
+                _=tokio::time::sleep_until(idle_deadline)=>{
+                    turn.result.error = Some(format!("{label} stopped responding for 10 minutes."));
+                    break;
+                },
                 result=rpc.next()=>match result{
                     Ok(msg)=>msg,
                     Err(e)=>{turn.result.error=Some(e);break;}
@@ -945,17 +968,16 @@ async fn run_antigravity_acp_turn(
                     turn.result.usage.push(usage);
                 }
                 if msg.get("error").is_some() {
-                    turn.result.error = Some(account_error(
-                        non_empty_str(msg.pointer("/error/message"))
-                            .unwrap_or_else(|| "Antigravity prompt failed.".into()),
-                    ));
+                    let message = non_empty_str(msg.pointer("/error/message"))
+                        .unwrap_or_else(|| format!("{label} prompt failed."));
+                    turn.result.error = Some(if generic { message } else { account_error(message) });
                 } else {
                     match msg.pointer("/result/stopReason").and_then(Value::as_str) {
                         Some("end_turn") => {}
                         Some("cancelled") => turn.result.cancelled = true,
                         reason => {
                             turn.result.error = Some(format!(
-                                "Antigravity stopped: {}",
+                                "{label} stopped: {}",
                                 reason.unwrap_or("missing stop reason")
                             ))
                         }
@@ -964,22 +986,26 @@ async fn run_antigravity_acp_turn(
                 break;
             }
             let params = &msg["params"];
-            if params["sessionId"]
-                .as_str()
-                .is_some_and(|session| session != id)
+            if params["sessionId"].as_str().map_or(generic, |session| session != id)
             {
                 if let Some(key) = msg.get("id") {
-                    rpc.unsupported(key).await?;
+                    if let Err(e) = rpc.unsupported(key).await {
+                        turn.result.error = Some(e);
+                        break;
+                    }
                 }
                 continue;
             }
             if let Some(key) = msg.get("id") {
                 if msg["method"] != "session/request_permission" {
-                    rpc.unsupported(key).await?;
+                    if let Err(e) = rpc.unsupported(key).await {
+                        turn.result.error = Some(e);
+                        break;
+                    }
                     continue;
                 }
                 let tool = &params["toolCall"];
-                let name = tool["title"].as_str().unwrap_or("Antigravity tool");
+                let name = tool["title"].as_str().unwrap_or("ACP tool");
                 let call = tool["toolCallId"].as_str().unwrap_or("approval");
                 let option = |kind: &str| {
                     params["options"]
@@ -990,7 +1016,26 @@ async fn run_antigravity_acp_turn(
                         .and_then(|o| o["optionId"].as_str())
                 };
                 let allow_once = option("allow_once");
-                let choice = if allow_once.is_some() && turn.approve(call, name, tool).await? {
+                // Full access is decided here. Copilot still asks, so its own
+                // deny rules and organization restrictions keep working.
+                let approved = if copilot
+                    && allow_once.is_some()
+                    && turn.ctx.approval_mode == "bypassPermissions"
+                    && !*turn.ctx.cancellation.borrow()
+                {
+                    true
+                } else if allow_once.is_some() {
+                    match turn.approve(call, name, tool).await {
+                        Ok(v) => v,
+                        Err(e) => {
+                            turn.result.error = Some(e);
+                            break;
+                        }
+                    }
+                } else {
+                    false
+                };
+                let choice = if approved {
                     allow_once
                 } else {
                     option("reject_once")
@@ -1002,8 +1047,13 @@ async fn run_antigravity_acp_turn(
                     Some(option_id) => json!({"outcome":"selected","optionId":option_id}),
                     None => json!({"outcome":"cancelled"}),
                 };
-                rpc.send(json!({"jsonrpc":"2.0","id":key,"result":{"outcome":outcome}}))
-                    .await?;
+                if let Err(e) = rpc
+                    .send(json!({"jsonrpc":"2.0","id":key,"result":{"outcome":outcome}}))
+                    .await
+                {
+                    turn.result.error = Some(e);
+                    break;
+                }
             } else if msg["method"] == "session/update" {
                 let update = &params["update"];
                 match update["sessionUpdate"].as_str() {
@@ -1072,8 +1122,10 @@ fn acp_tool(turn: &mut Turn<'_>, update: &Value) {
         .unwrap_or(&result);
     turn.output(id, text, true);
     if let Some(status @ ("completed" | "failed" | "cancelled")) = update["status"].as_str() {
-        let error = (status != "completed")
-            .then(|| non_empty_str(raw.get("error")).unwrap_or_else(|| format!("Tool {status}.")));
+        let error = (status != "completed").then(|| {
+            non_empty_str(raw.get("error"))
+                .unwrap_or_else(|| super::native::failure_reason(text, status))
+        });
         let exit = raw["exitCode"]
             .as_i64()
             .map(|n| n as i32)
@@ -1393,6 +1445,8 @@ impl ProviderDriver for AntigravityDriver {
         }
         args.extend(instance.launch_args.iter().cloned());
         Ok(CliInvocation {
+            interactive: false,
+            temp_files: Vec::new(),
             executable,
             args,
             env_vars: effective_env,
@@ -1406,7 +1460,7 @@ impl ProviderDriver for AntigravityDriver {
         &'a self,
         ctx: NativeTurnContext<'a>,
     ) -> Option<BoxFuture<'a, Result<ProtocolTurnResult, String>>> {
-        Some(Box::pin(run_antigravity_acp_turn(ctx)))
+        Some(Box::pin(run_acp_turn(ctx)))
     }
 
     fn build_login_command(

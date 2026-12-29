@@ -87,6 +87,7 @@ struct Walk {
     excluded: usize,
     started: Option<Instant>,
     restricted: bool,
+    retrieval_exclusions: Option<Vec<String>>,
 }
 
 impl Walk {
@@ -255,6 +256,15 @@ fn walk(
         } else {
             format!("{prefix}/{name}")
         };
+        if let Some(exclusions) = &output.retrieval_exclusions {
+            if name.eq_ignore_ascii_case("vendor") || exclusions.contains(&path) {
+                continue;
+            }
+            if permissions.is_some_and(|policy| !policy.allows(&path)) {
+                output.restricted = true;
+                continue;
+            }
+        }
         if valid_path(&path, false).is_err() {
             output.excluded += 1;
             continue;
@@ -338,6 +348,89 @@ fn excerpt(line: &str, column: usize, size: usize) -> (String, usize, bool) {
 }
 
 impl Workspace {
+    /// Share the bounded, no-follow walker without changing model search pagination.
+    pub(crate) fn retrieval_paths(
+        &self,
+        permissions: &crate::permission_rules::SearchPermissions,
+        include: Option<&Regex>,
+        folder: &str,
+        exclude: &[String],
+    ) -> (Vec<String>, bool) {
+        let mut walk_result = Walk {
+            started: Some(Instant::now()),
+            retrieval_exclusions: Some(exclude.to_vec()),
+            ..Walk::default()
+        };
+        let mut directory = match self.directory.try_clone() {
+            Ok(d) => d,
+            Err(_) => return (vec![], true),
+        };
+        if !folder.is_empty() {
+            if !permissions.allows(folder)
+                || folder.split('/').any(|p| {
+                    p.starts_with('.')
+                        || super::is_generated_dir(p)
+                        || p.eq_ignore_ascii_case("vendor")
+                })
+            {
+                return (vec![], true);
+            }
+            for name in folder.split('/') {
+                let Ok(child) = directory.open_dir_nofollow(name) else {
+                    return (vec![], true);
+                };
+                directory = child;
+            }
+        }
+        let args = ContentArgs {
+            query: String::new(),
+            path: None,
+            glob: None,
+            regex: false,
+            case_sensitive: true,
+            context_lines: 0,
+            limit: MAX_FILES,
+            cursor: None,
+            include_hidden: false,
+            include_generated: false,
+        };
+        walk(
+            &directory,
+            folder,
+            0,
+            &args,
+            include,
+            &mut walk_result,
+            Some(permissions),
+        );
+        (
+            walk_result.files,
+            !walk_result.warnings.is_empty() || walk_result.restricted,
+        )
+    }
+
+    pub(crate) fn retrieval_bytes(
+        &self,
+        path: &str,
+        max: usize,
+    ) -> Result<Option<Vec<u8>>, String> {
+        valid_path(path, false)?;
+        let file = match open_file_no_links(&self.directory, path, OpenOptions::new().read(true)) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err("Cannot open search source.".into()),
+        };
+        super::patch::file_identity::single_link_identity(&file)?;
+        let mut bytes = Vec::new();
+        file.take((max.min(MAX_FILE_BYTES) + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() > max.min(MAX_FILE_BYTES) || bytes.contains(&0) {
+            return Err("Oversized or binary source.".into());
+        }
+        Ok(Some(bytes))
+    }
+
     pub(super) fn search_content(
         &self,
         arguments: Value,
@@ -485,12 +578,6 @@ impl Workspace {
         'files: for relative in &files {
             if !marker.path.is_empty()
                 && (relative < &marker.path || (relative == &marker.path && marker.next_line == 0))
-            {
-                continue;
-            }
-            if pattern
-                .as_ref()
-                .is_some_and(|pattern| !pattern.is_match(relative))
             {
                 continue;
             }

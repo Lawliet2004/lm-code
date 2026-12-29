@@ -1,4 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { ThreadRepositories } from './ThreadRepositories';
+import { confirm } from '@tauri-apps/plugin-dialog';
+import { useDevServers, type DevServer } from '../lib/devServers';
+import { LinkedWork } from './LinkedWork';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Bot,
@@ -25,6 +29,7 @@ import {
 } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 import { notifyGitBranchChanged } from '../lib/gitEvents';
+import { useGitSync } from '../lib/gitSync';
 import {
   PROJECT_SCRIPTS_CHANGED_EVENT,
   loadProjectActions,
@@ -32,7 +37,7 @@ import {
 } from '../lib/projectSettings';
 import { editorShortcutLabel, useDetectedEditors } from '../lib/editors';
 import type { DetectedEditor, GitReview, SnapshotView, StagedRevertView, SubagentRun } from '../lib/types';
-import { diffCounts } from './DiffView';
+import { diffCounts } from '../lib/diffCounts';
 import { EditorIcon } from './EditorIcon';
 
 export interface ProjectScript {
@@ -71,9 +76,10 @@ export interface ThreadDetailsProps {
   onOpenReview: () => void;
   onOpenEditor: () => void;
   onRunScript?: (command: string) => void;
+  onOpenUrl?: (url: string) => void;
 }
 
-export function ThreadDetails({
+export const ThreadDetails = memo(function ThreadDetails({
   open,
   onToggle,
   onClose,
@@ -87,7 +93,9 @@ export function ThreadDetails({
   onOpenReview,
   onOpenEditor,
   onRunScript,
+  onOpenUrl,
 }: ThreadDetailsProps) {
+  const servers = useDevServers().filter(server => server.root === workspacePath);
   const [git, setGit] = useState<GitReview | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -157,12 +165,18 @@ export function ThreadDetails({
       if (!target) return;
       if (panelRef.current?.contains(target) || toggleRef.current?.contains(target)) return;
       // A docked card stays available while working in the conversation.
-      if (target instanceof Element && target.closest('.chat-shell') && panelRef.current &&
-          getComputedStyle(panelRef.current).getPropertyValue('--details-docked').trim() === '1') return;
+      if (target instanceof Element) {
+        const shell = target.closest('.chat-shell');
+        if (shell && panelRef.current) {
+          const conversation = panelRef.current.closest('.workspace-conversation');
+          if (conversation ? conversation.clientWidth >= 820 : window.innerWidth >= 820) return;
+        }
+      }
       onClose();
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      // An Escape that already stopped a run or closed a menu is spent.
+      if (event.key === 'Escape' && !event.defaultPrevented) {
         event.stopPropagation();
         toggleRef.current?.focus();
         onClose();
@@ -176,6 +190,13 @@ export function ThreadDetails({
     };
   }, [open, onClose]);
 
+  // Quietly follow edits, commits and incoming work while the details are open.
+  useGitSync(workspacePath, () => {
+    const issuedRoot = workspacePath;
+    void api.workspaceGit(undefined, issuedRoot)
+      .then(result => { if (rootRef.current === issuedRoot) setGit(result); })
+      .catch(() => {});
+  }, open && hasWorkspace);
   useEffect(() => {
     if (!open || !hasWorkspace || !nativeAvailable) {
       if (!hasWorkspace) setGit(null);
@@ -218,10 +239,21 @@ export function ThreadDetails({
     if (typeof api.getStagedRevert === 'function') {
       void api.getStagedRevert(conversationId).then(pending => { if (!disposed) setStagedRevert(pending ?? null); }).catch(() => {});
     }
-    if (typeof api.listSubagentRuns === 'function') {
-      void api.listSubagentRuns(conversationId).then(list => { if (!disposed) setSubagents(Array.isArray(list) ? list : []); }).catch(() => {});
-    }
-    return () => { disposed = true; };
+    let revision = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = () => {
+      if (!api.listSubagentRuns || disposed) return;
+      const request = ++revision;
+      void api.listSubagentRuns(conversationId).then(list => {
+        if (!disposed && revision === request) setSubagents(Array.isArray(list) ? list : []);
+      }).catch(() => {});
+    };
+    setSubagents([]);
+    refresh();
+    const stop = api.onSessionActivity?.(conversationId, () => {
+      if (!timer && !disposed) timer = setTimeout(() => { timer = undefined; refresh(); }, 800);
+    });
+    return () => { disposed = true; clearTimeout(timer); void stop?.then(unlisten => unlisten()).catch(() => {}); };
   }, [open, conversationId, revision, refreshTick]);
 
   async function handleEnterWorktree() {
@@ -295,6 +327,12 @@ export function ThreadDetails({
     } finally {
       setRevertBusy(false);
     }
+  }
+
+  async function stopServer(server: DevServer) {
+    try {
+      if (await confirm('Stop this terminal and everything running in it?', { title: server.url, kind: 'warning' })) server.stop();
+    } catch (e) { setError(errorMessage(e)); }
   }
 
   async function handleInterruptSubagent(childRunId: string) {
@@ -725,7 +763,7 @@ export function ThreadDetails({
             ) : (
               <div
                 className="thread-details-row thread-details-branch-row"
-                title={`Branch: ${git.branch || 'Detached HEAD'} (locked after conversation starts)`}
+                title={`Branch: ${git.branch || 'Detached HEAD'} (locked after the thread starts)`}
               >
                 <div className="thread-details-row-main">
                   <GitBranch size={15} className="thread-details-icon" aria-hidden="true" />
@@ -858,11 +896,11 @@ export function ThreadDetails({
             ) : (
               snapshots.slice(0, 5).map(snap => (
                 <div key={snap.id} className="thread-details-snapshot-row">
-                  <span className="thread-details-label">Step {snap.step} · {snap.files.length} file{snap.files.length === 1 ? '' : 's'}</span>
+                  <span className="thread-details-label" title={snap.repository ?? undefined}>{snap.repository ? snap.repository.split(/[\\/]/).pop() : snap.step ? `Step ${snap.step}` : 'Saved version'} · {snap.files.length} file{snap.files.length === 1 ? '' : 's'}</span>
                   <button
                     type="button"
                     className="icon-button"
-                    aria-label={`Revert to step ${snap.step}`}
+                    aria-label={snap.repository ? `Revert files in ${snap.repository}` : snap.step ? `Revert to step ${snap.step}` : 'Revert to the saved version'}
                     title="Stage revert to this snapshot"
                     disabled={revertBusy || busy}
                     onClick={() => void handleStageRevert(snap.id)}
@@ -875,14 +913,34 @@ export function ThreadDetails({
           </div>
         )}
 
+        {conversationId && workspacePath && <ThreadRepositories conversationId={conversationId} workspacePath={workspacePath}
+          busy={busy} revision={`${revision}:${refreshTick}`} />}
+
+        {servers.length > 0 && (
+          <div className="thread-details-section">
+            <div className="thread-details-section-head"><span>Local addresses from terminals</span></div>
+            {servers.map(server => (
+              <div key={server.tab + server.url} className="linked-work-row">
+                <button type="button" title={`Open ${server.url}`} onClick={() => onOpenUrl?.(server.url)}>{server.url.replace(/^https?:\/\//, '')}</button>
+                <button type="button" aria-label={`Stop the terminal running ${server.url}`} onClick={() => void stopServer(server)}>Stop terminal</button>
+              </div>
+            ))}
+          </div>
+        )}
+        {conversationId && <LinkedWork conversation={conversationId} root={workspacePath} />}
         {conversationId && subagents.length > 0 && (
           <div className="thread-details-section">
             <div className="thread-details-section-head">
               <span><Bot size={13} aria-hidden="true" /> Subagents ({subagents.length})</span>
             </div>
-            {subagents.slice(0, 6).map(sub => (
+            {agentTree(subagents).map(({ sub, level }) => (
               <div key={sub.id} className="thread-details-snapshot-row">
-                <span className="thread-details-label" title={sub.prompt}>{sub.label || 'Subagent'} · {sub.status}</span>
+                <details className="agent-tree-entry" style={{ marginInlineStart: Math.min(level, 4) * 10 }}>
+                  <summary>{sub.label || 'Subagent'} · {sub.status}</summary>
+                  <AgentDetails sub={sub} />
+                  <small>Updated {new Date(sub.updatedAt).toLocaleString()}</small>
+                  {sub.error && <p role="alert">{sub.error}</p>}
+                </details>
                 {sub.status === 'running' && (
                   <button
                     type="button"
@@ -924,4 +982,75 @@ export function ThreadDetails({
       {panel}
     </>
   );
+});
+
+export function agentTree(agents: SubagentRun[]) {
+  const byParent = new Map<string, SubagentRun[]>();
+  const seen = new Set<string>();
+  const rows: { sub: SubagentRun; level: number }[] = [];
+  for (const sub of agents) {
+    const children = byParent.get(sub.parentRunId) ?? [];
+    children.push(sub);
+    byParent.set(sub.parentRunId, children);
+  }
+  function visit(sub: SubagentRun, level: number) {
+    if (seen.has(sub.id)) return;
+    seen.add(sub.id);
+    rows.push({ sub, level });
+    for (const child of byParent.get(sub.childRunId) ?? []) visit(child, level + 1);
+  }
+  const ids = new Set(agents.map(sub => sub.childRunId));
+  for (const sub of agents) if (!ids.has(sub.parentRunId)) visit(sub, 0);
+  for (const sub of agents) visit(sub, 0);
+  return rows;
+}
+
+function AgentDetails({ sub }: { sub: SubagentRun }) {
+  const [data, setData] = useState<Awaited<ReturnType<typeof api.inspectSubagent>>>();
+  const [error, setError] = useState('');
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const details = ref.current?.closest('details');
+    if (!details) return;
+    let active = true;
+    function load() {
+      if (!details?.open || !api.inspectSubagent) return;
+      void api.inspectSubagent(sub.conversationId, sub.childRunId).then(result => {
+        if (active) { setData(result); setError(''); }
+      }).catch(e => { if (active) setError(errorMessage(e)); });
+    }
+    details.addEventListener('toggle', load);
+    load();
+    return () => { active = false; details.removeEventListener('toggle', load); };
+  }, [sub.conversationId, sub.childRunId, sub.status]);
+  return <div ref={ref}>
+    {data?.model && <small>{data.model}</small>}
+    <p>{sub.prompt}</p>
+    {data?.answer && <><strong>Result</strong><p>{data.answer}{data.truncated && '…'}</p></>}
+    {error && <p role="alert">{error}</p>}
+    {sub.status === 'running' && <AgentReply sub={sub} />}
+  </div>;
+}
+
+/** Only LM Code's own subagents run here, so a message always has a reader. */
+function AgentReply({ sub }: { sub: SubagentRun }) {
+  const [text, setText] = useState('');
+  const [state, setState] = useState<'idle' | 'sending' | 'sent'>('idle');
+  const [error, setError] = useState('');
+  async function send() {
+    setState('sending');
+    setError('');
+    try {
+      await api.messageSubagent(sub.conversationId, sub.childRunId, text);
+      setText('');
+      setState('sent');
+    } catch (e) { setError(errorMessage(e)); setState('idle'); }
+  }
+  return <form className="agent-reply" onSubmit={event => { event.preventDefault(); void send(); }}>
+    <textarea rows={2} maxLength={1000} aria-label={`Message ${sub.label || 'subagent'}`} placeholder="Message this subagent"
+      value={text} onChange={event => { setText(event.target.value); setState('idle'); }} />
+    <button className="secondary" disabled={state === 'sending' || !text.trim()}>Send</button>
+    {state === 'sent' && <small role="status">Sent. It reads messages between steps.</small>}
+    {error && <p role="alert">{error}</p>}
+  </form>;
 }

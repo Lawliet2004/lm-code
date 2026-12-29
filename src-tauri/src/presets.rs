@@ -28,15 +28,16 @@ pub const CODE: &str = "code";
 pub const MINIMAL: &str = "minimal";
 pub const CREATOR: &str = "creator";
 pub const CHAT: &str = "chat";
-pub const RESEARCH: &str = "research";
+/// Retired with built-in web research. Saved conversations continue as Standard.
+const RETIRED_RESEARCH: &str = "research";
 pub const CODING: &str = "coding";
 
-pub fn ids() -> [&'static str; 7] {
-    [STANDARD, CODE, MINIMAL, CREATOR, CHAT, RESEARCH, CODING]
+pub fn ids() -> [&'static str; 6] {
+    [STANDARD, CODE, MINIMAL, CREATOR, CHAT, CODING]
 }
 
 pub fn validate(id: &str) -> Result<(), String> {
-    if ids().contains(&id) {
+    if ids().contains(&id) || id == RETIRED_RESEARCH {
         Ok(())
     } else {
         Err(format!(
@@ -60,7 +61,7 @@ pub fn get(id: &str) -> Result<Preset, String> {
             mcp: true,
             system_time: true,
             skills: true,
-            harness: harness(&["project_inspect", "development_guide", "verification_run", "verification_report", "verification_compare", "process_start", "process_poll", "process_write", "process_stop", "shell_run", "workspace_open_preview", "check_run", "check_report", "git_status", "git_diff", "git_stage", "git_unstage", "git_commit", "git_branch", "git_history", "worktree_enter", "worktree_exit", "ptc_run", "todo_write", "goal_set", "memory_teach", "memory_recall", "taste_recall", "taste_teach", "get_weather", "web_search", "web_open", "web_find", "web_fetch_url", "web_fetch", "file_search", "format_paths", "skill_list", "skill_load", "session_rename", "session_move", "worktree_list", "models", "report_findings", "list_findings", "resolve_finding", "task_create", "task_update", "task_get", "task_list", "task_delete", "plan_submit", "ask_user", "artifact_read"]),
+            harness: harness(&["project_inspect", "development_guide", "verification_run", "verification_report", "verification_compare", "process_start", "process_poll", "process_write", "process_stop", "shell_run", "workspace_open_preview", "check_run", "check_report", "git_status", "git_diff", "git_stage", "git_unstage", "git_commit", "git_branch", "git_history", "worktree_enter", "worktree_exit", "ptc_run", "todo_write", "goal_set", "memory_teach", "memory_recall", "taste_recall", "taste_teach", "workspace_semantic_search", "file_search", "format_paths", "skill_list", "skill_load", "session_rename", "session_move", "worktree_list", "models", "report_findings", "list_findings", "resolve_finding", "task_create", "task_update", "task_get", "task_list", "task_delete", "plan_submit", "ask_user", "artifact_read"]),
         },
         MINIMAL => Preset {
             id: MINIMAL.into(),
@@ -87,45 +88,29 @@ pub fn get(id: &str) -> Result<Preset, String> {
                 "project_inspect", "development_guide", "verification_run", "verification_report", "verification_compare", "process_start", "process_poll", "process_write", "process_stop", "shell_run", "workspace_open_preview", "check_run", "check_report", "git_status", "git_diff", "git_stage", "git_unstage", "git_commit", "git_branch", "git_history", "worktree_enter", "worktree_exit",
                 "todo_write", "todo_add", "todo_update", "goal_set", "goal_clear", "subagent", "send_message",
                 "interrupt_agent", "list_agents", "list_subagent_models", "workflow_run", "ralph_run",
-                "terminal_create", "terminal_send", "terminal_close", "get_weather", "web_search", "web_read", "web_open", "web_find", "web_fetch_url", "web_fetch",
-                "file_search", "file_read", "file_write", "run_code", "memory_teach", "memory_recall", "taste_recall", "taste_teach",
+                "terminal_create", "terminal_send", "terminal_close", 
+                "workspace_semantic_search", "file_search", "file_read", "file_write", "run_code", "memory_teach", "memory_recall", "taste_recall", "taste_teach",
                 "plan_submit", "ask_user", "artifact_read",
                 "format_paths", "skill_list", "skill_load", "session_rename", "session_move", "worktree_list", "models",
                 "report_findings", "list_findings", "resolve_finding",
                 "task_create", "task_update", "task_get", "task_list", "task_delete",
-                "preset_guide", "compact_conversation", "research_pause", "research_resume", "research_cancel", "research_progress",
+                "preset_guide", "compact_conversation", 
             ]),
         },
         CHAT => Preset {
             id: CHAT.into(),
             name: "Chat".into(),
-            description: "Conversational assistant with minimal tool surface. No web search or code execution by default.".into(),
+            description: "Conversational assistant with a minimal tool surface and no code execution.".into(),
             sources: vec!["__workspace".into()],
             mcp: false,
             system_time: false,
             skills: true,
             harness: harness(&["todo_write", "memory_recall", "compact_conversation", "artifact_read", "skill_list", "skill_load", "session_rename", "models", "taste_recall"]),
         },
-        RESEARCH => Preset {
-            id: RESEARCH.into(),
-            name: "Research".into(),
-            description: "Live search and fetch with opt-in repository documentation tools. Web tools are on; docs tools are off by default.".into(),
-            sources: vec!["__workspace".into(), "__daytona".into()],
-            mcp: true,
-            system_time: true,
-            skills: true,
-            harness: harness(&[
-                "todo_write", "todo_add", "todo_update", "memory_recall", "compact_conversation",
-                "search", "visit", "update_context", "finish", "artifact_read",
-                "get_weather", "web_search", "web_open", "web_find", "web_fetch_url", "web_fetch", "file_search",
-                "skill_list", "skill_load", "session_rename", "models", "taste_recall",
-                "task_create", "task_update", "task_get", "task_list", "task_delete",
-            ]),
-        },
         CODING => Preset {
             id: CODING.into(),
             name: "Coding".into(),
-            description: "Code-focused with workspace editing, execution, and programmatic tool calling. No web search by default.".into(),
+            description: "Code-focused with workspace editing, execution, subagents and goals.".into(),
             sources: vec!["__workspace".into(), "__execution".into()],
             mcp: true,
             system_time: true,
@@ -135,11 +120,11 @@ pub fn get(id: &str) -> Result<Preset, String> {
                 "todo_write", "todo_add", "todo_update", "goal_set", "goal_clear",
                 "subagent", "send_message", "interrupt_agent", "list_agents",
                 "terminal_create", "terminal_send", "terminal_close",
-                "get_weather", "file_search", "memory_teach", "memory_recall", "taste_recall", "taste_teach",
+                "workspace_semantic_search", "file_search", "memory_teach", "memory_recall", "taste_recall", "taste_teach",
                 "format_paths", "skill_list", "skill_load", "session_rename", "session_move", "worktree_list", "models",
                 "report_findings", "list_findings", "resolve_finding",
                 "task_create", "task_update", "task_get", "task_list", "task_delete",
-                "artifact_read", "plan_submit", "ask_user", "compact_conversation", "research_pause", "research_resume", "research_cancel", "research_progress",
+                "artifact_read", "plan_submit", "ask_user", "compact_conversation", 
             ]),
         },
         _ => Preset {
@@ -150,8 +135,7 @@ pub fn get(id: &str) -> Result<Preset, String> {
             mcp: true,
             system_time: true,
             skills: true,
-            // Lean for small local models: core workspace ops, shell, web,
-            // memory, subagents, and granular todos. Advanced orchestration
+            // Core workspace, shell, Git and verification tools. Advanced orchestration
             // (workflow_run, ralph_run), docker, and guides live in
             // Creator or behind subagent delegation.
             harness: harness(ASSISTANT_CATALOG),
@@ -199,10 +183,7 @@ const ASSISTANT_CATALOG: &[&str] = &[
     "git_history",
     "worktree_enter",
     "worktree_exit",
-    "get_weather",
-    "web_search",
-    "web_read",
-    "web_find",
+    "workspace_semantic_search",
     "file_search",
     "file_read",
     "file_write",
@@ -236,7 +217,7 @@ pub fn harness_source_allowed(alias: &str, workspace: bool, execution: bool) -> 
         name if crate::development_tools::owns(name) => {
             workspace && (!crate::development_tools::execution_tool(name) || execution)
         }
-        "file_search" | "file_read" | "file_write" | "format_paths" | "git_status" | "git_diff"
+        "workspace_semantic_search" | "file_search" | "file_read" | "file_write" | "format_paths" | "git_status" | "git_diff"
         | "git_stage" | "git_unstage" | "git_commit" | "git_branch" | "git_history"
         | "worktree_enter" | "worktree_exit" | "session_move" | "worktree_list" => workspace,
         "lsp_diagnostics"
@@ -315,12 +296,12 @@ pub fn list_presets() -> Vec<Preset> {
 }
 
 #[tauri::command]
-pub fn get_preset(
+pub async fn get_preset(
     state: tauri::State<'_, crate::AppState>,
     conversation_id: String,
 ) -> Result<Preset, String> {
-    let store = state.database()?;
-    let id = store
+    let id = state
+        .database()?
         .conversation_preset(&conversation_id)
         .unwrap_or_else(|_| STANDARD.to_string());
     get(&id)
@@ -348,7 +329,7 @@ pub async fn set_preset(
 pub fn authoring_guide() -> &'static str {
     "Compose a preset without forking source: pick sources (workspace, execution, daytona), \
      MCP on/off, system_time on/off, skills on/off, and a harness tool subset. Standard = lean core \
-     (todos, subagents, shell, web, memory, ask_user, artifacts); \
+     (todos, subagents, shell, memory, ask_user, artifacts); \
      Creator = Standard plus orchestration (workflow_run, ralph_run), docker, and guides. \
      Minimal = execution + edit_file + terminal_* + artifact_read. New presets need a Rust change today; \
      file-based preset overlays are future work."
@@ -384,7 +365,6 @@ mod tests {
                 );
             }
             apply_tool_support(&mut tools, false);
-            crate::arex::adapt_tools("AREX", &mut tools).unwrap();
             assert!(tools.is_empty(), "{} must allow text-only chat", preset.id);
         }
         assert!(harness_source_allowed("file_read", true, false));
@@ -409,25 +389,21 @@ mod tests {
         assert_eq!(minimal_workspace_tools(), ["edit_file"]);
     }
     #[test]
-    fn weather_is_offered_in_online_tool_presets() {
-        for id in [STANDARD, CODE, CODING, RESEARCH, CREATOR] {
-            assert!(
-                get(id)
-                    .unwrap()
-                    .harness
-                    .contains(&"get_weather".to_string()),
-                "{id}"
-            );
+    fn no_preset_offers_built_in_web_research() {
+        for preset in list() {
+            for alias in &preset.harness {
+                assert!(
+                    !alias.starts_with("web_")
+                        && !alias.starts_with("research_")
+                        && !["search", "visit", "finish", "update_context", "get_weather"]
+                            .contains(&alias.as_str()),
+                    "{}: {alias}",
+                    preset.id
+                );
+            }
         }
-        for id in [CHAT, MINIMAL] {
-            assert!(
-                !get(id)
-                    .unwrap()
-                    .harness
-                    .contains(&"get_weather".to_string()),
-                "{id}"
-            );
-        }
+        // Conversations saved under the retired preset still open and run.
+        assert_eq!(get("research").unwrap().harness, get(STANDARD).unwrap().harness);
     }
     #[test]
     fn every_preset_can_read_truncated_tool_outputs() {
@@ -466,7 +442,7 @@ mod tests {
     }
     #[test]
     fn echo_tool_is_not_offered_but_still_dispatchable_for_fixtures() {
-        for id in [STANDARD, CREATOR, CODE, CODING, MINIMAL, CHAT, RESEARCH] {
+        for id in [STANDARD, CREATOR, CODE, CODING, MINIMAL, CHAT] {
             assert!(
                 !get(id).unwrap().harness.contains(&"tool".to_string()),
                 "{id}"

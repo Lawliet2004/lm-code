@@ -199,7 +199,7 @@ pub struct ChildMetrics {
 
 /// Single error message returned whenever a non-API model path (local GGUF stub,
 /// consumer subscription, or external CLI wrapper) reaches the API-only harness.
-pub const API_ONLY_HARNESS_ERROR: &str = "LM Code's harness supports direct API models only. Select a tested API provider (OpenAI Chat Completions, OpenAI Responses, Claude Messages, or an OpenAI-compatible HTTP endpoint).";
+pub const API_ONLY_HARNESS_ERROR: &str = "Built-in tools use direct API models only. Choose a verified API model or switch to a connected CLI account.";
 
 #[async_trait]
 pub trait InferenceProvider: Send + Sync {
@@ -276,6 +276,55 @@ fn is_gemini_openai_endpoint(base: &str) -> bool {
 fn is_gemini_model(model: &str) -> bool {
     let stripped = model.strip_prefix("models/").unwrap_or(model);
     stripped.starts_with("gemini-")
+}
+
+// Older llama.cpp servers expand maxLength into a grammar repetition and
+// reject the entire tool grammar for large path and pagination bounds.
+// Adapt only the outbound workspace hints. Dispatch validates the original.
+fn local_workspace_hints(payload: &mut Value) {
+    fn visit(schema: &mut Value) {
+        let Some(object) = schema.as_object_mut() else {
+            return;
+        };
+        if let Some(limit) = object
+            .get("maxLength")
+            .and_then(Value::as_u64)
+            .filter(|n| *n > 2000)
+        {
+            object.remove("maxLength");
+            let hint = format!("Maximum {limit} characters.");
+            if let Some(Value::String(text)) = object.get_mut("description") {
+                text.push(' ');
+                text.push_str(&hint);
+            } else {
+                object.insert("description".into(), Value::String(hint));
+            }
+        }
+        if let Some(Value::Object(fields)) = object.get_mut("properties") {
+            for field in fields.values_mut() {
+                visit(field);
+            }
+        }
+        if let Some(items) = object.get_mut("items") {
+            visit(items);
+        }
+    }
+    let Some(Value::Array(tools)) = payload.get_mut("tools") else {
+        return;
+    };
+    for tool in tools {
+        if tool["type"] != "function"
+            || tool["function"]["strict"] == true
+            || !tool["function"]["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("workspace_"))
+        {
+            continue;
+        }
+        if let Some(schema) = tool.pointer_mut("/function/parameters") {
+            visit(schema);
+        }
+    }
 }
 
 fn strip_extra_content(payload: &mut Value) {
@@ -766,6 +815,15 @@ impl InferenceProvider for Backend {
                 }
             }
         }
+        if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
+            for message in messages {
+                if let Some(object) = message.as_object_mut() {
+                    object.remove("_continuation");
+                    object.remove("_plan_focus");
+                    object.remove("_lmcode_handoff");
+                }
+            }
+        }
         if let Self::OpenAi {
             responses: true,
             base_url,
@@ -831,6 +889,12 @@ impl InferenceProvider for Backend {
                     object.remove(key);
                 }
             }
+        }
+        if matches!(self, Self::Local { .. })
+            || matches!(self, Self::OpenAi { key, base_url, .. }
+                if key.is_empty() && crate::providers::is_loopback_base_url(base_url))
+        {
+            local_workspace_hints(&mut payload);
         }
         Ok(match self {
             Self::Local { .. } => {
@@ -1042,6 +1106,41 @@ impl InferenceProvider for Backend {
     }
 
     async fn stream(&self, payload: &Value) -> Result<reqwest::Response, String> {
+        // Personal use continues here without any further enterprise code.
+        let Some(approved) =
+            crate::enterprise::model::begin(self.destination(payload), payload).await?
+        else {
+            return self.send(payload).await;
+        };
+        let answer = self.send(&approved.payload).await;
+        approved.measure(answer, crate::sse::ModelStream::for_backend(self))
+    }
+}
+
+impl Backend {
+    fn destination<'a>(&'a self, payload: &'a Value) -> crate::enterprise::model::Destination<'a> {
+        let (endpoint, model) = match self {
+            Self::Local { endpoint, .. } => {
+                (endpoint, payload["model"].as_str().unwrap_or_default())
+            }
+            Self::OpenAi {
+                base_url, model_id, ..
+            }
+            | Self::Claude {
+                base_url, model_id, ..
+            }
+            | Self::Subscription {
+                base_url, model_id, ..
+            } => (base_url, model_id.as_str()),
+        };
+        crate::enterprise::model::Destination {
+            endpoint,
+            model,
+            subscription: matches!(self, Self::Subscription { .. }),
+        }
+    }
+
+    async fn send(&self, payload: &Value) -> Result<reqwest::Response, String> {
         match self {
             Self::Local {
                 client,
@@ -1195,7 +1294,7 @@ impl InferenceProvider for Backend {
 
                 if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
                     return Err(format!(
-                        "{provider_name} subscription rate limit or quota reached. Your rolling quota was exceeded. Try again later or switch to your local model.{retry_note}"
+                        "{provider_name} subscription rate limit or quota reached. Your rolling quota was exceeded. Try again later or switch accounts or models.{retry_note}"
                     ));
                 }
                 if status == reqwest::StatusCode::UNAUTHORIZED
@@ -1623,6 +1722,50 @@ mod tests {
             models: Vec::new(),
             has_api_key: true,
         }
+    }
+
+    #[test]
+    fn oversized_workspace_grammar_hints_are_local_and_leave_dispatch_intact() {
+        let model = RemoteModel {
+            controls: None,
+            id: "fixture".into(),
+            context_length: Some(8192),
+            max_output_tokens: None,
+            supports_images: false,
+            tool_support: ToolSupport::Supported,
+        };
+        let parameters = json!({"type":"object","properties":{
+            "cursor":{"type":"string","maxLength":8192,"description":"Continue."},
+            "query":{"type":"string","maxLength":100},
+            "paths":{"type":"array","items":{"type":"string","maxLength":4096}}
+        }});
+        let request = json!({"messages":[], "tools":[
+            {"type":"function","function":{"name":"workspace_search_content","parameters":parameters}},
+            {"type":"function","function":{"name":"workspace_strict","strict":true,"parameters":parameters}},
+            {"type":"function","function":{"name":"other","parameters":parameters}}
+        ]});
+        let mut endpoint = provider();
+        let local = Backend::openai(&endpoint, String::new(), &model).unwrap();
+        let wire = local.payload(&request).unwrap();
+        let fields = &wire["tools"][0]["function"]["parameters"]["properties"];
+        assert!(fields["cursor"].get("maxLength").is_none());
+        assert_eq!(
+            fields["cursor"]["description"],
+            "Continue. Maximum 8192 characters."
+        );
+        assert!(fields["paths"]["items"].get("maxLength").is_none());
+        assert_eq!(fields["query"]["maxLength"], 100);
+        for index in [1, 2] {
+            assert_eq!(wire["tools"][index], request["tools"][index]);
+        }
+        let original = &request["tools"][0]["function"]["parameters"];
+        assert!(
+            crate::tool_validation::validate(original, &json!({"cursor":"x".repeat(8193)}))
+                .is_err()
+        );
+        endpoint.base_url = "https://example.com/v1".into();
+        let remote = Backend::openai(&endpoint, String::new(), &model).unwrap();
+        assert_eq!(remote.payload(&request).unwrap()["tools"], request["tools"]);
     }
 
     #[test]

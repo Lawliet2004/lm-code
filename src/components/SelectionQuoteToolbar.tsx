@@ -1,4 +1,4 @@
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { normalizeQuotedText } from '../lib/quotes';
 
 interface Props {
@@ -42,7 +42,7 @@ function getSelectionRect(range: Range, fallbackEl: Element): DOMRect {
   return fallbackEl.getBoundingClientRect();
 }
 
-export function SelectionQuoteToolbar({
+export const SelectionQuoteToolbar = memo(function SelectionQuoteToolbar({
   containerRef,
   scrollRef,
   conversationKey,
@@ -132,6 +132,9 @@ export function SelectionQuoteToolbar({
     setCoords(null);
   }, [conversationKey]);
 
+  const callbacksRef = useRef({ onQuote, onSideQuestion });
+  callbacksRef.current = { onQuote, onSideQuestion };
+
   useEffect(() => {
     let frame: number | null = null;
     const scheduleSync = () => {
@@ -140,6 +143,10 @@ export function SelectionQuoteToolbar({
         frame = null;
         syncSelection();
       });
+    };
+    const schedulePassiveSync = () => {
+      if (!selectionRef.current && (window.getSelection()?.isCollapsed ?? true)) return;
+      scheduleSync();
     };
 
     const handlePointerDown = (event: PointerEvent) => {
@@ -169,12 +176,12 @@ export function SelectionQuoteToolbar({
         event.preventDefault();
         event.stopPropagation();
         clearSelection();
-        onQuote(current.text);
-      } else if (key === 'e' && onSideQuestion) {
+        callbacksRef.current.onQuote(current.text);
+      } else if (key === 'e' && callbacksRef.current.onSideQuestion) {
         event.preventDefault();
         event.stopPropagation();
         clearSelection();
-        onSideQuestion(current.text);
+        callbacksRef.current.onSideQuestion(current.text);
       }
     };
 
@@ -183,10 +190,10 @@ export function SelectionQuoteToolbar({
     document.addEventListener('selectionchange', scheduleSync);
     document.addEventListener('pointerdown', handlePointerDown);
     window.addEventListener('keydown', handleKeyDown, true);
-    window.addEventListener('resize', scheduleSync);
+    window.addEventListener('resize', schedulePassiveSync);
 
     const scrollEl = scrollRef?.current;
-    scrollEl?.addEventListener('scroll', scheduleSync, { passive: true });
+    scrollEl?.addEventListener('scroll', schedulePassiveSync, { passive: true });
 
     return () => {
       if (frame !== null) window.cancelAnimationFrame(frame);
@@ -195,10 +202,10 @@ export function SelectionQuoteToolbar({
       document.removeEventListener('selectionchange', scheduleSync);
       document.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown, true);
-      window.removeEventListener('resize', scheduleSync);
-      scrollEl?.removeEventListener('scroll', scheduleSync);
+      window.removeEventListener('resize', schedulePassiveSync);
+      scrollEl?.removeEventListener('scroll', schedulePassiveSync);
     };
-  }, [clearSelection, onQuote, onSideQuestion, readTranscriptSelection, scrollRef, syncSelection]);
+  }, [clearSelection, readTranscriptSelection, scrollRef, syncSelection]);
 
   useLayoutEffect(() => {
     if (!selection) {
@@ -261,4 +268,4 @@ export function SelectionQuoteToolbar({
       )}
     </div>
   );
-}
+});

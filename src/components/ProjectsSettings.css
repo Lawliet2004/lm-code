@@ -627,3 +627,10 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Repository overview: each row opens a Git page for this project. */
+.projects-repo-row { width: 100%; min-height: 56px; padding-block: 10px; border: 0; background: transparent; gap: 13px; text-align: start; cursor: pointer; }
+.projects-repo-row:hover { background: var(--hover); }
+.projects-repo-row:focus-visible { outline: 2px solid var(--focus-border); outline-offset: -2px; }
+.projects-repo-row > svg { flex: none; color: var(--muted); }
+.projects-repo-row .projects-row-desc { display: block; }

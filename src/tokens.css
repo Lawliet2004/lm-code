@@ -43,6 +43,7 @@
   --sidebar-hover: color-mix(in srgb, var(--text) 5%, var(--sidebar));
   --sidebar-selection: color-mix(in srgb, var(--accent) 12%, var(--sidebar));
   --sidebar-selected-text: color-mix(in srgb, var(--accent-strong) 64%, var(--text));
+  --sidebar-done: var(--diff-add-fg);
   --pv-thumb: #ffffff;
   --pv-on: var(--accent);
   --button-bg: #2454c4;
@@ -71,6 +72,12 @@
   /* Activity categories: each kind of assistant work keeps one hue across
      icons, labels and borders. Status (success/warn/error/interrupted) stays
      a separate axis so a blue command can still show a red failure. */
+  /* Chart series, in fixed order. Checked for color-blind separation. */
+  --chart-1: #257de0;
+  --chart-2: #f47230;
+  --chart-3: #00b894;
+  --chart-4: #f2a600;
+  --chart-other: #8d929c;
   --cat-reasoning: #6d4fa1;
   --cat-command: #2f5ea8;
   --cat-web: #0e7490;
@@ -110,6 +117,9 @@
   --code-gutter: #626b7e;
   --editor-selection: #596c994a;
   --editor-search-match: #f1b45440;
+  --find-match: #f1b45459;
+  --find-match-active: #f59e0b;
+  --find-match-active-text: #1c1300;
 
   /* File-type badges and inline file links */
   --file-link: #2563eb;
@@ -257,6 +267,11 @@
   --glass-rim: #ffffff1f;
   --glass-border: #f1f5ed26;
 
+  --chart-1: #338ced;
+  --chart-2: #e76624;
+  --chart-3: #00a888;
+  --chart-4: #d28e05;
+  --chart-other: #7d828d;
   --cat-reasoning: #c8aef0;
   --cat-command: #9dbef2;
   --cat-web: #7fc8d4;

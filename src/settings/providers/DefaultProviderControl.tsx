@@ -1,4 +1,3 @@
-import { Cpu } from 'lucide-react';
 import {
   decodeBuiltInModelOption,
   encodeBuiltInModelOption,
@@ -18,7 +17,6 @@ export interface DefaultProviderControlProps {
   statuses: ProviderInstanceStatus[];
   providers?: ProviderConnection[];
   preferredModel?: ModelSelection;
-  runtimeModelPath?: string | null;
   busy?: boolean;
   nativeAvailable: boolean;
   onSelectDefaultProvider: (instanceId: string) => void | Promise<void>;
@@ -26,7 +24,6 @@ export interface DefaultProviderControlProps {
   onSelectDefaultBuiltInModel?: (selection: ModelSelection) => void | Promise<void>;
   onOpenHarnesses?: () => void;
   onOpenApiProviders?: () => void;
-  onOpenModels?: () => void;
   variant?: 'settings' | 'banner';
 }
 
@@ -35,7 +32,6 @@ export function DefaultProviderControl({
   statuses,
   providers,
   preferredModel,
-  runtimeModelPath,
   busy = false,
   nativeAvailable,
   onSelectDefaultProvider,
@@ -43,7 +39,6 @@ export function DefaultProviderControl({
   onSelectDefaultBuiltInModel,
   onOpenHarnesses,
   onOpenApiProviders,
-  onOpenModels,
   variant = 'settings',
 }: DefaultProviderControlProps) {
   const disabled = busy || !nativeAvailable;
@@ -52,7 +47,6 @@ export function DefaultProviderControl({
     statuses,
     providers,
     preferredModel,
-    runtimeModelPath,
   });
 
   const activeExternalInstance = summary.isBuiltIn
@@ -74,7 +68,6 @@ export function DefaultProviderControl({
   const builtInOptions = listBuiltInDefaultModelOptions(
     providers,
     preferredModel,
-    runtimeModelPath,
   );
   const builtInValue = encodeBuiltInModelOption(preferredModel);
 
@@ -123,6 +116,7 @@ export function DefaultProviderControl({
           void onSelectDefaultBuiltInModel(decodeBuiltInModelOption(e.target.value))
         }
       >
+        {!preferredModel?.providerId && <option disabled value={builtInValue}>Choose a model</option>}
         {builtInOptions.map(opt => (
           <option key={opt.value} value={opt.value}>
             {opt.label}
@@ -160,7 +154,7 @@ export function DefaultProviderControl({
     return (
       <div className="ph-default-bar" role="region" aria-label="Default provider and model">
         <div className="ph-default-bar-copy">
-          <span className="ph-default-bar-label">Default for new chats</span>
+          <span className="ph-default-bar-label">Default for new threads</span>
           <strong className="ph-default-bar-summary">
             {summary.providerLabel} · {summary.modelLabel}
           </strong>
@@ -184,17 +178,17 @@ export function DefaultProviderControl({
   return (
     <section className="preference-section" aria-labelledby="default-provider-heading">
       <div className="preference-section-heading">
-        <h2 id="default-provider-heading"><Cpu size={17} aria-hidden="true" />Default provider &amp; model</h2>
-        <p>Choose which provider and model new chats start with.</p>
+        <h2 id="default-provider-heading">New threads</h2>
+        <p>New threads start with <strong>{summary.providerLabel} · {summary.modelLabel}</strong></p>
       </div>
       <div className="preference-group">
         <div className="preference-row">
           <div className="preference-copy">
             <label className="preference-title" htmlFor="default-provider-select">
-              Default provider
+              Provider
             </label>
             <span className="preference-desc">
-              Switch between ChatGPT, Antigravity, Claude, Grok, OpenCode, or LM Code.
+              A connected agent, or LM Code with your own API keys.
             </span>
           </div>
           {providerSelect}
@@ -203,13 +197,13 @@ export function DefaultProviderControl({
           <div className="preference-row">
             <div className="preference-copy">
               <label className="preference-title" htmlFor="default-model-select">
-                Default model
+                Model
               </label>
               <span className="preference-desc">
                 {summary.isBuiltIn
-                  ? 'Choose a verified API provider model (hosted or local OpenAI-compatible server).'
+                  ? 'Choose a verified API model.'
                   : externalModels.length > 0
-                    ? `Model used when starting a new chat with ${summary.providerLabel}.`
+                    ? `Model used when starting a new thread with ${summary.providerLabel}.`
                     : `Sign in or enable ${summary.providerLabel} in Connected agents to choose a specific model.`}
               </span>
             </div>
@@ -218,11 +212,7 @@ export function DefaultProviderControl({
         )}
       </div>
       <div className="general-default-footer">
-        <p className="preference-footnote">
-          New chats start with <strong>{summary.providerLabel}</strong> ·{' '}
-          <strong>{summary.modelLabel}</strong>.
-        </p>
-        {(onOpenHarnesses || onOpenApiProviders || onOpenModels) && (
+        {(onOpenHarnesses || onOpenApiProviders) && (
           <div className="general-default-links">
             {onOpenHarnesses && (
               <button
@@ -230,7 +220,7 @@ export function DefaultProviderControl({
                 className="secondary t3-compact-btn"
                 onClick={onOpenHarnesses}
               >
-                Connected agents
+                Manage agents
               </button>
             )}
             {onOpenApiProviders && (
@@ -239,16 +229,7 @@ export function DefaultProviderControl({
                 className="secondary t3-compact-btn"
                 onClick={onOpenApiProviders}
               >
-                API providers
-              </button>
-            )}
-            {onOpenModels && (
-              <button
-                type="button"
-                className="secondary t3-compact-btn"
-                onClick={onOpenModels}
-              >
-                Local models
+                Manage API providers
               </button>
             )}
           </div>

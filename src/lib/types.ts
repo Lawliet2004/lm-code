@@ -1,27 +1,3 @@
-export type CacheType = 'f16' | 'q8_0' | 'q4_0';
-
-export interface RuntimeConfig {
-  contextLength: number;
-  gpuLayers: number;
-  cpuThreads: number;
-  batchSize: number;
-  microBatchSize: number;
-  flashAttention: boolean;
-  cacheTypeK: CacheType;
-  cacheTypeV: CacheType;
-  offloadKvCache: boolean;
-  mmap: boolean;
-  visionEnabled: boolean;
-  offloadProjector: boolean;
-  inferenceSlots: number;
-}
-
-export const defaultRuntimeConfig: RuntimeConfig = {
-  contextLength: 131072, gpuLayers: -1, cpuThreads: 6, batchSize: 512,
-  microBatchSize: 128, flashAttention: true, cacheTypeK: 'q8_0', cacheTypeV: 'q8_0',
-  offloadKvCache: true, mmap: true, inferenceSlots: 1, visionEnabled: true, offloadProjector: true,
-};
-
 export interface Conversation {
   id: string; title: string; updatedAt: number;
   providerId: string | null; modelId: string | null; providerSelectionRequired: boolean;
@@ -70,26 +46,12 @@ export interface InferenceRound {
 }
 export interface ChildMetrics { runId: string; status: string; rounds: InferenceRound[] }
 export interface ResponseMetrics { preparationMs?: number | null; toolsMs?: number | null; approvalMs?: number | null; reasoningEffort?: string; model: string; rounds: InferenceRound[]; totalMs: number; children?: ChildMetrics[] }
-export interface InstalledModel {
-  id: string; filename: string; path: string; bytes: number; repo: string | null;
-  revision: string | null; files: string[]; complete: boolean; received?: number;
-  projectorFilename?: string | null; projectorPath?: string | null;
-}
-export interface HubFile { filename: string; bytes: number; sha256: string }
-export interface HubRepo { repo: string; revision: string; files: HubFile[] }
-export interface HubSearchHit { id: string; downloads: number | null; likes: number | null }
-export interface ModelMetadata {
-  architecture: string | null; contextLength: number | null; blockCount: number | null;
-  embeddingLength: number | null; headCount: number | null; headCountKv: number | null;
-  keyLength: number | null; valueLength: number | null; fileBytes: number;
-}
 export interface Preferences {
   runtimePath: string; modelPath: string; projectorPath?: string; temperature: number; topP: number; maxTokens: number;
   reasoningMode?: 'auto' | 'quick' | 'think';
   generativeUi?: boolean;
   systemPrompt: string;
 }
-export interface RuntimeStatus { phase: 'stopped' | 'loading' | 'ready' | 'error'; message: string; modelPath: string | null; loadedConfig?: RuntimeConfig | null; effectiveContextLength?: number | null; gpuOffload?: { layers: number; totalLayers: number } | null; projector?: { path: string; offload: boolean; fileBytes: number } | null }
 export type ToolSupport = 'unknown' | 'supported' | 'unsupported';
 export interface ModelControls {
   source: 'configured' | 'provider-reported';
@@ -112,7 +74,7 @@ export interface ProviderTestResult { verified: boolean; modelListSupported: boo
 export interface ModelSelection { providerId: string | null; modelId: string }
 export interface Bootstrap {
   pendingConversationIds?: string[];
-  conversations: Conversation[]; config: RuntimeConfig; preferences: Preferences; runtime: RuntimeStatus;
+  conversations: Conversation[]; preferences: Preferences;
   rememberedTools: RememberedTools; providers: ProviderConnection[]; preferredModel: ModelSelection;
 }
 export interface RememberedTools { sources: string[]; tools: ToolSelection[]; accessMode?: AccessMode }
@@ -136,7 +98,6 @@ export interface ActiveRunSnapshot {
   activity: string | null;
   approvals: ToolApproval[];
 }
-export interface AskUserApproval extends ToolApproval { kind: 'ask_user'; }
 export interface ContextUsage {
   inputTokens: number; responseReserve: number; contextLength: number; estimated?: boolean;
   cachedTokens?: number | null; cacheWriteTokens?: number | null; outputTokens?: number | null;
@@ -170,8 +131,8 @@ export interface CompactionStatus {
   checkpoint: Checkpoint | null;
 }
 export interface Project { id: string; name: string; path: string }
-export interface TaskMeta { projectId: string | null; archived: boolean; pinned: boolean; sideChat?: boolean }
-export interface WorkspaceIndex { projects: Project[]; tasks: Record<string, TaskMeta>; lastProjectId?: string | null; projectUsedAt?: Record<string, number> }
+export interface TaskMeta { trashedAt?: number | null; detached?: boolean; workspacePath?: string; projectId: string | null; archived: boolean; pinned: boolean; sideChat?: boolean; settledAt?: number | null; snoozedAt?: number | null; snoozedUntil?: number | null; activeAt?: number | null }
+export interface WorkspaceIndex { removedProjects?: { project: Project; chats: string[] }[]; projects: Project[]; tasks: Record<string, TaskMeta>; lastProjectId?: string | null; projectUsedAt?: Record<string, number> }
 export type RunState =
   | 'preparing'
   | 'generating'
@@ -194,16 +155,6 @@ export interface RunRecord {
   error?: string | null;
   createdAt: number;
   updatedAt: number;
-}
-
-export interface RunEvent {
-  runId: string;
-  seq: number;
-  stepId: string;
-  toolCallId?: string | null;
-  eventType: string;
-  payload: Record<string, unknown>;
-  createdAt: number;
 }
 
 export interface ArtifactRecord {
@@ -238,6 +189,7 @@ export interface TodoItem {
 }
 
 export interface ChatEvent {
+  pendingTurnId?: string;
   item?: SessionEvent;
   presentation?: PresentationRecord;
   notice?: string;
@@ -279,14 +231,15 @@ export interface ExecutionPolicy {
   environment: Record<string, string>; alwaysAsk: boolean;
   memoryLimitMib?: number | null;
 }
-export interface WeatherConfig { enabled: boolean; location: string; temperatureUnit: 'celsius' | 'fahrenheit' }
+
 export interface GitRemote { name: string; url: string }
 export interface GitStashEntry { index: number; refName: string; message: string }
-export interface GitWorktreeEntry { path: string; head: string; branch: string; bare: boolean; detached: boolean; main: boolean }
+export interface GitWorktreeEntry { path: string; head: string; branch: string; bare: boolean; detached: boolean; main: boolean; locked?: boolean; prunable?: boolean }
 export interface GitIdentity { name: string; email: string }
 export interface GitCommitDiff { id: string; shortId: string; author: string; date: string; subject: string; truncated?: boolean; diff: string }
 export interface GitPullRequest { number: number; title: string; state: string; url: string; headRefName: string; author?: { login?: string } }
 export interface GitReview {
+  incomplete?: boolean;
   branch: string; branches: string[]; upstream?: string | null; status: string; diff: string; repository?: boolean;
   repoRoot?: string;
   ahead?: number; behind?: number;
@@ -344,6 +297,23 @@ export interface GitIssueSummary {
   projectPath?: string;
   projectName?: string;
 }
+/** One row of an issue or pull request list. The plain `gh` fallback omits the optional fields. */
+export interface GitHubListItem extends GitIssueSummary {
+  isDraft?: boolean;
+  additions?: number;
+  deletions?: number;
+  headRefName?: string;
+  baseRefName?: string;
+  reviewDecision?: string | null;
+  checks?: 'SUCCESS' | 'FAILURE' | 'ERROR' | 'PENDING' | 'EXPECTED' | null;
+}
+export interface GitHubListPage {
+  issues?: GitHubListItem[];
+  pullRequests?: GitHubListItem[];
+  next?: string | null;
+  counts?: Partial<Record<'open' | 'closed' | 'merged', number | null>>;
+  repo?: GitIssueRepoInfo;
+}
 export interface GitIssueDetail extends GitIssueSummary {
   body: string;
   reactions?: GitIssueReaction[];
@@ -356,6 +326,28 @@ export interface GitIssueMeta {
   assignableUsers: GitIssueActor[];
   repo?: GitIssueRepoInfo;
 }
+export interface GitWorktreeStatus { path: string; changed?: number | null; subject?: string; date?: string }
+/** Fields of `gh pr view --json`; gh omits none, but may return empty strings. */
+export interface GitPullRequestDetail {
+  number: number; title: string; body: string; state: 'OPEN' | 'CLOSED' | 'MERGED'; url: string; isDraft: boolean;
+  author?: { login: string } | null; headRefName: string; headRefOid: string; baseRefName: string;
+  labels: GitIssueLabel[]; createdAt: string; updatedAt: string; mergedAt?: string | null;
+  additions: number; deletions: number; changedFiles: number;
+  files: { path: string; additions: number; deletions: number }[];
+  commits: { oid: string; messageHeadline: string; committedDate: string }[];
+  comments: { id: string; author?: { login: string } | null; body: string; createdAt: string }[];
+  reviews: { id: string; author?: { login: string } | null; body: string; submittedAt: string; state: string }[];
+  reviewDecision: string; mergeable: string; mergeStateStatus: string;
+  statusCheckRollup: { name?: string; context?: string; status?: string; conclusion?: string; state?: string; detailsUrl?: string; targetUrl?: string }[];
+}
+/** What changed in a checkout while one turn ran, whoever changed it. */
+export interface TurnTree {
+  status: 'complete' | 'open' | 'unavailable';
+  diff: string;
+  truncated: boolean;
+  overlap: boolean;
+  problem?: string | null;
+}
 export type GitAction =
   | { action: 'stage' | 'unstage'; paths: string[] }
   | { action: 'stageAll' }
@@ -366,6 +358,7 @@ export type GitAction =
   | { action: 'deleteBranch'; name: string; confirmed: boolean }
   | { action: 'history' }
   | { action: 'commitDiff'; id: string }
+  | { action: 'branchCompare'; base?: string }
   | { action: 'stashPush'; message?: string; includeUntracked?: boolean }
   | { action: 'stashApply' | 'stashPop'; index: number }
   | { action: 'stashDrop'; index: number; confirmed: boolean }
@@ -373,15 +366,26 @@ export type GitAction =
   | { action: 'pull'; remote?: string; branch?: string }
   | { action: 'push'; remote?: string; branch?: string; setUpstream?: boolean }
   | { action: 'setIdentity'; name: string; email: string }
-  | { action: 'worktreeAdd'; path: string; branch: string; createBranch?: boolean }
-  | { action: 'worktreeRemove'; path: string; confirmed: boolean }
+  | { action: 'worktreeAdd'; path: string; branch: string; createBranch?: boolean; base?: string }
+  | { action: 'worktreeRemove'; path: string; confirmed: boolean; force?: boolean }
   | { action: 'worktreePrune' }
-  | { action: 'ghPullRequests' }
-  | { action: 'ghIssues'; state?: 'open' | 'closed' | 'all' }
+  | { action: 'worktreeStatus' }
+  | { action: 'syncToken' | 'autoFetch' | 'branchInfo' | 'currentBranch' }
+  | { action: 'ghPullRequests'; state?: 'open' | 'closed' | 'merged' | 'all'; search?: string; sort?: 'updated' | 'newest' | 'oldest'; after?: string }
+  | { action: 'ghPullRequestDetail' | 'ghPullRequestDiff' | 'ghPullRequestCheckout'; number: number }
+  | { action: 'ghPullRequestCreate'; title: string; body?: string; base?: string; draft?: boolean }
+  | { action: 'ghPullRequestComment'; number: number; body: string }
+  | { action: 'ghPullRequestReview'; number: number; event: 'approve' | 'requestChanges'; body?: string }
+  | { action: 'ghPullRequestState'; number: number; state: 'open' | 'closed' | 'ready' }
+  | { action: 'ghPullRequestMerge'; number: number; method: 'merge' | 'squash' | 'rebase'; headOid: string; confirmed: boolean }
+  | { action: 'ghIssues'; state?: 'open' | 'closed' | 'all'; search?: string; sort?: 'updated' | 'newest' | 'oldest'; after?: string }
   | { action: 'ghIssueDetail'; number: number }
   | { action: 'ghIssueMeta' }
+  | { action: 'ghAccounts' }
+  | { action: 'ghChooseAccount'; account?: { host: string; login: string } | null }
   | { action: 'ghIssueComment'; number: number; body: string }
   | { action: 'ghIssueCreate'; title: string; body?: string; labels?: string[] }
+  | { action: 'ghIssueEdit'; number: number; title: string; body: string }
   | { action: 'ghIssueState'; number: number; state: 'open' | 'closed' | 'not_planned' }
   | { action: 'ghIssueLabels'; number: number; add?: string[]; remove?: string[] }
   | { action: 'ghIssueAssignees'; number: number; add?: string[]; remove?: string[] }
@@ -392,16 +396,8 @@ export interface ExecutionConfig {
   pythonPath: string; nodePath: string; powershellPath: string;
   bashPath?: string; bash?: ExecutionPolicy; python?: ExecutionPolicy; pythonVenv?: string;
 }
-export interface WebSearchConfig { provider: 'searxng' | 'google'; searxngBaseUrl: string; hasGoogleApiKey?: boolean; googleApiKey?: string; clearGoogleApiKey?: boolean; googleCxId: string; searchFallbackEnabled: boolean; enabled?: boolean; mode?: 'fast' | 'normal' | 'deep' }
-export interface HardwareStatus {
-  logicalCpus: number; memoryTotalBytes: number | null; memoryAvailableBytes: number | null;
-  gpuStatus: string; sampledAt: number;
-  gpus: { name: string; uuid: string; memoryUsedMib: number | null; memoryTotalMib: number | null; utilizationPercent: number | null; driverVersion: string }[];
-}
 export type AccessMode = 'ask' | 'autoApprove' | 'fullAccess';
 export interface ConversationTools { sources: string[]; tools: ToolSelection[]; accessMode: AccessMode }
-export type CapabilityKind = 'Model' | 'Tool' | 'Skill' | 'Session' | 'Sandbox' | 'Storage' | 'Loop' | 'Ui';
-export interface Capability { id: string; kind: CapabilityKind | string; version: number; enabled: boolean; description: string; config?: Record<string, unknown> }
 export interface SessionEvent {
   id: string;
   conversationId: string;
@@ -427,37 +423,11 @@ export interface SubagentRun {
   createdAt: number;
   updatedAt: number;
 }
-export interface Hit {
-  conversationId: string;
-  conversationTitle: string;
-  messageId: string;
-  role: string;
-  excerpt: string;
-  createdAt: number;
-}
 
 export interface AutomationConfig {
   browserEnabled: boolean; computerEnabled: boolean; browserPackagePath: string;
   browserExecutablePath: string; browserChannel: 'chrome' | 'msedge'; headless: boolean;
 }
-export interface LspServerConfig {
-  id: string;
-  languageId: string;
-  command: string;
-  enabled: boolean;
-  arguments: string[];
-  environment: Record<string, string>;
-  initializationOptions: unknown;
-  settings: unknown;
-  timeoutSeconds: number;
-  allowedCommands?: string[];
-}
-export interface LspConfig {
-  enabled: boolean;
-  alwaysAsk: boolean;
-  servers: LspServerConfig[];
-}
-
 export interface Hook {
   id: string;
   event: 'pre_tool_use' | 'post_tool_use' | 'run_finished';
@@ -465,15 +435,6 @@ export interface Hook {
   command: string;
   timeoutSecs: number;
   enabled: boolean;
-}
-
-export interface DebuggerPolicy { requestTimeoutSeconds: number; idleTimeoutSeconds: number; lifetimeSeconds: number }
-export interface ProfilerConfig { nativeExecutable: string; exportExecutable: string; exportProfile: string }
-export interface HttpCredentialView { id: string; name: string; header: string; origin: string }
-export interface DatabaseProfile {
-  id: string; name: string; engine: 'postgres' | 'mysql'; host: string; port: number;
-  database: string; username: string; tls: 'verify-full' | 'require' | 'disable';
-  scratchProfileId: string | null; dumpExecutable: string; restoreExecutable: string;
 }
 
 export interface PermissionRuleView {
@@ -489,6 +450,35 @@ export interface SnapshotFileView {
   deleted: boolean;
 }
 
+export interface RuntimeDiagnostics {
+  databaseBytes: number;
+  reusableBytes: number;
+  residentBytes?: number | null;
+  peakResidentBytes?: number | null;
+  failedTools: number;
+  firstTokenMs: number | null;
+  indexed: boolean;
+  running: number;
+  queued: number;
+  shells: number | null;
+  processes: number | null;
+}
+
+export interface StorageReport {
+  artifactLimitMib: number;
+  keep: number;
+  pending: number;
+  conversations: {
+    id: string;
+    title: string;
+    messages: number;
+    artifacts: number;
+    snapshots: number;
+    count: number;
+    removable: string[];
+  }[];
+}
+
 export interface SnapshotView {
   id: string;
   conversationId: string;
@@ -496,6 +486,24 @@ export interface SnapshotView {
   createdAt: number;
   files: SnapshotFileView[];
   skipped: string[];
+  /** Set when the files are not in the thread's current checkout. */
+  repository?: string | null;
+}
+
+export interface RewindPlan {
+  restore: string[];
+  remove: string[];
+  kept: { path: string; reason: string }[];
+  turns: number;
+  token: string;
+}
+
+export interface LinkedRepository {
+  path: string;
+  name: string;
+  branch: string | null;
+  changed: number;
+  problem: string | null;
 }
 
 export interface StagedRevertView {
@@ -513,6 +521,19 @@ export interface RevertReportView {
   failed: { path: string; reason: string }[];
 }
 
+/** A ready-made plugin: MCP connectors, skills and rules added together. */
+export interface PluginBundle {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  overview: string;
+  connectors: string[];
+  skills: string[];
+  rules: { name: string; content: string }[];
+  prompts: string[];
+  installed: boolean;
+}
 export interface PluginView {
   name: string;
   description: string;
@@ -524,14 +545,6 @@ export interface PluginView {
   status: 'ok' | 'error';
   error?: string | null;
 }
-
-export type KnowledgeDomainProfile =
-  | 'general'
-  | 'research_learning'
-  | 'hr'
-  | 'business_management'
-  | 'data_analysis'
-  | 'productivity_planning';
 
 export type KnowledgeArtifactKind =
   | 'visual'
@@ -601,32 +614,15 @@ export interface LearningProgressInput {
   mastered?: number;
 }
 
-export interface CustomTemplateRecord {
-  id: string;
-  category: string;
-  domainProfile: KnowledgeDomainProfile;
-  title: string;
-  description: string;
-  content: Record<string, unknown>;
-  updatedAt: number;
-}
-
-export interface CustomTemplateInput {
-  id?: string | null;
-  category: string;
-  domainProfile?: KnowledgeDomainProfile;
-  title: string;
-  description?: string;
-  content: Record<string, unknown>;
-}
-
 export type ProviderDriverKind =
   | 'lmcode'
   | 'codex'
   | 'claude-code'
   | 'grok'
   | 'antigravity'
-  | 'opencode';
+  | 'opencode'
+  | 'copilot'
+  | 'acp';
 
 export type HarnessKind = ProviderDriverKind | (string & {});
 
@@ -725,6 +721,7 @@ export interface FavoriteModel {
 
 export interface ProviderAuthStatus {
   usageLabel?: string | null;
+  usageWindows?: { label: string; usedPercent: number; resetsAt?: number | null }[];
   status: 'authenticated' | 'unauthenticated' | 'unknown' | string;
   email: string | null;
   planLabel: string | null;
@@ -809,6 +806,7 @@ export interface ProviderAuthFlowState {
 }
 
 export interface CreateProviderInstanceInput {
+  launchArgs?: string[];
   driver: ProviderDriverKind;
   id?: string | null;
   displayName: string;
@@ -858,20 +856,6 @@ export interface HarnessDetectionStatus {
   connected?: boolean;
 }
 
-export interface HarnessTestResult {
-  id: string;
-  ok: boolean;
-  resolvedPath: string | null;
-  version: string | null;
-  message: string;
-}
-
-export interface HarnessLoginLaunchResult {
-  ok: boolean;
-  command: string;
-  message: string;
-}
-
 export interface ConversationHarnessState {
   defaultHarness: string;
   overrideHarness: string | null;
@@ -884,20 +868,17 @@ export interface ConversationHarnessState {
   externalSessionId: string | null;
 }
 
+/** Thread list labels: this computer, and the saved agent of each conversation. */
+export interface ThreadAgents {
+  host: string | null;
+  agents: Record<string, string>;
+}
+
 export interface HarnessSelectionChange {
   harness: string;
   model?: string | null;
   reasoningEffort?: HarnessReasoningEffort | null;
   approvalMode?: HarnessApprovalMode | null;
-}
-
-export type SttBackend = 'auto' | 'local-whisper' | 'openai-whisper' | 'gemini-audio' | 'custom-command' | 'browser';
-export type TtsBackend = 'auto' | 'system' | 'openai-tts' | 'browser' | 'off';
-export type VoicePhase = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'error';
-
-export interface AppAlias {
-  name: string;
-  target: string;
 }
 
 export type VoiceAction = 'newTask' | 'followUp';

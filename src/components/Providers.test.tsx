@@ -500,3 +500,13 @@ it('runs a tool-calling probe from the model row and shows the result', async ()
   expect(apiMocks.probeModelTools).toHaveBeenCalledWith('prov-1', 'acme-1');
   expect(await screen.findByText(/Tool calls verified/)).toBeVisible();
 });
+
+it('lists usable models first and keeps unconfigured ones behind one button', async () => {
+  const extra = ['a', 'b', 'c'].map(id => ({ id: `raw-${id}`, contextLength: null, maxOutputTokens: null, toolSupport: 'unknown' as const, supportsImages: false }));
+  renderProviders([{ ...verified, lastTestedAt: 1_796_048_340, models: [...extra, ...verified.models] }]);
+  expect(screen.getByText('acme-1')).toBeVisible();
+  expect(screen.queryByText('raw-a')).toBeNull();
+  expect(screen.getByText(/Tested .*2026/)).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: 'Show 3 models that need setup' }));
+  expect(screen.getByText('raw-a')).toBeVisible();
+});

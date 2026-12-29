@@ -21,8 +21,8 @@ describe('generated library artifacts', () => {
     expect(lmCodeLibrary.toSpec()).toEqual(specification.fullLibrary.toSpec());
   });
   it('ships exactly the generated full prompt to Rust', () => {
-    expect(readFileSync('src-tauri/src/genui_prompt.txt', 'utf8'))
-      .toBe(readFileSync('src/genui/generated/full.txt', 'utf8'));
+    expect(readFileSync('src-tauri/src/prompt.rs', 'utf8'))
+      .toContain('include_str!("../../src/genui/generated/full.txt")');
   });
   it('prunes unavailable components from profile parent references', () => {
     const coreSchema = JSON.stringify(specification.coreLibrary.toJSONSchema());

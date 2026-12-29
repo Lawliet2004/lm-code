@@ -414,8 +414,12 @@ export function BrowserPanel({
     };
     const scheduleVisibility = (records: MutationRecord[]) => {
       const relevant = records.some(record => {
+        const target = record.target;
+        // Skip high-frequency streaming text/markdown mutations inside the transcript.
+        if (target instanceof Element && target.closest('.chat-transcript, .messages, .markdown, .terminal-viewport')) {
+          return false;
+        }
         if (record.type === 'attributes') {
-          const target = record.target;
           return target instanceof Element && (target.matches(OVERLAY_MATCH) || target.contains(host));
         }
         for (let i = 0; i < record.addedNodes.length; i += 1) {
@@ -620,7 +624,13 @@ export function BrowserPanel({
       return;
     }
     if (annotationTool === 'draw') {
-      setDraftShape(prev => (prev && prev.kind === 'draw' ? { ...prev, points: [...prev.points, pt] } : prev));
+      setDraftShape(prev => {
+        if (!prev || prev.kind !== 'draw') return prev;
+        const last = prev.points[prev.points.length - 1];
+        if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 0.004) return prev;
+        if (prev.points.length >= 2000) return prev;
+        return { ...prev, points: [...prev.points, pt] };
+      });
       return;
     }
     const start = drawStartRef.current;

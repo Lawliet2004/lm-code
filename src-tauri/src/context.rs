@@ -167,7 +167,10 @@ async fn count_with_retry(
 ) -> Result<u64, String> {
     match count_only_inner(client, endpoint, key, payload).await {
         Ok(count) => Ok(count),
-        Err(first_error) => {
+        Err((first_error, retryable)) => {
+            if !retryable {
+                return Err(first_error);
+            }
             tokio::time::sleep(Duration::from_millis(500)).await;
             count_only_inner(client, endpoint, key, payload)
                 .await
@@ -181,7 +184,7 @@ async fn count_only_inner(
     endpoint: &str,
     key: &str,
     payload: &Value,
-) -> Result<u64, String> {
+) -> Result<u64, (String, bool)> {
     let response = client
         .post(format!("{endpoint}/v1/chat/completions/input_tokens"))
         .bearer_auth(key)
@@ -189,32 +192,35 @@ async fn count_only_inner(
         .timeout(Duration::from_secs(15))
         .send()
         .await
-        .map_err(|_| {
-            "Could not count context tokens. Check that the model runtime is responding."
-                .to_string()
+        .map_err(|err| {
+            (
+                "Could not count context tokens. Check that the model runtime is responding."
+                    .to_string(),
+                !err.is_timeout(),
+            )
         })?;
     let status = response.status();
     let mut stream = response.bytes_stream();
     let mut bytes = Vec::new();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| "Token-count response was interrupted.")?;
+        let chunk = chunk.map_err(|_| ("Token-count response was interrupted.".to_string(), true))?;
         if bytes.len() + chunk.len() > 4096 {
-            return Err("Token-count response exceeds its size limit.".into());
+            return Err(("Token-count response exceeds its size limit.".into(), false));
         }
         bytes.extend_from_slice(&chunk);
     }
     if !status.is_success() {
-        return Err(runtime_prompt_error(
-            status,
-            &String::from_utf8_lossy(&bytes),
-            key,
+        let retryable = status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS;
+        return Err((
+            runtime_prompt_error(status, &String::from_utf8_lossy(&bytes), key),
+            retryable,
         ));
     }
     let value: Value =
-        serde_json::from_slice(&bytes).map_err(|_| "Invalid token-count response.")?;
+        serde_json::from_slice(&bytes).map_err(|_| ("Invalid token-count response.".into(), false))?;
     value["input_tokens"]
         .as_u64()
-        .ok_or_else(|| "Runtime did not return a valid input token count.".to_string())
+        .ok_or_else(|| ("Runtime did not return a valid input token count.".to_string(), false))
 }
 
 /// Prefer the runtime's chat-template or tokenizer message over a bare HTTP status.
@@ -264,40 +270,67 @@ pub async fn check(
 /// so its base64 bytes must not be counted as text. Reserve 8192 tokens per
 /// image; provider-reported usage remains authoritative.
 pub fn estimate_remote_tokens(payload: &serde_json::Value) -> u64 {
-    fn strip(value: &mut serde_json::Value, images: &mut u64) {
-        if value["type"] == "image_url"
-            || value["type"] == "input_image"
-            || value["type"] == "video_url"
-            || (value["type"] == "file" && value["file"]["file_data"].is_string())
-            || (value["type"] == "input_file" && value["file_data"].is_string())
-            || (value["type"] == "document" && value["source"]["type"] == "base64")
-            || (value["type"] == "image" && value["source"]["type"] == "base64")
-        {
-            *images += 1;
-            *value = serde_json::json!({"type":"text","text":"[image input]"});
-            return;
-        }
-        match value {
-            serde_json::Value::Array(items) => {
-                for item in items {
-                    strip(item, images);
-                }
-            }
-            serde_json::Value::Object(object) => {
-                for item in object.values_mut() {
-                    strip(item, images);
-                }
-            }
-            _ => {}
+    const IMAGE_PLACEHOLDER_BYTES: usize = 39; // {"text":"[image input]","type":"text"}
+    fn is_binary_part(value: &serde_json::Value) -> bool {
+        let Some(obj) = value.as_object() else {
+            return false;
+        };
+        match obj.get("type").and_then(Value::as_str) {
+            Some("image_url" | "input_image" | "video_url") => true,
+            Some("file") => obj
+                .get("file")
+                .and_then(|f| f.get("file_data"))
+                .is_some_and(Value::is_string),
+            Some("input_file") => obj.get("file_data").is_some_and(Value::is_string),
+            Some("document" | "image") => obj
+                .get("source")
+                .and_then(|s| s.get("type"))
+                .and_then(Value::as_str)
+                == Some("base64"),
+            _ => false,
         }
     }
-    let mut bounded = payload.clone();
-    let mut images = 0;
-    strip(&mut bounded, &mut images);
-    (bounded.to_string().len() as u64)
+    fn measure(value: &serde_json::Value, images: &mut u64) -> usize {
+        if is_binary_part(value) {
+            *images = images.saturating_add(1);
+            return IMAGE_PLACEHOLDER_BYTES;
+        }
+        match value {
+            Value::Null => 4,
+            Value::Bool(b) => if *b { 4 } else { 5 },
+            Value::Number(n) => n.to_string().len(),
+            Value::String(s) => s.len().saturating_add(2),
+            Value::Array(items) => {
+                let mut total = 2usize;
+                for (idx, item) in items.iter().enumerate() {
+                    if idx > 0 {
+                        total = total.saturating_add(1);
+                    }
+                    total = total.saturating_add(measure(item, images));
+                }
+                total
+            }
+            Value::Object(map) => {
+                let mut total = 2usize;
+                for (idx, (k, v)) in map.iter().enumerate() {
+                    if idx > 0 {
+                        total = total.saturating_add(1);
+                    }
+                    total = total
+                        .saturating_add(k.len())
+                        .saturating_add(3)
+                        .saturating_add(measure(v, images));
+                }
+                total
+            }
+        }
+    }
+    let mut images = 0u64;
+    let bytes = measure(payload, &mut images);
+    (bytes as u64)
         .div_ceil(4)
         .max(1)
-        .saturating_add(images * 8192)
+        .saturating_add(images.saturating_mul(8192))
 }
 
 #[cfg(test)]

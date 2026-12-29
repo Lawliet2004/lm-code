@@ -214,6 +214,10 @@ impl VoiceAgentConfig {
         }
     }
 
+    fn should_prewarm_pill(&self) -> bool {
+        self.enabled && self.last_voice_conversation_id.is_some()
+    }
+
     pub fn sanitize(mut self) -> Self {
         if let Ok(parsed) = parse_shortcut(&self.shortcut_new) {
             self.shortcut_new = parsed.canonical;
@@ -333,6 +337,12 @@ impl Default for VoiceAgentManager {
     }
 }
 
+impl VoiceAgentManager {
+    pub fn clear_conversation(&self, conversation_id: &str) {
+        self.queues.clear(conversation_id);
+    }
+}
+
 pub fn load_config(store: &Store) -> Result<VoiceAgentConfig, String> {
     let saved: Option<VoiceAgentConfig> = store.setting(SETTINGS_KEY)?;
     Ok(saved.unwrap_or_default().sanitize())
@@ -383,8 +393,9 @@ impl VoiceAgentManager {
             .and_then(|s| load_config(&s).ok())
             .unwrap_or_default();
 
-        // Pre-warm the hidden pill window so first press is instant.
-        if cfg.enabled {
+        // Voice is enabled by default. Reserve a second WebView at startup only for
+        // returning voice users. The first shortcut still creates it via show_pill.
+        if cfg.should_prewarm_pill() {
             let _ = pill::ensure_pill_window(app, &cfg.pill_config());
         }
         self.apply_config(app, &cfg);
@@ -715,9 +726,11 @@ impl VoiceAgentManager {
                 audio_rx,
                 confirm_rx,
                 token_str,
-                cfg_dict.language.clone(),
-                cfg_dict.remove_filler_words,
-                cancelled_dict.clone(),
+                dictation::DictationOptions {
+                    language: cfg_dict.language.clone(),
+                    remove_filler_words: cfg_dict.remove_filler_words,
+                    cancelled: cancelled_dict.clone(),
+                },
                 refresh_fn,
                 move |partial_text| {
                     let mgr = app_partial.state::<VoiceAgentManager>();
@@ -1056,13 +1069,13 @@ fn build_status_label(app: &AppHandle, cfg: &VoiceAgentConfig, action: VoiceActi
 // Tauri Commands
 // ============================================================================
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn voice_agent_get_config(state: State<'_, AppState>) -> Result<VoiceAgentConfig, String> {
     let store = state.database()?;
     load_config(&store)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn voice_agent_save_config(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1088,7 +1101,7 @@ pub fn voice_agent_get_state(
     Ok(manager.snapshot())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn voice_agent_auth_status(app: AppHandle) -> Result<VoiceAgentAuthStatus, String> {
     Ok(current_auth_status(&app))
 }
@@ -1101,7 +1114,7 @@ pub async fn voice_agent_start_auth(
     auth::start_codex_login(app, manager.login_in_progress.clone()).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn voice_agent_disconnect_auth(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1112,9 +1125,9 @@ pub fn voice_agent_disconnect_auth(
     Ok(status)
 }
 
-#[tauri::command(async)]
-pub fn voice_agent_list_microphones() -> Result<Vec<AudioInputDevice>, String> {
-    Ok(mic::list_audio_inputs())
+#[tauri::command]
+pub async fn voice_agent_list_microphones() -> Result<Vec<AudioInputDevice>, String> {
+    Ok(mic::list_audio_inputs().await)
 }
 
 #[tauri::command]
@@ -1230,6 +1243,17 @@ mod tests {
                 "Missing command registration: {command}"
             );
         }
+    }
+
+    #[test]
+    fn voice_overlay_only_prewarms_for_returning_voice_users() {
+        let mut cfg = VoiceAgentConfig::default();
+        assert!(cfg.enabled);
+        assert!(!cfg.should_prewarm_pill());
+        cfg.last_voice_conversation_id = Some("voice-thread".into());
+        assert!(cfg.should_prewarm_pill());
+        cfg.enabled = false;
+        assert!(!cfg.should_prewarm_pill());
     }
 
     #[test]

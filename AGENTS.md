@@ -5,11 +5,31 @@ Tauri app: Rust backend in `src-tauri/`, React/TypeScript frontend in `src/`.
 ## Verification commands
 
 - Rust library suite: `cd src-tauri && cargo test --lib` (current checkpoint:
-  968 passed, 0 failed, 17 ignored)
+  1261 passed, 0 failed, 34 ignored)
 - Rust check: `cd src-tauri && cargo check --lib`
-- Frontend tests: `npx vitest run` (770 passed, 1 skipped); focused:
+- Frontend tests: `npx vitest run` (1289 passed, 30 skipped); focused:
   `npx vitest run src/components/ToolControls.test.tsx`
 - Typecheck: `npm run typecheck` (`tsc --noEmit`)
+
+## Enterprise edition
+
+- `enterprise/` holds the server, the shared policy core, the console and the
+  deployment files. `src-tauri/src/enterprise/` enforces policies in the app.
+  Architecture: `docs/ENTERPRISE_ARCHITECTURE.md`.
+- Server suite: `cd enterprise && cargo test --workspace` and `cargo clippy
+  --workspace --all-targets -- -D warnings`. It needs a disposable PostgreSQL:
+  set `LMCODE_TEST_DATABASE_URL` to a role with CREATEDB that is not a superuser.
+- App and console against a real server: `enterprise/scripts/live-check.sh`.
+  Compose installation: `enterprise/scripts/deployment-check.sh`.
+- A new way to call a model, run a tool, start an agent, send text to a running
+  agent, read a file or export content has to pass the checks in `enterprise/guard.rs`, `model.rs` or
+  `agent.rs`. A test fails when a built-in tool has no category.
+- Policies are layers. Never merge them, and never let a missing or unreadable
+  policy count as "no policy".
+- Personal use must stay free of enterprise work: `enterprise::current()`
+  returns `None` and nothing else runs.
+- Components in `src/enterprise/` are shared by the app and the console. Files
+  the console imports must not import `src/lib/api.ts`.
 
 ## Environment limitations observed in sandboxed sessions
 
@@ -47,6 +67,33 @@ Tauri app: Rust backend in `src-tauri/`, React/TypeScript frontend in `src/`.
   `tokens.css` (`--cat-*` activity categories, `--syn-*` syntax, `--code-*`,
   `--diff-*`, `--terminal-*`); do not scatter color literals in components.
   Contract and palette notes: `docs/RENDERING.md`.
+- Activity row geometry (icon | label | result | arrow) lives only in
+  `src/activity.css`, imported last. Do not add row layout to other sheets.
+- Git views refresh through `src/lib/gitSync.ts` (`useGitSync`, `useAutoSync`).
+  Do not add separate polling to a panel. Background reloads stay silent.
+- Interface text calls the saved item a **thread**. "Chat" names only the surface
+  ("Add to chat", "Side chat"), and "task" only scheduled, voice and delegated
+  work. Code, tables and stored data keep `conversation`. The stored title
+  `New conversation` is data (`UNTITLED`); show titles through `historyTitle`.
+- A page of a transcript is not always the latest one. While
+  `transcript.loadNewer` is set, nothing may act on "the latest turn".
+- A palette command that cannot run gives its reason in `disabled`
+  (`lib/paletteCommands.ts`). Trashed threads and side chats never appear there.
+- Search text comes from `message_text()` (`store/search.rs`). Attachment data
+  must never reach the index.
+- Connected agents receive the user's message verbatim. LM Code's own commands,
+  skills, connectors and prompts belong to the API harness only.
+- Local search (`src-tauri/src/retrieval/`) never shares by default. Code
+  search, ranked facts, summaries and notes reach a model only through
+  `retrieval/sharing.rs`, per project and provider endpoint. Connected notes
+  folders are not workspace roots. Guide: `docs/LOCAL_CODE_SEARCH.md`.
+- A thread window (`thread_windows.rs`, `src/lib/threadWindow.ts`) shows one
+  conversation. App-wide work (saved workspace, settings, quitting, voice, pull
+  request watches) stays in the main window. A thread is open for editing in one
+  window at a time, because drafts and queues share `localStorage`.
+- Only the user adds repositories to a thread (`repositories.rs`). Its tools
+  expand into ordinary workspace calls, which rules and policies check per
+  repository. Do not add a path around that expansion.
 - The working tree intentionally contains uncommitted work; do not reset,
   stash, or clean it.
 

@@ -5,13 +5,8 @@ import cpp from 'highlight.js/lib/languages/cpp';
 import csharp from 'highlight.js/lib/languages/csharp';
 import java from 'highlight.js/lib/languages/java';
 import go from 'highlight.js/lib/languages/go';
-import kotlin from 'highlight.js/lib/languages/kotlin';
-import swift from 'highlight.js/lib/languages/swift';
-import ruby from 'highlight.js/lib/languages/ruby';
-import php from 'highlight.js/lib/languages/php';
 import dockerfile from 'highlight.js/lib/languages/dockerfile';
 import makefile from 'highlight.js/lib/languages/makefile';
-import powershell from 'highlight.js/lib/languages/powershell';
 import bash from 'highlight.js/lib/languages/bash';
 import css from 'highlight.js/lib/languages/css';
 import diff from 'highlight.js/lib/languages/diff';
@@ -36,13 +31,8 @@ hljs.registerLanguage('cpp', cpp);
 hljs.registerLanguage('csharp', csharp);
 hljs.registerLanguage('java', java);
 hljs.registerLanguage('go', go);
-hljs.registerLanguage('kotlin', kotlin);
-hljs.registerLanguage('swift', swift);
-hljs.registerLanguage('ruby', ruby);
-hljs.registerLanguage('php', php);
 hljs.registerLanguage('dockerfile', dockerfile);
 hljs.registerLanguage('makefile', makefile);
-hljs.registerLanguage('powershell', powershell);
 hljs.registerLanguage('typescript', typescript);
 hljs.registerLanguage('javascript', javascript);
 hljs.registerLanguage('rust', rust);
@@ -59,6 +49,11 @@ hljs.registerLanguage('ini', ini);
 hljs.registerLanguage('plaintext', plaintext);
 
 const LAZY_LANGUAGES: Record<string, () => Promise<{ default: LanguageFn }>> = {
+  kotlin: () => import('highlight.js/lib/languages/kotlin'),
+  swift: () => import('highlight.js/lib/languages/swift'),
+  ruby: () => import('highlight.js/lib/languages/ruby'),
+  php: () => import('highlight.js/lib/languages/php'),
+  powershell: () => import('highlight.js/lib/languages/powershell'),
   ada: () => import('highlight.js/lib/languages/ada'),
   apache: () => import('highlight.js/lib/languages/apache'),
   armasm: () => import('highlight.js/lib/languages/armasm'),
@@ -230,7 +225,9 @@ export interface HighlightResult {
   truncated?: boolean;
 }
 
-const cache = new Map<string, HighlightResult>();
+const CACHE_MAX_BYTES = 8 * 1024 * 1024;
+const cache = new Map<string, { result: HighlightResult; bytes: number }>();
+let cacheBytes = 0;
 
 /**
  * Highlight code for display. Highlighted output is HTML produced by
@@ -238,17 +235,24 @@ const cache = new Map<string, HighlightResult>();
  * Results are memoized so repeated renders of unchanged blocks (for example
  * completed blocks while a later block still streams) stay cheap.
  */
-export function highlightCode(code: string, language?: string | null): HighlightResult {
+export function highlightCode(
+  code: string,
+  language?: string | null,
+  options?: { cache?: boolean },
+): HighlightResult {
   const resolved = resolveLanguage(language);
   if (!resolved) return { html: escapeHtml(code), language: null };
   if (code.length > HIGHLIGHT_MAX_CHARS) return { html: escapeHtml(code), language: null, truncated: true };
-  const key = `${resolved}${code}`;
-  const hit = cache.get(key);
-  if (hit) {
-    // Refresh recency for the LRU bound.
-    cache.delete(key);
-    cache.set(key, hit);
-    return hit;
+  const useCache = options?.cache !== false;
+  const key = `${resolved}\0${code}`;
+  if (useCache) {
+    const hit = cache.get(key);
+    if (hit) {
+      // Refresh recency for the LRU bound.
+      cache.delete(key);
+      cache.set(key, hit);
+      return hit.result;
+    }
   }
   let result: HighlightResult;
   try {
@@ -256,11 +260,20 @@ export function highlightCode(code: string, language?: string | null): Highlight
   } catch {
     result = { html: escapeHtml(code), language: null };
   }
-  if (cache.size >= CACHE_LIMIT) {
-    const oldest = cache.keys().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
+  if (useCache) {
+    const entryBytes = (key.length + result.html.length) * 2;
+    if (entryBytes <= CACHE_MAX_BYTES) {
+      while (cache.size >= CACHE_LIMIT || (cacheBytes + entryBytes > CACHE_MAX_BYTES && cache.size > 0)) {
+        const oldestKey = cache.keys().next().value;
+        if (oldestKey === undefined) break;
+        const oldest = cache.get(oldestKey);
+        cache.delete(oldestKey);
+        if (oldest) cacheBytes = Math.max(0, cacheBytes - oldest.bytes);
+      }
+      cache.set(key, { result, bytes: entryBytes });
+      cacheBytes += entryBytes;
+    }
   }
-  cache.set(key, result);
   return result;
 }
 

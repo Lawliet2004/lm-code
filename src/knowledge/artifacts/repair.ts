@@ -1,4 +1,4 @@
-// Bounded deterministic local syntax repair for small and mid-size local models.
+// Bounded deterministic local syntax repair for model output.
 // Fixes common formatting glitches (trailing commas, smart quotes, unquoted
 // Mermaid labels with parentheses/colons, minor field aliases) WITHOUT ever
 // inventing factual data or executing generated code.
@@ -103,7 +103,7 @@ function hasBrokenEscapesOrComments(text: string): {
 
 /**
  * Deterministically repair minor JSON syntax issues frequently emitted by
- * local LLMs: leading/trailing prose, JS comments, trailing commas, unescaped
+ * LLMs: leading/trailing prose, JS comments, trailing commas, unescaped
  * control newlines or LaTeX backslashes inside strings, smart quotes, and up to
  * 4 missing closers (when `allowTruncatedClose` is true).
  */

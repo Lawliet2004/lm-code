@@ -19,7 +19,7 @@ describe('screenshot preview', () => {
     const { container } = render(<ScreenshotPreview id="art_other" conversationId="one" />);
     const details = container.querySelector('details')!;
     details.open = true; fireEvent(details, new Event('toggle'));
-    expect(await screen.findByRole('alert')).toHaveTextContent('unavailable in this conversation');
+    expect(await screen.findByRole('alert')).toHaveTextContent('unavailable in this thread');
     expect(screen.queryByRole('img')).not.toBeInTheDocument();
   });
 });

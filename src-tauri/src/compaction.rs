@@ -616,16 +616,9 @@ pub fn plan_compaction(messages: &[Value], keep: usize) -> Option<CompactionPlan
     };
     let mut kept = Vec::new();
     let mut dropped = Vec::new();
-    let research_checkpoint = messages.iter().rposition(|m| {
-        m["role"] == "assistant"
-            && m["content"]
-                .as_str()
-                .is_some_and(|s| s.starts_with(crate::arex::CONTEXT_MARKER))
-    });
     for (i, message) in messages.iter().enumerate() {
         if i < leading
             || volatile == Some(i)
-            || research_checkpoint == Some(i)
             || i >= retention_start
         {
             kept.push(message.clone());
@@ -706,18 +699,7 @@ fn plan_active_exchange(messages: &[Value], user: usize, retain: usize) -> Optio
         return None;
     }
     let cut = starts.get(drop_rounds).copied().unwrap_or(messages.len());
-    let research_checkpoint = messages.iter().rposition(|message| {
-        message["role"] == "assistant"
-            && message["content"]
-                .as_str()
-                .is_some_and(|text| text.starts_with(crate::arex::CONTEXT_MARKER))
-    });
-    let mut archived = messages[user + 1..cut]
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| Some(user + 1 + index) != research_checkpoint)
-        .map(|(_, message)| message.clone())
-        .collect::<Vec<_>>();
+    let mut archived = messages[user + 1..cut].to_vec();
     let id = format!("art_{}", uuid::Uuid::new_v4().simple());
     if !archived
         .iter()
@@ -730,9 +712,6 @@ fn plan_active_exchange(messages: &[Value], user: usize, retain: usize) -> Optio
     let checkpoint = task_checkpoint(&archived, &id);
     let mut kept = messages[..user + 1].to_vec();
     kept.push(handoff_message(&checkpoint));
-    if let Some(index) = research_checkpoint.filter(|index| *index > user && *index < cut) {
-        kept.push(messages[index].clone());
-    }
     kept.extend_from_slice(&messages[cut..]);
     if serde_json::to_vec(&kept).ok()?.len() >= serde_json::to_vec(messages).ok()?.len() {
         return None;
@@ -1655,15 +1634,16 @@ mod handoff_regressions {
         assert_eq!(archived["prunedCount"], 2);
         // First 2 tool outputs are stubbed with handles; last 6 remain intact.
         let tool_msgs: Vec<&Value> = messages.iter().filter(|m| m["role"] == "tool").collect();
-        for idx in 0..2 {
+        assert_eq!(tool_msgs.len(), 8);
+        for (idx, message) in tool_msgs.iter().take(2).enumerate() {
             let parsed: Value =
-                serde_json::from_str(tool_msgs[idx]["content"].as_str().unwrap()).unwrap();
+                serde_json::from_str(message["content"].as_str().unwrap()).unwrap();
             assert_eq!(parsed["_pruned"], true);
             assert_eq!(parsed["_archiveArtifactId"], art_id);
             assert_eq!(parsed["path"], format!("src/file_{idx}.rs"));
         }
-        for idx in 2..8 {
-            assert!(tool_msgs[idx]["content"].as_str().unwrap().len() > 3000);
+        for message in &tool_msgs[2..] {
+            assert!(message["content"].as_str().unwrap().len() > 3000);
         }
         // Re-running does not double-prune already pruned stubs.
         assert!(plan_stale_tool_prune(&messages, 6, 2048).is_none());

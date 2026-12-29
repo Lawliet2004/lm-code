@@ -37,6 +37,20 @@ describe('ChatSettings', () => {
     window.localStorage.removeItem(CHAT_SETTINGS_STORAGE_KEY);
   });
 
+  it('keeps instructions being typed when app data reloads with the same values', async () => {
+    const user = userEvent.setup();
+    const page = (preferences: typeof BASE_PREFS) => <ChatSettings preferences={preferences} busy={false} nativeAvailable onSave={vi.fn(async () => {})} />;
+    const view = render(page(BASE_PREFS));
+    await user.click(screen.getByRole('button', { name: /generation/i }));
+    const prompt = screen.getByLabelText('Custom system instructions');
+    await user.clear(prompt);
+    await user.type(prompt, 'Answer briefly');
+    view.rerender(page({ ...BASE_PREFS }));
+    expect(prompt).toHaveValue('Answer briefly');
+    view.rerender(page({ ...BASE_PREFS, systemPrompt: 'Saved elsewhere' }));
+    expect(prompt).toHaveValue('Saved elsewhere');
+  });
+
   it('renders Composer, Follow-ups, Activity, and Screen reader sections matching the reference layout', async () => {
     render(
       <ChatSettings
@@ -151,114 +165,9 @@ describe('ChatSettings', () => {
     expect(entry?.keywords).toContain('screen reader');
   });
 
-  it('lets the user change the default provider and model from Settings -> Chat', async () => {
-    const onSetDefaultProvider = vi.fn(async () => {});
-    const user = userEvent.setup();
-    render(
-      <ChatSettings
-        preferences={BASE_PREFS}
-        busy={false}
-        nativeAvailable
-        onSave={vi.fn(async () => {})}
-        providerHub={{
-          snapshot: {
-            checkedAt: 1,
-            drivers: [],
-            config: {
-              defaultInstanceId: 'codex',
-              projectOverrides: {},
-              favorites: [],
-              instances: [
-                {
-                  id: 'codex',
-                  driver: 'codex',
-                  displayName: 'ChatGPT',
-                  enabled: true,
-                  binaryPath: 'codex',
-                  homePath: '',
-                  shadowHomePath: '',
-                  launchArgs: [],
-                  env: [],
-                  model: 'gpt-5.4',
-                  reasoningEffort: '',
-                  approvalMode: 'full-auto',
-                  customModels: [],
-                  hiddenModels: [],
-                },
-                {
-                  id: 'antigravity',
-                  driver: 'antigravity',
-                  displayName: 'Antigravity',
-                  enabled: true,
-                  binaryPath: 'agy',
-                  homePath: '',
-                  shadowHomePath: '',
-                  launchArgs: [],
-                  env: [],
-                  model: 'gemini-4-hydrogen',
-                  reasoningEffort: '',
-                  approvalMode: 'turbo',
-                  customModels: [],
-                  hiddenModels: [],
-                },
-              ],
-            },
-            statuses: [
-              {
-                instanceId: 'codex',
-                driver: 'codex',
-                displayName: 'ChatGPT',
-                enabled: true,
-                isDefault: true,
-                installed: true,
-                resolvedPath: '/usr/bin/codex',
-                version: '1',
-                protocol: 'App Server',
-                safetyNote: '',
-                auth: { status: 'authenticated', email: null, planLabel: 'ChatGPT', method: 'oauth', hint: '' },
-                models: [
-                  { id: 'gpt-5.4', name: 'GPT-5.4', description: '', isDefault: true, isCustom: false, hidden: false, supportedEfforts: [], defaultEffort: null },
-                  { id: 'gpt-5.4-mini', name: 'GPT-5.4 Mini', description: '', isDefault: false, isCustom: false, hidden: false, supportedEfforts: [], defaultEffort: null },
-                ],
-                supportedModes: ['default', 'full-auto'],
-                checkedAt: 1,
-                error: null,
-                connected: true,
-              },
-              {
-                instanceId: 'antigravity',
-                driver: 'antigravity',
-                displayName: 'Antigravity',
-                enabled: true,
-                isDefault: false,
-                installed: true,
-                resolvedPath: '/usr/bin/agy',
-                version: '1',
-                protocol: 'ACP',
-                safetyNote: '',
-                auth: { status: 'authenticated', email: null, planLabel: 'Google', method: 'google', hint: '' },
-                models: [
-                  { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', description: '', isDefault: true, isCustom: false, hidden: false, supportedEfforts: [], defaultEffort: null },
-                ],
-                supportedModes: ['default', 'auto', 'turbo'],
-                checkedAt: 1,
-                error: null,
-                connected: true,
-              },
-            ],
-          },
-        }}
-        onSetDefaultProvider={onSetDefaultProvider}
-      />,
-    );
-
-    await user.selectOptions(screen.getByLabelText('Default provider'), 'antigravity');
-    expect(onSetDefaultProvider).toHaveBeenCalledWith('antigravity', { applyToDraft: true });
-
-    await user.selectOptions(screen.getByLabelText('Default model'), 'gpt-5.4-mini');
-    expect(onSetDefaultProvider).toHaveBeenCalledWith('codex', {
-      modelId: 'gpt-5.4-mini',
-      applyToDraft: true,
-    });
+  it('leaves the default provider and model to General so there is one place to change them', () => {
+    render(<ChatSettings preferences={BASE_PREFS} busy={false} nativeAvailable onSave={vi.fn(async () => {})} />);
+    expect(screen.getByRole('heading', { name: 'Chat' })).toBeVisible();
+    expect(screen.queryByLabelText('Default provider')).toBeNull();
   });
 });

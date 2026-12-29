@@ -1,6 +1,5 @@
 pub mod agent_run;
 pub mod approval;
-mod arex;
 pub mod artifacts;
 mod attachments;
 mod authoring;
@@ -18,9 +17,11 @@ pub mod continuation;
 mod conversation_title;
 mod development_tools;
 mod document_index;
+mod retrieval;
 mod drop_intake;
 mod edit_match;
 mod editor;
+mod enterprise;
 pub mod error;
 mod execution;
 mod export;
@@ -38,7 +39,6 @@ mod http_client;
 mod inference;
 mod inference_retry;
 mod inspector_browser;
-mod install_recovery;
 mod instructions;
 pub mod knowledge;
 mod knowledge_store;
@@ -55,6 +55,7 @@ mod package_install;
 mod permission_rules;
 mod permissions;
 pub mod plans;
+mod plugin_bundles;
 mod plugins;
 mod presentation;
 mod presentation_store;
@@ -68,10 +69,9 @@ pub mod provider_hub;
 mod providers;
 mod research_tasks;
 mod responses_adapter;
-mod runtime;
-mod runtime_config;
 pub mod sandbox;
 pub mod session_runs;
+mod scheduler;
 pub mod session_tools;
 pub mod sessions;
 pub mod skills;
@@ -79,6 +79,8 @@ pub mod snapshots;
 mod source_inventory;
 mod sse;
 mod store;
+mod storage;
+mod transcript;
 pub mod subagents;
 pub mod subscription_auth;
 pub mod system_tools;
@@ -97,12 +99,15 @@ pub mod tool_spec;
 mod tool_validation;
 pub mod tray;
 pub mod turn_items;
+pub mod turn_trees;
+pub mod private_values;
+pub mod repositories;
+pub mod thread_windows;
 mod vault;
 mod verification_observer;
 mod verification_progress;
 mod verification_tools;
 pub mod voice_agent;
-pub mod web_search;
 mod workspace;
 mod workspace_preview;
 mod workspace_ui;
@@ -216,6 +221,7 @@ impl TurnLocks {
 }
 
 pub struct AppState {
+    retrieval: retrieval::service::Service,
     automation: std::sync::Arc<automation::Manager>,
     pub vault: std::sync::Arc<vault::Vault>,
     skills: tokio::sync::Mutex<skills::Skills>,
@@ -225,7 +231,6 @@ pub struct AppState {
     /// connector session; resolved only by the dedicated UI command.
     pub mcp_inputs: std::sync::Arc<mcp_input::Registry>,
     store: Mutex<store::Store>,
-    runtime: tokio::sync::Mutex<runtime::Runtime>,
     /// The gate between model turns and exclusive operations.
     operation: OperationGate,
     /// One model turn at a time per conversation.
@@ -243,8 +248,6 @@ pub struct AppState {
     pub verification_observers: verification_observer::Registry,
     /// Interactive PTY shells for the inspector terminal panel.
     pub pty_sessions: terminal_ui::PtyRegistry,
-    /// Per-run web_search cache: (conversation_id, run_id, normalized question, mode) -> compact result.
-    pub web_search_cache: Mutex<harness::WebSearchCache>,
     /// Shared turn budgets by run id. Nested tool dispatch (programmatic
     /// plans, child calls) charges the same counters the parent loop uses,
     /// before running the tool.
@@ -294,7 +297,7 @@ fn crash_log_path() -> Option<std::path::PathBuf> {
         return Some(
             std::path::PathBuf::from(base)
                 .join("app.lmcode.desktop")
-                .join("panic.log"),
+                .join("lm-code-panic.log"),
         );
     }
     #[cfg(target_os = "macos")]
@@ -305,7 +308,7 @@ fn crash_log_path() -> Option<std::path::PathBuf> {
                 .join("Library")
                 .join("Logs")
                 .join("LM Code")
-                .join("panic.log"),
+                .join("lm-code-panic.log"),
         );
     }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -316,7 +319,7 @@ fn crash_log_path() -> Option<std::path::PathBuf> {
                 std::env::var_os("HOME")
                     .map(|home| std::path::PathBuf::from(home).join(".local").join("state"))
             })?;
-        return Some(base.join("lmcode").join("panic.log"));
+        return Some(base.join("lmcode").join("lm-code-panic.log"));
     }
     #[allow(unreachable_code)]
     None
@@ -379,15 +382,12 @@ impl WebProcessRecovery {
 }
 
 #[cfg(target_os = "linux")]
-fn install_web_process_recovery(app: &tauri::App) -> tauri::Result<()> {
+pub(crate) fn install_web_process_recovery(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     use webkit2gtk::glib::object::ObjectExt;
     use webkit2gtk::{glib, HardwareAccelerationPolicy, SettingsExt, WebProcessTerminationReason, WebViewExt};
 
-    let Some(main) = app.get_webview_window("main") else {
-        return Ok(());
-    };
-    let app_handle = app.handle().clone();
-    main.with_webview(move |webview| {
+    let app_handle = window.app_handle().clone();
+    window.with_webview(move |webview| {
         let view = webview.inner();
         let recovery = std::cell::RefCell::new(WebProcessRecovery::default());
         view.connect_web_process_terminated(move |view, reason| {
@@ -470,7 +470,7 @@ pub fn run() {
         // supported platforms produced no diagnostics at all.
         append_crash_log(&message);
     }));
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(html_preview::HtmlPreviewStore::default())
         .manage(inspector_browser::BrowserNavState::default())
         .register_uri_scheme_protocol(html_preview::SCHEME, |ctx, request| {
@@ -491,22 +491,12 @@ pub fn run() {
                     api.prevent_close();
                     let _ = window.hide();
                 }
-                return;
-            }
-            if window.label() == "main" {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    window.state::<live_voice::Calls>().disconnect();
-                    let _ = tauri::Emitter::emit_to(window, "main", "live-voice-disconnect", ());
-                    if voice_agent::should_hide_to_tray(window.app_handle()) {
-                        api.prevent_close();
-                        let _ = window.hide();
-                    }
-                }
             }
         })
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_denylist(&[voice_agent::pill::PILL_LABEL])
+                .with_filter(|label| thread_windows::conversation(label).is_none())
                 .with_state_flags(
                     tauri_plugin_window_state::StateFlags::SIZE
                         | tauri_plugin_window_state::StateFlags::POSITION
@@ -527,7 +517,10 @@ pub fn run() {
             let store =
                 store::Store::open(&data.join("lm-code.sqlite")).map_err(std::io::Error::other)?;
             let vault = std::sync::Arc::new(vault::Vault::new(data.join("credentials")));
+            // Before anything can run: a managed device must never start open.
+            enterprise::initialize(&data, &store, &vault);
             app.manage(AppState {
+                retrieval: Default::default(),
                 automation: std::sync::Arc::new(automation::Manager::default()),
                 vault: vault.clone(),
                 skills: tokio::sync::Mutex::new(skills::Skills::new(data.join("skills"))),
@@ -535,7 +528,6 @@ pub fn run() {
                 ask_user: approval::ChoiceApprovals::default(),
                 mcp_inputs: std::sync::Arc::new(mcp_input::Registry::default()),
                 store: Mutex::new(store),
-                runtime: tokio::sync::Mutex::new(runtime::Runtime::new(data.join("runtime.log"))),
                 operation: OperationGate::default(),
                 turns: TurnLocks::default(),
                 cancel: tokio::sync::watch::channel(false).0,
@@ -550,7 +542,6 @@ pub fn run() {
                 previews: workspace_preview::Manager::default(),
                 verification_observers: verification_observer::Registry::default(),
                 pty_sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
-                web_search_cache: Mutex::new(harness::WebSearchCache::default()),
                 turn_budgets: Mutex::new(std::collections::HashMap::new()),
                 turn_blocked: Mutex::new(std::collections::HashMap::new()),
                 provider_auth: provider_hub::auth::ProviderAuthManager::new(),
@@ -559,8 +550,13 @@ pub fn run() {
                 db_path: data.join("lm-code.sqlite"),
                 data_dir: data.clone(),
             });
+            app.state::<AppState>()
+                .retrieval
+                .attach(app.handle().clone());
             #[cfg(target_os = "linux")]
-            install_web_process_recovery(app)?;
+            if let Some(main) = app.get_webview_window("main") {
+                install_web_process_recovery(&main)?;
+            }
             match tray::setup_tray(app.handle()) {
                 Ok(_) => {
                     app.state::<AppState>()
@@ -585,6 +581,12 @@ pub fn run() {
                     if let Err(error) = research_tasks::recover_interrupted(&store) {
                         eprintln!("Could not recover interrupted research tasks: {error}");
                     }
+                    if let Err(error) = store.connection.execute("DELETE FROM transcript_watch", []) {
+                        eprintln!("Could not clear stale transcript subscriptions: {error}");
+                    }
+                    if let Err(error) = workspace_ui::repair_index(&store) {
+                        eprintln!("Could not restore project associations: {error}");
+                    }
                     if let Err(error) = workspace_ui::sweep_ephemeral_side_chats(&store) {
                         eprintln!("Could not sweep ephemeral side chats: {error}");
                     }
@@ -593,26 +595,24 @@ pub fn run() {
                     eprintln!("Could not open database for startup recovery: {error}");
                 }
             }
-            let handle = app.handle().clone();
-            let connector_handle = handle.clone();
-            tauri::async_runtime::spawn(async move {
-                if let Err(error) =
-                    connectors::restore_connections(&connector_handle.state::<AppState>()).await
-                {
-                    eprintln!("Could not restore saved connector selections: {error}");
+            scheduler::start(app.handle().clone())?;
+            enterprise::sync::start(app.handle().clone());
+            // Defer recursive filesystem sweeps (Chromium user-data directories
+            // and unreferenced snapshot blobs) off the synchronous startup path
+            // so the main window becomes interactive immediately.
+            let bg_data = data.clone();
+            let bg_db_path = data.join("lm-code.sqlite");
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Ok(store) = store::Store::open_secondary(&bg_db_path) {
+                    turn_trees::sweep(&store, &bg_data);
+                    if let Err(error) = snapshots::retry_cleanup(&store) {
+                        eprintln!("Could not clean snapshots: {error}");
+                    }
+                }
+                if let Err(error) = automation::sweep_browser_sessions(&bg_data) {
+                    eprintln!("Could not sweep stale browser sessions: {error}");
                 }
             });
-            for (folder, runtime) in [("models", false), ("runtimes", true)] {
-                if let Err(error) = install_recovery::clean(&data.join(folder), runtime) {
-                    eprintln!("Interrupted installation cleanup needs attention: {error}");
-                }
-            }
-            // Browser session scratch directories are Chromium user-data
-            // directories, tens of megabytes each. A crash leaves them
-            // behind, so they are reclaimed at startup too.
-            if let Err(error) = automation::sweep_browser_sessions(&data) {
-                eprintln!("Could not sweep stale browser sessions: {error}");
-            }
             Ok(())
         })
         .invoke_handler({
@@ -634,6 +634,13 @@ pub fn run() {
                 compaction::compaction_status,
                 permission_rules::list_permission_rules,
                 permission_rules::save_permission_rules,
+                storage::storage_usage,
+                storage::runtime_diagnostics,
+                storage::clear_search_cache,
+                storage::save_snapshot_retention,
+                storage::save_artifact_retention,
+                storage::clean_snapshots,
+                storage::retry_snapshot_cleanup,
                 snapshots::list_snapshots,
                 snapshots::get_staged_revert,
                 snapshots::stage_revert,
@@ -643,6 +650,9 @@ pub fn run() {
                 plugins::list_plugins,
                 plugins::save_plugin,
                 plugins::remove_plugin,
+                plugin_bundles::list_plugin_bundles,
+                plugin_bundles::install_plugin_bundle,
+                plugin_bundles::remove_plugin_bundle,
                 execution::save_execution_config,
                 execution::detect_interpreters,
                 execution::test_interpreter,
@@ -663,9 +673,13 @@ pub fn run() {
                 commands::fork_conversation,
                 commands::rename_conversation,
                 commands::delete_conversation,
+                commands::delete_conversations,
                 commands::usage_history,
                 commands::get_messages,
+                commands::transcript_page,
+                transcript::recover_transcript,
                 export::export_conversation,
+                export::export_project,
                 commands::get_conversation_tools,
                 commands::save_conversation_tools,
                 commands::get_remembered_tools,
@@ -681,11 +695,7 @@ pub fn run() {
                 commands::preferred_model,
                 commands::save_preferred_model,
                 commands::save_conversation_model,
-                commands::save_runtime_config,
                 commands::save_preferences,
-                commands::load_model,
-                commands::unload_model,
-                commands::runtime_status,
                 commands::test_provider_inference,
                 commands::get_run,
                 commands::get_conversation_run,
@@ -700,20 +710,42 @@ pub fn run() {
                 presets::set_preset,
                 sessions::get_session_events,
                 sessions::search_sessions,
+                sessions::find_in_conversation,
+                sessions::conversation_excerpts,
                 plans::get_todos,
                 plans::get_goal,
                 plans::clear_todos,
                 subagents::list_subagent_runs,
+                subagents::inspect_subagent,
                 subagents::interrupt_subagent,
+                turn_trees::turn_tree_changes,
+                turn_trees::turn_rewind_preview,
+                turn_trees::turn_rewind_apply,
+                repositories::thread_repositories,
+                thread_windows::thread_windows,
+                thread_windows::open_thread_window,
+                thread_windows::close_thread_window,
+                thread_windows::show_in_main_window,
+                private_values::private_values,
+                subagents::message_subagent,
+                subagents::pending_subagent_approvals,
                 memory::list_facts,
                 memory::teach_fact_cmd,
                 memory::forget_fact,
                 workspace_ui::workspace_index,
                 workspace_ui::project_branches,
+                scheduler::scheduled_tasks,
+                store::prompt_stash::stash_prompt,
+                store::prompt_stash::list_stashed_prompts,
+                store::prompt_stash::read_stashed_prompt,
+                store::prompt_stash::delete_stashed_prompt,
+                connectors::tasks::connector_task,
                 workspace_ui::project_repositories,
                 workspace_ui::save_project,
                 workspace_ui::remove_project,
+                workspace_ui::recover_project,
                 workspace_ui::save_task_meta,
+                workspace_ui::snooze_thread,
                 workspace_ui::workspace_inspect,
                 workspace_ui::workspace_search,
                 workspace_ui::workspace_git,
@@ -748,12 +780,8 @@ pub fn run() {
                 inspector_browser::browser_clear_cache,
                 inspector_browser::browser_open_window,
                 inspector_browser::browser_screenshot,
-                web_search::web_search_health,
-                web_search::get_web_search_config,
-                web_search::clear_web_cache,
                 local_only::get_offline_mode,
                 local_only::set_offline_mode,
-                web_search::save_web_search_config,
                 commands::get_artifact,
                 chat::send_message,
                 chat::generate_conversation_title,
@@ -770,11 +798,32 @@ pub fn run() {
                 knowledge::list_custom_templates,
                 knowledge::save_custom_template,
                 knowledge::delete_custom_template,
+                retrieval::service::retrieval_status,
+                retrieval::service::retrieval_model,
+                retrieval::service::retrieval_index_action,
+                retrieval::service::retrieval_search,
+                retrieval::sharing::retrieval_sharing,
+                retrieval::sharing::retrieval_configure,
+                retrieval::recall::retrieval_recall_preview,
+                retrieval::folders::retrieval_folders,
+                retrieval::folders::retrieval_pick_folder,
+                retrieval::folders::retrieval_folder_action,
+                retrieval::folders::retrieval_disconnect_folder,
+                retrieval::folders::retrieval_search_notes,
+                retrieval::folders::retrieval_read_note,
+                retrieval::folders::retrieval_open_note,
+                retrieval::folders::retrieval_export_note,
+                store::memory_records::memory_facts_page,
+                store::memory_records::memory_update_fact,
+                store::memory_records::memory_save_summary,
+                store::memory_records::memory_summaries,
+                store::memory_records::memory_update_summary,
                 document_index::document_index_status,
                 document_index::save_document_index,
                 document_index::search_document_index,
-                chat::context_preflight,
+                chat::preflight::context_preflight,
                 chat::cancel_generation,
+                provider_hub::steering::steer_generation,
                 chat::pause_generation,
                 chat::resume_generation,
                 chat::restart_generation,
@@ -804,6 +853,7 @@ pub fn run() {
                 external_harnesses::launch_harness_login,
                 external_harnesses::get_conversation_harness,
                 external_harnesses::set_conversation_harness,
+                external_harnesses::thread_agents,
                 external_harnesses::clear_harness_session,
                 provider_hub::list_provider_drivers,
                 provider_hub::get_provider_hub_snapshot,
@@ -843,20 +893,52 @@ pub fn run() {
                 voice_agent::voice_agent_clear_last_session,
                 voice_agent::voice_agent_pill_ready,
                 voice_agent::voice_agent_pill_action,
-                tray::quit_app,
+                enterprise::commands::enterprise_status,
+                enterprise::commands::enterprise_policy,
+                enterprise::commands::enterprise_sign_in_options,
+                enterprise::commands::enterprise_sign_in,
+                enterprise::commands::enterprise_cancel_sign_in,
+                enterprise::commands::enterprise_sync,
+                enterprise::commands::enterprise_sign_out,
+                enterprise::commands::enterprise_leave,
+                enterprise::commands::enterprise_switch,
+                enterprise::commands::enterprise_answer,
+                enterprise::commands::enterprise_request_approval,
+                enterprise::commands::enterprise_request,
+                enterprise::commands::enterprise_resources,
+                enterprise::commands::enterprise_install_resource,
+                enterprise::commands::enterprise_apply_template,
+                enterprise::commands::enterprise_share,
+                tray::finish_quit,
+                tray::hide_to_tray,
             ];
             move |invoke| {
                 // Inspector pages are untrusted browsing surfaces. They must not
                 // invoke application commands, regardless of their URL or scripts.
                 let label = invoke.message.webview_ref().label();
-                if label == "main" {
-                    handler(invoke)
-                } else if label == voice_agent::pill::PILL_LABEL
+                if label == "main"
+                    || thread_windows::conversation(label).is_some()
+                        && thread_windows::allowed(invoke.message.command())
+                    || label == voice_agent::pill::PILL_LABEL
                     && matches!(
                         invoke.message.command(),
                         "voice_agent_pill_ready" | "voice_agent_pill_action"
                     )
                 {
+                    if enterprise::current().is_some() {
+                        let refused = match invoke.message.payload() {
+                            tauri::ipc::InvokeBody::Json(args) => {
+                                enterprise::guard::command(invoke.message.command(), args)
+                            }
+                            tauri::ipc::InvokeBody::Raw(_) => {
+                                enterprise::guard::command(invoke.message.command(), &serde_json::Value::Null)
+                            }
+                        };
+                        if let Err(message) = refused {
+                            invoke.resolver.reject(message);
+                            return true;
+                        }
+                    }
                     handler(invoke)
                 } else {
                     invoke
@@ -866,40 +948,116 @@ pub fn run() {
                 }
             }
         })
-        .build(tauri::generate_context!())
-        .expect("Unable to initialize LM Code")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
-                let state = app.state::<AppState>();
-                state.provider_auth.cancel_all();
-                app.state::<live_voice::Calls>().disconnect();
-                app.state::<voice_agent::VoiceAgentManager>().shutdown(app);
-                state.cancel.send_replace(true);
-                state.session_runs.cancel_all();
-                if let Ok(mut sessions) = state.pty_sessions.lock() {
-                    for (_, session) in sessions.drain() {
-                        session.kill();
-                    }
+        .build(tauri::generate_context!());
+    let app = match app {
+        Ok(app) => app,
+        Err(error) => {
+            let message = format!("Unable to initialize LM Code: {error}");
+            eprintln!("{message}");
+            append_crash_log(&format!("[LM Code STARTUP ERROR] {message}\n"));
+            show_startup_error_dialog(&message);
+            std::process::exit(1);
+        }
+    };
+    app.run(|app, event| {
+        if let tauri::RunEvent::Exit = event {
+            let state = app.state::<AppState>();
+            state
+                .quitting
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            state.provider_auth.cancel_all();
+            app.state::<live_voice::Calls>().disconnect();
+            app.state::<voice_agent::VoiceAgentManager>().shutdown(app);
+            state.cancel.send_replace(true);
+            state.session_runs.cancel_all();
+            state.subagents.interrupt_all();
+            if let Ok(mut sessions) = state.pty_sessions.lock() {
+                for (_, session) in sessions.drain() {
+                    session.kill();
                 }
-                // Terminate every child this app owns. Tauri ends the
-                // application with `std::process::exit`, so no destructor runs
-                // and a `Drop`-based kill never fires — without this the
-                // children outlive the app, reparented to init and unreachable
-                // through the tool that started them.
-                tauri::async_runtime::block_on(async {
-                    if let Err(error) = state.processes.shutdown().await {
-                        eprintln!("{error}");
-                    }
-                    state.automation.stop_all().await;
-                    state.previews.stop_all();
-                    if let Err(error) = state.runtime.lock().await.stop().await {
-                        eprintln!("Could not stop runtime on exit: {error}");
-                    }
-                    state.terminals.lock().await.close_all().await;
-                    state.connectors.lock().await.disconnect_all().await;
-                });
             }
-        });
+            // Terminate every child this app owns under a bounded outer
+            // deadline so a hung external service or MCP server cannot freeze
+            // application quit indefinitely.
+            tauri::async_runtime::block_on(async {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(6), async {
+                    let processes = async {
+                        if let Err(error) = tokio::time::timeout(
+                            std::time::Duration::from_secs(4),
+                            state.processes.shutdown(),
+                        )
+                        .await
+                        .unwrap_or_else(|_| Err("Process shutdown timed out.".into()))
+                        {
+                            eprintln!("{error}");
+                        }
+                    };
+                    let automation = async {
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(3),
+                            state.automation.stop_all(),
+                        )
+                        .await;
+                    };
+                    let terminals = async {
+                        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                            state.terminals.lock().await.close_all().await;
+                        })
+                        .await;
+                    };
+                    let connectors = async {
+                        let _ = tokio::time::timeout(std::time::Duration::from_secs(4), async {
+                            state.connectors.lock().await.disconnect_all().await;
+                        })
+                        .await;
+                    };
+                    state.previews.stop_all();
+                    tokio::join!(processes, automation, terminals, connectors);
+                })
+                .await;
+            });
+            if let Ok(store) = state.database() {
+                let _ = store.checkpoint_wal();
+            };
+        }
+    });
+}
+
+fn show_startup_error_dialog(message: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        for (cmd, args) in [
+            ("zenity", vec!["--error", "--title=LM Code", "--text", message]),
+            ("kdialog", vec!["--error", message, "--title", "LM Code"]),
+        ] {
+            if let Ok(mut child) = std::process::Command::new(cmd)
+                .args(&args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                let _ = child.wait();
+                return;
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let escaped = message.replace('\\', "\\\\").replace('"', "\\\"");
+        let _ = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                &format!(
+                    "display dialog \"{escaped}\" with title \"LM Code\" buttons {{\"OK\"}} with icon stop"
+                ),
+            ])
+            .status();
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = message;
+    }
 }
 
 #[cfg(test)]

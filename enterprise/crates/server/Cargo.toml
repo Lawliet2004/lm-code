@@ -1,0 +1,52 @@
+[package]
+name = "lmcode-enterprise-server"
+description = "Self-hosted administration service and AI gateway for LM Code"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lib]
+name = "lmcode_enterprise_server"
+
+[[bin]]
+name = "lmcode-enterprise-server"
+path = "src/main.rs"
+
+[dependencies]
+lmcode-enterprise-core = { path = "../core" }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+sha2.workspace = true
+base64.workspace = true
+ring.workspace = true
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "query", "form", "tokio", "matched-path", "original-uri", "multipart"] }
+tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "process", "fs", "io-util"] }
+tower-http = { version = "0.6", features = ["fs", "limit", "set-header", "timeout", "catch-panic"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "migrate", "uuid", "chrono", "json", "derive", "macros"] }
+# The OIDC client brings its own HTTP abstraction; requests go through `http.rs`.
+openidconnect = { version = "4", default-features = false }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json", "stream", "http2"] }
+aes-gcm = "0.10"
+hmac = "0.12"
+subtle = "2.6"
+futures-util = "0.3"
+bytes = "1"
+url = "2.5"
+csv = "1.3"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+quick-xml = "0.42"
+lopdf = { version = "=0.44.0", default-features = false }
+tempfile = "3.27"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["multipart"] }
+
+[[test]]
+name = "api"
+path = "tests/api/main.rs"

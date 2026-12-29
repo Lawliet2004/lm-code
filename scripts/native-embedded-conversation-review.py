@@ -262,6 +262,23 @@ try:
         click(app, 'Use dark theme')
     click(app, 'LM Code home')
     capture(window, 'home')
+    cycles = int(os.environ.get('LMCODE_REVIEW_CYCLES', '0'))
+    if cycles:
+        if history_count < 120 or not 1 <= cycles <= 100:
+            raise ValueError('Use at least 120 history turns and 1–100 review cycles.')
+        pause_seconds = int(os.environ.get('LMCODE_REVIEW_PAUSE_SECONDS', '0'))
+        profile = Path(__file__).with_name('profile-native.py')
+        with (output / 'navigation-memory.csv').open('w') as samples:
+            for cycle in range(1, cycles + 1):
+                click(app, 'Conversation review fixture')
+                click(app, 'Load earlier messages')
+                click(app, f'Turn 1 of 120, Earlier request {history_count - 118}')
+                click(app, 'Turn 120 of 120, Improve the project header and explain what changed.')
+                click(app, 'LM Code home')
+                time.sleep(pause_seconds)
+                sample = subprocess.check_output([sys.executable, str(profile), str(app.pid), '--samples', '1'], text=True).splitlines()
+                if cycle == 1: print('cycle,' + sample[0].split(',', 1)[1], file=samples)
+                print(str(cycle) + ',' + sample[1].split(',', 1)[1], file=samples, flush=True)
     opened_at = time.monotonic()
     click(app, 'Conversation review fixture')
     x11 = ctypes.CDLL('libX11.so.6')
@@ -272,6 +289,8 @@ try:
     display = x11.XOpenDisplay(None)
     x11.XResizeWindow(display, int(window, 16), width, height); x11.XSync(display, 0); x11.XCloseDisplay(display)
     time.sleep(1)
+    # Settled turns hide their tool and reasoning rows until work is expanded.
+    click(app, f'Worked · {len(tools)} steps')
     thought = find_node(app, 'Reasoning · 1.2s')
     opened_ms = (time.monotonic() - opened_at) * 1000
     action = thought.get_action_iface()
@@ -322,16 +341,17 @@ try:
     time.sleep(1)
     capture(window, 'conversation-answer')
     if os.environ.get('LMCODE_REVIEW_RICH') == '1':
-        root = app_accessible(app.pid)
-        for node in walk(root):
-            try:
-                name = node.get_name()
-                if name.startswith('Ran') and 'npm test' in name:
-                    node.get_component_iface().scroll_to(Atspi.ScrollType.TOP_EDGE)
-                    action = node.get_action_iface()
-                    if action and action.get_n_actions(): action.do_action(0)
-                    time.sleep(1); capture(window, 'command-expanded'); break
-            except Exception: pass
+        # Grouped tools are unmounted until the activity history is opened.
+        # Fail the review if the expected command cannot be inspected.
+        history = next((node for node in walk(app_accessible(app.pid))
+                        if re.match(r'^\d+ steps .*command', node.get_name() or '')), None)
+        if history:
+            click(app, history.get_name())
+        command = find_node(app, 'Ran npm test')
+        command.get_component_iface().scroll_to(Atspi.ScrollType.TOP_EDGE)
+        click(app, 'Ran npm test')
+        find_node(app, 'Copy command')
+        capture(window, 'command-expanded')
         find_node(app, 'assistant message', last=True).get_component_iface().scroll_to(Atspi.ScrollType.TOP_EDGE)
         time.sleep(1)
         # Accessibility names are captured only from this isolated fixture.

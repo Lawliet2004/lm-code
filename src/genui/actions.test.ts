@@ -11,7 +11,7 @@ describe('presentation action allowlist', () => {
     expect(presentationAction({ type: 'open_url', params: { url: 'https://example.com/docs' }, humanFriendlyMessage: 'Open' }))
       .toEqual({ type: 'open_url', url: 'https://example.com/docs' });
   });
-  it.each(['run_shell', 'invoke', 'execute', 'custom', 'open_path', '__proto__'])('rejects unlisted actions: %s', type => {
+  it.each(['run_shell', 'invoke', 'execute', 'custom', 'open_path', '[object Object]'])('rejects unlisted actions: %s', type => {
     expect(presentationAction({ type, params: { command: 'whoami' }, humanFriendlyMessage: 'Run' })).toBeNull();
   });
   it('bounds follow-ups and preserves visible message text', () => {

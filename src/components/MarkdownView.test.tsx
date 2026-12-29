@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { MarkdownView } from './MarkdownView';
 
@@ -17,9 +17,9 @@ describe('answer rendering', () => {
     expect(screen.getAllByRole('checkbox')[0]).toBeChecked();
   });
 
-  it('typesets inline and block math without treating currency or source code as equations', () => {
+  it('typesets inline and block math without treating currency or source code as equations', async () => {
     const { container } = render(<MarkdownView content={'Inline $$x^2$$. Costs $5 and $10.\n\n$$\n\\frac{a}{b}\n$$\n\n```python\nprice = "$5"\n```'} />);
-    expect(container.querySelectorAll('.katex')).toHaveLength(2);
+    await waitFor(() => expect(container.querySelectorAll('.katex')).toHaveLength(2));
     expect(container.querySelector('.katex-display')).toBeInTheDocument();
     expect(screen.getByText(/Costs \$5 and \$10/)).toBeInTheDocument();
     expect(container.querySelector('code.language-python')).toHaveTextContent('price = "$5"');
@@ -33,13 +33,13 @@ describe('answer rendering', () => {
     expect(container.querySelector('code.language-typescript')).toHaveTextContent('const value =');
   });
 
-  it('renders the LaTeX delimiters models use without changing code samples', () => {
+  it('renders the LaTeX delimiters models use without changing code samples', async () => {
     const { container } = render(<MarkdownView content={'Inline \\(x^2\\).\n\n\\[\\frac{a}{b}\\]\n\n```python\nexpression = "\\(x\\)"\n```'} />);
-    expect(container.querySelectorAll('.katex')).toHaveLength(2);
+    await waitFor(() => expect(container.querySelectorAll('.katex')).toHaveLength(2));
     expect(container.querySelector('code.language-python')).toHaveTextContent('expression = "\\(x\\)"');
   });
 
-  it('renders single-dollar inline math, standalone $$ display math, and bare LaTeX environments', () => {
+  it('renders single-dollar inline math, standalone $$ display math, and bare LaTeX environments', async () => {
     const content = [
       '1. Rational $4\\times 4$ over $\\mathbb{F}_2$ / $\\mathbb{F}_p$ / $\\mathbb{Q}$ and $G$-equivariant ($G \\le GL_4^3 \\rtimes S_3$) inside $\\le 3.5$ GB.',
       '',
@@ -55,7 +55,7 @@ describe('answer rendering', () => {
     const { container } = render(<MarkdownView content={content} />);
     expect(container.querySelectorAll('.katex-error')).toHaveLength(0);
     // 7 inline math expressions in item 1 + 2 display blocks + 1 inline $<x>$ = 10 KaTeX nodes.
-    expect(container.querySelectorAll('.katex')).toHaveLength(10);
+    await waitFor(() => expect(container.querySelectorAll('.katex')).toHaveLength(10));
     expect(container.querySelectorAll('.katex-display')).toHaveLength(2);
     expect(screen.getByText(/Budget is \$5-\$10 \(or \$5 and \$10\)/)).toBeInTheDocument();
   });

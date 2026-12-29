@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { composeMessage, droppedItemToAttachment, extractClipboardFiles, hasClipboardImageUri, isFileDrag, readAttachment } from './attachments';
+import { composeMessage, draftFromMessage, droppedItemToAttachment, extractClipboardFiles, hasClipboardImageUri, isFileDrag, readAttachment } from './attachments';
 
 it('includes the actual file contents as quoted reference data in the message', async () => {
   const file = new File(['name,value\nalpha,42'], 'results.csv', { type: 'text/csv' });
@@ -94,4 +94,28 @@ it('detects file drags and converts native dropped items into attachments', () =
     content: 'hello',
   });
   expect(text?.content).toBe('hello');
+});
+
+it('turns a sent message back into its text and every kind of attachment', () => {
+  const file = (name: string, rest: object = {}) => ({ id: name, name, size: 0, content: '', ...rest });
+  const media = [
+    file('shot.png', { imageUrl: 'data:image/png;base64,AAAA' }), file('spec.pdf', { mediaUrl: 'data:application/pdf;base64,JVBERg==' }),
+    file('notes.txt', { content: 'héllo' }),
+  ];
+  const draft = draftFromMessage(composeMessage('Compare these', media));
+  expect(draft.text).toBe('Compare these');
+  expect(draft.attachments).toMatchObject([
+    { name: 'shot.png', size: 3, imageUrl: 'data:image/png;base64,AAAA' }, { name: 'spec.pdf', size: 4, mediaUrl: 'data:application/pdf;base64,JVBERg==' },
+    { name: 'notes.txt', size: 6, content: 'héllo' },
+  ]);
+  expect(new Set(draft.attachments.map(item => item.id)).size).toBe(3);
+  expect(composeMessage(draft.text, draft.attachments)).toBe(composeMessage('Compare these', media));
+
+  // Text files travel inside the message. The quoted boundary must not confuse it.
+  const inner = composeMessage('Inner', [file('a.txt', { content: 'one' })]);
+  const nested = draftFromMessage(composeMessage(inner, [file('b.txt', { content: 'two' })]));
+  expect(nested.text).toBe(inner);
+  expect(nested.attachments.map(item => item.content)).toEqual(['two']);
+  expect(draftFromMessage(composeMessage('', media)).text).toBe('');
+  expect(draftFromMessage('Plain {text}')).toEqual({ text: 'Plain {text}', attachments: [] });
 });

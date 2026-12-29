@@ -19,11 +19,6 @@ try {
   await invoke('save_preferences', { preferences: { ...originalPreferences, maxTokens: 2048, temperature: 0 } });
   await invoke('set_workspace', { path: folder });
   await page.reload();
-  await page.getByRole('button', { name: 'Local models', exact: true }).click();
-  if (await page.getByRole('button', { name: 'Load model', exact: true }).count()) {
-    await page.getByRole('button', { name: 'Load model', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Unload', exact: true })).toBeVisible({ timeout: 120000 });
-  }
   const scenarios = [
     { mode: 'ask', tool: 'read_file', prompt: 'Use read_file to read read.txt exactly once. If denied, stop immediately and say denied.', ask: true },
     { mode: 'autoApprove', tool: 'read_file', prompt: 'Use read_file with path read.txt exactly once. Do not list files first. Repeat the file contents.', ask: false },
@@ -32,7 +27,7 @@ try {
     { mode: 'fullAccess', tool: 'run_code', prompt: 'Use run_code with language python and code print(6 * 7). Execute it once and report stdout.', ask: false },
   ];
   for (const scenario of scenarios) {
-    await page.getByRole('button', { name: /New conversation/ }).click();
+    await page.getByRole('button', { name: 'New thread', exact: true }).click();
     const mode = page.getByRole('combobox', { name: 'Permission mode' });
     await expect(mode).toHaveValue('ask');
     await mode.selectOption(scenario.mode);
@@ -75,7 +70,7 @@ try {
   await page.getByRole('button', { name: state.conversations[0].title, exact: true }).click();
   await expect(page.getByRole('combobox', { name: 'Permission mode' })).toHaveValue('fullAccess');
   await page.screenshot({ path: 'test-results/native-permissions.png' });
-  await page.getByRole('button', { name: /New conversation/ }).click();
+  await page.getByRole('button', { name: 'New thread', exact: true }).click();
   await expect(page.getByRole('combobox', { name: 'Permission mode' })).toHaveValue('ask');
   writeFileSync('test-results/permissions-smoke.json', JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report));

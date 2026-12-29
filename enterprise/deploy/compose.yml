@@ -1,0 +1,97 @@
+# One server with PostgreSQL and a TLS proxy. Run ./setup.sh first.
+name: lmcode-enterprise
+
+x-hardened: &hardened
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging: { driver: json-file, options: { max-size: 20m, max-file: "5" } }
+
+x-server: &server
+  <<: *hardened
+  image: ${LMCODE_IMAGE:-lmcode-enterprise-server:0.1.0}
+  pull_policy: missing
+  read_only: true
+  cap_drop: [ALL]
+  tmpfs: ["/tmp:size=1g,mode=1777"]
+  environment:
+    DATABASE_URL_FILE: /run/secrets/database_url
+    LMCODE_MASTER_KEY_FILE: /run/secrets/master_key
+    LMCODE_METRICS_TOKEN_FILE: /run/secrets/metrics_token
+    LMCODE_PUBLIC_URL: ${LMCODE_PUBLIC_URL:?Run ./setup.sh first}
+    # The proxy is the only way in, so its client address can be trusted.
+    LMCODE_TRUST_PROXY: "true"
+    LMCODE_OUTBOUND: ${LMCODE_OUTBOUND:-public}
+    LMCODE_INTERNAL_HOSTS: ${LMCODE_INTERNAL_HOSTS:-}
+    LMCODE_LOG: ${LMCODE_LOG:-info}
+    # Certificates of an internal authority, as one PEM file in ./certs.
+    SSL_CERT_FILE: ${LMCODE_CA_FILE:-/etc/ssl/certs/ca-certificates.crt}
+  secrets: [database_url, master_key, metrics_token]
+  volumes: ["./certs:/certs:ro"]
+
+services:
+  database:
+    <<: *hardened
+    image: ${LMCODE_POSTGRES_IMAGE:-postgres:18}
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --data-checksums
+    secrets: [postgres_password, database_password]
+    volumes:
+      - database:/var/lib/postgresql
+      - ./create-role.sh:/docker-entrypoint-initdb.d/10-create-role.sh:ro
+    networks: [database]
+    shm_size: 256m
+    stop_grace_period: 60s
+    healthcheck:
+      # Over TCP: during the first start, the server listens on its socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "lmcode"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  migrate:
+    <<: *server
+    command: [migrate]
+    restart: "no"
+    healthcheck: { disable: true }
+    networks: [database]
+    depends_on: { database: { condition: service_healthy } }
+
+  server:
+    <<: *server
+    networks: [database, front, outside]
+    stop_grace_period: 40s
+    depends_on:
+      database: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+
+  proxy:
+    <<: *hardened
+    image: ${LMCODE_PROXY_IMAGE:-caddy:2}
+    environment:
+      LMCODE_HOST: ${LMCODE_HOST:?Run ./setup.sh first}
+      LMCODE_TLS: ${LMCODE_TLS-tls internal}
+    ports: ["${LMCODE_BIND:-0.0.0.0}:${LMCODE_HTTPS_PORT:-443}:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./certs:/certs:ro
+      - proxy:/data
+    networks: [front, outside]
+    depends_on: { server: { condition: service_healthy } }
+
+networks:
+  # No route to other networks, so the database cannot be reached or call out.
+  database: { internal: true }
+  front: { internal: true }
+  outside: {}
+
+volumes:
+  database:
+  proxy:
+
+secrets:
+  postgres_password: { file: ./secrets/postgres_password }
+  database_password: { file: ./secrets/database_password }
+  database_url: { file: ./secrets/database_url }
+  master_key: { file: ./secrets/master_key }
+  metrics_token: { file: ./secrets/metrics_token }

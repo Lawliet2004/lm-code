@@ -25,11 +25,11 @@ pub fn save(db: &Path, owner: &str, run: &str, kind: &str, data: &Value) -> Resu
         content,
         created_at: crate::store::now(),
     };
-    crate::store::Store::open(db)?.save_artifact(&artifact)?;
+    crate::store::Store::open_secondary(db)?.save_artifact(&artifact)?;
     Ok(id)
 }
 pub fn load(db: &Path, owner: &str, root: &str, id: &str, kind: &str) -> Result<Value, String> {
-    let a = crate::store::Store::open(db)?
+    let a = crate::store::Store::open_secondary(db)?
         .artifact(id)?
         .ok_or("Unknown evidence artifact.")?;
     if a.conversation_id != owner || a.tool_name != kind || hash(a.content.as_bytes()) != a.sha256 {

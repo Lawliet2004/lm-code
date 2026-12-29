@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Download, ExternalLink } from 'lucide-react';
 import { MarkdownView } from './MarkdownView';
 import { CodeBlock } from './CodeBlock';
-import { languageFromPath } from '../lib/highlight';
+import { registryLanguageFromPath as languageFromPath } from '../lib/fileRegistry';
 import { isPdfPath } from '../lib/sidebarLinks';
 import { useSidebarRouter } from '../lib/sidebarContext';
 import { parseDelimitedRows } from '../lib/delimited';

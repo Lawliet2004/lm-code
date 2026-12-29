@@ -421,7 +421,7 @@ fn image_dimensions(bytes: &[u8], mime: &str) -> (Option<u64>, Option<u64>) {
 
 fn build_hex_preview(bytes: &[u8]) -> (Vec<HexRow>, usize) {
     let slice = &bytes[..bytes.len().min(MAX_HEX_BYTES)];
-    let mut rows = Vec::with_capacity((slice.len() + 15) / 16);
+    let mut rows = Vec::with_capacity(slice.len().div_ceil(16));
     for (i, chunk) in slice.chunks(16).enumerate() {
         let mut hex = String::with_capacity(48);
         let mut ascii = String::with_capacity(16);
@@ -466,7 +466,7 @@ fn decode_text(bytes: &[u8], full_file: bool) -> Option<(String, &'static str, b
     if bytes.starts_with(&[0xff, 0xfe]) && bytes.len() >= 2 {
         let body = &bytes[2..];
         let units: Vec<u16> = body
-            .chunks_exact(2)
+            .as_chunks::<2>().0.iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         return Some((String::from_utf16_lossy(&units), "UTF-16 LE", false));
@@ -474,7 +474,7 @@ fn decode_text(bytes: &[u8], full_file: bool) -> Option<(String, &'static str, b
     if bytes.starts_with(&[0xfe, 0xff]) && bytes.len() >= 2 {
         let body = &bytes[2..];
         let units: Vec<u16> = body
-            .chunks_exact(2)
+            .as_chunks::<2>().0.iter()
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect();
         return Some((String::from_utf16_lossy(&units), "UTF-16 BE", false));
@@ -2533,15 +2533,38 @@ fn find_libreoffice() -> Option<&'static str> {
     static FOUND: OnceLock<Option<&'static str>> = OnceLock::new();
     *FOUND.get_or_init(|| {
         for candidate in ["soffice", "libreoffice"] {
-            let ok = Command::new(candidate)
+            let Ok(mut child) = Command::new(candidate)
                 .arg("--version")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success());
-            if ok {
-                return Some(candidate);
+                .spawn()
+            else {
+                continue;
+            };
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        if status.success() {
+                            return Some(candidate);
+                        }
+                        break;
+                    }
+                    Ok(None) => {
+                        if Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                    Err(_) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break;
+                    }
+                }
             }
         }
         None
@@ -2598,6 +2621,7 @@ fn convert_legacy_office(
             }
             Err(e) => {
                 let _ = child.kill();
+                let _ = child.wait();
                 return Err(format!("Failed while waiting for LibreOffice: {e}"));
             }
         }

@@ -184,6 +184,8 @@ pub struct SnapshotView {
     pub created_at: i64,
     pub files: Vec<SnapshotFileView>,
     pub skipped: Vec<String>,
+    /// Set when the files are not in the thread's current checkout.
+    pub repository: Option<String>,
 }
 
 /// A staged revert, as the frontend sees it.
@@ -239,6 +241,7 @@ impl From<Snapshot> for SnapshotView {
                 .map(SnapshotFileView::from)
                 .collect(),
             skipped: snapshot.skipped,
+            repository: None,
         }
     }
 }
@@ -460,6 +463,9 @@ pub(crate) fn capture_before_tool(
             Path::new(root),
             &paths,
         );
+        // Bound on-disk snapshot growth per conversation while keeping generous
+        // rollback history.
+        enforce_retention(&store, conversation_id);
     }
 }
 
@@ -534,7 +540,23 @@ pub fn capture(
     if !store.conversation_exists(conversation_id)? {
         return Err("That conversation no longer exists.".into());
     }
-    let (workspace, directory) = WorkspacePin::open(root)?;
+    capture_from(store, conversation_id, step, root, root, None, paths)
+}
+
+/// Capture for `root` with content read from another folder, which holds an
+/// earlier version of the same files. `absent` names the files that version
+/// did not have, so a file that failed to appear can never become a deletion.
+pub(crate) fn capture_from(
+    store: &crate::store::Store,
+    conversation_id: &str,
+    step: i64,
+    root: &Path,
+    content: &Path,
+    absent: Option<&std::collections::HashSet<String>>,
+    paths: &[String],
+) -> Result<Snapshot, String> {
+    let (workspace, _) = WorkspacePin::open(root)?;
+    let (_, directory) = WorkspacePin::open(content)?;
     let mut wanted: Vec<String> = Vec::new();
     for path in paths {
         let path = path.trim();
@@ -544,6 +566,7 @@ pub fn capture(
         }
     }
     wanted.sort();
+    let _capture = BLOB_ACCESS.read().unwrap_or_else(|lock| lock.into_inner());
     let blobs = content_root(store);
     let mut files: Vec<SnapshotFile> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
@@ -556,6 +579,9 @@ pub fn capture(
             Some(file) => files.push(file),
             None => skipped.push(path),
         }
+    }
+    if absent.is_some_and(|absent| files.iter().any(|file| file.deleted != absent.contains(&file.path))) {
+        return Err("The earlier version of these files could not be read.".into());
     }
     let snapshot = Snapshot {
         id: new_id("snap"),
@@ -1164,87 +1190,149 @@ pub fn prune(
     conversation_id: &str,
     keep: usize,
 ) -> Result<usize, String> {
-    let mut statement = store
-        .connection
-        .prepare(
-            "SELECT id FROM snapshots WHERE conversation_id=?1 ORDER BY created_at DESC,rowid DESC",
-        )
-        .map_err(db_error)?;
-    let ids: Vec<String> = statement
-        .query_map([conversation_id], |row| row.get::<_, String>(0))
-        .map_err(db_error)?
-        .map(|row| row.map_err(db_error))
-        .collect::<Result<Vec<String>, String>>()?;
-    drop(statement);
-    let doomed: Vec<String> = ids.into_iter().skip(keep).collect();
-    if doomed.is_empty() {
+    prune_reviewed(store, conversation_id, keep, None)
+}
+
+fn enforce_retention(store: &crate::store::Store, conversation_id: &str) {
+    let keep = crate::storage::retention(store).unwrap_or(32);
+    if let Err(error) = prune(store, conversation_id, keep) {
+        eprintln!("Could not apply snapshot retention: {error}");
+    }
+}
+
+pub(crate) fn removable(
+    store: &crate::store::Store, conversation_id: &str, keep: usize,
+) -> Result<Vec<String>, String> {
+    let mut query = store.connection.prepare(
+        "SELECT id FROM (SELECT id FROM snapshots WHERE conversation_id=?1
+         ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET ?2) AS old
+         WHERE NOT EXISTS (SELECT 1 FROM staged_reverts WHERE snapshot_id=old.id)"
+    ).map_err(db_error)?;
+    let rows = query.query_map(rusqlite::params![conversation_id,keep as i64], |row| row.get(0)).map_err(db_error)?;
+    rows.collect::<Result<_, _>>().map_err(db_error)
+}
+
+pub(crate) fn prune_reviewed(
+    store: &crate::store::Store, conversation_id: &str, keep: usize, expected: Option<&[String]>,
+) -> Result<usize, String> {
+    let count = with_transaction(store, |connection| {
+        let doomed = removable(store, conversation_id, keep)?;
+        if expected.is_some_and(|ids| ids != doomed) {
+            return Err("Checkpoints changed. Review the cleanup again.".into());
+        }
+        let mut delete = connection.prepare_cached(
+            "DELETE FROM snapshots WHERE conversation_id=?1 AND id=?2"
+        ).map_err(db_error)?;
+        for id in &doomed {
+            delete.execute([conversation_id, id]).map_err(db_error)?;
+        }
+        Ok(doomed.len())
+    })?;
+    if count > 0 {
+        if let Err(error) = retry_cleanup(store) {
+            eprintln!("Snapshot cleanup deferred: {error}");
+        }
+    }
+    Ok(count)
+}
+
+// Captures publish files before committing their references, including on
+// secondary connections. Do not collect a blob during that window.
+static BLOB_ACCESS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// Rows enter the queue in the same transaction as snapshot removal.
+/// Only unlink after commit and after checking all surviving references.
+pub(crate) fn retry_cleanup(store: &crate::store::Store) -> Result<usize, String> {
+    let _cleanup = BLOB_ACCESS.write().unwrap_or_else(|lock| lock.into_inner());
+    let hashes: Vec<String> = {
+        let mut query = store
+            .connection
+            .prepare_cached("SELECT sha256 FROM snapshot_cleanup")
+            .map_err(db_error)?;
+        let rows = query
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(db_error)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(db_error)?
+    };
+    if hashes.is_empty() {
         return Ok(0);
     }
-    let mut blobs: std::collections::HashSet<String> = std::collections::HashSet::new();
-    with_transaction(store, |connection| {
-        let mut files = connection
-            .prepare_cached("SELECT sha256 FROM snapshot_files WHERE snapshot_id=?1 AND deleted=0")
-            .map_err(db_error)?;
-        let mut del_files = connection
-            .prepare_cached("DELETE FROM snapshot_files WHERE snapshot_id=?1")
-            .map_err(db_error)?;
-        let mut del_reverts = connection
-            .prepare_cached("DELETE FROM staged_reverts WHERE snapshot_id=?1")
-            .map_err(db_error)?;
-        let mut del_snap = connection
-            .prepare_cached("DELETE FROM snapshots WHERE id=?1")
-            .map_err(db_error)?;
-        for id in &doomed {
-            let hashes: Vec<String> = files
-                .query_map([id], |row| row.get::<_, String>(0))
-                .map_err(db_error)?
-                .map(|row| row.map_err(db_error))
-                .collect::<Result<Vec<String>, String>>()?;
-            blobs.extend(hashes);
-            del_files.execute([id]).map_err(db_error)?;
-            del_reverts.execute([id]).map_err(db_error)?;
-            del_snap.execute([id]).map_err(db_error)?;
-        }
-        Ok(())
-    })?;
-    // Content that no snapshot refers to any more is removed with it.
     let root = content_root(store);
-    for sha256 in blobs {
-        if referenced(store, &sha256)? {
-            continue;
+    let mut pending = 0;
+    let mut cleaned = Vec::with_capacity(hashes.len());
+    for hash in hashes {
+        if !referenced(store, &hash)? {
+            let path = blob_path(&root, &hash)?;
+            if let Err(error) = std::fs::remove_file(path) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    pending += 1;
+                    continue;
+                }
+            }
         }
-        if let Ok(path) = blob_path(&root, &sha256) {
-            let _ = std::fs::remove_file(path);
-        }
+        cleaned.push(hash);
     }
-    Ok(doomed.len())
+    if !cleaned.is_empty() {
+        let tx = store.connection.unchecked_transaction().map_err(db_error)?;
+        {
+            let mut del = tx
+                .prepare_cached("DELETE FROM snapshot_cleanup WHERE sha256=?1")
+                .map_err(db_error)?;
+            for hash in &cleaned {
+                del.execute([hash]).map_err(db_error)?;
+            }
+        }
+        tx.commit().map_err(db_error)?;
+    }
+    Ok(pending)
 }
 
 /// True when any surviving snapshot still refers to this content.
 fn referenced(store: &crate::store::Store, sha256: &str) -> Result<bool, String> {
-    let exists: bool = store
+    let mut stmt = store
         .connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM snapshot_files WHERE sha256=?1 LIMIT 1)",
-            [sha256],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM snapshot_files WHERE sha256=?1 LIMIT 1)")
         .map_err(db_error)?;
-    Ok(exists)
+    stmt.query_row([sha256], |row| row.get(0)).map_err(db_error)
 }
 
 /// The workspace a conversation's files live in: the project the task is
 /// filed under, or the global workspace when it is not filed.
-fn workspace_root(store: &crate::store::Store, conversation_id: &str) -> Result<PathBuf, String> {
+pub(crate) fn workspace_root(store: &crate::store::Store, conversation_id: &str) -> Result<PathBuf, String> {
     let project = crate::workspace_ui::task_workspace(store, conversation_id)?;
-    let root = match project {
-        Some(path) if !path.trim().is_empty() => path,
-        _ => store.workspace_path()?,
-    };
+    let root = project.unwrap_or(store.workspace_path()?);
     if root.trim().is_empty() {
         return Err("Select a workspace folder first.".into());
     }
     Ok(PathBuf::from(root))
+}
+
+/// Where a snapshot is restored: the thread's checkout, or another repository
+/// the user added to it.
+pub(crate) fn snapshot_root(
+    store: &crate::store::Store,
+    conversation_id: &str,
+    snapshot: &Snapshot,
+) -> Result<PathBuf, String> {
+    if let Some(pin) = &snapshot.workspace {
+        let linked = crate::repositories::saved(store, conversation_id)?
+            .into_iter()
+            .filter_map(|path| std::fs::canonicalize(path).ok())
+            .find(|path| *path == pin.path);
+        if let Some(path) = linked {
+            return Ok(path);
+        }
+    }
+    workspace_root(store, conversation_id)
+}
+
+/// Drop one snapshot that has served its purpose.
+pub(crate) fn remove(store: &crate::store::Store, id: &str) -> Result<(), String> {
+    store
+        .connection
+        .execute("DELETE FROM snapshots WHERE id=?1", [id])
+        .map_err(db_error)?;
+    retry_cleanup(store).map(drop)
 }
 
 /// List the snapshots for a conversation.
@@ -1254,9 +1342,17 @@ pub fn list_snapshots(
     conversation_id: String,
 ) -> Result<Vec<SnapshotView>, String> {
     let store = state.database()?;
+    let own = std::fs::canonicalize(workspace_root(&store, &conversation_id).unwrap_or_default());
     Ok(list(&store, &conversation_id)?
         .into_iter()
-        .map(SnapshotView::from)
+        .map(|snapshot| {
+            let path = snapshot.workspace.as_ref().map(|pin| pin.path.clone());
+            let mut view = SnapshotView::from(snapshot);
+            view.repository = path
+                .filter(|path| own.as_ref().is_ok_and(|own| own != path))
+                .map(|path| path.to_string_lossy().into_owned());
+            view
+        })
         .collect())
 }
 
@@ -1270,30 +1366,36 @@ pub fn get_staged_revert(
     Ok(pending_revert(&store, &conversation_id)?.map(StagedRevertView::from))
 }
 
-/// Stage a revert of a snapshot.
-#[tauri::command(async)]
-pub fn stage_revert(
+/// Stage a revert of a snapshot without holding `AppState.store` across
+/// workspace filesystem reads/hashing or blocking Tokio worker threads.
+#[tauri::command]
+pub async fn stage_revert(
     state: tauri::State<'_, crate::AppState>,
     conversation_id: String,
     snapshot_id: String,
 ) -> Result<StagedRevertView, String> {
-    let store = state.database()?;
-    let root = workspace_root(&store, &conversation_id)?;
-    let snapshot = load_snapshot(&store, &snapshot_id)?
-        .filter(|snapshot| snapshot.conversation_id == conversation_id)
-        .ok_or("That snapshot is unavailable in this conversation.")?;
-    snapshot
-        .workspace
-        .as_ref()
-        .ok_or(
-            "This older snapshot has no verified workspace identity and cannot be restored safely.",
-        )?
-        .verify(&root)?;
-    Ok(StagedRevertView::from(stage(
-        &store,
-        &conversation_id,
-        &snapshot_id,
-    )?))
+    let db_path = state.db_path.clone();
+    tokio::task::spawn_blocking(move || {
+        let store = crate::store::Store::open_secondary(&db_path)?;
+        let snapshot = load_snapshot(&store, &snapshot_id)?
+            .filter(|snapshot| snapshot.conversation_id == conversation_id)
+            .ok_or("That snapshot is unavailable in this conversation.")?;
+        let root = snapshot_root(&store, &conversation_id, &snapshot)?;
+        snapshot
+            .workspace
+            .as_ref()
+            .ok_or(
+                "This older snapshot has no verified workspace identity and cannot be restored safely.",
+            )?
+            .verify(&root)?;
+        Ok(StagedRevertView::from(stage(
+            &store,
+            &conversation_id,
+            &snapshot_id,
+        )?))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// Discard a staged revert.
@@ -1306,36 +1408,46 @@ pub fn discard_revert(
     discard(&store, &staged_id)
 }
 
-/// Commit a staged revert.
-#[tauri::command(async)]
-pub fn commit_revert(
+/// Commit a staged revert on the blocking pool without holding `AppState.store`
+/// across potentially large workspace file restores.
+#[tauri::command]
+pub async fn commit_revert(
     state: tauri::State<'_, crate::AppState>,
     staged_id: String,
 ) -> Result<RevertReportView, String> {
-    let store = state.database()?;
-    let staged =
-        staged_revert(&store, &staged_id)?.ok_or("No staged revert with that id.".to_string())?;
-    let root = workspace_root(&store, &staged.conversation_id)?;
-    Ok(RevertReportView::from(commit(&store, &root, &staged_id)?))
+    let db_path = state.db_path.clone();
+    tokio::task::spawn_blocking(move || {
+        let store = crate::store::Store::open_secondary(&db_path)?;
+        let staged =
+            staged_revert(&store, &staged_id)?.ok_or("No staged revert with that id.".to_string())?;
+        let snapshot = load_snapshot(&store, &staged.snapshot_id)?
+            .ok_or("The snapshot for that revert is no longer available.")?;
+        let root = snapshot_root(&store, &staged.conversation_id, &snapshot)?;
+        Ok(RevertReportView::from(commit(&store, &root, &staged_id)?))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
-/// Capture a snapshot of the workspace.
-#[tauri::command(async)]
-pub fn capture_snapshot(
+/// Capture a snapshot of the workspace on the blocking pool without holding
+/// `AppState.store` across up to 1 GiB of workspace file reads/hashing.
+#[tauri::command]
+pub async fn capture_snapshot(
     state: tauri::State<'_, crate::AppState>,
     conversation_id: String,
     step: i64,
     paths: Vec<String>,
 ) -> Result<SnapshotView, String> {
-    let store = state.database()?;
-    let root = workspace_root(&store, &conversation_id)?;
-    Ok(SnapshotView::from(capture(
-        &store,
-        &conversation_id,
-        step,
-        &root,
-        &paths,
-    )?))
+    let db_path = state.db_path.clone();
+    tokio::task::spawn_blocking(move || {
+        let store = crate::store::Store::open_secondary(&db_path)?;
+        let root = workspace_root(&store, &conversation_id)?;
+        let snap = capture(&store, &conversation_id, step, &root, &paths)?;
+        enforce_retention(&store, &conversation_id);
+        Ok(SnapshotView::from(snap))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[cfg(test)]
@@ -1711,6 +1823,28 @@ mod tests {
             std::fs::read_to_string(workspace.path().join("main.rs")).unwrap(),
             "second\n"
         );
+    }
+
+    #[test]
+    fn deletion_preserves_shared_blobs_and_retries_failed_unlinks() {
+        let store = store();
+        let first = conversation(&store);
+        let other = conversation(&store);
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::write(workspace.path().join("main.rs"), "shared").unwrap();
+        let take = |id: &str| capture(&store, id, 1, workspace.path(), &["main.rs".into()]).unwrap();
+        let blob = blob_of(&store, &take(&first).files[0].sha256);
+        take(&other);
+        store.delete_conversation(&first).unwrap();
+        assert!(blob.exists());
+        std::fs::remove_file(&blob).unwrap();
+        std::fs::create_dir(&blob).unwrap();
+        store.delete_conversation(&other).unwrap();
+        assert_eq!(retry_cleanup(&store).unwrap(), 1);
+        std::fs::remove_dir(&blob).unwrap();
+        std::fs::write(&blob, "shared").unwrap();
+        assert_eq!(retry_cleanup(&store).unwrap(), 0);
+        assert!(!blob.exists());
     }
 
     #[test]

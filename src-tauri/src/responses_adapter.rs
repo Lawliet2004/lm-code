@@ -103,7 +103,7 @@ pub fn request(internal: &Value, model: &str) -> Result<Value, String> {
         if role == "assistant" {
             if let Some(native) = message.get("lmcode_responses_output") {
                 let items = native.as_array().ok_or("Invalid saved Responses output.")?;
-                if items.len() > MAX_ITEMS || native.to_string().len() > MAX_BYTES {
+                if items.len() > MAX_ITEMS || crate::artifacts::serialized_len(native) > MAX_BYTES {
                     return Err("Saved Responses output exceeds its bound.".into());
                 }
                 let mut native_calls = Vec::new();
@@ -293,7 +293,7 @@ pub fn request(internal: &Value, model: &str) -> Result<Value, String> {
             _=>return Err("Unsupported Responses output format.".into()),
         }});
     }
-    if out.to_string().len() > 16 * 1024 * 1024 {
+    if crate::artifacts::serialized_len(&out) > 16 * 1024 * 1024 {
         return Err("Responses request exceeds16MiB.".into());
     }
     Ok(out)
@@ -575,8 +575,17 @@ impl Stream {
         if self.completed {
             return Err("Responses event after completion.".into());
         }
-        self.account(value.to_string().len())?;
         let kind = string(value, "type")?;
+        let event_bytes = crate::artifacts::serialized_len(value);
+        if event_bytes > MAX_BYTES {
+            return Err("Responses stream exceeded4MiB.".into());
+        }
+        // Terminal `response.completed` / `response.incomplete` frames echo the
+        // full already-streamed output items; do not double-charge those bytes
+        // against the cumulative stream budget when items were already tracked.
+        if !matches!(kind, "response.completed" | "response.incomplete") || self.items.is_empty() {
+            self.account(event_bytes)?;
+        }
         let mut delta = json!({"tool_calls":[]});
         let mut finish = None;
         let mut usage = Value::Null;

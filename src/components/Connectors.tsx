@@ -13,6 +13,32 @@ const presets: ConnectorView[] = catalog.connectors.map(item => ({
 }));
 
 export function Connectors() {
+  const [tasks,setTasks]=useState<{server:string;id:string;tool:string}[]>([]);
+  const [outcome,setOutcome]=useState('');
+  async function checkTask(action: 'check' | 'cancel', server: string, id: string) {
+    setPending(id);
+    setError('');
+    setOutcome('');
+    try {
+      const reply = await api.connectorTask(action, server, id);
+      setOutcome(JSON.stringify(reply, null, 2));
+      // Cancellation is only an acknowledgement. Verify by ID without replaying the tool.
+      if (action === 'cancel') {
+        const status = await api.connectorTask('check', server, id) as { status: string };
+        if (status.status !== 'Working') setOutcome(JSON.stringify(status, null, 2));
+      }
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      // A live call can finish while this page is open, including during cancellation.
+      try {
+        setTasks(await api.connectorTask('list') as typeof tasks);
+      } catch (e) {
+        setError(errorMessage(e));
+      }
+      setPending('');
+    }
+  }
   const [items, setItems] = useState(presets);
   const [query, setQuery] = useState('');
   const [pending, setPending] = useState('');
@@ -30,6 +56,7 @@ export function Connectors() {
   useEffect(() => {
     if (!nativeAvailable) return;
     let disposed = false;
+    if(api.connectorTask) void api.connectorTask('list').then(rows=>{if(!disposed)setTasks(rows as typeof tasks);}).catch(e=>{if(!disposed)setError(errorMessage(e));});
     api.listConnectors().then(value => { if (!disposed) setItems(value); }).catch(e => { if (!disposed) setError(errorMessage(e)); });
     return () => { disposed = true; };
   }, []);
@@ -59,7 +86,15 @@ export function Connectors() {
   return <div className="settings-page catalog-page">
     <div className="page-heading"><h1>Connectors</h1><p>Connect your accounts and discover the tools they provide.</p></div>
     <div className="catalog-toolbar"><label className="search-field"><Search size={16} /><input type="search" aria-label="Search connectors" placeholder="Search connectors…" value={query} onChange={e => setQuery(e.target.value)} /></label><span>{filtered.length} connectors</span></div>
-    <p className="catalog-notice">Credentials are encrypted on this device. Connected services reconnect when you reopen the app; disconnect to keep a service off. Services that need renewed authorization may ask you to sign in again. Actions follow your conversation's permission mode. Connecting a remote service sends tool arguments to that service; it never runs code on this device.</p>
+    <p className="catalog-notice">Credentials are encrypted on this device. Opening Tools or Connectors reconnects saved services. API threads reconnect only the services you select. Connected agents manage their own tools. Disconnect a service to keep it off. Remote services receive tool arguments when you run a tool.</p>
+    {tasks.length>0 && <section aria-label="Delegated tasks"><h2>Delegated tasks</h2>
+      {tasks.map(task=><div key={JSON.stringify([task.server,task.id])}>
+        <span style={{ overflowWrap: 'anywhere' }}>{items.find(item => item.id === task.server && item.authType === 'local')?.description || task.server} · {task.tool} · {task.id} </span>
+        <button className="secondary" disabled={!!pending} onClick={()=>void checkTask('check',task.server,task.id)}>Check result</button>
+        <button className="secondary" disabled={!!pending} onClick={()=>void checkTask('cancel',task.server,task.id)}>Cancel task</button>
+      </div>)}
+    </section>}
+    {outcome && <pre role="status" style={{ overflow: 'auto', maxHeight: '40vh' }}>{outcome}</pre>}
     <LocalConnectorForm key={editing?.id ?? 'new'} initial={editing} onCancel={editing ? () => setEditing(undefined) : undefined} onSaved={async () => { setEditing(undefined); setItems(await api.listConnectors()); }} />
     {error && <p role="alert" className="error-banner">{error}</p>}
     <div className="catalog-list">{filtered.map(item => <details className="catalog-item" key={item.id}>

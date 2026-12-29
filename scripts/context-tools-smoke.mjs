@@ -1,4 +1,4 @@
-// Native acceptance. Start LM Code with CDP enabled and a local model loaded at 8192.
+// Native acceptance. Start LM Code with CDP enabled and a verified API model.
 // LMCODE_CDP_URL can override the default WebView debugging endpoint.
 import { chromium, expect } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -12,15 +12,15 @@ try {
   await page.evaluate(async title => {
     const { api } = await import('/src/lib/api.ts');
     const state = await api.bootstrap();
-    if (state.runtime.phase !== 'ready' || state.runtime.loadedConfig.contextLength !== 8192) {
-      throw new Error('Load a local model with 8192 context before this test.');
+    if (!state.preferredModel.providerId) {
+      throw new Error('Select a default API model before this test.');
     }
     const connectors = await api.listConnectors();
     if (connectors.some(item => ['parallel-web', 'deepwiki'].includes(item.id) && item.connected)) {
       throw new Error('This test requires Parallel Web and DeepWiki to be disconnected.');
     }
     const conversation = await api.createConversation();
-    await api.saveConversationModel(conversation.id, { providerId: null, modelId: '' });
+    await api.saveConversationModel(conversation.id, state.preferredModel);
     await api.saveConversationTools(conversation.id, {
       accessMode: 'ask', sources: [], tools: [
         { connectorId: 'parallel-web', toolName: 'web_search' },
@@ -46,7 +46,7 @@ try {
   const [input, reserve, capacity] = counts.slice(1).map(value => Number(value.replaceAll(',', '')));
   expect(input + reserve).toBeGreaterThan(4096);
   expect(input + reserve).toBeLessThanOrEqual(capacity);
-  expect(capacity).toBe(8192);
+  expect(capacity).toBeGreaterThan(4096);
   mkdirSync('.local', { recursive: true });
   await page.screenshot({ path: '.local/context-tools-regression.png' });
   const report = { input, reserve, capacity, answer: '42', disconnectedTools: 'skipped with visible notice' };

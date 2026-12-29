@@ -1,7 +1,7 @@
 // Build-time only. The official CLI emits prompt + spec from one catalog.
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -20,6 +20,3 @@ for (const profile of ['full', 'core', 'data', 'coding', 'education', 'chart', '
     stdio: 'inherit',
   });
 }
-// Rust includes static text; no runtime Node process or prompt construction.
-writeFileSync(join(root, 'src-tauri', 'src', 'genui_prompt.txt'),
-  readFileSync(join(generated, 'full.txt')));

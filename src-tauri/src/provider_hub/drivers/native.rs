@@ -248,12 +248,17 @@ struct Tool {
 
 const STEP: &str = "external_tool";
 const MAX_OUTPUT: usize = 128 * 1024;
+const IPC_COALESCE_INTERVAL: Duration = Duration::from_millis(34);
+const DB_CHECKPOINT_INTERVAL: Duration = Duration::from_millis(2000);
 
-pub(super) struct Turn<'a> {
+pub(in crate::provider_hub) struct Turn<'a> {
     pub ctx: NativeTurnContext<'a>,
     pub result: ProtocolTurnResult,
     tools: HashMap<String, Tool>,
     last_save: Instant,
+    last_ipc_flush: Option<Instant>,
+    pending_answer: String,
+    pending_reasoning: String,
     denied: HashSet<String>,
     answer_offset: usize,
     thought_offset: usize,
@@ -261,6 +266,38 @@ pub(super) struct Turn<'a> {
 
 impl<'a> Turn<'a> {
     pub fn new(ctx: NativeTurnContext<'a>, session_id: String) -> Result<Self, String> {
+        let mut turn = Self::open(ctx, None);
+        turn.set_session(session_id)?;
+        Ok(turn)
+    }
+
+    /// JSONL agents only name their session once the stream has started.
+    pub fn open(ctx: NativeTurnContext<'a>, session_id: Option<String>) -> Self {
+        Self {
+            ctx,
+            result: ProtocolTurnResult {
+                usage: Vec::new(),
+                answer: String::new(),
+                reasoning: String::new(),
+                session_id,
+                cancelled: false,
+                error: None,
+            },
+            tools: HashMap::new(),
+            last_save: Instant::now(),
+            last_ipc_flush: None,
+            pending_answer: String::new(),
+            pending_reasoning: String::new(),
+            denied: HashSet::new(),
+            answer_offset: 0,
+            thought_offset: 0,
+        }
+    }
+
+    pub fn set_session(&mut self, session_id: String) -> Result<(), String> {
+        if self.result.session_id.as_deref() == Some(&session_id) {
+            return Ok(());
+        }
         if session_id.is_empty()
             || session_id.len() > 256
             || session_id.chars().any(char::is_control)
@@ -268,27 +305,51 @@ impl<'a> Turn<'a> {
             return Err("Invalid agent session ID.".into());
         }
         save_external_session(
-            &*ctx.state.database()?,
-            ctx.conversation_id,
-            &ctx.instance.id,
+            &*self.ctx.state.database()?,
+            self.ctx.conversation_id,
+            &self.ctx.instance.id,
             Some(&session_id),
         )?;
-        Ok(Self {
-            ctx,
-            result: ProtocolTurnResult {
-                usage: Vec::new(),
-                answer: String::new(),
-                reasoning: String::new(),
-                session_id: Some(session_id),
-                cancelled: false,
-                error: None,
-            },
-            tools: HashMap::new(),
-            last_save: Instant::now(),
-            denied: HashSet::new(),
-            answer_offset: 0,
-            thought_offset: 0,
-        })
+        self.result.session_id = Some(session_id);
+        Ok(())
+    }
+
+    pub fn is_active(&self, id: &str) -> bool {
+        self.tools.contains_key(id)
+    }
+
+    /// Show the agent's question and wait for the user's choice.
+    pub async fn ask(
+        &mut self,
+        question: &str,
+        options: &[&str],
+    ) -> Result<Option<String>, String> {
+        self.flush_deltas();
+        let ctx = &mut self.ctx;
+        let (id, decision) = ctx.state.ask_user.request_choice()?;
+        let _guard = ctx.state.ask_user.guard(&id);
+        let prompt = json!({"kind":"ask_user","id":id,"connector":ctx.instance.effective_display_name(),"name":"ask_user","arguments":{"question":question,"options":options}});
+        ctx.channel
+            .send(ChatEvent::progress(
+                &ctx.run.id,
+                STEP,
+                ctx.assistant_id,
+                "Awaiting answer",
+                Some(prompt),
+            ))
+            .map_err(|e| e.to_string())?;
+        let answer = tokio::select! {
+            _ = ctx.cancellation.changed() => None,
+            result = tokio::time::timeout(crate::approval::CHOICE_WAIT, decision) => result.ok().and_then(Result::ok).flatten(),
+        };
+        let _ = ctx.channel.send(ChatEvent::progress(
+            &ctx.run.id,
+            STEP,
+            ctx.assistant_id,
+            "Question closed",
+            Some(json!({"id":id,"closed":true})),
+        ));
+        Ok(answer)
     }
 
     fn event(&mut self, step: &str, activity: &str) -> ChatEvent {
@@ -306,21 +367,37 @@ impl<'a> Turn<'a> {
         )
     }
 
-    pub fn delta(&mut self, text: &str, thought: bool) {
-        if text.is_empty() {
+    fn flush_deltas(&mut self) {
+        if self.pending_answer.is_empty() && self.pending_reasoning.is_empty() {
             return;
         }
         let label = self.ctx.instance.effective_display_name();
         let mut event = self.event("external_harness", &format!("Running {label}…"));
+        event.content = std::mem::take(&mut self.pending_answer);
+        event.reasoning = std::mem::take(&mut self.pending_reasoning);
+        let _ = self.ctx.channel.send(event);
+        self.last_ipc_flush = Some(Instant::now());
+    }
+
+    pub fn delta(&mut self, text: &str, thought: bool) {
+        if text.is_empty() {
+            return;
+        }
         if thought {
             self.result.reasoning.push_str(text);
-            event.reasoning = text.into();
+            self.pending_reasoning.push_str(text);
         } else {
             self.result.answer.push_str(text);
-            event.content = text.into();
+            self.pending_answer.push_str(text);
         }
-        let _ = self.ctx.channel.send(event);
-        if self.last_save.elapsed() >= Duration::from_millis(250) {
+        let should_flush = match self.last_ipc_flush {
+            None => true,
+            Some(last) => last.elapsed() >= IPC_COALESCE_INTERVAL,
+        };
+        if should_flush {
+            self.flush_deltas();
+        }
+        if self.last_save.elapsed() >= DB_CHECKPOINT_INTERVAL {
             if let Ok(store) = self.ctx.state.database() {
                 let _ = store.update_message(
                     self.ctx.assistant_id,
@@ -356,6 +433,7 @@ impl<'a> Turn<'a> {
     }
 
     pub fn start(&mut self, id: &str, name: &str, command: Option<String>, arguments: Value) {
+        self.flush_deltas();
         if self.tools.contains_key(id) {
             return;
         }
@@ -476,7 +554,8 @@ impl<'a> Turn<'a> {
             result["isError"] = json!(true);
         }
         let denied = self.denied.remove(id);
-        if !denied && error.is_none() && !tool.changes.is_null() && result["changes"].is_null() {
+        let failed = error.is_some() || exit_code.is_some_and(|code| code != 0);
+        if !denied && !failed && !tool.changes.is_null() && result["changes"].is_null() {
             result["changes"] = tool.changes;
         }
         let decision = if denied { "denied" } else { "approved" };
@@ -522,8 +601,24 @@ impl<'a> Turn<'a> {
     }
 
     pub fn complete(mut self) -> ProtocolTurnResult {
+        self.flush_deltas();
         for id in self.denied.clone() {
             self.finish(&id, None, Some("Permission denied.".into()), json!({}));
+        }
+        // Close any remaining active tools so the UI never leaves spinners stuck
+        // if a turn exits early, cancels, or hits an RPC error.
+        let remaining: Vec<String> = self.tools.keys().cloned().collect();
+        let reason = if self.result.cancelled {
+            "Turn cancelled."
+        } else {
+            self.result
+                .error
+                .as_deref()
+                .unwrap_or("Turn ended before tool finished.")
+        }
+        .to_string();
+        for id in remaining {
+            self.finish(&id, None, Some(reason.clone()), json!({}));
         }
         self.result
     }
@@ -534,6 +629,7 @@ impl<'a> Turn<'a> {
         name: &str,
         arguments: &Value,
     ) -> Result<bool, String> {
+        self.flush_deltas();
         if matches!(self.ctx.approval_mode, "plan" | "read-only") || *self.ctx.cancellation.borrow()
         {
             self.deny(id, name, arguments);
@@ -578,6 +674,17 @@ impl<'a> Turn<'a> {
         }
         Ok(allowed)
     }
+}
+
+/// The first useful line of a failed tool's output. Agents often report only a
+/// status and leave the actual reason in the output.
+pub(super) fn failure_reason(output: &str, status: &str) -> String {
+    output
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| line.chars().take(300).collect())
+        .unwrap_or_else(|| format!("Tool {status}."))
 }
 
 /// Convert the validated attachment envelope, never forwarding a serialized

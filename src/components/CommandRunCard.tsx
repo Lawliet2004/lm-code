@@ -1,3 +1,4 @@
+import { friendlyToolError } from '../lib/friendlyError';
 import { collectSources, SourceList } from './AnswerSources';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { memo, useState, useEffect, useMemo, useRef } from 'react';
@@ -9,7 +10,10 @@ import { TraceIcon, toolKindOf } from './TraceIcon';
 import { pauseHiddenMotion, TerminalCursor } from './ActivityIndicator';
 import { CodeBlock } from './CodeBlock';
 import type { ChangedFile } from '../lib/toolActivity';
-import { DiffLines, diffCounts } from './DiffView';
+import { changeKind, changeWords, editKind, type ChangeKind } from '../lib/fileChange';
+import { formatWorkDuration } from '../lib/workSummary';
+import { Disclosure } from './Disclosure';
+import { DiffCounts, DiffLines, diffCounts } from './DiffView';
 
 export interface CommandRunCardProps {
   toolName: string;
@@ -28,6 +32,8 @@ export interface CommandRunCardProps {
   stderr?: string;
   diff?: string | null;
   edits?: ChangedFile[];
+  /** What the edit did, when its result recorded it. */
+  change?: ChangeKind;
   durationMs?: number;
   error?: string | null;
   errorCode?: string;
@@ -40,6 +46,7 @@ export interface CommandRunCardProps {
   artifactId?: string | null;
   originalBytes?: number | null;
   authorization?: string;
+  reveal?: boolean;
   onInspect?: (open: boolean) => void;
   onStopProcess?: () => void;
 }
@@ -47,13 +54,25 @@ export interface CommandRunCardProps {
 type ResultView = 'terminal' | 'diff' | 'code' | 'raw' | 'result' | 'command';
 
 const localToolLabels = new Map([
-  ['artifact_read', 'Artifact excerpt'],
+  ['artifact_read', 'Saved output'],
+  ['outline', 'File outline'],
+  ['process_poll', 'Process output'],
+  ['process_write', 'Process input'],
+  ['project_inspect', 'Project overview'],
   ['development_guide', 'Development guide'],
   ['check_run', 'Run checks'],
   ['check_report', 'Check report'],
   ['verification_run', 'Run verification'],
   ['verification_report', 'Verification report'],
 ]);
+
+/** Built-in tools read as actions, not as function names: git_diff → Git diff. */
+function localToolLabel(name: string) {
+  const known = localToolLabels.get(name);
+  if (known || !/^[a-z]+(?:_[a-z]+)+$/.test(name)) return known;
+  const words = name.replace(/^workspace_/, '').replace(/_/g, ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
 
 function parseJson(value?: string | null): unknown {
   if (!value) return null;
@@ -157,26 +176,31 @@ export function CommandRunCard({
   stderr = '',
   diff,
   durationMs,
-  error,
+  error: recordedError,
   errorCode,
   resultStatus,
   envelopeStatus,
   resultPath,
   structuredResult,
   edits,
+  change: recordedChange,
   diagnosticResult,
   arguments: args,
   artifactId,
   originalBytes,
   authorization,
-  onInspect,
+  onInspect, reveal,
   onStopProcess,
 }: CommandRunCardProps) {
+  const error = recordedError && friendlyToolError(recordedError);
   const [selectedView, setSelectedView] = useState<ResultView>();
   const { copied, copyError, copyText } = useCopyFeedback();
   const sidebar = useSidebarRouter();
-  const [expanded, setExpanded] = useState(status === 'failed' || status === 'awaiting_approval');
-  const [inspected, setInspected] = useState(status === 'failed' || status === 'awaiting_approval');
+  const [expanded, setExpanded] = useState(status === 'awaiting_approval');
+  const [inspected, setInspected] = useState(status === 'awaiting_approval');
+  useEffect(() => {
+    if (reveal) { setExpanded(true); setInspected(true); }
+  }, [reveal]);
   const [inspectedMetadata, setInspectedMetadata] = useState(false);
   const [artifactContent, setArtifactContent] = useState<string | null>(null);
   const [loadingArtifact, setLoadingArtifact] = useState(false);
@@ -187,9 +211,10 @@ export function CommandRunCard({
   const [stderrEnd, setStderrEnd] = useState<number>();
   const following = !scrolledUp && stdoutEnd === undefined && stderrEnd === undefined;
   // A card opened while running stays open after it completes, so the output
-  // the user watched is still there. Failed and waiting cards open on their own.
+  // the user watched is still there. Only a pending decision opens on its own;
+  // a failure states its reason on the row instead of expanding the log.
   useEffect(() => {
-    if (status === 'failed' || status === 'awaiting_approval') { setExpanded(true); setInspected(true); }
+    if (status === 'awaiting_approval') { setExpanded(true); setInspected(true); }
   }, [status]);
 
   const command = recordedCommand || (typeof args?.CommandLine === 'string' ? args.CommandLine : undefined);
@@ -198,7 +223,12 @@ export function CommandRunCard({
   const startLine = args?.StartLine ?? args?.startLine ?? args?.start;
   const endLine = args?.EndLine ?? args?.endLine ?? args?.end;
   const lineRange = typeof startLine === 'number' && typeof endLine === 'number' ? `${startLine}–${endLine}` : undefined;
+  const category = toolKindOf(toolName, { ...args, ...(command ? { command } : {}), ...(code ? { code } : {}) }, diff ? { diff } : { changes: edits });
+  const change = category === 'edit' ? recordedChange ?? editKind(toolName, args, edits) : undefined;
+  const destination = change === 'move' || change === 'copy' ? textArg(args?.destination) : undefined;
   const counts = useMemo(() => {
+    // Moving a file is recorded as every line removed and added again.
+    if (change === 'move' || change === 'copy') return null;
     if (diff) return diffCounts(diff);
     const totals = { added: 0, removed: 0 };
     for (const edit of edits ?? []) {
@@ -208,10 +238,9 @@ export function CommandRunCard({
       totals.removed += file.removed;
     }
     return totals.added || totals.removed ? totals : null;
-  }, [diff, edits]);
+  }, [change, diff, edits]);
   const summaryTitle = textArg(args?.toolSummary, args?.taskName, args?.prompt, args?.Prompt, args?.Description, args?.description, args?.toolAction);
 
-  const category = toolKindOf(toolName, { ...args, ...(command ? { command } : {}), ...(code ? { code } : {}) }, diff ? { diff } : { changes: edits });
   const isWeb = category === 'web';
   const isEdit = category === 'edit';
   const isSearch = isWeb || category === 'search' || category === 'folder';
@@ -229,9 +258,10 @@ export function CommandRunCard({
   const unsettled = status === 'awaiting_approval' || status === 'failed' || status === 'interrupted';
   if (isWeb) {
     displayVerb = unsettled ? 'Browse' : status === 'running' ? 'Browsing' : webOpen ? 'Opened' : toolName === 'web_find' ? 'Found' : 'Searched the web';
-  } else if (isEdit) displayVerb = unsettled ? 'Edit' : status === 'running' ? 'Editing' : 'Edited';
+  } else if (change) displayVerb = changeWords(change)[unsettled ? 'ask' : running ? 'live' : 'done'];
   else if (category === 'image') displayVerb = unsettled ? 'View image' : running ? 'Viewing image' : 'Viewed image';
   else if (isRead) displayVerb = status === 'running' ? 'Reading file' : 'Read file';
+  else if (toolName === 'project_inspect') displayVerb = unsettled ? 'Inspect project' : running ? 'Inspecting project' : 'Inspected project';
   else if (isDirectory) displayVerb = unsettled ? 'List directory' : status === 'running' ? 'Listing directory' : 'Listed directory';
   else if (isSearch) displayVerb = unsettled ? 'Search files' : status === 'running' ? 'Searching files' : 'Searched files';
   else if (isTask) {
@@ -248,7 +278,7 @@ export function CommandRunCard({
   const taskTitle = summaryTitle ?? textArg(args?.command, args?.CommandLine, args?.TaskId);
   const mcpTitle = toolName === 'mcpToolCall' && typeof args?.tool === 'string'
     ? [textArg(args.server), args.tool].filter(Boolean).join(' · ') : undefined;
-  const localLabel = environment === 'Local' && !localServerId ? localToolLabels.get(toolName) : undefined;
+  const localLabel = environment === 'Local' && !localServerId && ['tool', 'command', 'folder'].includes(category) ? localToolLabel(toolName) : undefined;
   const toolTitle = localLabel ?? `${environment} · ${toolName}`;
   const commandTitle = summaryTitle || toolTitle;
 
@@ -258,6 +288,7 @@ export function CommandRunCard({
     ? (isDirectory ? path || searchQuery || '.' : searchQuery || path || toolTitle)
     : isCommand
     ? commandTitle
+    : path && destination ? `${path} → ${destination}`
     : isEdit && paths.length > 1 ? `${paths.length} files`
     : (path || mcpTitle || toolTitle);
 
@@ -290,7 +321,7 @@ export function CommandRunCard({
     : operation;
   const accessibleTarget = category === 'tool' && operation === toolName ? `${operation}${target ? ` ${target}` : ''}` : target || operation;
 
-  const targetName = isEdit && status === 'completed' && path === target ? target.split(/[\\/]/).pop() || target : target;
+  const targetName = isEdit && status === 'completed' && path === target ? fileName(target) : target;
   const preview = targetName.length > 512 ? targetName.slice(0, 512) + '…' : targetName;
   const hasOutput = Boolean(stdout || stderr);
   const hasShell = isCommand && command && status === 'completed' && exitCode === 0 && !isError;
@@ -352,7 +383,7 @@ export function CommandRunCard({
   function formatDuration(ms?: number) {
     if (ms === undefined || ms === null || !Number.isFinite(ms) || ms < 0) return null;
     if (ms < 1000) return `${Math.round(ms)}ms`;
-    return `${(ms / 1000).toFixed(1)}s`;
+    return ms < 60_000 ? `${(ms / 1000).toFixed(1)}s` : formatWorkDuration(ms);
   }
 
   const renderStatusBadge = () => {
@@ -381,19 +412,20 @@ export function CommandRunCard({
   const searchSummary = isSearch && status === 'completed' && searchResultCount !== undefined
     ? `${searchResultCount} ${searchResultCount === 1 ? 'result' : 'results'}${partialSearch ? ' shown' : ''}` : null;
   return <>
-    <details
+    <Disclosure
       className={`command-run-card ${status} tool-record`}
       data-testid="command-run-card"
       data-kind={category}
       open={detailsOpen}
-      onToggle={e => { const open = e.currentTarget.open; setExpanded(open); if (open) setInspected(true); }}
+      onOpenChange={open => {
+        if (!hasDetails) return;
+        setInspected(true);
+        setExpanded(open);
+        onInspect?.(open);
+      }}
     >
       {/* Title Bar */}
-      <summary className="card-header" aria-label={`${displayVerb} ${accessibleTarget}`} onClick={event => {
-        if ((event.target as Element).closest('button')) return;
-        event.preventDefault();
-        if (hasDetails) { setInspected(true); setExpanded(!detailsOpen); onInspect?.(!detailsOpen); }
-      }}>
+      <summary className="card-header" aria-label={`${displayVerb} ${accessibleTarget}`}>
         <div className="header-left">
           <TraceIcon kind={category} size={17} live={running && isCommand} />
           <span ref={running ? pauseHiddenMotion : undefined}
@@ -421,6 +453,7 @@ export function CommandRunCard({
         </div>
 
         {hasDetails && <ChevronRight size={14} className="trace-chevron" aria-hidden="true" />}
+        {status === 'failed' && error && !detailsOpen && error !== `Exited with code ${exitCode}.` && <span className="activity-reason">{error.split('\n', 1)[0]}</span>}
       </summary>
 
       {hasDetails && (detailsOpen || inspected) && <div className="card-body">
@@ -521,7 +554,7 @@ export function CommandRunCard({
           )}
 
           {activeTab === 'diff' && hasEdits && <div className="patch-edits">
-            {edits?.map((edit, index) => <PatchEdit key={index} edit={edit} />)}
+            {edits?.map((edit, index) => <PatchEdit key={index} edit={edit} initiallyOpen={edits.length === 1} />)}
           </div>}
           {activeTab === 'diff' && !hasEdits && diff && (
             <div className="diff-viewport" data-testid="diff-viewport">
@@ -661,29 +694,25 @@ export function CommandRunCard({
           </div>}
         </details>}
       </div>}
-    </details>
+    </Disclosure>
     {copyError && <p role="alert" className="code-block-copy-error">Could not copy. Select the text and copy it manually.</p>}
   </>;
 }
 
+const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
 
-function DiffCounts({ added, removed }: { added: number; removed: number }) {
-  return <span className="trace-diff-counts">
-    <span className="diff-added">+{added}</span>{' '}
-    <span className="diff-removed">−{removed}</span>
-  </span>;
-}
-
-function PatchEdit({ edit }: { edit: ChangedFile }) {
-  const [open, setOpen] = useState(false);
+function PatchEdit({ edit, initiallyOpen }: { edit: ChangedFile; initiallyOpen: boolean }) {
+  const [open, setOpen] = useState(initiallyOpen);
   const counts = useMemo(() => edit.diff && diffCounts(edit.diff), [edit.diff]);
   const path = edit.destination || edit.path;
-  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+  const [inspected, setInspected] = useState(initiallyOpen);
+  return <Disclosure open={open} onOpenChange={next => { setOpen(next); setInspected(true); }}>
     <summary>
       <TraceIcon kind="edit" size={16} />
-      <span>Edited <span className="patch-name" title={path}>{path.split(/[\\/]/).pop()}</span></span>
+      <span>{changeWords(changeKind(edit)).done} <span className="patch-name" title={path}>{fileName(path)}</span></span>
       {counts && <DiffCounts {...counts} />}
+      <ChevronRight size={14} className="trace-chevron" aria-hidden="true" />
     </summary>
-    {open && <div className="diff-viewport">{edit.diff ? <DiffLines diff={edit.diff} path={path} /> : <p>{edit.kind} · {path}</p>}</div>}
-  </details>;
+    {(open || inspected) && <div className="diff-viewport">{edit.diff ? <DiffLines diff={edit.diff} path={path} /> : <p>{path} · No line changes were recorded.</p>}</div>}
+  </Disclosure>;
 }

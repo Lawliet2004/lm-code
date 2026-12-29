@@ -1,3 +1,4 @@
+import { discardEditorCopy, recoveryFiles } from '../lib/editorRecovery';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,6 +19,9 @@ const mocks = vi.hoisted(() => ({
   editorSave: vi.fn(),
   closeHandlers: [] as ((event: { preventDefault: () => void }) => Promise<void>)[],
   destroy: vi.fn(),
+  finishQuit: vi.fn(),
+  hideToTray: vi.fn(),
+  quit: undefined as (() => void) | undefined,
   terminalMounts: [] as string[],
   terminalRoots: [] as (string | undefined)[],
 }));
@@ -27,6 +31,9 @@ vi.mock('../lib/api', () => ({
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   api: {
     getWorkspace: mocks.getWorkspace,
+    onQuitRequested: async (fn: () => void) => { mocks.quit = fn; return () => { mocks.quit = undefined; }; },
+    finishQuit: mocks.finishQuit,
+    hideToTray: mocks.hideToTray,
     workspaceGit: mocks.workspaceGit,
     workspaceSearch: mocks.workspaceSearch,
     setWorkspace: mocks.setWorkspace,
@@ -87,6 +94,10 @@ vi.mock('./EditorTree', () => ({
 describe('WorkspacePanel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.hideToTray.mockResolvedValue(false);
+    for (const root of ['/project', 'C:/workspace']) {
+      for (const path of recoveryFiles(root)) discardEditorCopy(root, path);
+    }
     mocks.terminalMounts.length = 0;
     mocks.terminalRoots.length = 0;
     mocks.closeHandlers.length = 0;
@@ -106,6 +117,53 @@ describe('WorkspacePanel', () => {
       detectedFormat: 'png',
     });
     mocks.editorSave.mockResolvedValue({ content: 'changed', sha256: 'saved' });
+  });
+
+  it('previews a cited line without replacing the terminal and opens it in the editor on demand', async () => {
+    const show = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal');
+    const close = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'close');
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value(this: HTMLDialogElement) { this.open = true; } });
+    Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value(this: HTMLDialogElement) { this.open = false; } });
+    try {
+      const base = { busy: false, workspacePath: '/repo', revision: 'p:c' };
+      const { rerender } = render(<WorkspacePanel {...base} panelRequest={{ kind: 'terminal', seq: 1 }} />);
+      await screen.findByTestId('terminal-panel');
+      const preview = (seq: number) => rerender(<WorkspacePanel {...base} panelRequest={{ kind: 'file', preview: true, path: 'src/a.ts', line: 9, seq }} />);
+      preview(2);
+      const dialog = await screen.findByRole('dialog', { name: 'File preview' });
+      expect(await within(dialog).findByLabelText('Code')).toHaveAttribute('data-focus-line', '9');
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.getByTestId('terminal-panel')).toBeVisible();
+      preview(3);
+      fireEvent.click(await screen.findByText('Open in editor'));
+      expect(await screen.findByRole('tab', { name: /a.ts/ })).toBeInTheDocument();
+      expect(mocks.editorSave).not.toHaveBeenCalled();
+    } finally {
+      if (show) Object.defineProperty(HTMLDialogElement.prototype, 'showModal', show);
+      else Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
+      if (close) Object.defineProperty(HTMLDialogElement.prototype, 'close', close);
+      else Reflect.deleteProperty(HTMLDialogElement.prototype, 'close');
+    }
+  });
+
+  it('keeps historical patches separate from live status and reports incomplete edits', async () => {
+    const source = vi.fn();
+    const turn = { conversationId: 'c', turnId: 't', files: [{ path: 'a.ts', openPath: 'a.ts', kind: 'write' as const,
+      added: 2, removed: 1, missing: 1, missingToolIds: ['c3'], diffs: [{id: 'a', toolId: 'c1', diff: '+first'}, {id: 'b', toolId: 'c2', diff: '+second'}] }] };
+    render(<WorkspacePanel draftOwner="c" onReviewSource={source} busy={false} workspacePath="/repo" revision="p:c" panelRequest={{ kind: 'review', turn, seq: 1 }} />);
+    const review = await screen.findByLabelText('Turn changes');
+    expect(review).toHaveTextContent('Missing line diff');
+    expect(review).toHaveTextContent('Edit 2 of 2');
+    fireEvent.click(screen.getByLabelText('Show edit 2 of a.ts in chat'));
+    expect(source).toHaveBeenCalledWith('t', 'c2');
+    fireEvent.click(screen.getByText('Show edit without patch 1 in chat'));
+    expect(source).toHaveBeenCalledWith('t', 'c3');
+    expect(mocks.workspaceGit).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Filter turn changes'), { target: { value: 'unrelated' } });
+    expect(review).toHaveTextContent('No matching changes');
+    fireEvent.click(screen.getByText('Workspace changes'));
+    await waitFor(() => expect(mocks.workspaceGit).toHaveBeenCalled());
   });
 
   const renderPanel = () => render(<WorkspacePanel busy={false} revision="proj:conv-1" />);
@@ -365,6 +423,72 @@ describe('WorkspacePanel', () => {
     await waitFor(() => expect(mocks.workspaceGit).toHaveBeenCalledTimes(2));
     expect(await screen.findByText('M src/app.ts')).toBeInTheDocument();
     expect(await screen.findByText('+changed')).toBeInTheDocument();
+  });
+
+  it('hides without discarding and closes all windows only after confirming', async () => {
+    mocks.hideToTray.mockResolvedValueOnce(true);
+    render(<WorkspacePanel busy={false} workspacePath="/project" revision="p:c"
+      panelRequest={{ kind: 'file', seq: 1, path: 'src/a.ts' }} />);
+    fireEvent.change(await screen.findByLabelText('Code'), { target: { value: 'changed' } });
+    await act(async () => mocks.closeHandlers[0]({ preventDefault: vi.fn() }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(mocks.finishQuit).not.toHaveBeenCalled();
+    expect(recoveryFiles('/project')).toContain('src/a.ts');
+    act(() => { void mocks.closeHandlers[0]({ preventDefault: vi.fn() }); });
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
+    await waitFor(() => expect(mocks.finishQuit).toHaveBeenCalledOnce());
+    expect(recoveryFiles('/project')).toEqual([]);
+  });
+
+  it('checks all buffers again when a save finishes and coalesces repeated quit requests', async () => {
+    const panel = (seq: number, path: string) => <WorkspacePanel busy={false} workspacePath="/project" revision="p:c"
+      panelRequest={{ kind: 'file', seq, path }} />;
+    const { rerender } = render(panel(1, 'src/a.ts'));
+    const first = await screen.findByLabelText('Code');
+    fireEvent.change(first, { target: { value: 'one' } });
+    rerender(panel(2, 'src/b.ts'));
+    await waitFor(() => expect(screen.getAllByLabelText('Code')).toHaveLength(2));
+    const second = screen.getAllByLabelText('Code').find(editor => editor !== first)!;
+    fireEvent.change(second, { target: { value: 'two' } });
+    // Keep A active so the saved editor stays mounted during the B write.
+    fireEvent.click(screen.getByRole('tab', { name: /a\.ts/ }));
+    let finish!: (doc: { sha256: string }) => void;
+    mocks.editorSave.mockResolvedValueOnce({ sha256: 'saved-one' }).mockImplementationOnce(
+      () => new Promise(resolve => { finish = resolve; }));
+    act(() => mocks.quit!());
+    fireEvent.click(await screen.findByRole('button', { name: 'Save all' }));
+    await waitFor(() => expect(mocks.editorSave).toHaveBeenCalledTimes(2));
+    act(() => mocks.quit!());
+    expect(first).toBeVisible();
+    fireEvent.change(first, { target: { value: 'newer edit' } });
+    await act(async () => finish({ sha256: 'saved-two' }));
+    expect(mocks.finishQuit).not.toHaveBeenCalled();
+    expect(recoveryFiles('/project')).toEqual(['src/a.ts']);
+    act(() => mocks.quit!());
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mocks.finishQuit).toHaveBeenCalledOnce());
+    expect(mocks.editorSave).toHaveBeenLastCalledWith('/project', 'src/a.ts', 'newer edit', 'saved-one');
+    expect(mocks.hideToTray).not.toHaveBeenCalled();
+  });
+
+  it('guards tray quit and leaves the editor open after cancelled or failed saves', async () => {
+    const user = userEvent.setup();
+    render(<WorkspacePanel busy={false} revision="p:c" />);
+    fireEvent.keyDown(window, { key: 'p', ctrlKey: true });
+    await user.click(screen.getByRole('button', { name: 'main.ts' }));
+    fireEvent.change(await screen.findByLabelText('Code'), { target: { value: 'changed' } });
+    act(() => mocks.quit!());
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }));
+    expect(mocks.finishQuit).not.toHaveBeenCalled();
+    mocks.editorSave.mockRejectedValueOnce(new Error('disk changed'));
+    act(() => mocks.quit!());
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Save' }));
+    expect(mocks.finishQuit).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Code')).toHaveValue('changed');
+    act(() => mocks.quit!());
+    await user.click(await screen.findByRole('button', { name: 'Discard changes' }));
+    await waitFor(() => expect(mocks.finishQuit).toHaveBeenCalledTimes(1));
   });
 
   it('keeps unsaved edits while Settings hides the inspector and protects tab close', async () => {

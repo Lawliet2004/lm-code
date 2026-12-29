@@ -1,0 +1,75 @@
+.providers-tab { --line: var(--settings-line, var(--border)); }
+.providers-tab .provider-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+.provider-heading h3, .provider-empty h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.provider-sub { margin: 3px 0 0; color: var(--secondary); font-size: 12.5px; line-height: 1.5; }
+.provider-sub strong { color: var(--text); font-weight: 500; }
+.provider-subheading { margin: 28px 0 0; font-size: 14px; }
+.provider-list { display: grid; gap: 14px; margin-top: 12px; }
+.providers-tab .provider-card {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--settings-panel, var(--surface));
+}
+.provider-card-head { display: flex; align-items: center; gap: 12px; padding: 14px 18px 0; }
+.provider-icon { display: grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: 8px; background: var(--overlay); }
+.provider-title { flex: 1; min-width: 0; }
+.provider-title strong { display: block; font-size: 14px; font-weight: 600; }
+.provider-title small { display: block; overflow: hidden; color: var(--secondary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.provider-title code { font-size: 11.5px; }
+.provider-chip { flex: none; padding: 2px 9px; border-radius: var(--radius-pill); background: var(--overlay); color: var(--secondary); font-size: 11.5px; font-weight: 500; white-space: nowrap; }
+.provider-chip.verified { background: var(--accent-soft); color: var(--accent); }
+.provider-meta { margin: 6px 18px 12px 62px; color: var(--secondary); font-size: 12px; }
+.provider-models { margin: 0; padding: 0; border-top: 1px solid var(--line); list-style: none; }
+.provider-model { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 7px 18px; }
+.provider-model + .provider-model { border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+.provider-model:hover { background: var(--hover); }
+.provider-model .secondary { padding: 4px 10px; font-size: 12px; }
+.provider-model-info { flex: 1; min-width: 0; }
+.provider-model-info strong { display: block; overflow-wrap: anywhere; font-size: 13px; font-weight: 500; }
+.provider-model-info small { color: var(--secondary); font-size: 12px; }
+.provider-model-search { display: grid; gap: 6px; margin: 0; padding: 0 18px 12px; color: var(--secondary); font-size: 12px; }
+.providers-tab .provider-card > .provider-hint { margin: 0; padding: 10px 18px; border-top: 1px solid var(--line); color: var(--secondary); font-size: 12px; line-height: 1.5; }
+.provider-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--line); }
+.provider-actions .secondary { padding: 6px 12px; font-size: 12.5px; }
+.provider-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; }
+.provider-empty { display: grid; justify-items: center; gap: 8px; padding: 32px 20px; border: 1px dashed var(--line); border-radius: 12px; text-align: center; }
+.provider-empty p { margin: 0 0 6px; color: var(--secondary); font-size: 13px; }
+.provider-more { display: block; width: 100%; padding: 10px 18px; border: 0; border-top: 1px solid var(--line); background: transparent; color: var(--secondary); font: 500 12.5px/1.4 var(--font-ui); text-align: left; }
+.provider-more:hover { background: var(--hover); color: var(--text); }
+
+/* Add or edit a provider. The fieldset gap sets the spacing between fields. */
+.provider-editor label { margin-bottom: 0; }
+.provider-key-row,
+.provider-model-head { display: flex; align-items: center; gap: 8px; }
+.provider-key-row input,
+.provider-model-head input { flex: 1; min-width: 0; }
+.provider-key-row button,
+.provider-model-head button { flex: none; }
+.provider-key-row button { display: inline-flex; align-items: center; gap: 6px; }
+.provider-editor .provider-models-edit { gap: 12px; padding-top: 4px; }
+.provider-model-edit {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--settings-line, var(--border));
+  border-radius: 10px;
+}
+.provider-model-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); align-items: end; gap: 12px; }
+.provider-model-edit > details { min-width: 0; }
+.provider-model-edit > details > summary { color: var(--secondary); font-size: 12.5px; cursor: pointer; }
+.provider-model-edit > details[open] > :not(summary) { margin-top: 10px; }
+.provider-editor .provider-hint { margin: 6px 0 0; color: var(--secondary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.provider-model-toolbar,
+.provider-editor-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.provider-editor-actions { justify-content: flex-end; }
+.provider-preview-note { margin: 0; color: var(--secondary); font-size: 12.5px; }

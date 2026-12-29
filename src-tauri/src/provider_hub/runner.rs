@@ -7,16 +7,16 @@
 
 use crate::{
     agent_run::{RunRecord, RunState},
-    chat::{ChatEvent, ToolStreamEvent},
+    chat::ChatEvent,
     provider_hub::{
         config::{
             conversation_override, load_config, load_external_session, resolve_instance_env,
             save_external_session, set_conversation_override,
         },
-        drivers::registry,
-        registry::{NativeTurnContext, ProviderDriver},
+        drivers::{native::Turn, registry},
+        registry::{NativeTurnContext, ProtocolTurnResult, ProviderDriver},
         types::{
-            CliInvocation, ConversationProviderOverride, ExternalEvent, ProviderInstanceConfig,
+            ConversationProviderOverride, ExternalEvent,
         },
     },
     store::PendingTurn,
@@ -56,45 +56,207 @@ fn looks_like_stale_session_error(message: &str) -> bool {
             || lower.contains("does not exist"))
 }
 
-struct SubprocessRunResult {
-    usage: Vec<crate::inference::InferenceUsage>,
-    answer: String,
-    reasoning: String,
-    session_id: Option<String>,
-    cancelled: bool,
-    error: Option<String>,
-    exited_ok: bool,
+/// Owns the agent's stdin: the prompt first, then one JSON line per reply for
+/// interactive agents. Dropping the sender closes stdin, which ends the turn.
+fn spawn_stdin_writer(
+    mut stdin: tokio::process::ChildStdin,
+    prompt: String,
+    mut replies: tokio::sync::mpsc::UnboundedReceiver<String>,
+) -> tokio::task::JoinHandle<Result<(), String>> {
+    tokio::spawn(async move {
+        let written = tokio::time::timeout(Duration::from_secs(60), async {
+            stdin.write_all(prompt.as_bytes()).await?;
+            stdin.flush().await
+        })
+        .await;
+        let mut result = match written {
+            Ok(result) => result,
+            Err(_) => return Err("input timed out".into()),
+        };
+        while result.is_ok() {
+            let Some(line) = replies.recv().await else {
+                break;
+            };
+            result = async {
+                stdin.write_all(line.as_bytes()).await?;
+                stdin.write_all(b"\n").await?;
+                stdin.flush().await
+            }
+            .await;
+        }
+        let _ = stdin.shutdown().await;
+        match result {
+            // Some CLIs close stdin early and still return a valid result.
+            Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
+                Err(format!("input failed: {error}"))
+            }
+            _ => Ok(()),
+        }
+    })
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn execute_cli_attempt(
-    state: &AppState,
-    driver: &dyn ProviderDriver,
-    instance: &ProviderInstanceConfig,
-    conversation_id: &str,
-    run: &RunRecord,
-    assistant_id: &str,
-    invocation: &CliInvocation,
-    initial_session: Option<String>,
-    channel: &Channel<ChatEvent>,
-    cancellation: &mut tokio::sync::watch::Receiver<bool>,
-    seq: &mut u32,
-    started: Instant,
-) -> Result<SubprocessRunResult, String> {
-    if *cancellation.borrow() {
-        return Ok(SubprocessRunResult {
-            usage: Vec::new(),
-            answer: String::new(),
-            reasoning: String::new(),
-            session_id: initial_session,
-            cancelled: true,
-            error: None,
-            exited_ok: false,
-        });
+/// Ask the agent to stop so it can save its session, then insist.
+async fn stop_child(child: &mut Box<dyn process_wrap::tokio::ChildWrapper>) {
+    #[cfg(unix)]
+    if let Some(pid) = child
+        .id()
+        .and_then(|pid| rustix::process::Pid::from_raw(pid as i32))
+    {
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM);
+        if tokio::time::timeout(Duration::from_millis(1500), child.wait())
+            .await
+            .is_ok()
+        {
+            return;
+        }
+    }
+    let _ = child.start_kill();
+}
+
+/// Keep journal rows small when an agent writes a large file. The recorded
+/// diff is built from the full value first.
+fn bounded_arguments(mut value: serde_json::Value) -> serde_json::Value {
+    const MAX_ARGUMENT: usize = 16 * 1024;
+    match &mut value {
+        serde_json::Value::String(text) if text.len() > MAX_ARGUMENT => {
+            let mut short = String::new();
+            push_bounded(&mut short, text, MAX_ARGUMENT);
+            short.push_str("\n… truncated …");
+            *text = short;
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                *item = bounded_arguments(item.take());
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for item in map.values_mut() {
+                *item = bounded_arguments(item.take());
+            }
+        }
+        _ => {}
+    }
+    value
+}
+
+/// Answer one `can_use_tool` style request from an interactive agent.
+async fn answer_control_request(
+    turn: &mut Turn<'_>,
+    closed: &mut HashSet<String>,
+    message: &serde_json::Value,
+) -> Result<String, String> {
+    let request = &message["request"];
+    let request_id = &message["request_id"];
+    if request["subtype"] != "can_use_tool" {
+        return Ok(json!({"type":"control_response","response":{
+            "subtype":"error","request_id":request_id,
+            "error":"LM Code does not support this request."
+        }})
+        .to_string());
+    }
+    let name = request["tool_name"].as_str().unwrap_or("tool");
+    let id = request["tool_use_id"].as_str().unwrap_or(name).to_owned();
+    let mut input = request["input"].clone();
+    let deny = |text: &str| json!({"behavior":"deny","message":text});
+    let plan_mode = matches!(turn.ctx.approval_mode, "plan" | "read-only");
+    let decision = if name == "AskUserQuestion" {
+        let mut answers = serde_json::Map::new();
+        for question in input["questions"].as_array().into_iter().flatten() {
+            let Some(text) = question["question"].as_str() else {
+                continue;
+            };
+            let options: Vec<_> = question["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|option| option["label"].as_str())
+                .collect();
+            if let Some(answer) = turn.ask(text, &options).await? {
+                answers.insert(text.into(), json!(answer));
+            }
+        }
+        if answers.is_empty() {
+            deny("The user did not answer. Continue with a sensible default or stop.")
+        } else {
+            input["answers"] = answers.into();
+            json!({"behavior":"allow","updatedInput":input})
+        }
+    } else if name == "ExitPlanMode" && plan_mode {
+        // The plan is the answer of a planning turn. Show it, and let the user
+        // decide in the composer instead of recording a failed tool.
+        if let Some(plan) = input["plan"].as_str().filter(|plan| !plan.trim().is_empty()) {
+            let separator = if turn.result.answer.is_empty() { "" } else { "\n\n" };
+            turn.delta(&format!("{separator}{plan}"), false);
+        }
+        turn.finish(&id, Some(0), None, json!({}));
+        closed.insert(id);
+        deny("The plan was shown to the user. End your turn now and wait for their reply.")
+    } else if turn.approve(&id, name, &input).await? {
+        json!({"behavior":"allow","updatedInput":input})
+    } else if plan_mode {
+        deny("Plan mode is read-only. Continue without this tool.")
+    } else {
+        deny("The user denied this action. Do not retry it.")
+    };
+    Ok(json!({"type":"control_response","response":{
+        "subtype":"success","request_id":request_id,"response":decision
+    }})
+    .to_string())
+}
+
+/// Text state that decides when streamed prose needs a paragraph break and
+/// when a repeated whole block must be skipped.
+#[derive(Default)]
+struct Block {
+    pending_break: bool,
+    streamed: bool,
+}
+
+impl Block {
+    fn append(&mut self, turn: &mut Turn<'_>, text: &str, thought: bool) {
+        let current = if thought {
+            &turn.result.reasoning
+        } else {
+            &turn.result.answer
+        };
+        let needs_break =
+            self.pending_break && !current.is_empty() && !current.ends_with("\n\n");
+        self.pending_break = false;
+        if needs_break {
+            turn.delta(&format!("\n\n{text}"), thought);
+        } else {
+            turn.delta(text, thought);
+        }
     }
 
-    let label = instance.effective_display_name();
-    let activity_label = format!("Running {label}…");
+    fn snapshot(&mut self, turn: &mut Turn<'_>, text: &str, thought: bool) {
+        let current = if thought {
+            &turn.result.reasoning
+        } else {
+            &turn.result.answer
+        };
+        if std::mem::take(&mut self.streamed) || current.trim_end().ends_with(text.trim()) {
+            return;
+        }
+        self.pending_break = true;
+        self.append(turn, text, thought);
+    }
+}
+
+/// Run one JSONL agent process, recording it exactly like a protocol agent.
+async fn execute_cli_attempt(
+    driver: &dyn ProviderDriver,
+    ctx: NativeTurnContext<'_>,
+) -> Result<ProtocolTurnResult, String> {
+    let invocation = ctx.invocation;
+    let session = ctx.resume_session_id.map(str::to_owned);
+    let mut turn = Turn::open(ctx, session);
+    if *turn.ctx.cancellation.borrow() {
+        turn.result.cancelled = true;
+        return Ok(turn.complete());
+    }
+
+    let label = turn.ctx.instance.effective_display_name().to_string();
     let mut command = Command::new(&invocation.executable);
     command
         .args(&invocation.args)
@@ -134,17 +296,13 @@ async fn execute_cli_attempt(
     })?;
 
     // Drain both output pipes while the child consumes a potentially large prompt.
-    let input = child.stdin().take().zip(invocation.stdin_prompt.as_deref());
-    let mut input_pending = input.is_some();
-    let write_prompt = async move {
-        if let Some((mut stdin, prompt)) = input {
-            stdin.write_all(prompt.as_bytes()).await?;
-            stdin.shutdown().await?;
-        }
-        Ok::<_, std::io::Error>(())
-    };
-    let write_prompt = tokio::time::timeout(Duration::from_secs(60), write_prompt);
-    tokio::pin!(write_prompt);
+    let (reply_tx, reply_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut replies = invocation.interactive.then_some(reply_tx);
+    let mut writer = child
+        .stdin()
+        .take()
+        .zip(invocation.stdin_prompt.clone())
+        .map(|(stdin, prompt)| spawn_stdin_writer(stdin, prompt, reply_rx));
 
     let stdout = child
         .stdout()
@@ -162,345 +320,192 @@ async fn execute_cli_attempt(
 
     let mut reader = BufReader::new(stdout);
     let mut line_buf = Vec::new();
-    let mut usage = Vec::new();
     let mut reported_steps = HashSet::new();
-    let mut answer = String::new();
-    let mut reasoning = String::new();
+    let mut closed: HashSet<String> = HashSet::new();
     let mut fallback_plain = String::new();
-    let mut captured_session = initial_session;
     let mut last_error: Option<String> = None;
-    let mut cancelled = false;
-    let mut saw_text_deltas = false;
-    let mut active_tools: HashSet<String> = HashSet::new();
-    let mut last_checkpoint = Instant::now();
-    let checkpoint_interval = Duration::from_millis(500);
+    let mut answer = Block::default();
+    let mut thought = Block::default();
+    const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
+    const MAX_REASONING_BYTES: usize = 2 * 1024 * 1024;
+    const MAX_FALLBACK_BYTES: usize = 256 * 1024;
+    const IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 
-    loop {
-        if *cancellation.borrow() {
-            cancelled = true;
-            let _ = child.start_kill();
+    'output: loop {
+        if *turn.ctx.cancellation.borrow() {
+            turn.result.cancelled = true;
             break;
         }
         line_buf.clear();
         let mut bounded = (&mut reader).take(MAX_LINE_BYTES as u64 + 1);
-        let read_result = tokio::select! {
-            biased;
-            _ = cancellation.changed() => {
-                cancelled = true;
-                let _ = child.start_kill();
-                break;
-            }
-            result = &mut write_prompt, if input_pending => {
-                input_pending = false;
-                match result {
-                    Ok(Ok(())) => continue,
-                    // Some CLIs close stdin early and still return a valid result.
-                    Ok(Err(error)) if error.kind() == std::io::ErrorKind::BrokenPipe => continue,
-                    Ok(Err(error)) => last_error = Some(format!("Failed writing {label} input: {error}")),
-                    Err(_) => last_error = Some(format!("{label} input timed out.")),
+        let idle_deadline = tokio::time::Instant::now() + IDLE_TIMEOUT;
+        // Keep the same read (including any partial JSON) and idle deadline
+        // when stdin finishes while stdout is mid-event.
+        let read_result = {
+            let read = bounded.read_until(b'\n', &mut line_buf);
+            tokio::pin!(read);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = turn.ctx.cancellation.changed() => {
+                        turn.result.cancelled = true;
+                        break 'output;
+                    }
+                    _ = tokio::time::sleep_until(idle_deadline) => {
+                        last_error = Some(format!("{label} stopped responding for 10 minutes."));
+                        break 'output;
+                    }
+                    result = async { writer.as_mut().unwrap().await }, if writer.is_some() => {
+                        writer = None;
+                        if let Ok(Err(error)) = result {
+                            last_error = Some(format!("{label} {error}."));
+                            break 'output;
+                        }
+                    }
+                    res = &mut read => break res,
                 }
-                let _ = child.start_kill();
-                break;
             }
-            res = bounded.read_until(b'\n', &mut line_buf) => res,
         };
         match read_result {
             Ok(0) => break,
-            Ok(_) => {
-                if line_buf.len() > MAX_LINE_BYTES {
-                    last_error = Some(format!("{label} output line exceeded 4 MiB."));
-                    let _ = child.start_kill();
-                    break;
-                }
-                let line = String::from_utf8_lossy(&line_buf);
-                let parsed = driver.parse_stream_line(&line);
-                if parsed.is_empty() {
-                    let trimmed = line.trim();
-                    if !trimmed.is_empty() && !trimmed.starts_with('{') {
-                        if !fallback_plain.is_empty() {
-                            fallback_plain.push('\n');
-                        }
-                        fallback_plain.push_str(trimmed);
-                    }
-                    continue;
-                }
-                for event in parsed {
-                    match event {
-                        ExternalEvent::SessionId(id) => {
-                            captured_session = Some(id.clone());
-                            if let Ok(store) = state.database() {
-                                let _ = save_external_session(
-                                    &store,
-                                    conversation_id,
-                                    &instance.id,
-                                    Some(&id),
-                                );
-                            }
-                        }
-                        ExternalEvent::TextDelta(delta) => {
-                            if delta.is_empty() {
-                                continue;
-                            }
-                            saw_text_deltas = true;
-                            answer.push_str(&delta);
-                            *seq += 1;
-                            let _ = channel.send(ChatEvent::new(
-                                run,
-                                Some("external_harness"),
-                                *seq,
-                                &activity_label,
-                                assistant_id,
-                                &delta,
-                                "",
-                                None,
-                                None,
-                            ));
-                            if last_checkpoint.elapsed() >= checkpoint_interval {
-                                if let Ok(store) = state.database() {
-                                    let _ = store.update_message(
-                                        assistant_id,
-                                        &answer,
-                                        &reasoning,
-                                        "streaming",
-                                    );
-                                }
-                                last_checkpoint = Instant::now();
-                            }
-                        }
-                        ExternalEvent::TextSnapshot(snapshot_text) => {
-                            if snapshot_text.is_empty() || saw_text_deltas {
-                                continue;
-                            }
-                            let delta = if !answer.is_empty() {
-                                format!("\n\n{snapshot_text}")
-                            } else {
-                                snapshot_text
-                            };
-                            answer.push_str(&delta);
-                            *seq += 1;
-                            let _ = channel.send(ChatEvent::new(
-                                run,
-                                Some("external_harness"),
-                                *seq,
-                                &activity_label,
-                                assistant_id,
-                                &delta,
-                                "",
-                                None,
-                                None,
-                            ));
-                            if last_checkpoint.elapsed() >= checkpoint_interval {
-                                if let Ok(store) = state.database() {
-                                    let _ = store.update_message(
-                                        assistant_id,
-                                        &answer,
-                                        &reasoning,
-                                        "streaming",
-                                    );
-                                }
-                                last_checkpoint = Instant::now();
-                            }
-                        }
-                        ExternalEvent::TextFinal(final_text) => {
-                            if answer.is_empty() && !final_text.is_empty() {
-                                answer = final_text.clone();
-                                *seq += 1;
-                                let _ = channel.send(ChatEvent::new(
-                                    run,
-                                    Some("external_harness"),
-                                    *seq,
-                                    &activity_label,
-                                    assistant_id,
-                                    &final_text,
-                                    "",
-                                    None,
-                                    None,
-                                ));
-                                if let Ok(store) = state.database() {
-                                    let _ = store.update_message(
-                                        assistant_id,
-                                        &answer,
-                                        &reasoning,
-                                        "streaming",
-                                    );
-                                }
-                                last_checkpoint = Instant::now();
-                            }
-                        }
-                        ExternalEvent::ReasoningDelta(chunk) => {
-                            if chunk.is_empty() {
-                                continue;
-                            }
-                            if !reasoning.is_empty() && !reasoning.ends_with('\n') {
-                                reasoning.push('\n');
-                            }
-                            reasoning.push_str(&chunk);
-                            *seq += 1;
-                            let _ = channel.send(ChatEvent::new(
-                                run,
-                                Some("external_harness"),
-                                *seq,
-                                &format!("{label} is thinking…"),
-                                assistant_id,
-                                "",
-                                &chunk,
-                                None,
-                                None,
-                            ));
-                        }
-                        ExternalEvent::ToolStarted {
-                            call_id,
-                            name,
-                            command,
-                            arguments,
-                        } => {
-                            active_tools.insert(call_id.clone());
-                            *seq += 1;
-                            let mut ev = ChatEvent::new(
-                                run,
-                                Some("external_tool"),
-                                *seq,
-                                &format!("{label}: {name}"),
-                                assistant_id,
-                                "",
-                                "",
-                                None,
-                                None,
-                            );
-                            ev.state = Some("ExecutingTools".into());
-                            ev.tool_stream = Some(ToolStreamEvent::Started {
-                                tool_call_id: call_id,
-                                tool_name: name,
-                                command,
-                                language: None,
-                                cwd: Some(invocation.cwd.to_string_lossy().into_owned()),
-                                arguments,
-                            });
-                            let _ = channel.send(ev);
-                        }
-                        ExternalEvent::ToolOutput {
-                            call_id,
-                            stream,
-                            chunk,
-                        } => {
-                            *seq += 1;
-                            let mut ev = ChatEvent::new(
-                                run,
-                                Some("external_tool"),
-                                *seq,
-                                &activity_label,
-                                assistant_id,
-                                "",
-                                "",
-                                None,
-                                None,
-                            );
-                            ev.tool_stream = Some(ToolStreamEvent::OutputChunk {
-                                tool_call_id: call_id,
-                                stream,
-                                chunk,
-                            });
-                            let _ = channel.send(ev);
-                        }
-                        ExternalEvent::ToolFinished {
-                            call_id,
-                            exit_code,
-                            output,
-                            error,
-                        } => {
-                            if !active_tools.contains(&call_id) {
-                                active_tools.insert(call_id.clone());
-                                *seq += 1;
-                                let mut start_ev = ChatEvent::new(
-                                    run,
-                                    Some("external_tool"),
-                                    *seq,
-                                    &activity_label,
-                                    assistant_id,
-                                    "",
-                                    "",
-                                    None,
-                                    None,
-                                );
-                                start_ev.tool_stream = Some(ToolStreamEvent::Started {
-                                    tool_call_id: call_id.clone(),
-                                    tool_name: "tool".into(),
-                                    command: None,
-                                    language: None,
-                                    cwd: Some(invocation.cwd.to_string_lossy().into_owned()),
-                                    arguments: json!({}),
-                                });
-                                let _ = channel.send(start_ev);
-                            }
-                            if let Some(text) = output.filter(|s| !s.is_empty()) {
-                                *seq += 1;
-                                let mut out_ev = ChatEvent::new(
-                                    run,
-                                    Some("external_tool"),
-                                    *seq,
-                                    &activity_label,
-                                    assistant_id,
-                                    "",
-                                    "",
-                                    None,
-                                    None,
-                                );
-                                out_ev.tool_stream = Some(ToolStreamEvent::OutputChunk {
-                                    tool_call_id: call_id.clone(),
-                                    stream: "stdout".into(),
-                                    chunk: text,
-                                });
-                                let _ = channel.send(out_ev);
-                            }
-                            *seq += 1;
-                            let mut fin_ev = ChatEvent::new(
-                                run,
-                                Some("external_tool"),
-                                *seq,
-                                &activity_label,
-                                assistant_id,
-                                "",
-                                "",
-                                None,
-                                None,
-                            );
-                            fin_ev.tool_stream = Some(ToolStreamEvent::Finished {
-                                tool_call_id: call_id,
-                                exit_code,
-                                duration_ms: started.elapsed().as_millis(),
-                                error,
-                            });
-                            let _ = channel.send(fin_ev);
-                        }
-                        ExternalEvent::StepUsage {
-                            id,
-                            usage: counters,
-                        } => {
-                            if id.is_none_or(|id| reported_steps.insert(id)) {
-                                usage.push(counters);
-                            }
-                        }
-                        ExternalEvent::Usage(raw) => {
-                            let mut counters = crate::inference::InferenceUsage::default();
-                            counters.observe(&json!({"usage": raw}));
-                            if counters.reported() {
-                                usage = vec![counters];
-                            }
-                        }
-                        ExternalEvent::Done => {}
-                        ExternalEvent::Error(msg) => {
-                            last_error = Some(msg);
-                        }
-                    }
-                }
+            Ok(_) if line_buf.len() > MAX_LINE_BYTES => {
+                last_error = Some(format!("{label} output line exceeded 4 MiB."));
+                break;
             }
+            Ok(_) => {}
             Err(error) => {
                 last_error = Some(format!("Failed reading {label} output: {error}"));
                 break;
             }
         }
+        let line = String::from_utf8_lossy(&line_buf);
+        let parsed = driver.parse_stream_line(&line);
+        if parsed.is_empty() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with('{') {
+                if !fallback_plain.is_empty() {
+                    push_bounded(&mut fallback_plain, "\n", MAX_FALLBACK_BYTES);
+                }
+                push_bounded(&mut fallback_plain, trimmed, MAX_FALLBACK_BYTES);
+            }
+            continue;
+        }
+        for event in parsed {
+            match event {
+                // An odd ID must not lose the answer; the session just is not resumable.
+                ExternalEvent::SessionId(id) => {
+                    let _ = turn.set_session(id);
+                }
+                ExternalEvent::BlockStart => {
+                    answer.pending_break = true;
+                    thought.pending_break = true;
+                }
+                ExternalEvent::TextDelta(text) => {
+                    if turn.result.answer.len() + text.len() > MAX_ANSWER_BYTES {
+                        last_error = Some(format!("{label} output exceeded 4 MiB."));
+                        break 'output;
+                    }
+                    answer.streamed = true;
+                    answer.append(&mut turn, &text, false);
+                }
+                ExternalEvent::TextSnapshot(text) => {
+                    if turn.result.answer.len() + text.len() <= MAX_ANSWER_BYTES {
+                        answer.snapshot(&mut turn, &text, false);
+                    }
+                }
+                ExternalEvent::TextFinal(text) => {
+                    if turn.result.answer.is_empty() {
+                        turn.delta(&text, false);
+                    }
+                }
+                ExternalEvent::ReasoningDelta(text) => {
+                    if turn.result.reasoning.len() + text.len() <= MAX_REASONING_BYTES {
+                        thought.streamed = true;
+                        thought.append(&mut turn, &text, true);
+                    }
+                }
+                ExternalEvent::ReasoningSnapshot(text) => {
+                    if turn.result.reasoning.len() + text.len() <= MAX_REASONING_BYTES {
+                        thought.snapshot(&mut turn, &text, true);
+                    }
+                }
+                ExternalEvent::ToolStarted {
+                    call_id,
+                    name,
+                    command,
+                    arguments,
+                } => {
+                    let changes = super::edits::from_arguments(&name, &arguments);
+                    turn.start(&call_id, &name, command, bounded_arguments(arguments));
+                    if let Some(changes) = changes {
+                        turn.changes(&call_id, changes);
+                    }
+                    answer.pending_break = true;
+                    thought.pending_break = true;
+                }
+                ExternalEvent::ToolOutput { call_id, chunk } => {
+                    turn.output(&call_id, &chunk, false);
+                }
+                ExternalEvent::ToolChanges { call_id, changes } => {
+                    turn.changes(&call_id, changes);
+                }
+                ExternalEvent::ToolFinished {
+                    call_id,
+                    exit_code,
+                    output,
+                    error,
+                } => {
+                    if closed.contains(&call_id) {
+                        continue;
+                    }
+                    if !turn.is_active(&call_id) {
+                        turn.start(&call_id, "tool", None, json!({}));
+                    }
+                    if let Some(text) = output {
+                        turn.output(&call_id, &text, true);
+                    }
+                    turn.finish(&call_id, exit_code, error, json!({}));
+                    closed.insert(call_id);
+                }
+                ExternalEvent::ControlRequest(message) => {
+                    match answer_control_request(&mut turn, &mut closed, &message).await {
+                        Ok(reply) => {
+                            if let Some(sender) = &replies {
+                                let _ = sender.send(reply);
+                            }
+                        }
+                        Err(error) => {
+                            last_error = Some(error);
+                            break 'output;
+                        }
+                    }
+                }
+                ExternalEvent::StepUsage {
+                    id,
+                    usage: counters,
+                } => {
+                    if id.is_none_or(|id| reported_steps.insert(id)) {
+                        turn.result.usage.push(counters);
+                    }
+                }
+                ExternalEvent::Usage(raw) => {
+                    let mut counters = crate::inference::InferenceUsage::default();
+                    counters.observe(&json!({"usage": raw}));
+                    if counters.reported() {
+                        turn.result.usage = vec![counters];
+                    }
+                }
+                // Closing stdin tells an interactive agent that no reply follows.
+                ExternalEvent::Done => replies = None,
+                ExternalEvent::Error(message) => last_error = Some(message),
+            }
+        }
     }
 
+    drop(replies);
+    if turn.result.cancelled || last_error.is_some() {
+        stop_child(&mut child).await;
+    }
     let exit_status = tokio::time::timeout(Duration::from_secs(5), child.wait())
         .await
         .ok()
@@ -508,6 +513,9 @@ async fn execute_cli_attempt(
     if exit_status.is_none() {
         let _ = child.start_kill();
         let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+    }
+    if let Some(writer) = writer {
+        writer.abort();
     }
     let stderr_text = match stderr_handle {
         Some(mut handle) => match tokio::time::timeout(Duration::from_secs(2), &mut handle).await {
@@ -520,25 +528,12 @@ async fn execute_cli_attempt(
         None => String::new(),
     };
 
-    if answer.trim().is_empty() && !fallback_plain.trim().is_empty() {
-        answer = fallback_plain;
-        *seq += 1;
-        let _ = channel.send(ChatEvent::new(
-            run,
-            Some("external_harness"),
-            *seq,
-            &activity_label,
-            assistant_id,
-            &answer,
-            "",
-            None,
-            None,
-        ));
+    if turn.result.answer.trim().is_empty() && !fallback_plain.trim().is_empty() {
+        turn.delta(&fallback_plain, false);
     }
-
     let exited_ok = exit_status.is_some_and(|status| status.success());
-    let err = if !exited_ok || last_error.is_some() {
-        Some(last_error.unwrap_or_else(|| {
+    if !turn.result.cancelled && (!exited_ok || last_error.is_some()) {
+        turn.result.error = Some(last_error.unwrap_or_else(|| {
             if !stderr_text.is_empty() {
                 format!("{label} error: {stderr_text}")
             } else {
@@ -550,20 +545,20 @@ async fn execute_cli_attempt(
                         .unwrap_or_else(|| "unknown".into())
                 )
             }
-        }))
-    } else {
-        None
-    };
+        }));
+    }
+    Ok(turn.complete())
+}
 
-    Ok(SubprocessRunResult {
-        usage,
-        answer,
-        reasoning,
-        session_id: captured_session,
-        cancelled,
-        error: err,
-        exited_ok,
-    })
+/// Removes attachment copies however the turn ends.
+struct TempFiles(Vec<PathBuf>);
+
+impl Drop for TempFiles {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// Execute a chat turn against the resolved provider instance (`instance_id`).
@@ -599,21 +594,9 @@ pub async fn run_provider_turn(
                     .into(),
             );
         }
-        let capability_policy = crate::capabilities::ToolPolicy::resolve(&store);
-        let mut hints = Vec::new();
-        if let Some(workflow) = crate::knowledge::workflow_guidance(content) {
-            hints.push(workflow);
-        }
-        if capability_policy.denial("workspace_files").is_none() {
-            if let Some(mentions) = crate::knowledge::mentioned_files_guidance(&store, &ws, content)
-            {
-                hints.push(mentions);
-            }
-        }
-        if let Some(visual) = crate::knowledge::inline_guidance(&store, conversation_id, content) {
-            hints.push(visual);
-        }
-        let hint = (!hints.is_empty()).then(|| hints.join("\n\n"));
+        // Agents receive exactly what was typed. Workflow prompts, inlined files
+        // and LM Code tool names belong to API models only.
+        let hint = crate::knowledge::connected_agent_guidance(&store, conversation_id, content);
         (config, conv_override, session, ws, hint)
     };
     let prompt = crate::knowledge::provider_prompt(content, inline_hint.as_deref());
@@ -668,7 +651,15 @@ pub async fn run_provider_turn(
         ));
     }
 
-    let resolved_env = resolve_instance_env(&instance, Some(&state.vault));
+    let mut managed =
+        crate::enterprise::agent::begin(state, &config, &mut instance, &prompt, &cwd).await?;
+    let resolved_env = {
+        let instance_clone = instance.clone();
+        let vault = state.vault.clone();
+        tokio::task::spawn_blocking(move || resolve_instance_env(&instance_clone, Some(&vault)))
+            .await
+            .map_err(|e| format!("Failed resolving provider environment: {e}"))?
+    };
     super::drivers::codex::select_cli(&mut instance).await;
     let invocation = driver.build_cli_invocation(
         &instance,
@@ -677,8 +668,12 @@ pub async fn run_provider_turn(
         &cwd,
         resume_session_id.as_deref(),
     )?;
+    let _temp_files = TempFiles(invocation.temp_files.clone());
 
     let run_id = format!("run-{}", uuid::Uuid::new_v4());
+    if let Some(managed) = &mut managed {
+        managed.accept_corrections(&run_id);
+    }
     let now = crate::store::now();
     let label = instance.effective_display_name().to_string();
     let model_label = if instance.model.trim().is_empty() {
@@ -727,6 +722,14 @@ pub async fn run_provider_turn(
         } else {
             store.begin_turn_with_model_content(conversation_id, content, &model_content)?
         };
+        // Name the chat from the first request without a second provider call.
+        if let Ok(Some(first)) = store.title_generation_prompt(conversation_id, "New conversation") {
+            if let Some(title) = crate::conversation_title::normalize_title_prompt(&first)
+                .and_then(|prompt| crate::conversation_title::clean_title(&prompt))
+            {
+                let _ = store.rename_conversation_if_title(conversation_id, "New conversation", &title);
+            }
+        }
         store.save_run(&run)?;
         let user_msg_id = store.turn_user_message_id(&assistant.id)?;
         let _ = store.append_session_event(&crate::sessions::SessionEvent {
@@ -770,6 +773,7 @@ pub async fn run_provider_turn(
         (assistant, start_seq)
     };
     crate::sessions::notify_activity(conversation_id, start_seq);
+    let mut turn_guard = ProviderTurnGuard::new(state, &run, &assistant.id);
 
     let activity_label = format!("Running {label}…");
     let mut seq: u32 = 1;
@@ -789,80 +793,65 @@ pub async fn run_provider_turn(
     let eff_effort =
         (!instance.reasoning_effort.trim().is_empty()).then_some(instance.reasoning_effort.trim());
 
+    macro_rules! context {
+        ($invocation:expr, $session:expr) => {
+            NativeTurnContext {
+                state,
+                instance: &instance,
+                invocation: $invocation,
+                cwd: &cwd,
+                conversation_id,
+                prompt: &prompt,
+                model: eff_model,
+                effort: eff_effort,
+                approval_mode: &instance.approval_mode,
+                resume_session_id: $session,
+                run: &run,
+                assistant_id: &assistant.id,
+                channel,
+                cancellation: &mut *cancellation,
+                seq: &mut seq,
+            }
+        };
+    }
+
     let native_result = {
-        let native_future = driver.run_native_turn(NativeTurnContext {
-            state,
-            instance: &instance,
-            invocation: &invocation,
-            cwd: &cwd,
-            conversation_id,
-            prompt: &prompt,
-            model: eff_model,
-            effort: eff_effort,
-            approval_mode: &instance.approval_mode,
-            resume_session_id: resume_session_id.as_deref(),
-            run: &run,
-            assistant_id: &assistant.id,
-            channel,
-            cancellation,
-            seq: &mut seq,
-        });
-        match native_future {
-            Some(fut) => Some(fut.await),
+        let native = driver.run_native_turn(context!(&invocation, resume_session_id.as_deref()));
+        match native {
+            Some(turn) => Some(turn.await),
             None => None,
         }
     };
-
-    let legacy_cli = native_result.is_none();
-    let mut attempt = match native_result {
-        Some(Ok(res)) => SubprocessRunResult {
-            usage: res.usage,
-            answer: res.answer,
-            reasoning: res.reasoning,
-            session_id: res.session_id,
-            cancelled: res.cancelled,
-            exited_ok: res.error.is_none(),
-            error: res.error,
-        },
-        Some(Err(_)) if *cancellation.borrow() => SubprocessRunResult {
+    let jsonl_agent = native_result.is_none();
+    let result = match native_result {
+        Some(result) => result,
+        None => {
+            execute_cli_attempt(
+                driver,
+                context!(&invocation, resume_session_id.as_deref()),
+            )
+            .await
+        }
+    };
+    let mut attempt = match result {
+        Ok(result) => result,
+        Err(_) if *cancellation.borrow() => ProtocolTurnResult {
             usage: Vec::new(),
             answer: String::new(),
             reasoning: String::new(),
             session_id: resume_session_id.clone(),
             cancelled: true,
-            exited_ok: false,
             error: None,
         },
-        Some(Err(err)) => {
-            finalize_external_failure(state, &mut run, &assistant.id, "", "", &err);
-            return Err(err);
+        Err(message) => {
+            turn_guard.disarm();
+            finalize_external_failure(state, &mut run, &assistant.id, "", "", &message);
+            return Err(message);
         }
-        _ => match execute_cli_attempt(
-            state,
-            driver,
-            &instance,
-            conversation_id,
-            &run,
-            &assistant.id,
-            &invocation,
-            resume_session_id.clone(),
-            channel,
-            cancellation,
-            &mut seq,
-            started,
-        )
-        .await
-        {
-            Ok(res) => res,
-            Err(message) => {
-                finalize_external_failure(state, &mut run, &assistant.id, "", "", &message);
-                return Err(message);
-            }
-        },
     };
 
     // Automatic stale-session recovery: clear expired external session ID and retry once fresh.
-    if legacy_cli
+    if jsonl_agent
         && !attempt.cancelled
         && attempt.answer.trim().is_empty()
         && resume_session_id.is_some()
@@ -877,6 +866,7 @@ pub async fn run_provider_turn(
         if let Ok(fresh_invocation) =
             driver.build_cli_invocation(&instance, &resolved_env, &prompt, &cwd, None)
         {
+            let _temp_files = TempFiles(fresh_invocation.temp_files.clone());
             let mut notice = ChatEvent::progress(
                 &run.id,
                 "external_harness",
@@ -888,27 +878,17 @@ pub async fn run_provider_turn(
                 "Previous {label} session expired; started a fresh session."
             ));
             let _ = channel.send(notice);
-            if let Ok(retry_res) = execute_cli_attempt(
-                state,
-                driver,
-                &instance,
-                conversation_id,
-                &run,
-                &assistant.id,
-                &fresh_invocation,
-                None,
-                channel,
-                cancellation,
-                &mut seq,
-                started,
-            )
-            .await
-            {
-                attempt = retry_res;
+            match execute_cli_attempt(driver, context!(&fresh_invocation, None)).await {
+                Ok(retry) => attempt = retry,
+                Err(error) => attempt.error = Some(error),
             }
         }
     }
 
+    if let Some(managed) = managed {
+        let ok = !attempt.cancelled && attempt.error.is_none();
+        managed.finish(&attempt.usage, ok);
+    }
     if !attempt.usage.is_empty() {
         let metrics = crate::inference::ResponseMetrics {
             model: model_label,
@@ -933,6 +913,7 @@ pub async fn run_provider_turn(
     }
 
     if attempt.cancelled {
+        turn_guard.disarm();
         run.status = RunState::Cancelled;
         run.updated_at = crate::store::now();
         run.error = Some("Cancelled by user.".into());
@@ -963,8 +944,8 @@ pub async fn run_provider_turn(
         return Err("Generation cancelled.".into());
     }
 
-    if !attempt.exited_ok || attempt.error.is_some() {
-        let err_message = attempt.error.unwrap_or_else(|| format!("{label} failed."));
+    if let Some(err_message) = attempt.error {
+        turn_guard.disarm();
         finalize_external_failure(
             state,
             &mut run,
@@ -993,6 +974,7 @@ pub async fn run_provider_turn(
         ));
     }
 
+    turn_guard.disarm();
     run.status = RunState::Completed;
     run.updated_at = crate::store::now();
     if let Ok(store) = state.database() {
@@ -1022,6 +1004,61 @@ pub async fn run_provider_turn(
         answer,
         session_id: attempt.session_id,
     })
+}
+
+fn push_bounded<'a>(buf: &mut String, addition: &'a str, max_bytes: usize) -> &'a str {
+    let remaining = max_bytes.saturating_sub(buf.len());
+    if remaining == 0 {
+        return "";
+    }
+    let slice = if addition.len() <= remaining {
+        addition
+    } else {
+        let mut end = remaining;
+        while end > 0 && !addition.is_char_boundary(end) {
+            end -= 1;
+        }
+        &addition[..end]
+    };
+    buf.push_str(slice);
+    slice
+}
+
+struct ProviderTurnGuard<'a> {
+    state: &'a AppState,
+    run: RunRecord,
+    assistant_id: String,
+    armed: bool,
+}
+
+impl<'a> ProviderTurnGuard<'a> {
+    fn new(state: &'a AppState, run: &RunRecord, assistant_id: &str) -> Self {
+        Self {
+            state,
+            run: run.clone(),
+            assistant_id: assistant_id.to_string(),
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ProviderTurnGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.run.status = RunState::Cancelled;
+        self.run.updated_at = crate::store::now();
+        self.run.error = Some("Provider turn interrupted before settlement.".into());
+        if let Ok(store) = self.state.database() {
+            let _ = store.mark_message_interrupted(&self.assistant_id, self.run.error.as_deref());
+            let _ = store.save_run(&self.run);
+        }
+    }
 }
 
 fn finalize_external_failure(

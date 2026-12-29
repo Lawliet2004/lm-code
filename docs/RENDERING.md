@@ -58,7 +58,7 @@ highlight.js, the fallback path is escaped in `escapeHtml`, and both feed
 `dangerouslySetInnerHTML` only after escaping. Results are memoized in a
 160-entry LRU so completed blocks are not re-highlighted on each streamed
 token. Blocks over 100 000 chars skip highlighting (`truncated` flag shows a
-"plain" note); blocks over 20 000 chars that are still `streaming` defer
+"plain" note); blocks over 2 000 chars that are still `streaming` defer
 highlighting to the completed render.
 
 `CodeBlock` is the single frame: language label, wrap toggle (only when a
@@ -80,9 +80,10 @@ only to find conservative blank-line block boundaries. Rendering still uses
 memoized blocks through the canonical ReactMarkdown pipeline. A safe prefix can
 be reused while the two trailing AST nodes remain mutable for continuations,
 lists and setext headings. Source-offset keys preserve component identity.
-Global reference definitions, including multiline or escaped labels, footnotes,
-math and HTML conservatively fall back to whole-document rendering so later
-content can still affect earlier content. Source replacement resets the buffer.
+No block ends inside a formula: `mathMarkdown` reports where each one sits, and an
+unfinished formula holds back only the text after it. Link and footnote
+definitions, including multiline or escaped labels, fall back to whole-document
+rendering because they change earlier text. Source replacement resets the buffer.
 Generic first/last block margins and streaming-caret placement preserve the
 existing prose and user-message bubble rhythm across block wrappers.
 
@@ -169,7 +170,8 @@ tab and `WorkSummary`'s file-change review. Added/deleted/hunk lines use the
 deletions keep their literal markers and use path-inferred syntax highlighting
 within the existing size limit. `FileResult` shows path, total lines, SHA-256, a copy
 action, highlighted content from `languageFromPath`, and raw request/result
-under nested details.
+under nested details. File reads arrive with `N: ` prefixes; `lib/numberedText.ts`
+moves those numbers into the gutter, so highlighting and Copy see only the file.
 
 Unchanged-context runs longer than eight lines keep three lines at each edge
 and fold the middle behind a labelled Show/Collapse toggle. Expanding retains
@@ -197,6 +199,10 @@ mounting until first inspection, then retain state across closing and reopening.
   call IDs from crossing runs; duplicate journal delivery keeps row order.
 - Terminal follow/auto-scroll honors scroll-up intent; disclosures are
   native `<details>` elements preserving their open state.
+- While a turn streams, the message array changes on every token but finished
+  tool rows do not. `useStableList` returns the previous array while its items
+  are the same objects, so work derived from tools does not run per token. Pass
+  callbacks that identify a row by argument rather than one closure per row.
 - Chat observes content resizing while following. Scrolling up or opening a
   disclosure pauses following for reading; Latest resumes it and stays available
   after generation completes. A conversation change resets following.
@@ -273,11 +279,18 @@ artifacts and raw results retain their shared renderers and semantic colors.
 When non-final `model_response` events exactly match the saved answer prefix,
 `ActivityTimeline` interleaves commentary and tool groups in journal sequence.
 Unmatched or older journals preserve the whole answer without replaying extra
-text. Visual answers retain their complete presentation record. Commentary
+text. Opening a conversation reads history back to the start of its
+oldest loaded turn (at most 16 pages); a turn with a missing start would
+otherwise show its progress notes glued to the answer. Backward pages fold a
+finished item's deltas into its `item.completed` payload as `text`. Visual answers retain their complete presentation record. Commentary
 fragments do not duplicate the final answer's presentation or metrics.
 
-`WorkSummary` shows recorded duration, then one edited-files panel after the
-answer, grouping repeated edits by path. Counts sum recorded diffs (rather than
+The work line shows recorded duration and step count: above the answer when the
+work folds behind it, below the steps when a stopped turn has no answer.
+`WorkSummary` adds one edited-files panel after the answer, then at most one
+notice for unfinished work. `lib/friendlyError.ts` owns the wording of stored
+errors and keeps instructions written for the model out of that notice.
+The edited-files panel stays visible while the work is folded, grouping repeated edits by path. Counts sum recorded diffs (rather than
 claiming a Git net change). View changes exposes each recorded diff; file rows
 can also expand individually, and the list can collapse. No undo action is shown
 without a corresponding supported operation. The compact summary uses shared
@@ -323,9 +336,54 @@ handle is not completion of that process.
 citations, research context and the source list. Ambiguous citation IDs are
 excluded from the inline map. Full source links remain available.
 
+Failed rows also stay collapsed and state the reason under the label; only a
+pending approval opens on its own. A single edit opens straight to its diff.
+Row geometry has one owner, `src/activity.css`.
 Completed successful command rows default to collapsed unless opened deliberately.
-Failures/approval requests expand. Reasoning Markdown and file diffs mount on
+Reasoning Markdown and file diffs mount on
 inspection; inspected disclosure state survives later updates. Response colors
 continue to use `tokens.css`; activity color and outcome remain separate axes.
 
 See [implementation and acceptance evidence](INFERENCE_AND_RESPONSE_FIX_RESULTS_2026-11-08.md).
+
+## Rows, wording and motion
+
+- `lib/fileChange.ts` owns every verb for a file change. A row, a group and the
+  summary must agree on created, edited, written, deleted, moved or copied. Use
+  "written" when the agent does not report whether the file already existed.
+- `LiveToolRow` shows a step that has no result yet. A file being written also
+  shows how many lines have arrived. The backend counts them as fragments
+  stream in (`tool_calls.rs`) and records a count alone at most once a second
+  (`turn_items.rs`). History pages keep only the last update of a finished draft.
+- `Disclosure` is a `<details>` that animates its height when the user clicks
+  it. While closing it stays `open` with `data-closing`; code that asks whether
+  a row is open must check both. Lists that stay mounted use `.activity-fold`.
+- Script-driven motion asks `canAnimate()` in `lib/motion.ts`. CSS motion is
+  already switched off globally in `appearance.css` for the in-app setting.
+- Turns are remounted while scrolling, so entrance animations are limited to
+  `.conversation-turn[data-latest=true]`.
+- The side chat renders tools with the same `ToolMessage`, wrapped in
+  `.chat-transcript .activity-feed` to borrow the row design.
+
+## Settings pages and panel tabs
+
+- `Section` wraps each settings page and panel tab. A render error stays inside
+  it, and a page that is still loading says so after a short delay.
+- A page that edits a saved list must not show a failed read as an empty list,
+  because saving would replace the entries it could not show. Keep the list
+  `null` and render `SettingsLoadError`.
+- App data reloads after every finished turn and passes new but equal objects.
+  Forms with a draft must follow field values, not object identity.
+
+## Menus, settled threads, settings tabs and charts
+
+- Sidebar menus render in `document.body`. Rows use containment, which clips
+  and re-anchors `position: fixed` children, so a menu inside a row is invisible.
+- Settling is `TaskMeta.settledAt`; the rules live in `lib/settledThreads.ts`.
+  Later activity reopens a thread. Running, unread, pending and open threads
+  never settle automatically.
+- Related settings pages share one navigation entry: give the page a `parent`
+  in `settings/registry.ts` and it becomes a tab. Search still lists every page.
+- Usage chart colors are `--chart-1` to `--chart-4` and `--chart-other`, assigned
+  by all-time activity so a filter never repaints a model. Re-validate contrast
+  and color-blind separation before changing them.

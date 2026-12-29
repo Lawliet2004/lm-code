@@ -39,13 +39,83 @@ fn validate_paths(paths: &[String]) -> Result<(), String> {
     }
     Ok(())
 }
-pub fn retrieve(store: &Store, root: &str, query: &str) -> Result<Vec<DocumentHit>, String> {
+pub fn load_all_indexes(store: &Store) -> Result<BTreeMap<String, DocumentIndex>, String> {
+    settings(store)
+}
+pub fn retrieve_from_indexes(
+    mut indexes: BTreeMap<String, DocumentIndex>,
+    root: &str,
+    query: &str,
+) -> Result<Vec<DocumentHit>, String> {
     let root = key(root)?;
-    let index = settings(store)?.remove(&root).unwrap_or_default();
+    let index = indexes.remove(&root).unwrap_or_default();
     if !index.enabled {
         return Ok(Vec::new());
     }
     let workspace = Workspace::open(&root)?;
+    let terms: Vec<String> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|term| term.len() > 2)
+        .take(40)
+        .map(str::to_lowercase)
+        .collect();
+    if terms.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut hits: Vec<(usize, DocumentHit)> = Vec::new();
+    for path in index.paths {
+        // Re-read scoped files on every retrieval: edits are current, deleted
+        // files disappear, and no stale private content remains in an index.
+        let Ok(text) = workspace.read_script(&path) else {
+            continue;
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        for (line, chunk) in lines.chunks(12).enumerate() {
+            let excerpt = chunk.join("\n");
+            let lower = excerpt.to_lowercase();
+            let score = terms
+                .iter()
+                .filter(|term| lower.contains(term.as_str()))
+                .count();
+            if score > 0 {
+                hits.push((
+                    score,
+                    DocumentHit {
+                        path: path.clone(),
+                        line: line * 12 + 1,
+                        excerpt: excerpt.chars().take(1800).collect(),
+                    },
+                ));
+            }
+        }
+    }
+    hits.sort_by_key(|hit| std::cmp::Reverse(hit.0));
+    Ok(hits.into_iter().take(3).map(|(_, hit)| hit).collect())
+}
+pub fn retrieve(store: &Store, root: &str, query: &str) -> Result<Vec<DocumentHit>, String> {
+    let indexes = settings(store)?;
+    if indexes.is_empty() {
+        return Ok(Vec::new());
+    }
+    retrieve_from_indexes(indexes, root, query)
+}
+pub fn forget_project(store: &Store, root: &str) -> Result<(), String> {
+    let mut indexes = settings(store)?;
+    if indexes.remove(root).is_some() {
+        store.save_setting("document_indexes_v1", &indexes)?;
+    }
+    Ok(())
+}
+
+fn retrieve_from_index(
+    index: DocumentIndex,
+    root: &str,
+    query: &str,
+) -> Result<Vec<DocumentHit>, String> {
+    if !index.enabled || index.paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let workspace = Workspace::open(root)?;
     let terms: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric())
         .filter(|term| term.len() > 2)
@@ -81,26 +151,22 @@ pub fn retrieve(store: &Store, root: &str, query: &str) -> Result<Vec<DocumentHi
     hits.sort_by_key(|hit| std::cmp::Reverse(hit.0));
     Ok(hits.into_iter().take(3).map(|(_, hit)| hit).collect())
 }
-pub fn forget_project(store: &Store, root: &str) -> Result<(), String> {
-    let mut indexes = settings(store)?;
-    if indexes.remove(root).is_some() {
-        store.save_setting("document_indexes_v1", &indexes)?;
-    }
-    Ok(())
-}
 
 #[tauri::command]
-pub fn document_index_status(
+pub async fn document_index_status(
     state: tauri::State<'_, AppState>,
     root: String,
 ) -> Result<DocumentIndex, String> {
-    let root = crate::workspace_ui::bound_root(&state, &root)?;
+    let bound = crate::workspace_ui::bound_root(&state, &root)?;
+    let canonical = tokio::task::spawn_blocking(move || key(&bound))
+        .await
+        .map_err(|e| e.to_string())??;
     Ok(settings(&*state.database()?)?
-        .remove(&key(&root)?)
+        .remove(&canonical)
         .unwrap_or_default())
 }
 #[tauri::command]
-pub fn save_document_index(
+pub async fn save_document_index(
     state: tauri::State<'_, AppState>,
     root: String,
     enabled: bool,
@@ -110,32 +176,38 @@ pub fn save_document_index(
         .operation
         .try_lock()
         .map_err(|_| "Wait for the active operation.")?;
-    let root = key(&crate::workspace_ui::bound_root(&state, &root)?)?;
+    let bound = crate::workspace_ui::bound_root(&state, &root)?;
     if enabled {
         validate_paths(&paths)?;
     }
     let mut paths = paths;
     paths.sort();
     paths.dedup();
-    if enabled {
-        let workspace = Workspace::open(&root)?;
-        for path in &paths {
-            workspace.read_script(path).map_err(|error| format!("{path}: cannot index UTF-8 documents over 32 KiB or inaccessible files ({error})"))?;
+    let (canonical, validated_paths) = tokio::task::spawn_blocking(move || -> Result<(String, Vec<String>), String> {
+        let canonical = key(&bound)?;
+        if enabled {
+            let workspace = Workspace::open(&canonical)?;
+            for path in &paths {
+                workspace.read_script(path).map_err(|error| format!("{path}: cannot index UTF-8 documents over 32 KiB or inaccessible files ({error})"))?;
+            }
         }
-    }
+        Ok((canonical, paths))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let store = state.database()?;
     let mut indexes = settings(&store)?;
     let value = DocumentIndex {
         enabled,
-        paths: if enabled { paths } else { Vec::new() },
+        paths: if enabled { validated_paths } else { Vec::new() },
         updated_at: crate::store::now(),
     };
-    indexes.insert(root, value.clone());
+    indexes.insert(canonical, value.clone());
     store.save_setting("document_indexes_v1", &indexes)?;
     Ok(value)
 }
 #[tauri::command]
-pub fn search_document_index(
+pub async fn search_document_index(
     state: tauri::State<'_, AppState>,
     root: String,
     query: String,
@@ -143,8 +215,19 @@ pub fn search_document_index(
     if query.len() > 4096 {
         return Err("Search query is too long.".into());
     }
-    let root = crate::workspace_ui::bound_root(&state, &root)?;
-    retrieve(&*state.database()?, &root, &query)
+    let bound = crate::workspace_ui::bound_root(&state, &root)?;
+    let bound_for_key = bound.clone();
+    let canonical = tokio::task::spawn_blocking(move || key(&bound_for_key))
+        .await
+        .map_err(|e| e.to_string())??;
+    // Release AppState.store BEFORE performing filesystem reads.
+    let index = {
+        let store = state.database()?;
+        settings(&store)?.remove(&canonical).unwrap_or_default()
+    };
+    tokio::task::spawn_blocking(move || retrieve_from_index(index, &bound, &query))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]

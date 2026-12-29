@@ -53,6 +53,26 @@ Every mutating tool still requires an explicit `expected_sha256` pin, and the
 reported hash is the hash **after** formatting, so the next edit's pin lines
 up with what a read returns.
 
+## Other repositories
+
+The user can add up to four registered Git projects to a thread under **Thread
+details → Other repositories**. A model cannot add one.
+`workspace_repositories_read` runs one workspace read tool in a repository.
+`workspace_repositories_edit` applies patches to several repositories as one
+operation.
+
+- Each call is expanded into the ordinary workspace call for every repository it
+  touches. Permission rules and organization policies are checked for each one,
+  and the strictest answer applies to the whole call.
+- Every patch is checked before the first write. If one repository fails, the
+  others are put back and the result gives the state of each.
+- This does not survive a crash of the app in the middle of an edit: each
+  repository recovers on its own, so some may keep the edit.
+- Files are saved per repository first and can be reverted from Snapshots.
+- Commits and pushes stay separate, and the user makes them.
+- Connected agents, background subagents and the minimal preset do not get these
+  tools. A subagent that runs inside the reply inherits them with the same checks.
+
 ## Code intelligence
 
 `lsp_*` tools cover diagnostics, symbols, references, hover, implementations,
@@ -71,12 +91,11 @@ source hashes. `benchmark_*`, `profile_capture`, `profile_inspect` and
 `profile_compare` measure and compare. `change_impact` analyses what a change
 touches, semantically or lexically.
 
-## Web and research
+## Web
 
-`web_search`, `web_open`, `web_find`, `web_fetch_url` and `web_read` research
-the web with bounded output; documents can be read back page by page.
-`get_weather` reads current conditions and a forecast. The AREX research
-preset swaps these for `search`, `visit`, `update_context` and `finish`.
+The harness has no built-in web search, page fetching or weather. Connect an
+MCP server in Settings → Connectors for that; its tools go through the same
+permissions, budgets and source handling.
 
 ## Orchestration
 
@@ -104,6 +123,19 @@ exact reference before handing it to a subagent.
 
 `skill_list` and `skill_load` expose the installed skills to the model. A
 skill's instructions are project text, not a permission grant.
+
+## Finding code by meaning
+
+`workspace_semantic_search` takes a description and returns up to eight
+locations with a line range, a file hash and a short preview. It is read-only
+and covers the project's code index, never connected notes. It is offered only
+while the project has an index and the user shares code search with the current
+provider. Both are checked again on every call.
+
+A preview does not count as reading the file, so an edit still needs a read.
+`incomplete` is true when files changed after the last scan, for example after
+the agent's own edits. Use `workspace_search_content` to prove that something
+is absent. Detached subagents do not get the tool.
 
 ## Learning the working style
 

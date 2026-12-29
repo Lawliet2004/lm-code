@@ -3,7 +3,6 @@
 // later occurrences supersede earlier ones and form its version history.
 import type { Message } from './types';
 import { isKnowledgeFence, visualTitle } from '../knowledge/artifacts/fence';
-import { repairJsonPayload } from '../knowledge/artifacts/repair';
 
 export type CanvasKind = 'openui' | 'knowledge' | 'html' | 'code';
 
@@ -38,14 +37,21 @@ function knowledgeTitleAndKey(language: string, code: string, headingTitle: stri
     return { title, groupKey: `knowledge:lm-visual:${title.toLowerCase()}` };
   }
   if (language !== 'mermaid' && language !== 'lmcode-diagram') {
+    let rawTitle = '';
+    let rawId = '';
     try {
-      const { text } = repairJsonPayload(code);
-      const parsed = JSON.parse(text) as { id?: unknown; title?: unknown };
-      const title = typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : headingTitle || language;
-      const id = typeof parsed.id === 'string' && parsed.id.trim() ? parsed.id.trim().toLowerCase() : title.toLowerCase();
-      return { title, groupKey: `knowledge:${language}:${id}` };
+      const parsed = JSON.parse(code) as { id?: unknown; title?: unknown };
+      if (typeof parsed.title === 'string') rawTitle = parsed.title.trim();
+      if (typeof parsed.id === 'string') rawId = parsed.id.trim();
     } catch {
-      /* Fall back to heading title while streaming or malformed. */
+      // Lightweight fallback for partial/streaming JSON without bundling the full repair engine.
+      rawTitle = code.match(/"title"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"/)?.[1]?.trim() ?? '';
+      rawId = code.match(/"id"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"/)?.[1]?.trim() ?? '';
+    }
+    if (rawTitle || rawId) {
+      const title = rawTitle || headingTitle || language;
+      const id = (rawId || title).toLowerCase();
+      return { title, groupKey: `knowledge:${language}:${id}` };
     }
   }
   const title = headingTitle || (language === 'mermaid' || language === 'lmcode-diagram' ? 'Diagram' : language);

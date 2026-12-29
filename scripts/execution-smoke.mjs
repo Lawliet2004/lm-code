@@ -17,11 +17,9 @@ try {
   await expect(page.getByRole('textbox',{name:'Python executable',exact:true})).not.toHaveValue('');
   await page.getByRole('button',{name:'Save interpreters',exact:true}).click();
   await expect(page.getByText('Interpreter settings saved.',{exact:true})).toBeVisible();
-  await page.getByRole('button',{name:'Local models',exact:true}).click();
-  if(await page.getByRole('button',{name:'Load model',exact:true}).count()) { await page.getByRole('button',{name:'Load model',exact:true}).click(); await expect(page.getByRole('button',{name:'Unload',exact:true})).toBeVisible({timeout:120000}); }
   const scenarios=[];
   for(const mode of ['allow','deny','cancel']) {
-    await page.getByRole('button',{name:'New conversation',exact:false}).click();
+    await page.getByRole('button',{name: 'New thread', exact: true}).click();
     const picker=page.locator('.tool-picker'); if(await picker.getAttribute('open')===null) await picker.locator('summary').first().click();
     await page.getByRole('checkbox',{name:'Local code',exact:true}).check();
     const code=mode==='allow' ? "from pathlib import Path\nprint(sum(map(int, Path('numbers.txt').read_text().split())))" : mode==='deny' ? "from pathlib import Path\nPath('denied.txt').write_text('should not exist')" : "from pathlib import Path\nimport time\nPath('started.txt').write_text('started')\ntime.sleep(4)\nPath('after-cancel.txt').write_text('should not exist')";

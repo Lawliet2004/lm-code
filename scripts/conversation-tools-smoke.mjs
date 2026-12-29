@@ -41,7 +41,7 @@ try {
   await expect(group.getByRole('checkbox', { name: 'ask_question', exact: true })).not.toBeChecked();
   // Merely opening an older conversation must not overwrite the future-chat default.
   await expect.poll(() => invoke('get_remembered_tools', {})).toEqual({ sources: [], tools: [{ connectorId: 'deepwiki', toolName: 'ask_question' }] });
-  await page.getByRole('button', { name: 'New conversation', exact: false }).click();
+  await page.getByRole('button', { name: 'New thread', exact: true }).click();
   group = await openTools();
   await expect(page.locator('.tool-picker > summary')).toHaveText('Tools · 1/32 enabled');
   await expect(group.getByRole('checkbox', { name: 'ask_question', exact: true })).toBeChecked();

@@ -14,7 +14,7 @@ function CapturedImage({ id, conversationId, name = 'Automation screenshot', thu
       if (disposed) return;
       if (!artifact || artifact.conversationId !== conversationId || !/^image\/(png|jpeg|webp)$/.test(artifact.mimeType)
         || !artifact.content.startsWith(`data:${artifact.mimeType};base64,`)) {
-        throw new Error('Screenshot is unavailable in this conversation.');
+        throw new Error('Screenshot is unavailable in this thread.');
       }
       setImage({ url: artifact.content, mime: artifact.mimeType });
     }).catch(e => { if (!disposed) setError(errorMessage(e)); });

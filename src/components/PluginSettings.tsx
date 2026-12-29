@@ -143,32 +143,29 @@ export function PluginSettings() {
 
   return (
     <div className="settings-page plugin-settings">
-      <div className="page-heading">
-        <h1>Plugin tools</h1>
-        <p>
-          A plugin exposes one command to the model. It runs with your privileges, so it always
-          asks for approval and is disabled together with shell execution. The command is an
-          argument list — the model never supplies shell text.
-        </p>
-      </div>
+      <p className="catalog-notice">
+        A command tool lets the agent run one program you choose. It runs with your privileges, so
+        it always asks for approval and turns off together with shell execution. The command is an
+        argument list, so the agent never supplies shell text.
+      </p>
 
       {!nativeAvailable && (
         <p className="catalog-notice" role="status">
-          Open the desktop application to manage custom plugin tools.
+          Open the desktop application to manage command tools.
         </p>
       )}
 
       <section className="preference-section" aria-labelledby="plugins-installed-heading">
         <div className="preference-section-heading">
-          <h2 id="plugins-installed-heading">Installed plugins</h2>
+          <h2 id="plugins-installed-heading">Your command tools</h2>
         </div>
         <div className="preference-group">
           {!loaded ? (
             <p className="panel-empty" role="status">
-              Loading plugins…
+              Loading command tools…
             </p>
           ) : plugins.length === 0 ? (
-            <p className="panel-empty">No plugins installed.</p>
+            <p className="panel-empty">No command tools yet.</p>
           ) : (
             <ul className="plugin-list">
               {plugins.map(plugin => (
@@ -209,7 +206,7 @@ export function PluginSettings() {
 
       <section className="preference-section" aria-labelledby="plugins-add-heading">
         <div className="preference-section-heading">
-          <h2 id="plugins-add-heading">Add a plugin</h2>
+          <h2 id="plugins-add-heading">Add a command tool</h2>
         </div>
         <form
           onSubmit={event => {
@@ -283,7 +280,7 @@ export function PluginSettings() {
                   disabled={!nativeAvailable || busy || !draft.name.trim() || !parsedCommand.length}
                 >
                   <Plus size={15} />
-                  <span>{busy ? 'Saving…' : 'Save plugin'}</span>
+                  <span>{busy ? 'Saving…' : 'Save command tool'}</span>
                 </button>
               </div>
             </div>

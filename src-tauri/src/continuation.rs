@@ -385,65 +385,6 @@ pub fn search_disables_tools(_search_ok: bool, _plan_mode: bool) -> bool {
 /// One corrective round when a mutated run finishes without checks.
 pub const VERIFY_BEFORE_FINISH: &str = "You changed files but have not run checks. Run check_run (or explain why checks are not applicable) before finishing.";
 
-pub const WEB_LOOKUP_RETRY: &str = "The offered web search tool is available, and no web lookup has been attempted for this request. Use it to check public current information before claiming the data or internet access is unavailable. Follow the original request, preserve source links and uncertainty, and respect any explicit instruction not to browse. Do not invent data.";
-
-/// One correction for a false capability refusal, not an unbounded research
-/// loop. Actual retrieval failures and explicit no-browsing requests stand.
-pub fn retry_missing_web_lookup(
-    answer: &str,
-    request: &str,
-    search_available: bool,
-    lookup_attempted: bool,
-    already_retried: bool,
-) -> bool {
-    if !search_available || lookup_attempted || already_retried {
-        return false;
-    }
-    let request = request.to_lowercase().replace('’', "'");
-    if [
-        "do not browse",
-        "don't browse",
-        "do not search",
-        "don't search",
-        "without browsing",
-        "without searching",
-        "no internet",
-        "offline only",
-        "from memory",
-        "training data only",
-    ]
-    .iter()
-    .any(|phrase| request.contains(phrase))
-    {
-        return false;
-    }
-    let answer = answer.to_lowercase().replace('’', "'");
-    let refusal = [
-        "do not have",
-        "don't have",
-        "cannot",
-        "can't",
-        "unable",
-        "lack access",
-    ]
-    .iter()
-    .any(|phrase| answer.contains(phrase));
-    let live_capability = [
-        "real-time",
-        "real time",
-        "internet access",
-        "access to the internet",
-        "browse the",
-        "search the web",
-        "live access",
-        "live data",
-        "up-to-date",
-    ]
-    .iter()
-    .any(|phrase| answer.contains(phrase));
-    refusal && live_capability
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParseDisposition {
     Execute,
@@ -462,20 +403,6 @@ pub fn malformed_call_disposition(valid: bool, repairs_used: u32, error: &str) -
     } else {
         ParseDisposition::Fail { error: bounded }
     }
-}
-
-/// Research worker output is evidence for the main model, not a second answer.
-pub fn as_research_evidence(mut value: Value) -> Value {
-    if let Some(answer) = value
-        .as_object_mut()
-        .and_then(|object| object.remove("answer"))
-    {
-        if !answer.is_null() {
-            value["evidence"] = answer;
-        }
-    }
-    value["synthesis"] = Value::String("main_model".into());
-    value
 }
 
 /// Model aliases and discovery wrappers can name the same operation. Replay
@@ -543,46 +470,6 @@ mod tests {
         assert!(admit_tool(&state, "batch-run", "search", &one).is_ok());
     }
 
-    #[test]
-    fn unsupported_live_data_refusal_gets_one_lookup_correction() {
-        let answer = "I do not have access to real-time, proprietary benchmark data for these specific models.";
-        let request = "Compare these models with popular benchmarks.";
-        assert!(retry_missing_web_lookup(
-            answer, request, true, false, false
-        ));
-        assert!(!retry_missing_web_lookup(
-            answer, request, false, false, false
-        ));
-        assert!(!retry_missing_web_lookup(
-            answer, request, true, true, false
-        ));
-        assert!(!retry_missing_web_lookup(
-            answer, request, true, false, true
-        ));
-        assert!(!retry_missing_web_lookup(
-            "The search did not verify this score.",
-            request,
-            true,
-            false,
-            false
-        ));
-        assert!(!retry_missing_web_lookup(
-            "The benchmark score is 77.9%.",
-            request,
-            true,
-            false,
-            false
-        ));
-        for request in [
-            "Do not browse; answer from memory.",
-            "Don't search the web.",
-            "Explain using training data only.",
-        ] {
-            assert!(!retry_missing_web_lookup(
-                answer, request, true, false, false
-            ));
-        }
-    }
     #[test]
     fn repeated_reports_cannot_keep_discarding_answers() {
         let mut state = LoopState::default();
@@ -762,18 +649,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn research_output_is_evidence_for_the_main_model() {
-        let value =
-            as_research_evidence(json!({"answer": "Worker wrote a full answer.", "sources": {}}));
-        assert_eq!(value["synthesis"], "main_model");
-        assert_eq!(value["evidence"], "Worker wrote a full answer.");
-        assert!(
-            value.get("answer").is_none(),
-            "do not duplicate the research text"
-        );
-        assert_eq!(as_research_evidence(value.clone()), value);
-    }
 }
 
 #[cfg(test)]

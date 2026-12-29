@@ -261,7 +261,7 @@ function HomeWallpaperSettings({ preferences, onChange }: {
   return <section className="preference-section" aria-labelledby="appearance-wallpaper-heading">
     <div className="preference-section-heading">
       <h2 id="appearance-wallpaper-heading"><ImagePlus size={17} aria-hidden="true" />Chat wallpaper</h2>
-      <p>Choose a background for the chat screen and your conversations.</p>
+      <p>Choose a background for the chat screen and your threads.</p>
     </div>
     <div className="preference-group wallpaper-settings">
       <div className="wallpaper-options" role="group" aria-label="Chat wallpaper">
@@ -458,7 +458,7 @@ export function AppearanceSettings({ preferences, theme, onChange, onReset, save
         <section className="preference-section" aria-labelledby="appearance-text-heading">
           <div className="preference-section-heading"><h2 id="appearance-text-heading"><Type size={17} aria-hidden="true" />Text &amp; readability</h2></div>
           <div className="preference-group">
-            <div className="preference-row"><div className="preference-copy"><label htmlFor="appearance-font">Conversation font</label><p>Applies to messages and the composer.</p></div><select id="appearance-font" value={preferences.chatFont} onChange={event => onChange({ chatFont: event.target.value as AppearancePreferences['chatFont'] })}><option value="plex">IBM Plex Sans</option><option value="system">System font</option><option value="serif">IBM Plex Serif</option></select></div>
+            <div className="preference-row"><div className="preference-copy"><label htmlFor="appearance-font">Chat font</label><p>Applies to messages and the composer.</p></div><select id="appearance-font" value={preferences.chatFont} onChange={event => onChange({ chatFont: event.target.value as AppearancePreferences['chatFont'] })}><option value="plex">IBM Plex Sans</option><option value="system">System font</option><option value="serif">IBM Plex Serif</option></select></div>
             <div className="preference-row"><div className="preference-copy"><label htmlFor="appearance-text-size">Text size</label></div><div className="appearance-range"><input id="appearance-text-size" type="range" min="12" max="20" step="1" value={preferences.chatFontSize} aria-valuetext={`${preferences.chatFontSize} pixels`} onChange={event => onChange({ chatFontSize: Number(event.target.value) })} /><output htmlFor="appearance-text-size">{preferences.chatFontSize} px</output></div></div>
           </div>
         </section>
@@ -467,7 +467,7 @@ export function AppearanceSettings({ preferences, theme, onChange, onReset, save
           <div className="preference-section-heading"><h2 id="appearance-layout-heading"><LayoutPanelLeft size={17} aria-hidden="true" />Layout</h2></div>
           <div className="preference-group">
             <div className="preference-row"><div className="preference-copy"><label htmlFor="appearance-density">Interface density</label></div><select id="appearance-density" value={preferences.density} onChange={event => onChange({ density: event.target.value as AppearancePreferences['density'] })}><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select></div>
-            <div className="preference-row"><div className="preference-copy"><label htmlFor="appearance-width">Conversation width</label></div><select id="appearance-width" value={preferences.chatWidth} onChange={event => onChange({ chatWidth: event.target.value as AppearancePreferences['chatWidth'] })}><option value="standard">Standard</option><option value="wide">Wide</option><option value="full">Full width</option></select></div>
+            <div className="preference-row"><div className="preference-copy"><label htmlFor="appearance-width">Chat width</label></div><select id="appearance-width" value={preferences.chatWidth} onChange={event => onChange({ chatWidth: event.target.value as AppearancePreferences['chatWidth'] })}><option value="standard">Standard</option><option value="wide">Wide</option><option value="full">Full width</option></select></div>
           </div>
         </section>
 

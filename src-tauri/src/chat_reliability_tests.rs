@@ -47,42 +47,44 @@ async fn resume_is_bound_to_the_saved_request_and_intake_rolls_back_as_one_unit(
     let state = crate::test_support::app_state(root.path());
     crate::test_support::select_fixture_model(&state, root.path());
     let owner = state.database().unwrap().create_conversation().unwrap().id;
-    let store = state.database().unwrap();
-    let mut task =
-        ResearchTask::new(&owner, "Previous release", TaskBudgets::for_parent()).unwrap();
-    task.status = TaskStatus::Paused;
-    store
-        .save_run(&crate::agent_run::RunRecord {
-            id: "prior-run".into(),
-            conversation_id: owner.clone(),
-            status: crate::agent_run::RunState::Paused,
-            model_provider: None,
-            model_id: None,
-            checkpoint: None,
-            error: None,
-            created_at: 1,
-            updated_at: 1,
-        })
-        .unwrap();
-    store.start_research_task(&task, "prior-run").unwrap();
-    let resume = prepare_task_resume(&store, &owner, Some(&task.id)).unwrap();
-    assert!(store.pending_turn(&owner).unwrap().is_none());
-    let pending = store
-        .stage_pending_turn_with_resume(&owner, "Continue", None, Some(&resume.task_id))
-        .unwrap();
-    let recovered = store
-        .stage_pending_turn(&owner, "Continue", Some(&pending.id))
-        .unwrap();
-    assert_eq!(recovered.resume_task_id.as_deref(), Some(task.id.as_str()));
-    store.discard_pending_turn(&owner, &pending.id).unwrap();
-    store
-        .connection
-        .execute_batch(
-            "CREATE TRIGGER fail_intake BEFORE INSERT ON session_events
-        WHEN NEW.event_type='turn_start' BEGIN SELECT RAISE(ABORT, 'fixture intake failure'); END;",
-        )
-        .unwrap();
-    drop(store);
+    let task = {
+        let store = state.database().unwrap();
+        let mut task =
+            ResearchTask::new(&owner, "Previous release", TaskBudgets::for_parent()).unwrap();
+        task.status = TaskStatus::Paused;
+        store
+            .save_run(&crate::agent_run::RunRecord {
+                id: "prior-run".into(),
+                conversation_id: owner.clone(),
+                status: crate::agent_run::RunState::Paused,
+                model_provider: None,
+                model_id: None,
+                checkpoint: None,
+                error: None,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        store.start_research_task(&task, "prior-run").unwrap();
+        let resume = prepare_task_resume(&store, &owner, Some(&task.id)).unwrap();
+        assert!(store.pending_turn(&owner).unwrap().is_none());
+        let pending = store
+            .stage_pending_turn_with_resume(&owner, "Continue", None, Some(&resume.task_id))
+            .unwrap();
+        let recovered = store
+            .stage_pending_turn(&owner, "Continue", Some(&pending.id))
+            .unwrap();
+        assert_eq!(recovered.resume_task_id.as_deref(), Some(task.id.as_str()));
+        store.discard_pending_turn(&owner, &pending.id).unwrap();
+        store
+            .connection
+            .execute_batch(
+                "CREATE TRIGGER fail_intake BEFORE INSERT ON session_events
+            WHEN NEW.event_type='turn_start' BEGIN SELECT RAISE(ABORT, 'fixture intake failure'); END;",
+            )
+            .unwrap();
+        task
+    };
     let error = send_registered_message(
         &state,
         owner.clone(),
@@ -606,6 +608,7 @@ async fn a_segment_without_progress_preserves_the_task_for_resume() {
     state.database().unwrap().save_research_task(&task).unwrap();
     send_registered_turn(
         &state,
+        None,
         owner.clone(),
         "Continue from the saved checkpoint.".into(),
         Some(vec!["__workspace".into()]),
@@ -906,6 +909,7 @@ async fn resumed_turn_reuses_and_settles_its_original_ledger() {
         };
         send_registered_turn(
             &state,
+            None,
             owner.clone(),
             "Continue from the saved checkpoint.".into(),
             Some(vec![]),
@@ -1057,13 +1061,14 @@ async fn three_day_old_checkpoint_preserves_completed_write_and_unknown_outcome(
         {
             let store = state.database().unwrap();
             let staged = prepare_task_resume(&store, &owner, Some(&id)).unwrap();
-            assert!(staged.completed.len() >= 1);
+            assert!(!staged.completed.is_empty());
             let mut provider = store.provider("fixture-loopback").unwrap().unwrap();
             provider.base_url = base;
             store.save_provider(&provider).unwrap();
         }
         send_registered_turn(
             &state,
+            None,
             owner.clone(),
             "Continue from the saved checkpoint.".into(),
             Some(vec!["__workspace".into()]),
@@ -1336,6 +1341,7 @@ async fn transient_stream_retry_does_not_burn_segment_round_budget() {
     state.database().unwrap().save_research_task(&task).unwrap();
     send_registered_turn(
         &state,
+        None,
         owner.clone(),
         "Continue from checkpoint.".into(),
         Some(vec!["__workspace".into()]),
@@ -1435,4 +1441,71 @@ fn transient_and_overflow_error_classifiers_distinguish_permanent_failures() {
     assert!(is_transient_stream_error("Could not reach provider. Check the HTTPS base URL and network connection."));
     assert!(!is_transient_stream_error("HTTP 429: insufficient_quota"));
     assert!(!is_transient_stream_error("HTTP 400 invalid_request_error"));
+}
+
+#[tokio::test]
+async fn a_failed_turn_still_records_the_end_of_its_checkout() {
+    let root = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let path = project.path().to_str().unwrap();
+    crate::workspace_ui::git(path, &["init"]).await.unwrap();
+    let state = crate::test_support::app_state(root.path());
+    let owner = {
+        let store = state.database().unwrap();
+        let owner = store.create_conversation().unwrap().id;
+        crate::workspace_ui::select_task_workspace(&store, path, Some(&owner)).unwrap();
+        owner
+    };
+    // No model is configured, so the turn ends before it reaches one.
+    send_registered_turn(
+        &state,
+        None,
+        owner.clone(),
+        "Change a file".into(),
+        None,
+        None,
+        None,
+        None,
+        Channel::new(|_| Ok(())),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap_err();
+    let saved = state.data_dir.join("turn-trees").join(&owner);
+    let turns: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(saved.join("turns.json")).unwrap()).unwrap();
+    assert_eq!(turns[0]["finished"], true);
+    assert_eq!(turns[0]["before"], turns[0]["after"]);
+    assert!(turns[0]["before"].is_string());
+    state.database().unwrap().delete_conversation(&owner).unwrap();
+    assert!(!saved.exists());
+}
+
+#[tokio::test]
+async fn stale_agent_selection_cannot_stage_an_api_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let state = crate::test_support::app_state(root.path());
+    let owner = state.database().unwrap().create_conversation().unwrap().id;
+    let error = send_registered_turn(
+        &state,
+        Some("other-agent".into()),
+        owner.clone(),
+        "Do not dispatch".into(),
+        Some(vec!["__workspace".into()]),
+        None,
+        None,
+        None,
+        Channel::new(|_| Ok(())),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("agent for this chat changed"), "{error}");
+    let store = state.database().unwrap();
+    assert!(store.pending_turn(&owner).unwrap().is_none());
+    assert!(store.messages(&owner).unwrap().is_empty());
 }

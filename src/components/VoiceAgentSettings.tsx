@@ -316,8 +316,19 @@ export function VoiceAgentSettings({
       }
     } catch (e) {
       setError(errorMessage(e));
+      // A switch must not keep showing a choice that was not saved.
+      setConfig(current => current === next ? config : current);
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function runVoice(action: () => Promise<void>) {
+    setError('');
+    try {
+      await action();
+    } catch (e) {
+      setError(errorMessage(e));
     }
   }
 
@@ -890,7 +901,7 @@ export function VoiceAgentSettings({
                 <button
                   type="button"
                   className="button primary"
-                  onClick={() => void api.voiceAgentTrigger('new')}
+                  onClick={() => void runVoice(() => api.voiceAgentTrigger('new'))}
                 >
                   <Square size={12} aria-hidden="true" />
                   Stop &amp; send
@@ -898,7 +909,7 @@ export function VoiceAgentSettings({
                 <button
                   type="button"
                   className="button secondary"
-                  onClick={() => void api.voiceAgentCancel()}
+                  onClick={() => void runVoice(() => api.voiceAgentCancel())}
                 >
                   Cancel
                 </button>
@@ -909,7 +920,7 @@ export function VoiceAgentSettings({
                   type="button"
                   className="button secondary"
                   disabled={!nativeAvailable || !auth?.connected}
-                  onClick={() => void api.voiceAgentTrigger('new')}
+                  onClick={() => void runVoice(() => api.voiceAgentTrigger('new'))}
                 >
                   <Play size={12} aria-hidden="true" />
                   Test new task
@@ -918,7 +929,7 @@ export function VoiceAgentSettings({
                   type="button"
                   className="button secondary"
                   disabled={!nativeAvailable || !auth?.connected}
-                  onClick={() => void api.voiceAgentTrigger('followup')}
+                  onClick={() => void runVoice(() => api.voiceAgentTrigger('followup'))}
                 >
                   <Play size={12} aria-hidden="true" />
                   Test follow-up
@@ -931,13 +942,13 @@ export function VoiceAgentSettings({
           {renderShortcut(
             'shortcutNew',
             'New agent task',
-            'Starts a fresh background conversation.',
+            'Starts a fresh background thread.',
             voiceState?.shortcutNewError,
           )}
           {renderShortcut(
             'shortcutFollowup',
             'Follow-up',
-            'Adds to your last voice conversation, like “make the button circular”.',
+            'Adds to your last voice thread, like “make the button circular”.',
             voiceState?.shortcutFollowupError,
           )}
           <div className="preference-row">

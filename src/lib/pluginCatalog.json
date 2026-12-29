@@ -1,0 +1,346 @@
+{
+  "plugins": [
+    {
+      "id": "github",
+      "name": "GitHub",
+      "category": "Development",
+      "description": "Issues, pull requests, repository files and CI.",
+      "overview": "Lets the agent read and update GitHub issues and pull requests, look through repository files, and find out why a check failed.",
+      "connectors": [
+        "github"
+      ],
+      "skills": [
+        "gh-fix-ci"
+      ],
+      "rules": [
+        {
+          "name": "Pull request etiquette",
+          "content": "- Read the pull request, its diff and its failing checks before you propose a change.\n- Quote the exact failing check or log line when you explain a CI failure.\n- Ask before you merge, close, or force-push anything."
+        }
+      ],
+      "prompts": [
+        "Why is CI failing on my latest pull request?",
+        "Summarize the open issues and suggest what to fix first."
+      ]
+    },
+    {
+      "id": "linear",
+      "name": "Linear",
+      "category": "Planning",
+      "description": "Search, create and triage Linear issues.",
+      "overview": "Connects your Linear workspace so the agent can find issues, keep their status current, and turn a discussion into tracked work.",
+      "connectors": [
+        "linear"
+      ],
+      "skills": [
+        "linear"
+      ],
+      "rules": [
+        {
+          "name": "Issue hygiene",
+          "content": "- Search for an existing issue before you create a new one.\n- Use the team's existing labels, projects and states. Do not invent new ones.\n- Show the title and description, and ask, before you create or close several issues."
+        }
+      ],
+      "prompts": [
+        "List my open Linear issues by priority."
+      ]
+    },
+    {
+      "id": "atlassian",
+      "name": "Atlassian",
+      "category": "Planning",
+      "description": "Work across Jira issues and Confluence pages.",
+      "overview": "Brings Jira and Confluence together, so the agent can read a ticket, find the related page, and update both.",
+      "connectors": [
+        "jira",
+        "confluence"
+      ],
+      "skills": [],
+      "rules": [
+        {
+          "name": "Jira and Confluence",
+          "content": "- Read the ticket and its linked pages before you start the work.\n- Keep the project's issue types and workflow states.\n- Ask before you overwrite an existing Confluence page."
+        }
+      ],
+      "prompts": [
+        "Find the Jira tickets assigned to me and the pages they link to."
+      ]
+    },
+    {
+      "id": "notion",
+      "name": "Notion",
+      "category": "Planning",
+      "description": "Search, read and capture knowledge in Notion.",
+      "overview": "Connects your Notion workspace for searching pages, reading content, querying databases, and saving what you learned as clean pages.",
+      "connectors": [
+        "notion"
+      ],
+      "skills": [
+        "notion-knowledge-capture"
+      ],
+      "rules": [
+        {
+          "name": "Notion pages",
+          "content": "- Search for an existing page before you create a new one.\n- Match the property names and layout of the database you write to."
+        }
+      ],
+      "prompts": [
+        "Save the decisions from this chat to a Notion page."
+      ]
+    },
+    {
+      "id": "sentry",
+      "name": "Sentry",
+      "category": "Development",
+      "description": "Investigate production errors with stack traces.",
+      "overview": "Lets the agent look up Sentry errors, read stack traces, and match a crash to the code that caused it.",
+      "connectors": [
+        "sentry"
+      ],
+      "skills": [
+        "sentry"
+      ],
+      "rules": [
+        {
+          "name": "Error triage",
+          "content": "- Start from the event's stack trace and release, then open the matching code.\n- Report how often an error occurs and who it affects before you suggest a priority.\n- Never repeat personal data from an event in a reply or a commit."
+        }
+      ],
+      "prompts": [
+        "Which new errors appeared in the last release?"
+      ]
+    },
+    {
+      "id": "supabase",
+      "name": "Supabase",
+      "category": "Data",
+      "description": "Query and manage Supabase Postgres projects.",
+      "overview": "Connects your Supabase projects for inspecting tables, running SQL, and planning schema changes.",
+      "connectors": [
+        "supabase"
+      ],
+      "skills": [
+        "supabase"
+      ],
+      "rules": [
+        {
+          "name": "Database safety",
+          "content": "- Read the schema before you write a query.\n- Use read-only queries unless the user asks for a change.\n- Show the SQL and ask before any statement that changes or deletes data or schema."
+        }
+      ],
+      "prompts": [
+        "Show my Supabase tables and any missing indexes."
+      ]
+    },
+    {
+      "id": "stripe",
+      "name": "Stripe",
+      "category": "Data",
+      "description": "Customers, payments, invoices and subscriptions.",
+      "overview": "Connects Stripe so the agent can look up customers, explain a payment, and help with billing integration code.",
+      "connectors": [
+        "stripe"
+      ],
+      "skills": [],
+      "rules": [
+        {
+          "name": "Payments safety",
+          "content": "- Say whether you are using test mode or live mode before you act.\n- Ask before you create a charge, refund, invoice, or subscription change.\n- Never print full card details or secret keys."
+        }
+      ],
+      "prompts": [
+        "Explain why this customer's last payment failed."
+      ]
+    },
+    {
+      "id": "posthog",
+      "name": "PostHog",
+      "category": "Data",
+      "description": "Product analytics, SQL and feature flags.",
+      "overview": "Connects PostHog for asking questions about product usage and for reviewing feature flags.",
+      "connectors": [
+        "posthog"
+      ],
+      "skills": [],
+      "rules": [
+        {
+          "name": "Analytics",
+          "content": "- State the date range and filters behind every number you report.\n- Ask before you change a feature flag."
+        }
+      ],
+      "prompts": [
+        "How did sign-ups change over the last four weeks?"
+      ]
+    },
+    {
+      "id": "web-research",
+      "name": "Web research",
+      "category": "Research",
+      "description": "Structured research with sources, powered by Tavily.",
+      "overview": "Gives the agent a research workflow: search, extract the useful pages, compare them, and answer with sources.",
+      "connectors": [
+        "tavily"
+      ],
+      "skills": [
+        "tavily-research"
+      ],
+      "rules": [
+        {
+          "name": "Research",
+          "content": "- Link the source for every claim that came from the web.\n- Prefer primary sources, and say when sources disagree.\n- Say so when you could not confirm something."
+        }
+      ],
+      "prompts": [
+        "Compare the top three options for this library and cite sources."
+      ]
+    },
+    {
+      "id": "web-search",
+      "name": "Web search",
+      "category": "Research",
+      "description": "Fast web search with no account needed.",
+      "overview": "Adds two public search services. There is nothing to sign in to, so it works as soon as you add it.",
+      "connectors": [
+        "exa",
+        "parallel-web"
+      ],
+      "skills": [],
+      "rules": [
+        {
+          "name": "Web search",
+          "content": "- Link the pages you used.\n- Check the publication date before you rely on a page for something recent."
+        }
+      ],
+      "prompts": [
+        "What changed in the latest release of this framework?"
+      ]
+    },
+    {
+      "id": "firecrawl",
+      "name": "Firecrawl",
+      "category": "Research",
+      "description": "Scrape, crawl and map websites.",
+      "overview": "Lets the agent turn pages and whole sites into clean, structured text.",
+      "connectors": [
+        "firecrawl"
+      ],
+      "skills": [],
+      "rules": [
+        {
+          "name": "Crawling",
+          "content": "- Map a site before you crawl it, and keep the crawl as small as the task allows.\n- Respect a site's terms and robots rules."
+        }
+      ],
+      "prompts": [
+        "Extract the pricing table from this page."
+      ]
+    },
+    {
+      "id": "deepwiki",
+      "name": "DeepWiki",
+      "category": "Development",
+      "description": "Ask questions about any public GitHub repository.",
+      "overview": "Reads generated documentation for public repositories and helps you write a wiki for your own. It needs no account.",
+      "connectors": [
+        "deepwiki"
+      ],
+      "skills": [
+        "wiki-architect",
+        "wiki-qa"
+      ],
+      "rules": [
+        {
+          "name": "Repository questions",
+          "content": "- Name the repository and file behind each answer.\n- Check the source code when the generated wiki and the code disagree."
+        }
+      ],
+      "prompts": [
+        "Explain how routing works in vercel/next.js."
+      ]
+    },
+    {
+      "id": "notebooks",
+      "name": "Data notebooks",
+      "category": "Data",
+      "description": "Analyse data in Jupyter notebooks.",
+      "overview": "Teaches the agent a tidy notebook workflow: load the data, compute, chart, and explain the result.",
+      "connectors": [],
+      "skills": [
+        "jupyter-notebook"
+      ],
+      "rules": [
+        {
+          "name": "Notebooks",
+          "content": "- Keep each cell small, and make the notebook run from top to bottom.\n- Show the shape of the data and its missing values before you draw a conclusion."
+        }
+      ],
+      "prompts": [
+        "Analyse this CSV in a notebook and chart the trend."
+      ]
+    },
+    {
+      "id": "web-artifacts",
+      "name": "Web artifacts",
+      "category": "Design",
+      "description": "Build polished, self-contained web pages.",
+      "overview": "Adds skills for interactive single-file pages and generative art.",
+      "connectors": [],
+      "skills": [
+        "web-artifacts-builder",
+        "algorithmic-art"
+      ],
+      "rules": [
+        {
+          "name": "Web pages",
+          "content": "- Support keyboard use, small screens, and light and dark themes.\n- Keep the result self-contained, with no remote scripts."
+        }
+      ],
+      "prompts": [
+        "Build an interactive landing page for this project."
+      ]
+    },
+    {
+      "id": "extension-builder",
+      "name": "Extension builder",
+      "category": "Development",
+      "description": "Create your own MCP servers and skills.",
+      "overview": "Guides the agent through building an MCP server or packaging a new skill, from the first draft to testing.",
+      "connectors": [],
+      "skills": [
+        "mcp-builder",
+        "skill-creator"
+      ],
+      "rules": [
+        {
+          "name": "Building extensions",
+          "content": "- Give every tool a clear name, a description, and a strict input schema.\n- Test a server or a skill before you call it finished."
+        }
+      ],
+      "prompts": [
+        "Build an MCP server for my internal API."
+      ]
+    },
+    {
+      "id": "git-workflow",
+      "name": "Git workflow",
+      "category": "Development",
+      "description": "Clean commits and careful reviews.",
+      "overview": "A rules-only plugin. It asks the agent to keep commits focused and to check its own changes. Nothing to download or sign in to.",
+      "connectors": [],
+      "skills": [],
+      "rules": [
+        {
+          "name": "Commits",
+          "content": "- Make one logical change per commit, with a short subject in the imperative mood.\n- Never commit secrets, build output, or unrelated files.\n- Commit or push only when the user asks."
+        },
+        {
+          "name": "Self review",
+          "content": "- Read the full diff before you say the work is done.\n- Run the project's own tests and type checks, and report the real result."
+        }
+      ],
+      "prompts": [
+        "Review my uncommitted changes before I commit."
+      ]
+    }
+  ]
+}

@@ -1,23 +1,52 @@
 import { Fragment, memo, useEffect, useMemo, useState } from 'react';
 import { Columns2 } from 'lucide-react';
-import { HIGHLIGHT_MAX_CHARS, highlightCode, languageFromPath } from '../lib/highlight';
+import { diffPath } from '../lib/diffPath';
+import { MAX_QUOTE_CHARS, type AttachContext } from '../lib/quotes';
+import { ReviewCommentForm } from './ReviewCommentForm';
+import { ensureLanguageLoaded, hasLazyLanguage, HIGHLIGHT_MAX_CHARS, highlightCode, languageFromPath } from '../lib/highlight';
 
-type DiffRow = { language?: string; text: string; kind: 'add' | 'del' | 'hdr' | ''; oldLine: number | ''; newLine: number | '' };
-function diffRows(diff: string): DiffRow[] {
+const PAGE_ROWS = 400;
+
+type DiffRow = {
+  language?: string;
+  beforePath?: string;
+  afterPath?: string;
+  text: string;
+  kind: 'add' | 'del' | 'hdr' | '';
+  oldLine: number | '';
+  newLine: number | '';
+};
+function diffRows(diff: string, excerpt: boolean): DiffRow[] {
   let oldLine = 0, newLine = 0, oldRemaining = 0, newRemaining = 0;
-  let language: string | undefined;
-  return diff.split('\n').map(text => {
-    if (text.startsWith('diff ')) language = undefined;
-    if (!oldRemaining && !newRemaining && /^(---|\+\+\+) [ab]\//.test(text)) {
-      language = languageFromPath(text.slice(6).split('\t')[0]) ?? undefined;
+  let language: string | undefined, beforePath: string | undefined, afterPath: string | undefined;
+  const rows: DiffRow[] = [];
+  let start = 0;
+  while (start <= diff.length) {
+    let end = diff.indexOf('\n', start);
+    if (end === -1) end = diff.length;
+    const text = diff.slice(start, end);
+    start = end + 1;
+    if (text.startsWith('diff ')) {
+      language = beforePath = afterPath = undefined;
+      oldRemaining = newRemaining = 0;
+    }
+    if (!oldRemaining && !newRemaining) {
+      if (text.startsWith('--- ')) {
+        beforePath = diffPath(text);
+        afterPath = undefined;
+      }
+      if (text.startsWith('+++ ')) afterPath = diffPath(text);
+      if (text.startsWith('--- ') || text.startsWith('+++ ')) {
+        language = languageFromPath(afterPath ?? beforePath ?? '') ?? undefined;
+      }
     }
     const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(text);
     if (hunk) {
       oldLine = Number(hunk[1]); oldRemaining = Number(hunk[2] ?? 1);
       newLine = Number(hunk[3]); newRemaining = Number(hunk[4] ?? 1);
-      return { text, kind: 'hdr', oldLine: '', newLine: '' };
+      if (!excerpt) rows.push({ text, kind: 'hdr', oldLine: '', newLine: '' });
+      continue;
     }
-    if (text.startsWith('diff ')) oldRemaining = newRemaining = 0;
     const inHunk = oldRemaining > 0 || newRemaining > 0;
     const add = inHunk && text.startsWith('+'), del = inHunk && text.startsWith('-');
     const context = inHunk && text.startsWith(' ');
@@ -25,8 +54,13 @@ function diffRows(diff: string): DiffRow[] {
     const newNumber = add || context ? newLine++ : '';
     if (del || context) oldRemaining--;
     if (add || context) newRemaining--;
-    return { language, text, kind: add ? 'add' : del ? 'del' : '', oldLine: oldNumber, newLine: newNumber };
-  });
+    if (excerpt && !add && !del) continue;
+    rows.push({ language, beforePath, afterPath,
+      text: excerpt && text.length > 240 ? `${text.slice(0, 240)}…` : text,
+      kind: add ? 'add' : del ? 'del' : '', oldLine: oldNumber, newLine: newNumber });
+    if (excerpt && rows.length >= 12) break;
+  }
+  return rows;
 }
 
 /** Align each deletion run with its following additions within the same hunk. */
@@ -89,14 +123,22 @@ function emphasize(html: string, change?: Change) {
 
 /** One diff surface, with real source coordinates and safe syntax highlighting.
  * The source +/- markers remain visible so meaning never depends on color. */
-export const DiffLines = memo(function DiffLines({ diff, path, excerpt = false, defaultSplit = false }: { diff: string; path?: string; excerpt?: boolean; defaultSplit?: boolean }) {
-  const source = useMemo(() => diffRows(diff), [diff]);
-  const changes = useMemo(() => diff.length <= HIGHLIGHT_MAX_CHARS ? inlineChanges(source) : new Map<DiffRow, Change>(), [source, diff]);
-  const rows = useMemo(() => {
-    if (!excerpt) return source;
-    return source.filter(row => row.kind === 'add' || row.kind === 'del').slice(0, 12)
-      .map(row => row.text.length > 240 ? { ...row, text: `${row.text.slice(0, 240)}…` } : row);
-  }, [source, excerpt]);
+export const DiffLines = memo(function DiffLines({ diff: latest, path, excerpt = false, defaultSplit = false, onAttachContext, commit }: {
+  diff: string; path?: string; excerpt?: boolean; defaultSplit?: boolean; onAttachContext?: AttachContext; commit?: string;
+}) {
+  // Keep a review anchored to the exact source the user saw during a background Git refresh.
+  const [comment, setComment] = useState<{ index: number; source: string; snapshot: string; button: HTMLButtonElement }>();
+  const [added, setAdded] = useState(false);
+  useEffect(() => {
+    if (!added) return;
+    const timeout = setTimeout(() => setAdded(false), 2400);
+    return () => clearTimeout(timeout);
+  }, [added]);
+  const diff = comment?.snapshot ?? latest;
+  const rows = useMemo(() => diffRows(diff, excerpt), [diff, excerpt]);
+  const [limit, setLimit] = useState(PAGE_ROWS);
+  useEffect(() => { setLimit(PAGE_ROWS); }, [diff]);
+  const changes = useMemo(() => diff.length <= HIGHLIGHT_MAX_CHARS ? inlineChanges(rows) : new Map<DiffRow, Change>(), [rows, diff.length]);
   const [split, setSplit] = useState(defaultSplit);
   useEffect(() => { setSplit(defaultSplit); }, [defaultSplit]);
   const display = useMemo<RowPair[]>(() => split ? pairRows(rows) : rows.map(before => ({ before })), [rows, split]);
@@ -115,34 +157,72 @@ export const DiffLines = memo(function DiffLines({ diff, path, excerpt = false, 
     }
     return regions;
   }, [display]);
-  const folded = useMemo(() => {
-    const next = new Set<number>();
-    for (const [start, end] of regions) {
-      if (!expanded.has(start)) {
-        for (let index = start; index < end; index++) next.add(index);
+  const page = useMemo(() => {
+    const indices: number[] = [];
+    const visible = new Set<DiffRow>();
+    let index = 0;
+    while (index < display.length && visible.size < limit) {
+      indices.push(index);
+      const end = regions.get(index);
+      if (end !== undefined && !expanded.has(index)) {
+        index = end;
+        continue;
       }
+      const { before, after } = display[index++];
+      if (before) visible.add(before);
+      if (after) visible.add(after);
     }
-    return next;
-  }, [regions, expanded]);
+    return { indices, visible, hasMore: index < display.length };
+  }, [display, regions, expanded, limit]);
   const fallbackLanguage = languageFromPath(path ?? '');
   const canHighlight = diff.length <= HIGHLIGHT_MAX_CHARS;
+  const [grammarVersion, refreshGrammars] = useState(0);
+  useEffect(() => {
+    if (!canHighlight) return;
+    const languages = [...new Set(Array.from(page.visible, row => row.language ?? fallbackLanguage))].filter(hasLazyLanguage);
+    if (!languages.length) return;
+    let active = true;
+    void Promise.all(languages.map(ensureLanguageLoaded)).then(() => {
+      if (active) refreshGrammars(n => n + 1);
+    });
+    return () => { active = false; };
+  }, [page, fallbackLanguage, canHighlight]);
   const highlightedLines = useMemo(() => {
     const map = new Map<DiffRow, string>();
     if (!canHighlight) return map;
-    for (const row of rows) {
+    for (const row of page.visible) {
       const code = row.oldLine !== '' || row.newLine !== '';
       const language = row.language ?? fallbackLanguage;
       if (!code || (!language && !changes.has(row))) continue;
-      map.set(row, emphasize(highlightCode(row.text.slice(1), language).html, changes.get(row)));
+      map.set(row, emphasize(highlightCode(row.text.slice(1), language, { cache: false }).html, changes.get(row)));
     }
     return map;
-  }, [rows, changes, fallbackLanguage, canHighlight]);
-  function renderLine(row?: DiffRow, side?: 'before' | 'after') {
+  }, [page, changes, fallbackLanguage, canHighlight, grammarVersion]);
+  function gutter(row: DiffRow, index: number, side: 'before' | 'after') {
+    const number = side === 'before' ? row.oldLine : row.newLine;
+    const file = (side === 'before' ? row.beforePath : row.afterPath) ?? path;
+    if (!onAttachContext || !file || !number || excerpt) {
+      return <span className="diff-gutter" aria-hidden="true">{number}</span>;
+    }
+    const location = `${file}:${number} (${side}${commit ? ` · ${commit}` : ''})`;
+    return <button type="button" className="diff-gutter comment-line" aria-label={`Comment on ${location}`}
+      title={`Comment on ${location}`} disabled={Boolean(comment)} onClick={event => {
+        const source = `${location}\n${row.text}`;
+        setAdded(false);
+        setComment({ index, snapshot: diff, button: event.currentTarget,
+          source: source.length > MAX_QUOTE_CHARS ? `${source.slice(0, MAX_QUOTE_CHARS - 1)}…` : source });
+      }}>{number}</button>;
+  }
+  function closeComment() {
+    setComment(undefined);
+    if (comment) requestAnimationFrame(() => comment.button.focus({ preventScroll: true }));
+  }
+  function renderLine(index: number, row?: DiffRow, side?: 'before' | 'after') {
     if (!row) return <div className="diff-spacer" aria-hidden="true" />;
     const html = highlightedLines.get(row);
     return <div className={`diff-line${row.kind ? ` ${row.kind}` : ''}`}>
-      {side !== 'after' && <span className="diff-gutter" aria-hidden="true">{row.oldLine}</span>}
-      {side !== 'before' && <span className="diff-gutter" aria-hidden="true">{row.newLine}</span>}
+      {side !== 'after' && gutter(row, index, 'before')}
+      {side !== 'before' && gutter(row, index, 'after')}
       <span className="diff-content">{html !== undefined
         ? <><span>{row.text[0]}</span><span dangerouslySetInnerHTML={{ __html: html }} /></>
         : row.text}</span>
@@ -152,30 +232,45 @@ export const DiffLines = memo(function DiffLines({ diff, path, excerpt = false, 
 
   return <pre className="tool-diff diff-lines" tabIndex={excerpt ? undefined : 0} aria-label={excerpt ? 'File changes excerpt' : 'File changes'}>
     {canSplit && <div className="diff-layout">
-      {split && <span>Before / After</span>}
-      <button type="button" aria-pressed={split} onClick={() => setSplit(value => !value)}>
+      {onAttachContext && (added ? <span role="status">Added to chat draft</span>
+        : <span>Click a line number to comment</span>)}
+      {split && !onAttachContext && <span>Before / After</span>}
+      <button type="button" disabled={Boolean(comment)} aria-pressed={split} onClick={() => setSplit(value => !value)}>
         <Columns2 size={14} aria-hidden="true" /> Side by side
       </button>
     </div>}
-    {display.map(({ before, after }, idx) => {
+    {page.indices.map(idx => {
+      const { before, after } = display[idx];
       const regionEnd = regions.get(idx);
       const isExpanded = expanded.has(idx);
-      if (folded.has(idx) && regionEnd === undefined) return null;
       return <Fragment key={idx}>
-        {regionEnd !== undefined && <div className="diff-context-control"><button type="button" aria-expanded={isExpanded} onClick={() => setExpanded(current => {
+        {regionEnd !== undefined && <div className="diff-context-control"><button type="button" aria-expanded={isExpanded} disabled={Boolean(comment)} onClick={() => setExpanded(current => {
           const next = new Set(current);
           if (next.has(idx)) next.delete(idx); else next.add(idx);
           return next;
         })}>{isExpanded ? 'Collapse unchanged lines' : `Show ${regionEnd - idx} unchanged lines`}</button></div>}
-        {!folded.has(idx) && (split && (after || before?.kind === 'del')
-          ? <div className="diff-pair">{renderLine(before, 'before')}{renderLine(after, 'after')}</div>
-          : renderLine(before))}
+        {(regionEnd === undefined || isExpanded) && (split && (after || before?.kind === 'del')
+          ? <div className="diff-pair">{renderLine(idx, before, 'before')}{renderLine(idx, after, 'after')}</div>
+          : renderLine(idx, before))}
+        {comment?.index === idx && onAttachContext && <ReviewCommentForm source={comment.source}
+          changed={comment.snapshot !== latest} onCancel={closeComment} onSave={value => {
+            const issue = onAttachContext(comment.source, value);
+            if (issue) return issue;
+            closeComment();
+            setAdded(true);
+          }} />}
       </Fragment>;
     })}
+    {page.hasMore && <div className="diff-context-control"><button type="button"
+      onClick={() => setLimit(current => current + PAGE_ROWS)}>Show more changes</button></div>}
   </pre>;
 });
 
-/** Counts recorded hunk lines, including source beginning with ++ or --. */
-export function diffCounts(diff: string): { added: number; removed: number } {
-  return diffRows(diff).reduce((counts, row) => ({ added: counts.added + Number(row.kind === 'add'), removed: counts.removed + Number(row.kind === 'del') }), { added: 0, removed: 0 });
+export { diffCounts } from '../lib/diffCounts';
+
+export function DiffCounts({ added, removed }: { added: number; removed: number }) {
+  return <span className="trace-diff-counts">
+    <span className="diff-added">+{added}</span>{' '}
+    <span className="diff-removed">−{removed}</span>
+  </span>;
 }

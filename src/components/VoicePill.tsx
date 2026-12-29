@@ -370,22 +370,21 @@ export function VoicePillWindow() {
     let disposed = false;
     let unlisten: (() => void) | undefined;
 
-    void api
-      .onVoiceState(next => {
-        if (!disposed) setSnapshot(next);
-      })
-      .then(stop => {
-        if (disposed) stop();
-        else unlisten = stop;
-      })
-      .catch(() => {});
-
-    void api
-      .voiceAgentPillReady()
-      .then(initial => {
-        if (!disposed && initial) setSnapshot(initial);
-      })
-      .catch(() => {});
+    // On a cold first press the recording can change phase while the window
+    // loads. Subscribe before reading state, and never replace a newer event.
+    void (async () => {
+      let received = 0;
+      const stop = await api.onVoiceState(next => {
+        if (disposed) return;
+        received++;
+        setSnapshot(next);
+      }).catch(() => undefined);
+      if (disposed) { stop?.(); return; }
+      unlisten = stop;
+      const before = received;
+      const initial = await api.voiceAgentPillReady().catch(() => undefined);
+      if (!disposed && initial && received === before) setSnapshot(initial);
+    })();
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {

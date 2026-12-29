@@ -57,7 +57,7 @@ it('keeps a working account during a slow focus check and probes only that accou
   });
   expect(discover).toHaveBeenCalledTimes(1);
   await act(async () => {
-    vi.advanceTimersByTime(300_000);
+    vi.advanceTimersByTime(1_800_000);
     window.dispatchEvent(new Event('focus'));
     window.dispatchEvent(new Event('online'));
   });
@@ -130,4 +130,36 @@ it('queues follow-up refresh instead of overlapping an in-flight snapshot check'
   await act(async () => resolveSecond(directory(connected)));
   expect(result.current.loading).toBe(false);
   expect(result.current.snapshot?.statuses[0].connected).toBe(true);
+});
+
+it('keeps a working account connected when every recheck times out, until a confirmed sign-out', async () => {
+  const signedOut = { ...timeout, error: null, auth: { ...connected.auth, status: 'unauthenticated' } };
+  discover.mockResolvedValueOnce(directory(connected)).mockResolvedValueOnce(directory(timeout))
+    .mockResolvedValueOnce(directory(signedOut));
+  probe.mockResolvedValue(timeout);
+  const { result } = renderHook(() => useProviderHub());
+  await act(async () => {});
+  await act(async () => { await result.current.refresh(); });
+  for (const delay of [5000, 20000, 60000, 120000]) {
+    await act(async () => vi.advanceTimersByTimeAsync(delay));
+  }
+  expect(result.current.snapshot?.statuses[0]).toMatchObject({ connected: true, models: connected.models });
+  expect(probe).toHaveBeenCalledTimes(4);
+  await act(async () => { await result.current.refresh(); });
+  expect(result.current.snapshot?.statuses[0].connected).toBe(false);
+});
+
+it('defers startup discovery without delaying manual refresh or launching duplicate probes', async () => {
+  discover.mockResolvedValue(directory(connected));
+  const { result, unmount } = renderHook(() => useProviderHub(true, true));
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(discover).not.toHaveBeenCalled();
+  expect(result.current.loading).toBe(true);
+  await act(async () => { await result.current.refresh(); });
+  await act(async () => vi.advanceTimersByTimeAsync(3000));
+  expect(discover).toHaveBeenCalledTimes(1);
+  unmount();
+  renderHook(() => useProviderHub(true, true));
+  await act(async () => vi.advanceTimersByTimeAsync(2000));
+  expect(discover).toHaveBeenCalledTimes(2);
 });

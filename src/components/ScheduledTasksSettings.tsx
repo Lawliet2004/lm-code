@@ -1,3 +1,4 @@
+import { useScheduler } from '../hooks/useScheduler';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { confirm } from '@tauri-apps/plugin-dialog';
 import {
@@ -10,7 +11,7 @@ import {
   Info,
   Monitor,
   Pencil,
-  Play,
+  MessageSquare,
   Plus,
   Trash2,
   Webhook,
@@ -23,8 +24,6 @@ import {
   DEFAULT_ENVIRONMENTS,
   createTaskId,
   formatBaseBranchLabel,
-  formatNextRunLabel,
-  formatRelativeRunTime,
   formatScheduleBadge,
   matchesTaskScope,
   useScheduledTasks,
@@ -47,7 +46,7 @@ export interface ScheduledTasksSettingsProps {
   providerHub?: ProviderHub;
   providers?: ProviderConnection[];
   preferredModel?: ModelSelection;
-  runtimeModelPath?: string | null;
+  onOpenRun?: (id:string)=>void;
   onStartInChat?: (prompt: string) => void;
 }
 
@@ -59,11 +58,12 @@ export function ScheduledTasksSettings({
   providerHub,
   providers,
   preferredModel,
-  runtimeModelPath,
+  onOpenRun,
   onStartInChat,
 }: ScheduledTasksSettingsProps) {
+  const scheduler = useScheduler(nativeAvailable);
   const settingsMap = useProjectSettings();
-  const [tasks, updateTasks] = useScheduledTasks();
+  const [tasks, updateTasks, saveError] = useScheduledTasks();
 
   const initialProjectScope = useMemo(() => {
     if (activeProjectId && projects.some(p => p.id === activeProjectId)) return activeProjectId;
@@ -143,7 +143,7 @@ export function ScheduledTasksSettings({
   function handleSaveTask(draft: ScheduledTaskDraft, existingId: string | null) {
     const now = Date.now();
     if (existingId) {
-      updateTasks(prev =>
+      if (!updateTasks(prev =>
         prev.map(task =>
           task.id === existingId
             ? {
@@ -153,7 +153,7 @@ export function ScheduledTasksSettings({
               }
             : task,
         ),
-      );
+      )) return;
     } else {
       const next: ScheduledTask = {
         id: createTaskId(),
@@ -163,7 +163,7 @@ export function ScheduledTasksSettings({
         updatedAt: now,
         lastRunAt: null,
       };
-      updateTasks(prev => [next, ...prev]);
+      if (!updateTasks(prev => [next, ...prev])) return;
     }
     setModalState({ open: false, task: null });
   }
@@ -188,16 +188,6 @@ export function ScheduledTasksSettings({
       }
     }
     updateTasks(prev => prev.filter(item => item.id !== task.id));
-  }
-
-  function handleRunNow(task: ScheduledTask) {
-    const now = Date.now();
-    updateTasks(prev =>
-      prev.map(item => (item.id === task.id ? { ...item, lastRunAt: now, updatedAt: now } : item)),
-    );
-    if (onStartInChat && task.prompt.trim()) {
-      onStartInChat(task.prompt.trim());
-    }
   }
 
   function renderScheduleIcon(kind: ScheduledTask['schedule']['kind']) {
@@ -380,6 +370,20 @@ export function ScheduledTasksSettings({
           </button>
         </div>
 
+        <p className="st-status-note">
+          <Info size={13} aria-hidden="true" />
+          <span>Activate a task to run while LM Code is open. Missed times run once on return. Pause before editing. Draft only inserts the prompt in the current thread.</span>
+        </p>
+        {Object.entries(scheduler.jobs).filter(([id]) => !tasks.some(t => t.id === id)).map(([id, job]) => {
+          const run = scheduler.runs.find(r => r.taskId === id && ['queued','running','stopping','waiting'].includes(r.status));
+          return <p role="alert" key={id}>Active schedule without a local draft · {job.name}
+            <button type="button" className="secondary" onClick={() => void scheduler.change(run ? 'cancel' : 'pause', run?.id ?? id)}>
+              {run ? 'Cancel run' : 'Pause schedule'}
+            </button>
+          </p>;
+        })}
+        {scheduler.error && <p role="alert">{scheduler.error}</p>}
+        {saveError && !modalState.open && <p role="alert">{saveError}</p>}
         {visibleTasks.length === 0 ? (
           <div className="st-empty-card" role="status">
             <p className="st-empty-title">No scheduled tasks</p>
@@ -390,7 +394,11 @@ export function ScheduledTasksSettings({
         ) : (
           <>
             <div className="st-task-card" role="list" aria-label="Configured scheduled tasks">
-              {visibleTasks.map(task => {
+              {visibleTasks.map(saved => {
+                const job = scheduler.jobs[saved.id];
+                const task = scheduler.desktop ? {...saved,enabled:!!job} : saved;
+                const runs = scheduler.runs.filter(r=>r.taskId===task.id);
+                const current = runs.find(r => ['queued', 'running', 'stopping', 'waiting'].includes(r.status));
                 const taskProject = task.projectId
                   ? projects.find(p => p.id === task.projectId) ?? null
                   : null;
@@ -398,7 +406,13 @@ export function ScheduledTasksSettings({
                   task.model && task.model.instanceId !== 'lmcode'
                     ? accountBadges.get(task.model.instanceId)
                     : undefined;
-                const lastRun = formatRelativeRunTime(task.lastRunAt);
+                const model = saved.model;
+                const provider = model?.instanceId === 'lmcode'
+                  ? providers?.find(p => p.id === model.providerId)?.name || model.providerId || 'LM Code'
+                  : providerHub?.snapshot?.config.instances.find(i => i.id === model?.instanceId)?.displayName || model?.instanceId;
+                const target = model
+                  ? `${provider} · ${model.modelId || 'Provider default'}`
+                  : 'No model selected';
                 const chipClass = !task.enabled
                   ? ' is-paused'
                   : task.schedule.kind === 'webhook'
@@ -418,7 +432,7 @@ export function ScheduledTasksSettings({
                         <h3 className="st-task-name">{task.name}</h3>
                         <span className={`st-schedule-chip${chipClass}`}>
                           {renderScheduleIcon(task.schedule.kind)}
-                          <span>{task.enabled ? formatScheduleBadge(task.schedule) : 'Paused'}</span>
+                          <span>{formatScheduleBadge(task.schedule)}{!task.enabled && <span> · <span>Paused</span></span>}</span>
                         </span>
                       </div>
                       {task.prompt && <p className="st-task-prompt">{task.prompt}</p>}
@@ -458,35 +472,53 @@ export function ScheduledTasksSettings({
                               size={13}
                               badge={badge}
                             />
-                            <span className="st-meta-item-text">{task.model.label}</span>
+                            <span className="st-meta-item-text" title={target}>{task.model.label}</span>
                           </span>
                         )}
-                        <span className="st-meta-item">
-                          <span className="st-meta-item-text">
-                            {lastRun
-                              ? `Last run ${lastRun}`
-                              : formatNextRunLabel(task.schedule, task.enabled)}
-                          </span>
-                        </span>
                       </div>
+                      {job?.next && <small>Next run {new Date(job.next).toLocaleString()}</small>}
+                      {job && task.schedule.kind === 'webhook' && !job.endpoint && <small>Waiting for local webhook listener…</small>}
+                      {job?.endpoint && <details>
+                        <summary>Local webhook</summary>
+                        <p>POST with a unique Idempotency-Key header. Keep this URL private. The request body is ignored.</p>
+                        <input className="st-input st-webhook-input" aria-label="Active webhook URL" readOnly value={job.endpoint} onFocus={e=>e.target.select()} />
+                      </details>}
+                      {current?.status === 'waiting' && current.step != null && job?.steps?.[current.step] && <div>
+                        <strong>Step {current.step + 2} needs approval</strong>
+                        <p className="st-task-prompt">{job.steps[current.step]}</p>
+                        <button className="secondary" type="button" onClick={async () => {
+                          const step = current.step!;
+                          if (await confirm(job.steps![step], { title: 'Send next prompt to the same thread?' }))
+                            await scheduler.change('approveStep', current.id, { step });
+                        }}>Review and continue</button>
+                      </div>}
+                      {runs.length>0 && <details>
+                        <summary>Last run · {runs[0].status} · {new Date(runs[0].at).toLocaleString()}</summary>
+                        {runs.map(r=><p key={r.id}>{new Date(r.at).toLocaleString()} · {r.status} {r.error}
+                          {r.conversationId && onOpenRun && <button className="secondary" onClick={()=>onOpenRun(r.conversationId!)}>Open thread</button>}
+                        </p>)}
+                      </details>}
                     </div>
 
                     <div className="st-task-actions">
+                      {current ? <button className="st-run-btn" disabled={current.status==='stopping'} onClick={()=>void scheduler.change('cancel',current.id)}>Cancel</button>
+                        : job && <button className="st-run-btn" onClick={()=>void scheduler.change('run',task.id)}>Run now</button>}
                       {onStartInChat && (
                         <button
                           type="button"
                           className="st-run-btn"
-                          aria-label={`Run ${task.name} now`}
-                          onClick={() => handleRunNow(task)}
+                          aria-label={`Draft ${task.name} in chat`}
+                          disabled={!task.prompt.trim()}
+                          onClick={() => onStartInChat(task.prompt.trim())}
                         >
-                          <Play size={11} aria-hidden="true" />
-                          <span>Run</span>
+                          <MessageSquare size={11} aria-hidden="true" />
+                          <span>Draft</span>
                         </button>
                       )}
                       <button
                         type="button"
                         className="st-icon-btn"
-                        aria-label={`Edit ${task.name}`}
+                        disabled={!!job || !!current || (scheduler.desktop && !scheduler.ready)} aria-label={`Edit ${task.name}`}
                         title="Edit task"
                         onClick={() => setModalState({ open: true, task })}
                       >
@@ -495,7 +527,7 @@ export function ScheduledTasksSettings({
                       <button
                         type="button"
                         className="st-icon-btn is-danger"
-                        aria-label={`Delete ${task.name}`}
+                        disabled={!!job || !!current || (scheduler.desktop && !scheduler.ready)} aria-label={`Delete ${task.name}`}
                         title="Delete task"
                         onClick={() => void handleDeleteTask(task)}
                       >
@@ -507,19 +539,21 @@ export function ScheduledTasksSettings({
                         className="switch st-switch"
                         checked={task.enabled}
                         aria-label={`Enable ${task.name}`}
-                        onChange={event => handleToggleTask(task.id, event.target.checked)}
+                        disabled={scheduler.desktop && (!scheduler.ready || !!current || (!job && !model))}
+                        onChange={async event => {
+                          if (!scheduler.desktop) return handleToggleTask(task.id,event.target.checked);
+                          if (job) return void scheduler.change('pause',task.id);
+                          try {
+                            if (await confirm(`Activate "${task.name}" for ${taskProject?.name ?? 'this project'} with ${target}? Scheduled prompts are sent automatically. LM Code uses Ask access. Connected agents enforce their own permissions. Worktrees remain on disk.`,{title:'Activate scheduled task'}))
+                              await scheduler.change('activate',task.id,saved);
+                          } catch { /* A dismissed native prompt grants no authority. */ }
+                        }}
                       />
                     </div>
                   </article>
                 );
               })}
             </div>
-            <p className="st-status-note">
-              <Info size={13} aria-hidden="true" />
-              <span>
-                Task definitions are saved locally. Background timer and webhook execution activate when the scheduler service is connected; use Run to launch a prompt directly in chat.
-              </span>
-            </p>
           </>
         )}
       </section>
@@ -535,7 +569,7 @@ export function ScheduledTasksSettings({
           providerHub={providerHub}
           providers={providers}
           preferredModel={preferredModel}
-          runtimeModelPath={runtimeModelPath}
+          saveError={saveError}
           onSave={handleSaveTask}
           onClose={() => setModalState({ open: false, task: null })}
         />

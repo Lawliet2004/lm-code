@@ -341,7 +341,7 @@ async fn dropped_foreground_child_retires_registry_and_settles_lineage() {
     let server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut buf = [0; 4096];
-        socket.read(&mut buf).await.unwrap();
+        assert!(socket.read(&mut buf).await.unwrap() > 0);
         let _ = seen.send(());
         std::future::pending::<()>().await;
     });
@@ -378,7 +378,7 @@ async fn dropped_foreground_child_retires_registry_and_settles_lineage() {
             .status,
         crate::agent_run::RunState::OutcomeUnknown
     );
-    let metrics = usage_for_parent(&*state.database().unwrap(), &owner, "audit-parent").unwrap();
+    let metrics = usage_for_parent(&state.database().unwrap(), &owner, "audit-parent").unwrap();
     assert_eq!(metrics[0].rounds.len(), 1);
     assert!(!metrics[0].rounds[0].complete);
     state.subagents.retire(&row.child_run_id);
@@ -441,4 +441,49 @@ async fn background_child_admission_is_bounded_and_released() {
         "background_admission",
         json!({"acceptedSimultaneousChildren":running,"parentSlotsConsumed":0,"fixtureChildrenInterrupted":true}),
     );
+}
+
+#[test]
+fn accepted_mail_always_keeps_the_child_open() {
+    let registry = SubagentRegistry::new();
+    registry.register("child");
+    assert!(registry.post("child", "[message from the user] wait".into()));
+    assert!(!registry.close_mail_if_empty("child"));
+    assert_eq!(registry.take_mail("child"), ["[message from the user] wait"]);
+    assert!(registry.close_mail_if_empty("child"));
+    assert!(!registry.deliver("child", "too late"));
+}
+
+#[tokio::test]
+async fn a_background_request_is_listed_until_the_user_decides() {
+    let registry = SubagentRegistry::new();
+    let approvals = crate::approval::Approvals::default();
+    let request = request("owner-chat");
+    let call = crate::tool_calls::ToolCall {
+        id: "call".into(),
+        name: "file_write".into(),
+        arguments: json!({"path":"a.txt"}),
+        extra_content: None,
+    };
+    for allow in [true, false] {
+        let wait = wait_for_detached(&approvals, &registry, &request, "child", &call);
+        let answer = async {
+            tokio::task::yield_now().await;
+            let (id, listed) = {
+                let asks = registry.asks.lock().unwrap();
+                let (id, entry) = asks.iter().next().unwrap();
+                (id.clone(), entry.clone())
+            };
+            assert_eq!(listed.0, "owner-chat");
+            assert_eq!(listed.1["arguments"]["path"], "a.txt");
+            approvals.resolve(&id, allow).unwrap();
+        };
+        let (result, ()) = tokio::join!(wait, answer);
+        assert_eq!(result.is_ok(), allow);
+        assert!(registry.asks.lock().unwrap().is_empty());
+    }
+    // An interrupted child withdraws its request.
+    let wait = wait_for_detached(&approvals, &registry, &request, "child", &call);
+    assert!(tokio::time::timeout(Duration::from_millis(20), wait).await.is_err());
+    assert!(registry.asks.lock().unwrap().is_empty());
 }

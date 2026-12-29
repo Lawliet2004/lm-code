@@ -97,23 +97,28 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-fn local_hostname() -> Option<String> {
+/// This computer's name as the user wrote it.
+pub(crate) fn machine_name() -> Option<String> {
     static HOSTNAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     HOSTNAME
         .get_or_init(|| {
             std::env::var("HOSTNAME")
                 .or_else(|_| std::env::var("COMPUTERNAME"))
                 .ok()
-                .map(|s| s.trim().to_ascii_lowercase())
+                .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
                 .or_else(|| {
                     std::fs::read_to_string("/etc/hostname")
                         .ok()
-                        .map(|s| s.trim().to_ascii_lowercase())
+                        .map(|s| s.trim().to_owned())
                         .filter(|s| !s.is_empty())
                 })
         })
         .clone()
+}
+
+fn local_hostname() -> Option<String> {
+    machine_name().map(|name| name.to_ascii_lowercase())
 }
 
 fn parse_osc7_cwd(payload: &str) -> Option<(String, bool)> {
@@ -242,7 +247,9 @@ pub struct PtySession {
     id: String,
     // MasterPty is Send but not Sync; the mutex makes the session shareable.
     master: Mutex<Box<dyn MasterPty + Send>>,
-    writer: Mutex<Box<dyn Write + Send>>,
+    // Bounded channel to a dedicated writer thread so a paused/stalled shell
+    // (Ctrl-S / SIGSTOP) never wedges Tokio worker threads or the UI thread.
+    input_tx: Mutex<Option<std::sync::mpsc::SyncSender<Vec<u8>>>>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
     // Separate handle for termination: the exit watcher holds `child` across
     // wait(), so locking `child` to kill a live shell would deadlock.
@@ -364,6 +371,9 @@ impl PtySession {
 
     pub fn kill(&self) {
         self.wake_meta(false, Some(false), Some(true));
+        if let Ok(mut tx) = self.input_tx.lock() {
+            let _ = tx.take();
+        }
         if self.exit_code.lock().is_ok_and(|code| code.is_some()) {
             return;
         }
@@ -576,10 +586,18 @@ fn spawn_command(
         .master
         .try_clone_reader()
         .map_err(|error| format!("Could not read terminal output: {error}"))?;
-    let writer = pair
+    let mut writer = pair
         .master
         .take_writer()
         .map_err(|error| format!("Could not open terminal input: {error}"))?;
+    let (input_tx, input_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
+    std::thread::spawn(move || {
+        while let Ok(bytes) = input_rx.recv() {
+            if writer.write_all(&bytes).is_err() || writer.flush().is_err() {
+                break;
+            }
+        }
+    });
 
     let initial_meta = TerminalMeta {
         cwd: initial_cwd,
@@ -590,7 +608,7 @@ fn spawn_command(
     let session = Arc::new(PtySession {
         id: format!("pty-{}", uuid::Uuid::new_v4()),
         master: Mutex::new(pair.master),
-        writer: Mutex::new(writer),
+        input_tx: Mutex::new(Some(input_tx)),
         child: Mutex::new(child),
         killer: Mutex::new(killer),
         output: Mutex::new(OutputState::default()),
@@ -662,9 +680,7 @@ fn spawn_command(
                 } else {
                     (false, false)
                 };
-                if osc_changed {
-                    let _ = refresh_meta(&output_session, true);
-                } else if should_probe {
+                if osc_changed || should_probe {
                     output_session.wake_meta(true, None, None);
                 }
             }
@@ -807,7 +823,7 @@ pub fn terminal_open(
 
 /// Attach the UI to a live session: replays scrollback, retargets output to
 /// this channel, and reports the exit code if the shell already ended.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn terminal_attach(
     state: tauri::State<'_, crate::AppState>,
     id: String,
@@ -880,12 +896,19 @@ pub fn terminal_input(
         .get(&id)
         .cloned()
         .ok_or("Terminal session no longer exists.")?;
-    let mut writer = lock(&session.writer)?;
-    writer
-        .write_all(data.as_bytes())
-        .and_then(|_| writer.flush())
-        .map_err(|error| format!("Terminal write failed: {error}"))?;
-    drop(writer);
+    let tx = lock(&session.input_tx)?
+        .clone()
+        .ok_or("Terminal input is closed.")?;
+    let bytes = data.as_bytes().to_vec();
+    match tx.try_send(bytes) {
+        Ok(()) => {}
+        Err(std::sync::mpsc::TrySendError::Full(_)) => {
+            return Err("Terminal input buffer is full (shell may be paused).".into());
+        }
+        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+            return Err("Terminal write failed: session closed.".into());
+        }
+    }
     if data
         .bytes()
         .any(|b| b == b'\r' || b == b'\n' || b == 0x03 || b == 0x04)
@@ -976,10 +999,12 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let session = spawn_session(temp.path().to_str().unwrap(), 80, 24, None).unwrap();
         session
-            .writer
+            .input_tx
             .lock()
             .unwrap()
-            .write_all(b"sleep 2; touch orphan-marker\n")
+            .as_ref()
+            .unwrap()
+            .send(b"sleep 2; touch orphan-marker\n".to_vec())
             .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
         session.kill();
@@ -1082,10 +1107,12 @@ mod tests {
         let expected = std::fs::canonicalize(temp.path()).unwrap();
         let session = spawn_session(expected.to_str().unwrap(), 80, 24, Some("/bin/sh")).unwrap();
         session
-            .writer
+            .input_tx
             .lock()
             .unwrap()
-            .write_all(b"pwd; exit\n")
+            .as_ref()
+            .unwrap()
+            .send(b"pwd; exit\n".to_vec())
             .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let mut output = String::new();
@@ -1161,10 +1188,12 @@ mod tests {
             spawn_session(temp.path().to_str().unwrap(), 80, 24, Some("/bin/sh")).unwrap();
         let cmd = format!("cd '{}'\n", expected.to_str().unwrap());
         session
-            .writer
+            .input_tx
             .lock()
             .unwrap()
-            .write_all(cmd.as_bytes())
+            .as_ref()
+            .unwrap()
+            .send(cmd.into_bytes())
             .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let mut cwd = None;

@@ -112,21 +112,51 @@ export class AnsiStreamParser {
     while (i < text.length) {
       const char = text[i];
       if (char === '\x1b') {
-        const rest = text.slice(i);
-        const csi = /^\x1b\[([0-9;:?>]*)([@-~])/.exec(rest.slice(0, 32));
-        if (csi) {
-          if (csi[2] === 'm') {
-            pushSpan(this.spans, this.buffer, this.style); this.buffer = '';
-            for (const code of csi[1] ? csi[1].split(';').map(part => Number(part.split(':')[0] || 0)) : [0]) applySgr(this.style, code);
+        const next = text[i + 1];
+        if (next === undefined) {
+          this.pending = '\x1b';
+          break;
+        }
+        if (next === '[') {
+          const slice = text.slice(i, i + 32);
+          const csi = /^\x1b\[([0-9;:?>]*)([@-~])/.exec(slice);
+          if (csi) {
+            if (csi[2] === 'm') {
+              pushSpan(this.spans, this.buffer, this.style); this.buffer = '';
+              for (const code of csi[1] ? csi[1].split(';').map(part => Number(part.split(':')[0] || 0)) : [0]) applySgr(this.style, code);
+            }
+            i += csi[0].length; continue;
           }
-          i += csi[0].length; continue;
+          if (i + 32 >= text.length && /^\x1b\[[0-9;:?>]*$/.test(text.slice(i))) {
+            this.pending = text.slice(i); break;
+          }
+          i += 2; continue;
         }
-        const osc = /^\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/.exec(rest);
-        if (osc) { i += osc[0].length; continue; }
-        if (rest === '\x1b' || /^\x1b[\[(][0-9;:?>]*$/.test(rest) || /^\x1b\][^\x07\x1b]*(?:\x1b)?$/.test(rest)) {
-          this.pending = rest; break;
+        if (next === ']') {
+          // Linear scan for OSC terminator (BEL or ST) without slicing the entire tail.
+          let j = i + 2;
+          let end = -1;
+          let incomplete = false;
+          while (j < text.length) {
+            const c = text[j];
+            if (c === '\x07') { end = j + 1; break; }
+            if (c === '\x1b') {
+              if (j + 1 >= text.length) { incomplete = true; break; }
+              if (text[j + 1] === '\\') { end = j + 2; break; }
+              break;
+            }
+            j++;
+          }
+          if (end !== -1) { i = end; continue; }
+          if (incomplete || j === text.length) {
+            this.pending = text.slice(i); break;
+          }
+          i += 2; continue;
         }
-        i += text[i + 1] === '(' || text[i + 1] === ')' || text[i + 1] === '#' ? 3 : 2;
+        if (next === '(' && i + 2 >= text.length) {
+          this.pending = text.slice(i); break;
+        }
+        i += next === '(' || next === ')' || next === '#' ? 3 : 2;
         continue;
       }
       if (char === '\n') {
@@ -142,8 +172,19 @@ export class AnsiStreamParser {
           const last = this.spans[this.spans.length - 1];
           last.text = last.text.slice(0, -1); if (!last.text) this.spans.pop();
         }
-      } else if (char === '\t' || char.charCodeAt(0) >= 32 && char !== '\x7f') {
-        this.buffer += char;
+      } else if (char === '\t' || (char.charCodeAt(0) >= 32 && char !== '\x7f')) {
+        // Batch contiguous printable runs in one slice instead of char-by-char concat.
+        const runStart = i;
+        i++;
+        while (i < text.length) {
+          const code = text.charCodeAt(i);
+          if (code === 0x1b || code === 0x0a || code === 0x0d || code === 0x08 || code === 0x7f || (code < 32 && code !== 0x09)) {
+            break;
+          }
+          i++;
+        }
+        this.buffer += text.slice(runStart, i);
+        continue;
       }
       i++;
     }
@@ -157,7 +198,10 @@ export class AnsiStreamParser {
   }
 }
 
-/** Adapter for accumulated React props; replacements/replays reset safely. */
+/** Adapter for accumulated React props; replacements/replays reset safely.
+ * Also handles sliding-window truncation (when a 256 KB ring buffer drops its
+ * leading prefix) by locating the suffix overlap instead of re-parsing 256 KB
+ * from byte 0 on every 32 ms tick. */
 export class AccumulatedAnsiParser {
   private source = '';
   private parser = new AnsiStreamParser();
@@ -165,8 +209,30 @@ export class AccumulatedAnsiParser {
   update(source: string): AnsiLine[] {
     if (!source) { this.source = ''; this.parser = new AnsiStreamParser(); this.lines = []; return this.lines; }
     if (source === this.source) return this.lines;
-    if (!source.startsWith(this.source)) { this.parser = new AnsiStreamParser(); this.source = ''; }
-    this.lines = this.parser.append(source.slice(this.source.length));
+    if (source.startsWith(this.source)) {
+      this.lines = this.parser.append(source.slice(this.source.length));
+      this.source = source;
+      return this.lines;
+    }
+    // Check if the buffer slid forward (same length window, new tail appended).
+    if (this.source.length > 512) {
+      const probeLen = Math.min(256, this.source.length);
+      const probe = this.source.slice(this.source.length - probeLen);
+      const idx = source.lastIndexOf(probe);
+      if (idx >= 0) {
+        const tail = source.slice(idx + probeLen);
+        if (tail) {
+          this.lines = this.parser.append(tail);
+          if (this.lines.length > 4000) {
+            this.lines = this.lines.slice(this.lines.length - 4000);
+          }
+        }
+        this.source = source;
+        return this.lines;
+      }
+    }
+    this.parser = new AnsiStreamParser();
+    this.lines = this.parser.append(source);
     this.source = source;
     return this.lines;
   }
@@ -174,8 +240,4 @@ export class AccumulatedAnsiParser {
 
 export function parseAnsi(input: string): AnsiLine[] {
   return new AnsiStreamParser().append(input);
-}
-
-export function parseAnsiLine(line: string): AnsiSpan[] {
-  return parseAnsi(line)[0]?.spans ?? [{ text: '' }];
 }

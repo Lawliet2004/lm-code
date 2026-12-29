@@ -261,20 +261,46 @@ fn encode_image_surface_png(
     img: &mut cairo::ImageSurface,
     max_bytes: usize,
 ) -> Result<String, String> {
+    if let Err(status) = img.status() {
+        return Err(format!("Image surface is invalid: {status}"));
+    }
     img.flush();
     let px_w = img.width();
     let px_h = img.height();
     if px_w <= 0 || px_h <= 0 {
         return Err("Image surface was empty.".to_string());
     }
-    let stride = img.stride() as usize;
+    let stride_i32 = img.stride();
+    let width = px_w as usize;
+    let height = px_h as usize;
+    let row_bytes = width
+        .checked_mul(4)
+        .ok_or_else(|| "Image surface dimensions overflowed.".to_string())?;
+    if stride_i32 <= 0 {
+        return Err("Image surface has invalid stride.".to_string());
+    }
+    let stride = stride_i32 as usize;
+    if stride < row_bytes {
+        return Err("Image surface stride is smaller than row width.".to_string());
+    }
+    let total_rgba = row_bytes
+        .checked_mul(height)
+        .ok_or_else(|| "Image surface buffer size overflowed.".to_string())?;
     let data = img
         .data()
         .map_err(|e| format!("Could not read image pixels: {e}"))?;
-    let mut rgba = Vec::with_capacity((px_w as usize) * (px_h as usize) * 4);
-    for y in 0..(px_h as usize) {
-        let row = &data[y * stride..y * stride + (px_w as usize) * 4];
-        for pixel in row.chunks_exact(4) {
+    let mut rgba = Vec::with_capacity(total_rgba);
+    for y in 0..height {
+        let start = y
+            .checked_mul(stride)
+            .ok_or_else(|| "Image row offset overflowed.".to_string())?;
+        let end = start
+            .checked_add(row_bytes)
+            .ok_or_else(|| "Image row end overflowed.".to_string())?;
+        let row = data
+            .get(start..end)
+            .ok_or_else(|| "Image surface buffer is truncated.".to_string())?;
+        for pixel in row.as_chunks::<4>().0 {
             let packed = u32::from_ne_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
             let a = ((packed >> 24) & 0xff) as u8;
             let (mut r, mut g, mut b) = (

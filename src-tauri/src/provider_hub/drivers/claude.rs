@@ -158,6 +158,7 @@ pub fn parse_claude_control_initialize(
         ProviderAuthStatus {
             status: "authenticated".into(),
             usage_label: None,
+            usage_windows: Vec::new(),
             email,
             plan_label,
             method: if has_api_key {
@@ -171,6 +172,7 @@ pub fn parse_claude_control_initialize(
         ProviderAuthStatus {
             status: "unauthenticated".into(),
             usage_label: None,
+            usage_windows: Vec::new(),
             email: None,
             plan_label: None,
             method: None,
@@ -337,6 +339,7 @@ async fn probe_claude_auth_status(
                 return ProviderAuthStatus {
                     status: "authenticated".into(),
                     usage_label: None,
+                    usage_windows: Vec::new(),
                     email,
                     plan_label: plan_label.clone(),
                     method: sub,
@@ -361,6 +364,42 @@ async fn probe_claude_auth_status(
     }
 }
 
+/// Separate a command's own exit code and output from a tool failure, so the
+/// transcript shows the reason instead of a generic error.
+fn claude_tool_finished(call_id: String, is_error: bool, output: String) -> ExternalEvent {
+    let some = |text: &str| Some(text.trim().to_owned()).filter(|s| !s.is_empty());
+    if !is_error {
+        return ExternalEvent::ToolFinished {
+            call_id,
+            exit_code: Some(0),
+            output: Some(output).filter(|s| !s.is_empty()),
+            error: None,
+        };
+    }
+    let text = output.trim();
+    let text = text
+        .strip_prefix("<tool_use_error>")
+        .map(|t| t.strip_suffix("</tool_use_error>").unwrap_or(t))
+        .unwrap_or(text);
+    if let Some((code, rest)) = text.strip_prefix("Exit code ").and_then(|rest| {
+        let (code, body) = rest.split_once('\n').unwrap_or((rest, ""));
+        Some((code.trim().parse::<i32>().ok()?, body))
+    }) {
+        return ExternalEvent::ToolFinished {
+            call_id,
+            exit_code: Some(code),
+            output: some(rest),
+            error: None,
+        };
+    }
+    ExternalEvent::ToolFinished {
+        call_id,
+        exit_code: Some(1),
+        output: None,
+        error: some(text),
+    }
+}
+
 /// Parse one stdout line from `claude -p --output-format stream-json --verbose`
 /// (shared with compatible stream-json CLIs like Grok and Antigravity fallback).
 pub fn parse_claude_stream_event(line: &str) -> Vec<ExternalEvent> {
@@ -379,9 +418,17 @@ pub fn parse_claude_stream_event(line: &str) -> Vec<ExternalEvent> {
         events.push(ExternalEvent::SessionId(session_id));
     }
 
+    // Subagent prose is addressed to the parent agent, not to the user. Its
+    // tools stay visible because they are real work in the workspace.
+    let subagent = non_empty_str(val.get("parent_tool_use_id")).is_some();
     match val.get("type").and_then(Value::as_str).unwrap_or("") {
+        "control_request" => events.push(ExternalEvent::ControlRequest(val.clone())),
+        "stream_event" if subagent => {}
         "stream_event" => {
             if let Some(inner) = val.get("event") {
+                if inner.get("type").and_then(Value::as_str) == Some("content_block_start") {
+                    events.push(ExternalEvent::BlockStart);
+                }
                 if inner.get("type").and_then(Value::as_str) == Some("content_block_delta") {
                     if let Some(delta) = inner.get("delta") {
                         match delta.get("type").and_then(Value::as_str).unwrap_or("") {
@@ -417,6 +464,7 @@ pub fn parse_claude_stream_event(line: &str) -> Vec<ExternalEvent> {
             {
                 for block in content {
                     match block.get("type").and_then(Value::as_str).unwrap_or("") {
+                        "text" | "thinking" if subagent => {}
                         "text" => {
                             if let Some(text) = block.get("text").and_then(Value::as_str) {
                                 if !text.is_empty() {
@@ -427,8 +475,9 @@ pub fn parse_claude_stream_event(line: &str) -> Vec<ExternalEvent> {
                         "thinking" => {
                             if let Some(thinking) = block.get("thinking").and_then(Value::as_str) {
                                 if !thinking.is_empty() {
-                                    events
-                                        .push(ExternalEvent::ReasoningDelta(thinking.to_string()));
+                                    events.push(ExternalEvent::ReasoningSnapshot(
+                                        thinking.to_string(),
+                                    ));
                                 }
                             }
                         }
@@ -454,7 +503,7 @@ pub fn parse_claude_stream_event(line: &str) -> Vec<ExternalEvent> {
                 .or_else(|| val.get("text"))
                 .and_then(Value::as_str)
             {
-                if !text.is_empty() {
+                if !text.is_empty() && !subagent {
                     events.push(ExternalEvent::TextSnapshot(text.to_string()));
                 }
             }
@@ -474,14 +523,17 @@ pub fn parse_claude_stream_event(line: &str) -> Vec<ExternalEvent> {
                             .and_then(Value::as_bool)
                             .unwrap_or(false);
                         let output = extract_content_text(block.get("content"));
-                        events.push(ExternalEvent::ToolFinished {
-                            call_id,
-                            exit_code: Some(if is_error { 1 } else { 0 }),
-                            output: (!is_error)
-                                .then_some(output.clone())
-                                .filter(|s| !s.is_empty()),
-                            error: is_error.then_some(output).filter(|s| !s.is_empty()),
-                        });
+                        if let Some(changes) = val
+                            .get("tool_use_result")
+                            .filter(|_| !is_error)
+                            .and_then(crate::provider_hub::edits::from_claude_result)
+                        {
+                            events.push(ExternalEvent::ToolChanges {
+                                call_id: call_id.clone(),
+                                changes,
+                            });
+                        }
+                        events.push(claude_tool_finished(call_id, is_error, output));
                     }
                 }
             }
@@ -712,14 +764,46 @@ impl ProviderDriver for ClaudeDriver {
             }
             _ => {}
         }
+        let content = crate::attachments::model_content(prompt)?;
+        if content
+            .as_array()
+            .is_some_and(|parts| parts.iter().any(|part| part["type"] == "video_url"))
+        {
+            return Err("Claude Code does not accept video attachments.".into());
+        }
+        // Without a prompt handler Claude denies every tool that needs a
+        // decision, which used to surface as unexplained red errors. Route the
+        // request to LM Code unless the user chose "never ask" or their own
+        // handler.
+        let interactive = instance.approval_mode != "dontAsk"
+            && !instance.launch_args.iter().any(|arg| {
+                arg.starts_with("--permission-prompt") || arg.starts_with("--input-format")
+            });
+        if interactive {
+            args.extend(["--permission-prompt-tool".into(), "stdio".into()]);
+        }
+        let stdin_prompt = if interactive || content.is_array() {
+            args.extend(["--input-format".into(), "stream-json".into()]);
+            let content = if content.is_array() {
+                crate::claude_adapter::user_content(content)
+            } else {
+                json!(prompt)
+            };
+            let input = json!({"type":"user","message":{"role":"user","content":content}});
+            format!("{input}\n")
+        } else {
+            prompt.to_string()
+        };
         args.extend(instance.launch_args.iter().cloned());
 
         Ok(CliInvocation {
+            interactive,
+            temp_files: Vec::new(),
             executable,
             args,
             env_vars,
             env_removals: claude_env_removals(),
-            stdin_prompt: Some(prompt.to_string()),
+            stdin_prompt: Some(stdin_prompt),
             cwd: cwd.to_path_buf(),
         })
     }
@@ -798,6 +882,48 @@ mod tests {
         assert_eq!(counters.cached_tokens, Some(90));
         assert_eq!(counters.cache_write_tokens, Some(5));
         assert_eq!(counters.output_tokens, Some(7));
+    }
+
+    #[test]
+    fn tool_failures_keep_their_reason_and_exit_code() {
+        let finish = |text: &str| {
+            parse_claude_stream_event(
+                &json!({"type":"user","message":{"content":[{"type":"tool_result",
+                    "tool_use_id":"t","is_error":true,"content":text}]}})
+                .to_string(),
+            )
+        };
+        assert_eq!(
+            finish("<tool_use_error>File does not exist.</tool_use_error>"),
+            vec![ExternalEvent::ToolFinished {
+                call_id: "t".into(),
+                exit_code: Some(1),
+                output: None,
+                error: Some("File does not exist.".into()),
+            }]
+        );
+        assert_eq!(
+            finish("Exit code 127\nsh: nope: not found"),
+            vec![ExternalEvent::ToolFinished {
+                call_id: "t".into(),
+                exit_code: Some(127),
+                output: Some("sh: nope: not found".into()),
+                error: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn subagent_prose_is_hidden_but_its_tools_are_not() {
+        let events = parse_claude_stream_event(
+            &json!({"type":"assistant","parent_tool_use_id":"task","message":{"content":[
+                {"type":"text","text":"internal"},
+                {"type":"thinking","thinking":"internal"},
+                {"type":"tool_use","id":"r","name":"Read","input":{}}]}})
+            .to_string(),
+        );
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], ExternalEvent::ToolStarted { name, .. } if name == "Read"));
     }
 
     #[test]
@@ -888,6 +1014,17 @@ mod tests {
         std::fs::set_permissions(&fake_bin, perms).unwrap();
 
         let driver = ClaudeDriver;
+        let mut account = ProviderInstanceConfig::default_for(ProviderDriverKind::Claude, true);
+        account.binary_path = fake_bin.to_string_lossy().into_owned();
+        let prompt = json!({"kind":"lmcode-attachments-v1","text":"inspect","attachments":[
+            {"name":"screen.png","imageUrl":"data:image/png;base64,aGVsbG8="}
+        ]}).to_string();
+        let invocation = driver.build_cli_invocation(&account, &[], &prompt, dir.path(), None).unwrap();
+        assert!(invocation.args.windows(2).any(|w| w == ["--input-format", "stream-json"]));
+        let input: Value = serde_json::from_str(&invocation.stdin_prompt.unwrap()).unwrap();
+        assert_eq!(input["message"]["content"][0]["text"], "inspect");
+        assert_eq!(input["message"]["content"][2]["source"]["media_type"], "image/png");
+
         for (mode, expected) in [
             ("plan", "plan"),
             ("acceptEdits", "acceptEdits"),
@@ -906,6 +1043,11 @@ mod tests {
                     .any(|w| w == ["--permission-mode", expected]),
                 "expected --permission-mode {expected} in {:?}",
                 inv.args
+            );
+            assert_eq!(inv.interactive, mode != "dontAsk");
+            assert_eq!(
+                inv.args.iter().any(|arg| arg == "--permission-prompt-tool"),
+                inv.interactive
             );
         }
     }

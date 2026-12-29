@@ -16,7 +16,7 @@ impl Agent {
         id: &str,
         plan: bool,
     ) -> Result<Self, String> {
-        let (mut instance, saved, cwd) = {
+        let (mut instance, saved, cwd, cfg) = {
             let store = state.database()?;
             if store.pending_turn(conversation)?.is_some() {
                 return Err("Resolve the unsent message before starting voice.".into());
@@ -57,8 +57,11 @@ impl Agent {
                 instance,
                 config::load_external_session(&store, conversation, id)?,
                 PathBuf::from(ws),
+                cfg,
             )
         };
+        // Speech is not measured, so the check itself is the whole record.
+        drop(crate::enterprise::agent::begin(state, &cfg, &mut instance, "", &cwd).await?);
         codex::select_cli(&mut instance).await;
         let env = config::resolve_instance_env(&instance, Some(&state.vault));
         let driver = provider_hub::drivers::registry()
@@ -251,6 +254,8 @@ mod tests {
             instance: ProviderInstanceConfig::default_for(ProviderDriverKind::Codex, true),
             saved: Some("existing".into()),
             invocation: CliInvocation {
+                interactive: false,
+                temp_files: Vec::new(),
                 executable: "codex".into(),
                 args: vec![],
                 cwd: "project".into(),

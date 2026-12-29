@@ -64,6 +64,8 @@ const DEFAULT_DRIVER_MODES: Record<string, string[]> = {
   claude: ['default', 'plan', 'acceptEdits', 'dontAsk', 'bypassPermissions'],
   grok: ['default', 'plan', 'acceptEdits', 'auto', 'dontAsk', 'bypassPermissions'],
   opencode: ['default', 'auto'],
+  copilot: ['default', 'bypassPermissions'],
+  acp: ['default'],
 };
 
 const MODE_ALIAS_GROUPS: string[][] = [
@@ -353,6 +355,21 @@ function describeDriverMode(driver: string, id: string): AgentModeOption {
     }
   }
 
+  if (driver === 'copilot') {
+    if (norm === 'default') {
+      return {
+        id: norm, label: 'Ask for approval', shortLabel: 'Ask', badge: 'Ask', tone: 'safe',
+        desc: 'LM Code asks you each time Copilot requests permission.',
+      };
+    }
+    if (norm === 'bypassPermissions') {
+      return {
+        id: norm, label: 'Bypass permissions', shortLabel: 'Bypass', badge: 'Unrestricted', tone: 'danger',
+        desc: 'LM Code allows every permission Copilot requests.',
+      };
+    }
+  }
+
   return {
     id: norm,
     label: formatUnknownModeLabel(norm),
@@ -374,11 +391,14 @@ export function defaultApprovalModeForDriver(driver: string): string {
     case 'claude-code':
     case 'claude':
     case 'grok':
+    case 'copilot':
       return 'bypassPermissions';
     case 'antigravity':
       return 'turbo';
     case 'opencode':
       return 'auto';
+    case 'acp':
+      return 'default';
     default:
       return 'full-auto';
   }

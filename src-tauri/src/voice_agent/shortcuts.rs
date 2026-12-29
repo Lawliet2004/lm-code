@@ -522,7 +522,7 @@ pub mod wayland_keystate {
         let word = u32::from_ne_bytes(header[4..8].try_into().unwrap());
         let size = (word >> 16) as usize;
         let opcode = (word & 0xffff) as u16;
-        if size < 8 || size > 64 * 1024 {
+        if !(8..=64 * 1024).contains(&size) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "Invalid Wayland message size",
@@ -846,22 +846,32 @@ pub enum ShortcutSignal {
 }
 
 pub struct ShortcutService {
-    stop: Arc<AtomicBool>,
+    stop: Mutex<Arc<AtomicBool>>,
     handle: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
 
 impl Default for ShortcutService {
     fn default() -> Self {
         Self {
-            stop: Arc::new(AtomicBool::new(false)),
+            stop: Mutex::new(Arc::new(AtomicBool::new(false))),
             handle: Mutex::new(None),
         }
     }
 }
 
 impl ShortcutService {
+    fn signal_stop_and_rotate(&self) -> Arc<AtomicBool> {
+        let fresh = Arc::new(AtomicBool::new(false));
+        let mut slot = self.stop.lock().unwrap_or_else(|e| e.into_inner());
+        let old = std::mem::replace(&mut *slot, fresh.clone());
+        // Permanently mark the previous generation's flag true so every prior
+        // Wayland monitor thread observes it and exits cleanly.
+        old.store(true, Ordering::SeqCst);
+        fresh
+    }
+
     pub fn shutdown(&self) {
-        self.stop.store(true, Ordering::SeqCst);
+        let _ = self.signal_stop_and_rotate();
         if let Ok(mut slot) = self.handle.lock() {
             if let Some(h) = slot.take() {
                 h.abort();
@@ -869,10 +879,13 @@ impl ShortcutService {
         }
         #[cfg(target_os = "linux")]
         {
-            let _ = std::thread::spawn(|| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
                 let _ = deactivate_kde_shortcuts_sync();
-            })
-            .join();
+                let _ = tx.send(());
+            });
+            // Never stall application exit indefinitely on an unresponsive D-Bus daemon.
+            let _ = rx.recv_timeout(Duration::from_millis(800));
         }
     }
 
@@ -886,8 +899,8 @@ impl ShortcutService {
     where
         F: Fn(ShortcutSignal) + Send + Sync + 'static,
     {
-        // Stop any previous listener cleanly.
-        self.stop.store(true, Ordering::SeqCst);
+        // Stop any previous listener cleanly by retiring its dedicated stop flag.
+        let shared_stop = self.signal_stop_and_rotate();
         if let Ok(mut slot) = self.handle.lock() {
             if let Some(h) = slot.take() {
                 h.abort();
@@ -907,12 +920,6 @@ impl ShortcutService {
             };
         }
 
-        let stop = Arc::new(AtomicBool::new(false));
-        // Store new stop flag cleanly via atomic swap on self.stop:
-        self.stop.store(false, Ordering::SeqCst);
-        let shared_stop = self.stop.clone();
-        drop(stop);
-
         #[cfg(target_os = "linux")]
         {
             let (report, task) = start_linux_shortcuts(
@@ -924,7 +931,7 @@ impl ShortcutService {
             if let Ok(mut slot) = self.handle.lock() {
                 *slot = task;
             }
-            return report;
+            report
         }
 
         #[cfg(not(target_os = "linux"))]
@@ -1327,8 +1334,8 @@ fn dispatch_chord_event(
             on_signal(ShortcutSignal::Abort);
         }
         ChordEvent::StartValidationTimer { delay_ms, .. } => {
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(delay_ms));
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                 let timeout_ev = {
                     let mut t = tracker.lock().unwrap_or_else(|e| e.into_inner());
                     t.on_validation_timeout(Instant::now())

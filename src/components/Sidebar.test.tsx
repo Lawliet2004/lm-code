@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useState } from 'react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Sidebar } from './Sidebar';
@@ -9,6 +10,9 @@ const mocks = vi.hoisted(() => ({
   projectRepositories: vi.fn(),
   removeProject: vi.fn(),
   saveProject: vi.fn(),
+  saveTaskMeta: vi.fn(async () => undefined),
+  snoozeThread: vi.fn(),
+  threadAgents: vi.fn(),
   confirm: vi.fn(),
   open: vi.fn(),
 }));
@@ -26,9 +30,20 @@ vi.mock('../lib/api', () => ({
     projectRepositories: mocks.projectRepositories,
     removeProject: mocks.removeProject,
     saveProject: mocks.saveProject,
+    saveTaskMeta: mocks.saveTaskMeta,
+    snoozeThread: mocks.snoozeThread,
+    threadAgents: mocks.threadAgents,
     searchSessions: async () => [],
   },
 }));
+
+const VIEW_KEY = 'lmcode-project-view-v2';
+/** A saved view. The single thread list is the default, so folder tests ask for folders. */
+function saveView(view: Record<string, unknown> = {}) {
+  localStorage.setItem(VIEW_KEY, JSON.stringify({ 'Group By': 'Project', indicatorVersion: 2, layoutVersion: 1, ...view }));
+}
+
+beforeEach(() => { mocks.threadAgents.mockResolvedValue({ host: null, agents: {} }); });
 
 describe('Sidebar project folders and actions', () => {
   const sampleWorkspace: WorkspaceIndex = {
@@ -51,6 +66,9 @@ describe('Sidebar project folders and actions', () => {
     vi.clearAllMocks();
     mocks.projectBranches.mockResolvedValue({});
     localStorage.clear();
+    // Fixtures use small timestamps; inactivity settling has its own tests.
+    localStorage.setItem('lmcode.threadSettings.v1', JSON.stringify({ defaults: { autoSettleInactive: false } }));
+    saveView();
     mocks.confirm.mockResolvedValue(true);
     mocks.removeProject.mockImplementation(async (id: string) => ({
       projects: sampleWorkspace.projects.filter(p => p.id !== id),
@@ -61,6 +79,28 @@ describe('Sidebar project folders and actions', () => {
     }));
   });
 
+  it('organizes threads in persistent groups without moving their project', async () => {
+    const user = userEvent.setup();
+    const sidebar = <Sidebar page="chat" pendingConversationIds={['chat-1']} onPage={vi.fn()} conversations={sampleConversations} activeId="chat-1"
+      onSelect={vi.fn()} onNew={vi.fn()} busy={false} search="" onSearch={vi.fn()}
+      theme="dark" onTheme={vi.fn()} workspace={sampleWorkspace} />;
+    const view = render(sidebar);
+    await user.click(screen.getByLabelText('Options for Alpha task chat'));
+    await user.click(screen.getByText('Thread group…'));
+    await user.type(screen.getByLabelText('Thread group name'), 'Ship it{Enter}');
+    expect(screen.getByText('Ship it')).toBeInTheDocument();
+    await user.click(screen.getByLabelText('Pin group Ship it'));
+    await user.click(screen.getByText('Ship it'));
+    expect(screen.getByLabelText('1 awaiting input')).toBeVisible();
+    view.unmount();
+    render(sidebar);
+    expect(screen.getByLabelText('Unpin group Ship it')).toBeInTheDocument();
+    expect(screen.getByText('Ship it').compareDocumentPosition(screen.getByText('Ungrouped')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText('Ship it')).toBeInTheDocument();
+    expect(screen.getByText('Ungrouped')).toBeInTheDocument();
+    expect(mocks.saveTaskMeta).not.toHaveBeenCalled();
+  });
+
   it('shows compact single-line rows when grouped by project and detailed folder/branch rows when grouped by none', async () => {
     const user = userEvent.setup();
     mocks.projectBranches.mockResolvedValueOnce({ 'alpha-proj': 'feature/sidebar' });
@@ -68,7 +108,7 @@ describe('Sidebar project folders and actions', () => {
       onSelect={vi.fn()} onNew={vi.fn()} busy={false} search="" onSearch={vi.fn()}
       theme="dark" onTheme={vi.fn()} workspace={sampleWorkspace} />);
 
-    // Default Project grouping renders compact single-line rows without folder badge or branch.
+    // Project grouping renders compact single-line rows without folder badge or branch.
     const compactRow = screen.getByRole('button', { name: 'Alpha task chat' });
     expect(compactRow.closest('.codex-chat-item')).toHaveClass('is-compact');
     expect(compactRow.querySelector('.thread-project')).toBeNull();
@@ -83,7 +123,7 @@ describe('Sidebar project folders and actions', () => {
     await user.click(screen.getByRole('button', { name: 'Project view options' }));
     await user.click(screen.getByRole('button', { name: /Group By/ }));
     await user.click(screen.getByRole('menuitemradio', { name: 'None' }));
-    expect(screen.getByText('Conversations', { selector: '.sidebar-section-header span' })).toBeVisible();
+    expect(document.querySelector('.sidebar-section-header')).toBeNull();
     const detailedRow = screen.getByRole('button', { name: 'Alpha task chat' });
     expect(detailedRow.closest('.codex-chat-item')).toHaveClass('is-detailed');
     expect(within(detailedRow).getByText('Alpha Project')).toBeVisible();
@@ -97,8 +137,9 @@ describe('Sidebar project folders and actions', () => {
 
     mocks.projectBranches.mockResolvedValueOnce({ 'alpha-proj': 'main' });
     window.dispatchEvent(new Event('lmcode:git-branch-changed'));
-    expect(await within(detailedRow).findByText('main')).toBeVisible();
-    expect(within(detailedRow).queryByText('feature/sidebar')).toBeNull();
+    // The usual branch needs no line of its own.
+    await waitFor(() => expect(within(detailedRow).queryByText('feature/sidebar')).toBeNull());
+    expect(detailedRow.querySelector('.thread-branch')).toBeNull();
   });
 
   it('shows the request instead of a truncated attachment payload', () => {
@@ -129,7 +170,7 @@ describe('Sidebar project folders and actions', () => {
 
     expect(screen.getByText('Alpha Project', { selector: '.codex-folder-name' })).toBeInTheDocument();
     expect(screen.getByText('Beta Project')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'New chat in lmCode' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'New thread in lmCode' })).not.toBeInTheDocument();
     expect(screen.queryByText('Documents')).not.toBeInTheDocument();
   });
 
@@ -142,12 +183,12 @@ describe('Sidebar project folders and actions', () => {
     const preview = await screen.findByRole('tooltip');
     expect(preview.parentElement).toBe(document.body);
     expect(preview).toHaveTextContent('C:/projects/alpha');
-    expect(preview).toHaveTextContent('1 chat');
+    expect(preview).toHaveTextContent('1 thread');
     fireEvent.scroll(folder.closest('.sidebar-scroll')!);
     expect(screen.queryByRole('tooltip')).toBeNull();
   });
 
-  it('shows a delayed conversation preview with title, relative time, and project only', async () => {
+  it('shows a delayed conversation preview with title, project and agent', async () => {
     const conversations = sampleConversations.map((conversation, index) => index === 0
       ? { ...conversation, updatedAt: Date.now() - 17 * 60 * 60 * 1000, modelId: 'debug-model' }
       : conversation);
@@ -160,11 +201,11 @@ describe('Sidebar project folders and actions', () => {
     const preview = await screen.findByRole('tooltip');
     expect(preview).toHaveClass('conversation-hover-preview');
     expect(preview.firstElementChild).toHaveTextContent('Alpha task chat');
-    expect(preview).toHaveTextContent('17 hours ago');
     expect(preview).toHaveTextContent('Alpha Project');
     expect(preview).not.toHaveTextContent('debug-model');
     expect(preview).not.toHaveTextContent('main');
-    expect(preview).not.toHaveTextContent('Computer');
+    expect(Array.from(preview.querySelectorAll('.conversation-hover-row'), row => row.lastElementChild?.textContent))
+      .toEqual(['Alpha Project', 'LM Code']);
     expect(preview.parentElement).toBe(document.body);
     await userEvent.unhover(row);
     await waitFor(() => expect(document.querySelector('[role="tooltip"]')).not.toBeInTheDocument());
@@ -194,7 +235,7 @@ describe('Sidebar project folders and actions', () => {
       />
     );
 
-    const newChatAlphaBtn = screen.getByRole('button', { name: 'New chat in Alpha Project' });
+    const newChatAlphaBtn = screen.getByRole('button', { name: 'New thread in Alpha Project' });
     await userEvent.click(newChatAlphaBtn);
 
     expect(onNew).toHaveBeenCalledTimes(1);
@@ -223,7 +264,7 @@ describe('Sidebar project folders and actions', () => {
     const optionsBtn = screen.getByRole('button', { name: 'Options for Beta Project' });
     await userEvent.click(optionsBtn);
 
-    const newChatMenuItem = await screen.findByRole('menuitem', { name: 'New chat in Beta Project' });
+    const newChatMenuItem = await screen.findByRole('menuitem', { name: 'New thread in Beta Project' });
     await userEvent.click(newChatMenuItem);
 
     expect(onNew).toHaveBeenCalledWith('beta-proj');
@@ -266,11 +307,11 @@ describe('Sidebar project folders and actions', () => {
       expect.objectContaining({ title: 'Remove project folder?', kind: 'warning' })
     );
 
-    await waitFor(() => expect(mocks.removeProject).toHaveBeenCalledWith('alpha-proj'));
+    await waitFor(() => expect(mocks.removeProject).toHaveBeenCalledWith('alpha-proj', ['chat-1']));
     expect(onWorkspace).toHaveBeenCalledWith(expect.objectContaining({
       projects: [{ id: 'beta-proj', name: 'Beta Project', path: 'C:/projects/beta' }],
     }));
-    expect(onDeleteConversations).toHaveBeenCalledWith(['chat-1']);
+    expect(onDeleteConversations).toHaveBeenCalledWith(['chat-1'], true);
     expect(onProject).toHaveBeenCalledWith(null);
   });
 
@@ -353,7 +394,7 @@ describe('Sidebar project folders and actions', () => {
 
     // chat-2 has projectId: null — it appears flat, outside any folder
     expect(screen.getByText('General unfiled chat')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'New chat in lmCode' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'New thread in lmCode' })).not.toBeInTheDocument();
   });
 
   it('scopes the top New chat button to the active folder', async () => {
@@ -376,7 +417,7 @@ describe('Sidebar project folders and actions', () => {
       />
     );
 
-    await userEvent.click(screen.getByRole('button', { name: 'New conversation' }));
+    await userEvent.click(screen.getByRole('button', { name: 'New thread' }));
     expect(onNew).toHaveBeenCalledWith('beta-proj');
   });
 
@@ -399,7 +440,7 @@ describe('Sidebar project folders and actions', () => {
       />
     );
 
-    await userEvent.click(screen.getByRole('button', { name: 'New conversation' }));
+    await userEvent.click(screen.getByRole('button', { name: 'New thread' }));
     expect(onNew).toHaveBeenCalledWith('alpha-proj');
   });
 
@@ -424,7 +465,7 @@ describe('Sidebar project folders and actions', () => {
       />
     );
 
-    await userEvent.click(screen.getByRole('button', { name: 'New conversation' }));
+    await userEvent.click(screen.getByRole('button', { name: 'New thread' }));
     expect(onNew).toHaveBeenCalledWith('beta-proj');
   });
 
@@ -452,7 +493,7 @@ describe('Sidebar project folders and actions', () => {
       />
     );
 
-    await userEvent.click(screen.getByRole('button', { name: 'New conversation' }));
+    await userEvent.click(screen.getByRole('button', { name: 'New thread' }));
 
     expect(mocks.open).not.toHaveBeenCalled();
     expect(onNew).toHaveBeenCalledWith(null);
@@ -590,8 +631,9 @@ describe('Sidebar project folders and actions', () => {
         />
       );
       expect(document.querySelector('aside.sidebar')).not.toBeNull();
-      expect(screen.getByRole('button', { name: 'New conversation' })).toBeEnabled();
-      expect(screen.getByRole('button', { name: 'Alpha Project' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'New thread' })).toBeEnabled();
+      // Default settings apply, so these decades-old fixtures are settled.
+      expect(screen.getByRole('button', { name: 'Settled' })).toHaveTextContent('Settled2');
     } finally {
       getSpy.mockRestore();
       setSpy.mockRestore();
@@ -655,7 +697,7 @@ describe('Sidebar project folders and actions', () => {
     disclosure.focus();
 
     await userEvent.tab();
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'New chat in Beta Project' }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'New thread in Beta Project' }));
     await userEvent.tab();
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete folder Beta Project' }));
     await userEvent.tab();
@@ -663,8 +705,8 @@ describe('Sidebar project folders and actions', () => {
 
     // The keyboard can start a chat in the second project without any hover.
     await userEvent.keyboard('{Enter}');
-    expect(screen.getByRole('menuitem', { name: 'New chat in Beta Project' })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('menuitem', { name: 'New chat in Beta Project' }));
+    expect(screen.getByRole('menuitem', { name: 'New thread in Beta Project' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('menuitem', { name: 'New thread in Beta Project' }));
     expect(onNew).toHaveBeenCalledWith('beta-proj');
   });
 
@@ -688,6 +730,7 @@ describe('Sidebar project folders and actions', () => {
       />
     );
 
+    mocks.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     const directTrashBtn = screen.getByRole('button', { name: 'Delete folder Alpha Project' });
     await userEvent.click(directTrashBtn);
 
@@ -777,7 +820,7 @@ describe('Sidebar project folders and actions', () => {
       />
     );
 
-    const newChatAlphaBtn = screen.getByRole('button', { name: 'New chat in Alpha Project' });
+    const newChatAlphaBtn = screen.getByRole('button', { name: 'New thread in Alpha Project' });
     expect(newChatAlphaBtn).toBeEnabled();
     await userEvent.click(newChatAlphaBtn);
     expect(onNew).toHaveBeenCalledWith('alpha-proj');
@@ -786,7 +829,7 @@ describe('Sidebar project folders and actions', () => {
     expect(optionsBtn).toBeEnabled();
     await userEvent.click(optionsBtn);
 
-    const menuNewChatBtn = await screen.findByRole('menuitem', { name: 'New chat in Alpha Project' });
+    const menuNewChatBtn = await screen.findByRole('menuitem', { name: 'New thread in Alpha Project' });
     expect(menuNewChatBtn).toBeEnabled();
     expect(screen.getByRole('menuitem', { name: 'Delete folder Alpha Project' })).toBeDisabled();
     await userEvent.click(menuNewChatBtn);
@@ -814,12 +857,73 @@ describe('Project view options', () => {
     conversations: ['Alpha', 'Beta', 'Gamma'].map((title, i) => ({
       title, id: 'abc'[i], updatedAt: i + 1, providerId: null, modelId: 'test', providerSelectionRequired: false,
     })),
-    sessionRuns: { a: { unread: true, generating: true, approvals: [], messages: [], error: '', notice: '', activity: null, planMode: false } },
+    sessionRuns: { a: { unread: true, generating: true, approvals: [], messages: [], error: '', notice: '', activity: null, planMode: false, followUps: [], queuePaused: false } },
     onMarkAllRead: vi.fn(),
   };
   const trigger = () => screen.getByRole('button', { name: 'Project view options' });
   const chats = () => Array.from(document.querySelectorAll('.codex-chat-btn'), b => b.getAttribute('aria-label'));
-  beforeEach(() => { localStorage.clear(); });
+  beforeEach(() => {
+    localStorage.clear();
+    localStorage.setItem('lmcode.threadSettings.v1', JSON.stringify({ defaults: { autoSettleInactive: false } }));
+    saveView();
+  });
+
+  it('snoozes, exposes the wake action and never hides a request for input', async () => {
+    const user = userEvent.setup();
+    const onWorkspace = vi.fn();
+    const sleeping = { ...workspace, tasks: { ...workspace.tasks, b: { ...workspace.tasks.b, snoozedAt: Date.now() } } };
+    mocks.snoozeThread.mockResolvedValueOnce(sleeping).mockResolvedValueOnce(workspace);
+    const { rerender } = render(<Sidebar {...props} onWorkspace={onWorkspace} />);
+    await user.click(screen.getByRole('button', { name: 'Options for Beta' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Snooze Beta' }));
+    fireEvent.change(screen.getByLabelText('Custom time'), { target: { value: '2002-01-01T12:00' } });
+    await user.click(screen.getByRole('button', { name: 'Snooze until then' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Choose a future time');
+    expect(mocks.snoozeThread).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('menuitem', { name: 'Indefinitely' }));
+    expect(mocks.snoozeThread).toHaveBeenCalledWith('b', null, false);
+    expect(onWorkspace).toHaveBeenCalledWith(sleeping);
+    rerender(<Sidebar {...props} workspace={sleeping} />);
+    expect(chats()).not.toContain('Beta');
+    await user.click(screen.getByRole('button', { name: 'Snoozed' }));
+    expect(screen.getByText('Snoozed indefinitely')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Options for Beta' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Wake Beta' }));
+    expect(mocks.snoozeThread).toHaveBeenLastCalledWith('b', null, true);
+    rerender(<Sidebar {...props} workspace={sleeping} pendingConversationIds={['b']} />);
+    expect(screen.queryByText('Snoozed')).toBeNull();
+    expect(chats()).toContain('Beta');
+    rerender(<Sidebar {...props} workspace={sleeping} sessionRuns={{ b: {
+      ...props.sessionRuns.a, unread: false, approvals: [{ id: 'approval' } as import('../lib/types').ToolApproval],
+    } }} />);
+    expect(screen.queryByText('Snoozed')).toBeNull();
+    expect(chats()).toContain('Beta');
+  });
+
+  it('returns deferred threads at the exact deadline without a provider call', () => {
+    vi.useFakeTimers();
+    try {
+      const sleeping = { ...workspace, tasks: { ...workspace.tasks, b: {
+        ...workspace.tasks.b, snoozedAt: Date.now(), snoozedUntil: Date.now() + 1234,
+      } } };
+      render(<Sidebar {...props} workspace={sleeping} />);
+      expect(chats()).not.toContain('Beta');
+      act(() => vi.advanceTimersByTime(1234));
+      expect(chats()).toContain('Beta');
+      expect(screen.queryByText('Snoozed')).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('limits title result rows even when the selected conversation is last', async () => {
+    const conversations = Array.from({ length: 200 }, (_, i) => ({
+      ...props.conversations[0], id: 'item-' + i, title: 'Example ' + i, updatedAt: i,
+    }));
+    render(<Sidebar {...props} search="Example" activeId="item-0" conversations={conversations} />);
+    expect(chats()).toHaveLength(31);
+    expect(chats()).toContain('Example 0');
+    await userEvent.click(screen.getByRole('button', { name: 'Show more (169)' }));
+    expect(chats()).toHaveLength(61);
+  });
 
   it('groups by live status without exposing folder actions, and restores the selection', async () => {
     const user = userEvent.setup();
@@ -938,7 +1042,7 @@ describe('Project view options', () => {
     expect(folders()).toEqual(['gamma', 'Tools', 'App']);
 
     // Starting a new chat in the bottom folder moves that folder to the top immediately.
-    await user.click(screen.getByRole('button', { name: 'New chat in App' }));
+    await user.click(screen.getByRole('button', { name: 'New thread in App' }));
     expect(folders()).toEqual(['App', 'gamma', 'Tools']);
   });
 
@@ -959,7 +1063,7 @@ describe('Project view options', () => {
         { id: 'b', title: 'Beta', updatedAt: 100, providerId: null, modelId: 'test', providerSelectionRequired: false },
       ],
       sessionRuns: {
-        b: { unread: false, generating: true, approvals: [], messages: [], error: '', notice: '', activity: null, planMode: false },
+        b: { unread: false, generating: true, approvals: [], messages: [], error: '', notice: '', activity: null, planMode: false, followUps: [], queuePaused: false },
       },
     };
     const { rerender } = render(<Sidebar {...multiProps} />);
@@ -1001,8 +1105,8 @@ describe('Project view options', () => {
   });
 
   it('updates existing animated profiles once and preserves later choices and Off', async () => {
-    const key = 'lmcode-project-view-v2';
-    localStorage.setItem(key, JSON.stringify({ 'Running Indicator': 'Spinner', autoPin: true }));
+    const key = VIEW_KEY;
+    localStorage.setItem(key, JSON.stringify({ 'Group By': 'Project', layoutVersion: 1, 'Running Indicator': 'Spinner', autoPin: true }));
     const first = render(<Sidebar {...props} />);
     expect(document.querySelectorAll('.codex-chat-btn [data-running-indicator="orbit"]')).toHaveLength(2);
     await userEvent.click(trigger());
@@ -1031,7 +1135,7 @@ describe('Project view options', () => {
 
   it('reveals a collapsed project temporarily, including active tasks beyond the first six', async () => {
     localStorage.setItem('lmcode-collapsed-folders', JSON.stringify({ p: true }));
-    localStorage.setItem('lmcode-project-view-v2', JSON.stringify({ autoPin: true }));
+    saveView({ autoPin: true });
     const conversations = Array.from({ length: 8 }, (_, i) => ({
       ...props.conversations[0], id: String(i), title: `Task ${i}`, updatedAt: i + 1,
     }));
@@ -1054,7 +1158,7 @@ describe('Project view options', () => {
   });
 
   it('keeps manual pins after completion and edits only the copy that opened the menu', async () => {
-    localStorage.setItem('lmcode-project-view-v2', JSON.stringify({ autoPin: true }));
+    saveView({ autoPin: true });
     const data = { ...props, workspace: { ...workspace, tasks: {
       ...workspace.tasks, a: { ...workspace.tasks.a, pinned: true },
     } } };
@@ -1064,13 +1168,39 @@ describe('Project view options', () => {
     rerender(<Sidebar {...data} sessionRuns={{}} />);
     expect(pinned.getByRole('button', { name: 'Alpha' })).toBeVisible();
     await userEvent.click(pinned.getByRole('button', { name: 'Options for Alpha' }));
-    await userEvent.click(pinned.getByRole('menuitem', { name: 'Rename Alpha' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Rename Alpha' }));
     expect(pinned.getByRole('textbox', { name: 'Rename Alpha' })).toHaveFocus();
     expect(screen.getByRole('button', { name: 'Alpha' })).toBeVisible();
   });
 
+  it('matches Unicode case and treats punctuation literally in conversation titles', () => {
+    const conversations = [{ ...props.conversations[0], title: 'École [κόσμος]' }];
+    const view = render(<Sidebar {...props} conversations={conversations} search="ÉCOLE [ΚΌΣΜΟΣ]" />);
+    expect(chats()).toEqual(['École [κόσμος]']);
+    view.rerender(<Sidebar {...props} conversations={conversations} search="École .*" />);
+    expect(chats()).toEqual([]);
+  });
+
+  it('browses search results from the keyboard and opens the first match', async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    render(<Sidebar {...props} conversations={props.conversations.slice(0, 2)} search="a" onSelect={onSelect} />);
+    const input = screen.getByRole('searchbox');
+    const rows = document.querySelectorAll('.codex-chat-btn');
+    expect(rows).toHaveLength(2);
+    await user.click(input);
+    await user.keyboard('{ArrowDown}');
+    expect(rows[0]).toHaveFocus();
+    await user.keyboard('{ArrowDown}');
+    expect(rows[1]).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(input).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(onSelect).toHaveBeenCalledWith(rows[0].getAttribute('aria-label') === 'Alpha' ? 'a' : 'b');
+  });
+
   it('keeps approvals visible without spinning and shows search results only once', () => {
-    localStorage.setItem('lmcode-project-view-v2', JSON.stringify({ autoPin: true }));
+    saveView({ autoPin: true });
     const data = { ...props, sessionRuns: { a: { ...props.sessionRuns.a, generating: false,
       approvals: [{ id: '1', connector: 'Workspace', name: 'write', arguments: {} }],
     } } };
@@ -1082,6 +1212,44 @@ describe('Project view options', () => {
     expect(screen.queryByRole('button', { name: 'Pinned' })).toBeNull();
   });
 
+  it('opens the thread menu outside the clipped list and settles a thread', async () => {
+    render(<Sidebar {...props} sessionRuns={{}} />);
+    await userEvent.click(screen.getAllByRole('button', { name: 'Options for Alpha' })[0]);
+    const menu = screen.getByRole('menu', { name: 'Options for Alpha' });
+    expect(menu.closest('.codex-sidebar')).toBeNull();
+    await userEvent.click(within(menu).getByRole('menuitem', { name: 'Settle Alpha' }));
+    expect(mocks.saveTaskMeta).toHaveBeenCalledWith('a', expect.objectContaining({ settledAt: expect.any(Number), pinned: false }));
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('keeps settled threads in their own group, and lets the user reopen them', async () => {
+    const settledWorkspace = { ...workspace, tasks: {
+      ...workspace.tasks, a: { ...workspace.tasks.a, pinned: false, settledAt: Date.now() },
+    } };
+    const { rerender } = render(<Sidebar {...props} workspace={settledWorkspace} sessionRuns={{}} />);
+    expect(screen.queryByRole('button', { name: 'Alpha' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Settled' }));
+    expect(await screen.findByRole('button', { name: 'Alpha' })).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Options for Alpha' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Reopen Alpha' }));
+    expect(mocks.saveTaskMeta).toHaveBeenCalledWith('a', expect.objectContaining({ settledAt: null, activeAt: expect.any(Number) }));
+    // Work in progress is never tucked away.
+    rerender(<Sidebar {...props} workspace={settledWorkspace} />);
+    expect(screen.queryByRole('button', { name: 'Settled' })).toBeNull();
+  });
+
+  it('lists many settled threads in steps', async () => {
+    const now = Date.now();
+    const many = Array.from({ length: 70 }, (_, i) => ({ ...props.conversations[0], id: `s${i}`, title: `Settled chat ${i}` }));
+    const tasks = Object.fromEntries(many.map(item => [item.id, { projectId: null, archived: false, pinned: false, settledAt: now }]));
+    render(<Sidebar {...props} conversations={many} workspace={{ ...workspace, tasks }} sessionRuns={{}} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Settled' }));
+    await screen.findByRole('button', { name: 'Show more (40)' });
+    expect(screen.getAllByRole('button', { name: /^Settled chat \d+$/ })).toHaveLength(30);
+    await userEvent.click(screen.getByRole('button', { name: 'Show more (40)' }));
+    expect(screen.getAllByRole('button', { name: /^Settled chat \d+$/ })).toHaveLength(60);
+  });
+
   it('hides sideChat conversations from the sidebar list', () => {
     render(<Sidebar {...props} workspace={{ ...workspace, tasks: {
       ...workspace.tasks, b: { ...workspace.tasks.b, sideChat: true },
@@ -1091,7 +1259,7 @@ describe('Project view options', () => {
 
   it('adapts row layout, section headings, pinned rows, archived rows, subtitles, and search across every grouping', async () => {
     const user = userEvent.setup();
-    mocks.projectBranches.mockResolvedValue({ p: 'main' });
+    mocks.projectBranches.mockResolvedValue({ p: 'feat/rows' });
     const data = {
       ...props,
       sessionRuns: {
@@ -1135,10 +1303,10 @@ describe('Project view options', () => {
     const searchRow = screen.getByRole('button', { name: 'Alpha' });
     expect(searchRow.closest('.codex-chat-item')).toHaveClass('is-detailed');
     expect(within(searchRow).getByText('Tools')).toBeVisible();
-    expect(await within(searchRow).findByText('main')).toBeVisible();
+    expect(await within(searchRow).findByText('feat/rows')).toBeVisible();
     expect(within(searchRow).getByText('Input needed')).toBeVisible();
 
-    // Archived inline section and Archived Only follow the active grouping mode.
+    // The Archived shelf is always compact; Archived Only follows the active grouping mode.
     rerender(<Sidebar {...data} search="" />);
     await user.click(trigger());
     await user.click(screen.getByRole('button', { name: /Group By/ }));
@@ -1146,9 +1314,9 @@ describe('Project view options', () => {
     await user.keyboard('{Escape}');
     await user.click(screen.getByRole('button', { name: 'Archived' }));
     const archivedRow = screen.getByRole('button', { name: 'Gamma' });
-    expect(archivedRow.closest('.codex-nested-tasks')).toHaveClass('is-detailed');
-    expect(archivedRow.closest('.codex-chat-item')).toHaveClass('is-detailed');
-    expect(within(archivedRow).getByText('App')).toBeVisible();
+    expect(archivedRow.closest('.sidebar-shelves')).not.toBeNull();
+    expect(archivedRow.closest('.codex-chat-item')).toHaveClass('is-compact');
+    expect(within(archivedRow).getByText('AP')).toBeVisible();
     expect(within(screen.getByRole('region', { name: 'Pinned' })).getByRole('button', { name: 'Alpha' }).closest('.codex-chat-item')).toHaveClass('is-detailed');
 
     await user.click(trigger());
@@ -1158,7 +1326,6 @@ describe('Project view options', () => {
     await user.click(screen.getByRole('menuitemradio', { name: 'Project' }));
     expect(screen.getByRole('button', { name: 'Gamma' }).closest('.codex-chat-item')).toHaveClass('is-compact');
     expect(screen.getByRole('button', { name: 'Gamma' }).querySelector('.thread-project')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Gamma' }).closest('.codex-nested-tasks')).not.toHaveClass('is-detailed');
   });
 
   it('prevents text selection and toggles sidebar-resizing while dragging the resize handle', () => {
@@ -1206,5 +1373,208 @@ describe('Project view options', () => {
       rafSpy.mockRestore();
       cancelSpy.mockRestore();
     }
+  });
+});
+
+describe('Single thread list', () => {
+  const now = Date.now();
+  const run = { unread: false, generating: false, approvals: [], messages: [], error: '', notice: '', activity: null, planMode: false, followUps: [], queuePaused: false };
+  const workspace: WorkspaceIndex = {
+    projects: [{ id: 'm', name: 'Matrix multiplication research', path: '/matrix' }, { id: 'p', name: 'py-rs', path: '/py-rs' }],
+    tasks: {
+      docs: { projectId: 'm', archived: false, pinned: false },
+      repo: { projectId: 'p', archived: false, pinned: false },
+      old: { projectId: 'm', archived: false, pinned: false, settledAt: now },
+    },
+  };
+  const chat = (id: string, title: string, hours: number, providerId: string | null = null): Conversation =>
+    ({ id, title, updatedAt: now - hours * 3_600_000, providerId, modelId: providerId && 'big-model', providerSelectionRequired: false });
+  const instance = (id: string, displayName: string) => ({ id, driver: 'antigravity', displayName, enabled: true, model: '' });
+  const providerHub = {
+    config: { defaultInstanceId: 'lmcode', instances: [instance('ag', 'Antigravity'), instance('ag-2', 'Helium')], projectOverrides: {}, favorites: [] },
+    drivers: [], statuses: [], checkedAt: 0,
+  } as unknown as import('../lib/types').ProviderHubSnapshot;
+  const props = {
+    page: 'chat' as const, onPage: vi.fn(), activeId: null, onSelect: vi.fn(), onNew: vi.fn(), busy: false, search: '',
+    onSearch: vi.fn(), theme: 'dark', onTheme: vi.fn(), workspace, providerHub,
+    providers: [{ id: 'api', name: 'OpenRouter' }],
+    conversations: [chat('docs', 'Session documentation', 1), chat('repo', 'Make repository public', 12, 'api'), chat('old', 'Finished work', 48)],
+  };
+  const row = (name: string) => screen.getByRole('button', { name }).closest<HTMLElement>('.codex-chat-item')!;
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    mocks.projectBranches.mockResolvedValue({ m: 'main', p: 'feat/v2-full-python' });
+    mocks.threadAgents.mockResolvedValue({ host: 'papan-JARVIS', agents: { docs: 'ag-2', repo: 'lmcode' } });
+  });
+
+  it('is the default and labels each thread with its folder, age and agent', async () => {
+    render(<Sidebar {...props} />);
+    expect(document.querySelector('.codex-folder-header')).toBeNull();
+    expect(document.querySelector('.sidebar-section-header')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add project folder' })).toBeNull();
+    const docs = within(row('Session documentation'));
+    expect(docs.getByText('MR')).toBeVisible();
+    expect(docs.getByText('Matrix multiplication research')).toBeVisible();
+    expect(docs.getByText('1h')).toBeVisible();
+    expect(await docs.findByText('HE')).toBeVisible();
+    const repo = within(row('Make repository public'));
+    expect(repo.getByText('PR')).toBeVisible();
+    expect(await repo.findByText('feat/v2-full-python')).toBeVisible();
+    expect(row('Session documentation').querySelector('.thread-branch')).toBeNull();
+  });
+
+  it('names the folder, computer and agent on hover', async () => {
+    render(<Sidebar {...props} />);
+    await within(row('Session documentation')).findByText('HE');
+    const lines = async (name: string) => {
+      await userEvent.hover(screen.getByRole('button', { name }));
+      const card = await screen.findByRole('tooltip');
+      const text = Array.from(card.querySelectorAll('.conversation-hover-row'), item => item.lastElementChild?.textContent);
+      await userEvent.unhover(screen.getByRole('button', { name }));
+      return text;
+    };
+    expect(await lines('Session documentation')).toEqual(['Matrix multiplication research', 'papan-JARVIS', 'Helium · Antigravity']);
+    expect(await lines('Make repository public')).toEqual(['py-rs', 'papan-JARVIS', 'OpenRouter · big-model']);
+  });
+
+  it('refreshes agents when a thread moves to another one', async () => {
+    render(<Sidebar {...props} />);
+    await within(row('Session documentation')).findByText('HE');
+    mocks.threadAgents.mockResolvedValue({ host: null, agents: { docs: 'ag' } });
+    act(() => { window.dispatchEvent(new Event('lmcode:thread-agent-changed')); });
+    expect(await within(row('Session documentation')).findByText('AN')).toBeVisible();
+  });
+
+  it('shows live state in place of the age and withholds actions from busy threads', () => {
+    render(<Sidebar {...props} sessionRuns={{
+      docs: { ...run, unread: true },
+      repo: { ...run, generating: true },
+    }} />);
+    expect(within(row('Session documentation')).getByText('Done')).toBeVisible();
+    expect(row('Session documentation').querySelector('time')).toBeNull();
+    expect(within(row('Make repository public')).getByText('Working')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Settle Make repository public' })).toBeNull();
+    // An unread reply can be settled, but not put off unseen.
+    expect(screen.getByRole('button', { name: 'Settle Session documentation' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Snooze Session documentation' })).toBeNull();
+  });
+
+  it('settles and snoozes straight from the row', async () => {
+    render(<Sidebar {...props} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Settle Session documentation' }));
+    expect(mocks.saveTaskMeta).toHaveBeenCalledWith('docs', expect.objectContaining({ settledAt: expect.any(Number) }));
+    await userEvent.click(screen.getByRole('button', { name: 'Snooze Make repository public' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Indefinitely' }));
+    expect(mocks.snoozeThread).toHaveBeenCalledWith('repo', null, false);
+  });
+
+  it('keeps Settled at the bottom, outside the thread list, with one line per thread', async () => {
+    render(<Sidebar {...props} footer={<nav aria-label="Dock" />} />);
+    const settled = screen.getByRole('button', { name: 'Settled' });
+    expect(settled).toHaveTextContent('Settled1');
+    expect(settled.closest('.codex-project-list')).toBeNull();
+    const shelves = settled.closest('.sidebar-shelves')!;
+    expect(shelves.previousElementSibling).toHaveClass('codex-project-list');
+    expect(shelves.nextElementSibling).toBe(screen.getByRole('navigation', { name: 'Dock' }));
+    await userEvent.click(settled);
+    await screen.findByRole('button', { name: 'Finished work' });
+    expect(row('Finished work')).toHaveClass('is-compact');
+    expect(within(row('Finished work')).getByText('MR')).toBeVisible();
+  });
+
+  it('treats settling a finished thread as having seen it', () => {
+    const tasks = { ...workspace.tasks, docs: { ...workspace.tasks.docs, settledAt: now } };
+    const { rerender } = render(<Sidebar {...props} workspace={{ ...workspace, tasks }} sessionRuns={{ docs: { ...run, unread: true } }} />);
+    expect(screen.queryByRole('button', { name: 'Session documentation' })).toBeNull();
+    // A later reply brings it back.
+    rerender(<Sidebar {...props} workspace={{ ...workspace, tasks }} sessionRuns={{ docs: { ...run, unread: true } }}
+      conversations={[{ ...props.conversations[0], updatedAt: now + 1 }]} />);
+    expect(within(row('Session documentation')).getByText('Done')).toBeVisible();
+  });
+
+  it('lists a pinned thread once', () => {
+    const tasks = { ...workspace.tasks, docs: { ...workspace.tasks.docs, pinned: true } };
+    render(<Sidebar {...props} workspace={{ ...workspace, tasks }} />);
+    expect(screen.getAllByRole('button', { name: 'Session documentation' })).toHaveLength(1);
+    expect(within(screen.getByRole('region', { name: 'Pinned' })).getByRole('button', { name: 'Session documentation' })).toBeVisible();
+  });
+
+  it('shows more than six threads without a See all step', () => {
+    const conversations = Array.from({ length: 9 }, (_, i) => chat(`t${i}`, `Thread ${i}`, i));
+    render(<Sidebar {...props} conversations={conversations} />);
+    expect(screen.getAllByRole('button', { name: /^Thread \d$/ })).toHaveLength(9);
+    expect(screen.queryByText(/^See all/)).toBeNull();
+  });
+
+  it('opens a chat in a folder that was just added, since it has no row yet', async () => {
+    mocks.open.mockResolvedValue('/work/gamma');
+    mocks.saveProject.mockImplementation(async (project: WorkspaceIndex['projects'][number]) => ({ ...workspace, projects: [...workspace.projects, project] }));
+    const onNew = vi.fn();
+    render(<Sidebar {...props} onNew={onNew} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Add project' }));
+    await waitFor(() => expect(onNew).toHaveBeenCalledWith(mocks.saveProject.mock.calls[0][0].id));
+  });
+
+  it('moves saved folder views to the thread list once and keeps a later choice', async () => {
+    localStorage.setItem(VIEW_KEY, JSON.stringify({ 'Group By': 'Project', indicatorVersion: 2 }));
+    const first = render(<Sidebar {...props} />);
+    expect(document.querySelector('.codex-folder-header')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Project view options' }));
+    await userEvent.click(screen.getByRole('button', { name: /Group By/ }));
+    await userEvent.click(screen.getByRole('menuitemradio', { name: 'Project' }));
+    first.unmount();
+    render(<Sidebar {...props} />);
+    expect(document.querySelectorAll('.codex-folder-header')).toHaveLength(2);
+  });
+});
+
+describe('saved searches and queues', () => {
+  const task = { projectId: null, archived: false, pinned: false };
+  const run = { unread: false, generating: false, approvals: [], messages: [], error: '', notice: '', activity: null, planMode: false, followUps: [], queuePaused: false };
+  const queued = [{ content: 'next', steer: false }, { content: 'after', steer: false }];
+  function View({ runs, openWindows }: { runs?: Record<string, typeof run>; openWindows?: Set<string> }) {
+    const [search, setSearch] = useState('');
+    return <Sidebar page="chat" onPage={vi.fn()} activeId={null} onSelect={vi.fn()} onNew={vi.fn()} busy={false} search={search} onSearch={setSearch}
+      theme="dark" onTheme={vi.fn()} sessionRuns={runs} openWindows={openWindows}
+      workspace={{ projects: [{ id: 'p', name: 'Tools', path: '/tools' }], tasks: { a: { ...task, projectId: 'p' }, b: task } }}
+      conversations={['Alpha', 'Beta'].map((title, i) => ({ title, id: 'ab'[i], updatedAt: Date.now(), providerId: null, modelId: 'test', providerSelectionRequired: false }))} />;
+  }
+  const row = (name: string) => screen.queryByRole('button', { name });
+  beforeEach(() => { localStorage.clear(); localStorage.setItem('lmcode.threadSettings.v1', JSON.stringify({ defaults: { autoSettleInactive: false } })); saveView({ 'Group By': 'None' }); });
+
+  it('saves the current filters, applies them later without text, and removes them', async () => {
+    const view = render(<View />);
+    fireEvent.click(screen.getByRole('button', { name: /^Search/ }));
+    fireEvent.change(screen.getByLabelText('Search project'), { target: { value: 'p' } });
+    expect(row('Alpha')).toBeVisible();
+    expect(row('Beta')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
+    fireEvent.change(screen.getByLabelText('Saved search name'), { target: { value: 'Tool work' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close search' }));
+    expect(row('Beta')).toBeVisible();
+    view.unmount();
+
+    render(<View />);
+    fireEvent.click(screen.getByRole('button', { name: /^Search/ }));
+    expect(screen.getByLabelText('Search project')).toHaveValue('');
+    fireEvent.click(screen.getByRole('button', { name: 'Tool work' }));
+    expect(screen.getByRole('button', { name: 'Tool work' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText('Search project')).toHaveValue('p');
+    expect(row('Beta')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove saved search Tool work' }));
+    expect(screen.queryByRole('button', { name: 'Tool work' })).toBeNull();
+  });
+
+  it('shows how many messages wait in each thread and whether they are paused', () => {
+    const view = render(<View runs={{ a: { ...run, followUps: queued as never }, b: { ...run, followUps: queued.slice(1) as never, queuePaused: true } }} />);
+    expect(row('Alpha')).toHaveAttribute('aria-description', expect.stringContaining('2 queued messages'));
+    expect(row('Alpha')!.querySelector('.thread-queue')).toHaveTextContent('2');
+    expect(row('Beta')).toHaveAttribute('aria-description', expect.stringContaining('1 queued message, paused'));
+    expect(row('Beta')!.querySelector('.thread-queue')).toHaveAttribute('data-paused');
+    view.rerender(<View openWindows={new Set(['b'])} runs={{ b: { ...run, followUps: queued as never, queuePaused: true } }} />);
+    expect(row('Alpha')!.querySelector('.thread-queue')).toBeNull();
+    expect(row('Beta')!.querySelector('.thread-queue')).not.toHaveAttribute('data-paused');
   });
 });

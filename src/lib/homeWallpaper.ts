@@ -15,10 +15,18 @@ export const homeWallpapers = {
 export type HomeWallpaper = 'none' | 'custom' | keyof typeof homeWallpapers;
 
 const maxSavedLength = 900_000;
+const validatedWallpapers = new Set<string>();
 
 export function validWallpaperData(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= maxSavedLength &&
-    /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(value);
+  if (typeof value !== 'string' || value.length > maxSavedLength) return false;
+  if (validatedWallpapers.has(value)) return true;
+  if (!value.startsWith('data:image/jpeg;base64,')) return false;
+  const ok = /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(value);
+  if (ok) {
+    if (validatedWallpapers.size >= 4) validatedWallpapers.clear();
+    validatedWallpapers.add(value);
+  }
+  return ok;
 }
 
 export function wallpaperUrl(wallpaper: HomeWallpaper, customImage: string): string | undefined {

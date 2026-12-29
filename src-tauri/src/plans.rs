@@ -216,7 +216,7 @@ pub fn summary_line(todos: &[Todo], goal: Option<&str>, todo_tools: &[&str]) -> 
     Some(line)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_todos(
     state: tauri::State<'_, crate::AppState>,
     conversation_id: String,
@@ -224,7 +224,7 @@ pub fn get_todos(
     state.database()?.todos(&conversation_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_goal(
     state: tauri::State<'_, crate::AppState>,
     conversation_id: String,
@@ -232,7 +232,7 @@ pub fn get_goal(
     state.database()?.goal(&conversation_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clear_todos(
     state: tauri::State<'_, crate::AppState>,
     conversation_id: String,

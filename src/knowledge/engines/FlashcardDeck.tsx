@@ -5,15 +5,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, ChevronLeft, ChevronRight, RotateCcw, Shuffle, AlertCircle } from 'lucide-react';
 import type { FlashcardsArtifact } from '../artifacts/schema';
-import { api, nativeAvailable } from '../../lib/api';
-
-interface DeckProgressState {
-  status: Record<string, 'known' | 'revision'>;
-}
-
-function storageKey(conversationId: string | undefined, artifactId: string) {
-  return `lmcode:kw:flashcards:${conversationId ?? 'global'}:${artifactId}`;
-}
+import { useLearningProgress } from './useLearningProgress';
 
 export interface FlashcardDeckProps {
   artifact: FlashcardsArtifact;
@@ -27,60 +19,19 @@ export function FlashcardDeck({ artifact, conversationId, messageId }: Flashcard
   const [flipped, setFlipped] = useState(false);
   const [showHint, setShowHint] = useState(false);
   const [filter, setFilter] = useState<'all' | 'revision'>('all');
-  const [cardStatus, setCardStatus] = useState<Record<string, 'known' | 'revision'>>(() => {
-    try {
-      const raw = localStorage.getItem(storageKey(conversationId, artifact.id));
-      if (raw) {
-        const parsed = JSON.parse(raw) as DeckProgressState;
-        if (parsed && typeof parsed.status === 'object') return parsed.status;
-      }
-    } catch {
-      /* ignore unavailable storage */
-    }
-    return {};
+  const [cardStatus, setCardStatus] = useState<Record<string, 'known' | 'revision'>>({});
+  const { persist, warning } = useLearningProgress('flashcards', artifact, conversationId, messageId, state => {
+    const status = state.status;
+    setCardStatus(status && typeof status === 'object' && !Array.isArray(status)
+      ? status as Record<string, 'known' | 'revision'> : {});
   });
-
-  // Sync card list and reload localStorage progress when artifact or conversation changes.
   useEffect(() => {
-    setOrder(artifact.cards.map((c) => c.id));
+    setOrder(artifact.cards.map(c => c.id));
     setIndex(0);
     setFlipped(false);
     setShowHint(false);
     setFilter('all');
-    try {
-      const raw = localStorage.getItem(storageKey(conversationId, artifact.id));
-      if (raw) {
-        const parsed = JSON.parse(raw) as DeckProgressState;
-        if (parsed && typeof parsed.status === 'object' && parsed.status) {
-          setCardStatus(parsed.status);
-          return;
-        }
-      }
-    } catch {
-      /* ignore unavailable storage */
-    }
-    setCardStatus({});
-  }, [artifact.id, artifact.cards, conversationId]);
-
-  // Restore persisted SQLite progress on mount in native desktop app.
-  useEffect(() => {
-    if (!nativeAvailable || !api.getLearningProgress) return;
-    let cancelled = false;
-    void api
-      .getLearningProgress(conversationId ?? null)
-      .then((rows) => {
-        if (cancelled) return;
-        const match = rows.find((r) => r.artifactKey === artifact.id && r.kind === 'flashcards');
-        const status = match?.state?.status;
-        if (status && typeof status === 'object' && !Array.isArray(status)) {
-          setCardStatus(status as Record<string, 'known' | 'revision'>);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [artifact.id, conversationId]);
+  }, [artifact.id, artifact.cards, conversationId, messageId]);
 
   const cardMap = useMemo(
     () => new Map(artifact.cards.map((c) => [c.id, c])),
@@ -108,34 +59,9 @@ export function FlashcardDeck({ artifact, conversationId, messageId }: Flashcard
       const nextScore = artifact.cards.length
         ? Number(((nextKnown / artifact.cards.length) * 100).toFixed(1))
         : 0;
-      try {
-        localStorage.setItem(
-          storageKey(conversationId, artifact.id),
-          JSON.stringify({
-            status: nextStatus, title: artifact.title, total: artifact.cards.length,
-            mastered: nextKnown, score: nextScore, updatedAt: Date.now(),
-          }),
-        );
-      } catch {
-        /* ignore quota */
-      }
-      if (nativeAvailable && api.saveLearningProgress) {
-        void api
-          .saveLearningProgress({
-            conversationId: conversationId ?? null,
-            messageId: messageId ?? null,
-            artifactKey: artifact.id,
-            kind: 'flashcards',
-            title: artifact.title,
-            state: { status: nextStatus },
-            score: nextScore,
-            total: artifact.cards.length,
-            mastered: nextKnown,
-          })
-          .catch(() => {});
-      }
+      persist({ state: { status: nextStatus }, total: artifact.cards.length, mastered: nextKnown, score: nextScore });
     },
-    [artifact.cards, artifact.id, artifact.title, conversationId, messageId],
+    [artifact.cards, persist],
   );
 
   const mark = (state: 'known' | 'revision') => {
@@ -145,7 +71,9 @@ export function FlashcardDeck({ artifact, conversationId, messageId }: Flashcard
     persistProgress(next);
     setFlipped(false);
     setShowHint(false);
-    if (safeIndex < visibleCards.length - 1) {
+    if (filter === 'revision' && state === 'known') {
+      setIndex(Math.min(safeIndex, Math.max(0, visibleCards.length - 2)));
+    } else if (safeIndex < visibleCards.length - 1) {
       setIndex(safeIndex + 1);
     }
   };
@@ -198,6 +126,7 @@ export function FlashcardDeck({ artifact, conversationId, messageId }: Flashcard
         }
       }}
     >
+      {warning}
       <div className="kw-subtoolbar">
         <div className="kw-subtoolbar-group">
           <span className="kw-badge is-grounded">

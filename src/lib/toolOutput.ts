@@ -6,11 +6,13 @@ const EMPTY: ToolOutput = Object.freeze({ stdout: '', stderr: '' });
 /** Transient transport buffers only. The journal/message remains the persisted authority.
  * Output notifications target one tool, at most once per 32ms; lifecycle events
  * still update message metadata immediately. No JSON work on the chunk path. */
+const MAX_CHANNEL_CHARS = 256 * 1024;
+
 export class ToolOutputBuffers {
   private buffers = new Map<string, ToolOutput>();
   private listeners = new Map<string, Set<() => void>>();
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
-  private key(conversationId: string, callId: string) { return JSON.stringify([conversationId, callId]); }
+  private key(conversationId: string, callId: string) { return `${conversationId}\0${callId}`; }
   read(conversationId: string, callId: string): ToolOutput {
     return this.buffers.get(this.key(conversationId, callId)) ?? EMPTY;
   }
@@ -24,7 +26,11 @@ export class ToolOutputBuffers {
     if (!chunk) return;
     const key = this.key(conversationId, callId);
     const current = this.buffers.get(key) ?? EMPTY;
-    this.buffers.set(key, { ...current, [channel]: current[channel] + chunk });
+    let combined = current[channel] + chunk;
+    if (combined.length > MAX_CHANNEL_CHARS) {
+      combined = combined.slice(combined.length - MAX_CHANNEL_CHARS);
+    }
+    this.buffers.set(key, { ...current, [channel]: combined });
     if (!this.timers.has(key)) this.timers.set(key, setTimeout(() => {
       this.timers.delete(key);
       this.listeners.get(key)?.forEach(listener => listener());

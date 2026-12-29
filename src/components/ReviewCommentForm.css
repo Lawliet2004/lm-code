@@ -1,0 +1,51 @@
+.review-note {
+  position: sticky;
+  left: 0;
+  display: grid;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  font: 13px/1.4 var(--font-sans);
+  white-space: normal;
+}
+.review-note > code {
+  color: var(--secondary);
+  font: 12px/1.5 var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.review-note > div { display: flex; justify-content: flex-end; gap: 6px; }
+.review-note > div button { font: inherit; border-radius: var(--radius-sm); padding: 5px 10px; }
+.review-note > div button:not(.primary) { color: var(--secondary); background: transparent; border: none; }
+.review-note > div button:not(.primary):hover { background: var(--hover); }
+.review-note > [role=alert] { color: var(--error); }
+.desktop-app .review-note > textarea,
+.desktop-app .chat-layout .codex-composer-body .review-note > textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 56px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--input);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+  overflow-y: auto;
+}
+.review-note > textarea:focus-visible { outline: 2px solid var(--focus-border); outline-offset: -1px; }
+.composer-quote-chip .review-chip {
+  background: transparent;
+  color: inherit;
+  border: none;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
+.composer-quote-chip .review-chip:hover { text-decoration: underline; }

@@ -5,6 +5,7 @@ import { useSidebarRouter } from '../lib/sidebarContext';
 import { ExternalLink } from 'lucide-react';
 import { api } from '../lib/api';
 import { useEffect, useMemo, useState } from 'react';
+import { useStableList } from '../hooks/useStableList';
 import type { Message, SessionEvent } from '../lib/types';
 
 export interface AnswerSource { url: string; title?: string; snippet?: string; date?: string; ids: string[] }
@@ -35,24 +36,34 @@ export function collectSources(values: unknown[]): AnswerSource[] {
   return [...sources.values()];
 }
 
-export function collectAnswerSources(messages: Message[], events: SessionEvent[] = []): AnswerSource[] {
+interface SourceArtifact { conversationId: string; sources: AnswerSource[] }
+
+export function collectAnswerSources(messages: Message[], events: SessionEvent[] = [], artifacts: SourceArtifact[] = []): AnswerSource[] {
   return collectSources([
     ...messages.filter(message => message.role === 'tool').map(toolRecord),
+    ...artifacts.map(artifact => ({
+      sources: artifact.sources.flatMap(source => source.ids.map(id => ({ ...source, id }))),
+    })),
     ...events.filter(event => event.eventType === 'tool_result').map(event => event.payload),
   ]);
 }
 
+const NO_MESSAGES: Message[] = [];
+const NO_EVENTS: SessionEvent[] = [];
 export interface AnswerEvidence { sources: AnswerSource[]; metadataError: boolean }
-const artifactCache = new Map<string, Promise<Message>>();
-function loadSourceArtifact(id: string, conversationId: string): Promise<Message> {
+const artifactCache = new Map<string, Promise<SourceArtifact>>();
+function loadSourceArtifact(id: string, conversationId: string): Promise<SourceArtifact> {
   const key = JSON.stringify([conversationId, id]);
   const cached = artifactCache.get(key);
   if (cached) return cached;
   const request = api.getArtifact(id).then(artifact => {
     if (!artifact || artifact.conversationId !== conversationId || artifact.mimeType !== 'application/json') throw Error('Unavailable source metadata');
-    JSON.parse(artifact.content);
-    return { id, conversationId, role: 'tool' as const, status: 'complete' as const, content: artifact.content, reasoning: '', createdAt: 0 };
-  }).catch(error => { artifactCache.delete(key); throw error; });
+    // Do not pin entire fetched pages (and their parsed tool records) in the citation cache.
+    return { conversationId, sources: collectSources([JSON.parse(artifact.content)]) };
+  }).catch(error => {
+    if (artifactCache.get(key) === request) artifactCache.delete(key);
+    throw error;
+  });
   artifactCache.set(key, request);
   if (artifactCache.size > 64) artifactCache.delete(artifactCache.keys().next().value!);
   return request;
@@ -60,9 +71,13 @@ function loadSourceArtifact(id: string, conversationId: string): Promise<Message
 
 /** Inline citations and the source list consume this same hydrated evidence. */
 export function useAnswerEvidence(messages: Message[], events: SessionEvent[] = [], enabled = true): AnswerEvidence {
-  const [full, setFull] = useState<Message[]>([]);
+  const [artifacts, setArtifacts] = useState<SourceArtifact[]>([]);
   const [metadataError, setMetadataError] = useState(false);
   const conversationId = messages[0]?.conversationId ?? '';
+  // Evidence only comes from finished tools. Reading it again for each
+  // streamed token would walk every result of a long turn.
+  const tools = useStableList(messages.filter(message => message.role === 'tool'));
+  const results = useStableList(events.filter(event => event.eventType === 'tool_result'));
   const artifactKey = useMemo(() => {
     const ids = new Set<string>();
     const visit = (value: unknown, depth = 0) => {
@@ -71,26 +86,28 @@ export function useAnswerEvidence(messages: Message[], events: SessionEvent[] = 
       if (typeof record._artifactId === 'string') ids.add(record._artifactId);
       for (const child of Object.values(record)) if (child && typeof child === 'object') visit(child, depth + 1);
     };
-    for (const message of messages) if (message.role === 'tool') {
+    for (const message of tools) {
       const record = toolRecord(message);
       if (/web|search|fetch|visit|research/i.test(String(record.request?.name ?? record.name ?? ''))) visit(record.result);
     }
-    for (const event of events) if (event.eventType === 'tool_result' && /web|search|fetch|visit|research/i.test(String((event.payload as { name?: string })?.name ?? ''))) visit(event.payload);
+    for (const event of results) if (/web|search|fetch|visit|research/i.test(String((event.payload as { name?: string })?.name ?? ''))) visit(event.payload);
     return JSON.stringify([...ids].sort());
-  }, [messages, events]);
+  }, [tools, results]);
   useEffect(() => {
-    setFull([]); setMetadataError(false);
+    setArtifacts([]); setMetadataError(false);
     const ids: string[] = JSON.parse(artifactKey);
     if (!enabled || !ids.length || !api.getArtifact) return;
     let disposed = false;
     void Promise.allSettled(ids.slice(0, 64).map(id => loadSourceArtifact(id, conversationId))).then(values => {
       if (disposed) return;
-      setFull(values.flatMap(value => value.status === 'fulfilled' ? [value.value] : []));
+      setArtifacts(values.flatMap(value => value.status === 'fulfilled' ? [value.value] : []));
       setMetadataError(ids.length > 64 || values.some(value => value.status === 'rejected'));
     });
     return () => { disposed = true; };
   }, [artifactKey, conversationId, enabled]);
-  const sources = useMemo(() => collectAnswerSources([...messages, ...full.filter(message => message.conversationId === conversationId)], events), [messages, full, events, conversationId]);
+  const sources = useMemo(() => collectAnswerSources(
+    tools, results, artifacts.filter(artifact => artifact.conversationId === conversationId),
+  ), [tools, artifacts, results, conversationId]);
   return { sources, metadataError };
 }
 
@@ -109,7 +126,7 @@ function hostOf(url: string): string {
 }
 
 export function AnswerSources({ messages, events = [], evidence }: { messages: Message[]; events?: SessionEvent[]; evidence?: AnswerEvidence }) {
-  const recovered = useAnswerEvidence(messages, events, !evidence);
+  const recovered = useAnswerEvidence(evidence ? NO_MESSAGES : messages, evidence ? NO_EVENTS : events, !evidence);
   const { sources, metadataError } = evidence ?? recovered;
   if (!sources.length && !metadataError) return null;
   return <section className="answer-sources" aria-label="Answer sources">

@@ -54,9 +54,77 @@ jobs:
           node-version: "24"
           cache: npm
       - run: npm ci
-      - name: Build web worker and GenUI prompt
-        run: npm run build:web
+      - name: Build GenUI prompt
+        run: npm run build:prompt
       - name: Typecheck
         run: npm run typecheck
       - name: Unit tests
         run: npx vitest run
+      - name: Production build and startup budget
+        run: |
+          npx vite build --manifest
+          node scripts/check-bundle.mjs
+      - name: Enterprise console build
+        run: npm run build:console
+
+  enterprise:
+    name: Enterprise server
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: synthetic-test-only
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      LMCODE_TEST_DATABASE_URL: postgres://lmcode_test:synthetic-test-only@127.0.0.1:5432/postgres
+      LMCODE_TEST_SUPERUSER_URL: postgres://postgres:synthetic-test-only@127.0.0.1:5432/postgres
+      PSQL: psql postgres://postgres:synthetic-test-only@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            enterprise/target
+          key: ${{ runner.os }}-enterprise-${{ hashFiles('enterprise/Cargo.lock') }}
+      # An ordinary role: row-level security does not apply to superusers.
+      - name: Create the test role
+        run: $PSQL -c "CREATE ROLE lmcode_test LOGIN CREATEDB PASSWORD 'synthetic-test-only'"
+      - name: Clippy
+        working-directory: enterprise
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        working-directory: enterprise
+        run: cargo test --workspace --locked
+      - name: Known vulnerabilities
+        working-directory: enterprise
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+      - run: npm ci
+      - name: Console against the real server
+        run: |
+          (cd enterprise && cargo build --locked -p lmcode-enterprise-server)
+          enterprise/scripts/live-check.sh console
+
+  enterprise-deployment:
+    name: Enterprise deployment
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker build -f enterprise/Dockerfile -t lmcode-enterprise-server:0.1.0 .
+      - name: Install, use, back up, restore and remove it
+        run: enterprise/scripts/deployment-check.sh
+      - name: Kubernetes manifests
+        run: kubectl kustomize enterprise/deploy/kubernetes/example > /dev/null

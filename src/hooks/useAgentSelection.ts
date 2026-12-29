@@ -16,7 +16,7 @@ type SavedDbState = {
 // The active model selection stays sticky for the current app session across
 // new chats, folder changes, and opening existing conversations, resetting to
 // the configured default only on app restart (or explicit default change).
-export function useAgentSelection(id: string | null, _owner: string, config: ExternalHarnessConfig | null, onError: (error: string) => void) {
+export function useAgentSelection(id: string | null, _owner: string, config: ExternalHarnessConfig | null, onError: (error: string) => void, projectDefault?: Choice) {
   const [sessionChoice, setSessionChoice] = useState<Choice | null>(null);
   const [savedDb, setSavedDb] = useState<SavedDbState>();
   const [failedRead, setFailedRead] = useState<string>();
@@ -46,12 +46,13 @@ export function useAgentSelection(id: string | null, _owner: string, config: Ext
     return () => { revision.current++; };
   }, [id, needsRead]);
 
-  const harness = sessionChoice?.harness ?? config?.defaultHarness ?? 'lmcode';
+  const choice = sessionChoice ?? projectDefault;
+  const harness = choice?.harness ?? config?.defaultHarness ?? 'lmcode';
   const defaults = config?.connectors[harness];
   const options = {
-    model: sessionChoice?.model || defaults?.model || null,
-    reasoningEffort: sessionChoice?.reasoningEffort ?? (defaults?.reasoningEffort || null),
-    approvalMode: sessionChoice?.approvalMode || defaults?.approvalMode || defaultApprovalModeForDriver(harness),
+    model: choice?.model || defaults?.model || null,
+    reasoningEffort: choice?.reasoningEffort ?? (defaults?.reasoningEffort || null),
+    approvalMode: choice?.approvalMode || defaults?.approvalMode || defaultApprovalModeForDriver(harness),
   };
 
   async function select(change: Choice) {
@@ -77,6 +78,9 @@ export function useAgentSelection(id: string | null, _owner: string, config: Ext
         });
       }
     } catch (e) {
+      if (version === revision.current && savedDb?.owner !== id) {
+        setFailedRead(id);
+      }
       onError(errorMessage(e));
       return false;
     } finally {
@@ -113,7 +117,7 @@ export function useAgentSelection(id: string | null, _owner: string, config: Ext
         reasoningEffort: targetEffort,
         approvalMode: targetApproval,
       })) {
-        throw new Error('Could not save the account for this chat.');
+        throw new Error('Could not save the account for this thread.');
       }
     },
   };

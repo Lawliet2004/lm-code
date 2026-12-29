@@ -7,13 +7,8 @@ const errors=[];
 page.on('pageerror',error=>errors.push(error.message));
 async function invoke(command,args={}) { return page.evaluate(({command,args})=>window.__TAURI_INTERNALS__.invoke(command,args),{command,args}); }
 let chat;
-const original=(await invoke('bootstrap')).preferences;
 try {
   await expect(page.getByText('Browser preview',{exact:false})).toHaveCount(0);
-  await page.getByRole('button',{name:'Local models',exact:true}).click();
-  await page.getByRole('button',{name:'Load model',exact:true}).click();
-  await expect(page.getByRole('button',{name:'Unload',exact:true})).toBeVisible({timeout:120000});
-  await invoke('save_preferences',{preferences:{...original,temperature:0,maxTokens:2048}});
   chat=await invoke('create_conversation');
   await invoke('rename_conversation',{id:chat.id,title:'Installed release smoke'});
   await page.reload();
@@ -33,8 +28,6 @@ try {
   writeFileSync('test-results/release-smoke.json',JSON.stringify(report,null,2));
   console.log(JSON.stringify(report));
 } finally {
-  await invoke('save_preferences',{preferences:original});
   if(chat) await invoke('delete_conversation',{id:chat.id});
-  await invoke('unload_model');
   await browser.close();
 }

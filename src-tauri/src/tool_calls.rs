@@ -26,7 +26,7 @@ pub(crate) fn without_presentation_fences(text: &str) -> Cow<'_, str> {
         }
     };
     for line in text.split_inclusive('\n') {
-        if controls.len() >= MAX_CALLS_PER_ROUND + 1 && offset >= control_until {
+        if controls.len() > MAX_CALLS_PER_ROUND && offset >= control_until {
             blank(&mut masked, offset, text.len());
             break;
         }
@@ -155,6 +155,38 @@ struct PartialCall {
     name: String,
     arguments: String,
     extra_content: Option<Value>,
+    /// Cached UI-only preview (`path` or `command`) so large streaming tool
+    /// arguments do not trigger O(N²) re-scans from byte 0 on every token.
+    preview_cache: Option<(&'static str, String)>,
+    preview_final: bool,
+    /// Line breaks received so far, counted as fragments arrive.
+    lines: u32,
+    /// The last fragment ended on the backslash of a JSON escape.
+    escaped: bool,
+}
+
+impl PartialCall {
+    /// Count `\n` escapes, including one split across two fragments. An
+    /// escaped backslash followed by the letter n is not a line break.
+    fn count_lines(&mut self, fragment: &str) {
+        for byte in fragment.bytes() {
+            if self.escaped {
+                self.lines += u32::from(byte == b'n');
+                self.escaped = false;
+            } else {
+                self.escaped = byte == b'\\';
+            }
+        }
+    }
+}
+
+/// Tools whose arguments are one file's new text, so that line breaks in the
+/// arguments measure progress. An edit also carries the text it replaces.
+fn writes_whole_text(name: &str) -> bool {
+    matches!(
+        name.strip_prefix("workspace_").unwrap_or(name),
+        "write_file" | "create_file" | "append_file" | "file_write"
+    )
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -177,6 +209,8 @@ pub struct ToolCallDraft {
     pub name: String,
     pub path: Option<String>,
     pub command: Option<String>,
+    /// Lines received so far while a file is being written.
+    pub lines: Option<u32>,
 }
 
 /// Skip one complete JSON value starting at `offset` without allocating a `Value`.
@@ -330,19 +364,39 @@ impl ToolCalls {
             .iter()
             .filter(|(_, call)| !call.name.is_empty())
             .map(|(&index, call)| {
-                let preview = partial_preview(&call.arguments);
+                let preview = if call.preview_final {
+                    call.preview_cache.as_ref().map(|(k, v)| (*k, v.as_str()))
+                } else {
+                    None
+                };
+                let (path, command) = if let Some((k, v)) = preview {
+                    if k == "path" {
+                        (Some(v.to_owned()), None)
+                    } else {
+                        (None, Some(v.to_owned()))
+                    }
+                } else if !call.preview_final && call.arguments.len() <= 4096 {
+                    let computed = partial_preview(&call.arguments);
+                    (
+                        computed
+                            .as_ref()
+                            .filter(|(k, _)| *k == "path")
+                            .map(|(_, v)| v.clone()),
+                        computed
+                            .as_ref()
+                            .filter(|(k, _)| *k == "command")
+                            .map(|(_, v)| v.clone()),
+                    )
+                } else {
+                    (None, None)
+                };
                 ToolCallDraft {
                     index,
                     id: call.id.clone(),
                     name: call.name.clone(),
-                    path: preview
-                        .as_ref()
-                        .filter(|(key, _)| *key == "path")
-                        .map(|(_, value)| value.clone()),
-                    command: preview
-                        .as_ref()
-                        .filter(|(key, _)| *key == "command")
-                        .map(|(_, value)| value.clone()),
+                    path,
+                    command,
+                    lines: writes_whole_text(&call.name).then_some(call.lines),
                 }
             })
             .collect()
@@ -389,6 +443,15 @@ impl ToolCalls {
                     entry.arguments.len().saturating_add(text.len()),
                 )?;
                 entry.arguments.push_str(text);
+                entry.count_lines(text);
+                if !entry.preview_final {
+                    if entry.arguments.len() > 4096 {
+                        entry.preview_final = true;
+                    } else if let Some(found) = partial_preview(&entry.arguments) {
+                        entry.preview_cache = Some(found);
+                        entry.preview_final = true;
+                    }
+                }
             } else if !call["function"]["arguments"].is_null() {
                 return Err("Malformed tool call fragment.".into());
             }
@@ -502,8 +565,7 @@ fn merge_identity(target: &mut String, incoming: Option<&str>) -> Result<(), Str
         target.push_str(text);
         return Ok(());
     } else if target.starts_with(text) {
-        // A genuine fragment of a split field.
-        target.push_str(text);
+        // A shorter repeated prefix of an already-received identity is a no-op.
         return Ok(());
     }
     Err("Tool call identity changed between stream fragments.".into())
@@ -555,6 +617,8 @@ impl ToolCalls {
                     name: call.name,
                     arguments: call.arguments.to_string(),
                     extra_content: call.extra_content,
+                    preview_final: true,
+                    ..PartialCall::default()
                 },
             );
         }
@@ -853,6 +917,30 @@ mod tests {
         );
         assert_eq!(partial_preview("{\"path\":99,\"other\":"), None);
         assert_eq!(partial_preview("{\"path\":\"x\\\",\"other\":"), None);
+    }
+    #[test]
+    fn whole_file_drafts_count_lines_across_split_escapes() {
+        let mut calls = ToolCalls::default();
+        let mut push = |name: Option<&str>, arguments: &str| {
+            let mut call = json!({"index":0,"id":"call","function":{"arguments":arguments}});
+            if let Some(name) = name {
+                call["function"]["name"] = json!(name);
+            }
+            calls.push(&json!({ "tool_calls": [call] })).unwrap();
+            calls.drafts()[0].lines
+        };
+        assert_eq!(
+            push(
+                Some("workspace_write_file"),
+                r#"{"path":"a","content":"one\ntwo\"#
+            ),
+            Some(1)
+        );
+        assert_eq!(push(None, r"nthree \\n is text"), Some(2));
+        assert_eq!(push(None, r#"\n"}"#), Some(3));
+        let mut edit = ToolCalls::default();
+        edit.push(&json!({"tool_calls":[{"index":0,"id":"e","function":{"name":"edit_file","arguments":"{\"old_text\":\"a\\nb\""}}]})).unwrap();
+        assert_eq!(edit.drafts()[0].lines, None);
     }
     /// Several OpenAI-compatible servers repeat the call id and the tool name
     /// in every delta. Appending them corrupts both, and the call can no
