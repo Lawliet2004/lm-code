@@ -1,13 +1,15 @@
 import { toolRecord, toolOperationId } from './toolActivity';
-import { resolvedCall } from './toolWords';
+import { unwrappedCall } from './toolWords';
 import type { Message, SessionEvent } from './types';
-import { isPlanStateTool } from '../components/PlanChecklist';
+import { isPlanStateTool } from './planSteps';
 import { reduceTurnItems, type TurnItem } from './turnItems';
 
 function toolCalls(events: SessionEvent[]) {
   const seen = new Set<string>();
   return [...events].sort((a, b) => a.seq - b.seq).filter(event => {
-    if (event.eventType !== 'tool_call' || isPlanStateTool(String((event.payload as { name?: string }).name ?? ''))) return false;
+    if (event.eventType !== 'tool_call') return false;
+    const call = event.payload as { name?: string; arguments?: Record<string, unknown> };
+    if (isPlanStateTool(String(call.name ?? ''), call.arguments)) return false;
     const key = JSON.stringify([event.runId, event.stepId, event.toolCallId ?? event.id]);
     if (seen.has(key)) return false;
     seen.add(key); return true;
@@ -88,7 +90,7 @@ export function activityTools(events: SessionEvent[], messages: Message[], items
     const cached = replay.get(event);
     if (cached && cached.result === resultEvent && cached.processId === processId && cached.ended === finished && cached.awaiting === awaiting && cached.interruptedApproval === interruptedApproval) return cached.message;
     const result = resultEvent?.payload as Record<string, any> | undefined;
-    const asked = resolvedCall(call.name, call.arguments);
+    const asked = unwrappedCall(call.name, call.arguments);
     const message: Message = {
       id: toolOperationId(event.toolCallId ?? event.id, event.runId, event.stepId), conversationId: event.conversationId, role: 'tool', reasoning: '', createdAt: event.createdAt,
       status: result ? 'complete' : finished || interruptedApproval ? 'interrupted' : 'streaming',
@@ -115,7 +117,7 @@ function recordedCall(live: Message, event: SessionEvent, state: '' | 'awaiting'
   if (cached && cached.event === event && cached.state === state && cached.process === process?.data.processId) return cached.message;
   const record = toolRecord(live), request = record.request ?? {};
   const payload = event.payload as Record<string, any>;
-  const call = resolvedCall(payload.name ?? request.name, payload.arguments);
+  const call = unwrappedCall(payload.name ?? request.name, payload.arguments);
   const message: Message = {
     ...live, status: state === 'ended' && live.status === 'streaming' ? 'interrupted' : live.status,
     content: JSON.stringify({ ...record, result: process ?? record.result, request: {
@@ -180,7 +182,7 @@ export function sequencedTools(events: SessionEvent[], tools: Message[]): Map<nu
   return entries;
 }
 function isPlanMessage(message: Message) {
-  const value = toolRecord(message); return isPlanStateTool(value.request?.name ?? value.name ?? '');
+  const value = toolRecord(message); return isPlanStateTool(value.request?.name ?? value.name ?? '', value.request?.arguments);
 }
 /** Only split journal commentary when it is an exact prefix of the saved answer.
  * This keeps old or mismatched journals from duplicating model output. A journal

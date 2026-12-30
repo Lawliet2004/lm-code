@@ -1,3 +1,4 @@
+import { agentCall } from './agentCalls';
 import { changeWords, editKind } from './fileChange';
 import { commandLooks, displayCommand, type Look } from './shellCommand';
 import { toolKindOf, type ChangedFile, type ToolKind } from './toolActivity';
@@ -206,8 +207,14 @@ function connectorCall(name: string, args: Args, connector?: string): [server: s
   return connector ? [connector, name] : undefined;
 }
 
-/** The backend announces a deferred tool by the wrapper that calls it. */
+/** The backend announces a deferred tool by the wrapper that calls it, and some
+ * agents name a call with a sentence. */
 export function resolvedCall<T extends Args | undefined>(name: string, args: T): { name: string; args: T | Args } {
+  return agentCall(name, args) ?? unwrappedCall(name, args);
+}
+
+/** Only the wrapper. A record keeps what an agent sent, to be read with its result. */
+export function unwrappedCall<T extends Args | undefined>(name: string, args: T): { name: string; args: T | Args } {
   if (name !== 'tool_invoke' || typeof args?.name !== 'string') return { name, args };
   return { name: args.name, args: args.arguments && typeof args.arguments === 'object' ? args.arguments as Args : {} };
 }

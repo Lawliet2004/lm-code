@@ -301,6 +301,8 @@ export const api = {
   bootstrap: () => invoke<Bootstrap>('bootstrap'),
   createConversation: (projectId?: string | null, agent?: { harness: string; model?: string | null; reasoningEffort?: string | null; approvalMode?: string | null }) =>
     invoke<Conversation>('create_conversation', { projectId, agent, detached: projectId === null }),
+  prepareAgent: (conversationId: string | null, projectId: string | null, agent: { harness: string; model?: string | null; reasoningEffort?: string | null; approvalMode?: string | null }) =>
+    invoke<void>('prepare_agent', { conversationId, projectId, agent }),
   forkConversation: (conversationId: string, throughMessageId: string) =>
     invoke<{ conversation: Conversation; workspace: WorkspaceIndex }>('fork_conversation', { conversationId, throughMessageId }),
   renameConversation: (id: string, title: string) => invoke<void>('rename_conversation', { id, title }),

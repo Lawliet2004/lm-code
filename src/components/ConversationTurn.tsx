@@ -1,9 +1,11 @@
 import { MessageBookmark } from './MessageBookmark';
 import { SaveToMemory } from './SaveToMemory';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
+import { useFlow } from '../hooks/useFlow';
 import { useStableList } from '../hooks/useStableList';
-import { useOwnedProcess } from '../lib/ownedProcess';
+import { processOfStep, useOwnedProcess } from '../lib/ownedProcess';
 import { useToolOutput } from '../lib/toolOutput';
+import { isBlankResult } from '../lib/agentCalls';
 import { changedFiles, imageArtifactIds, toolOwner, toolRecord } from '../lib/toolActivity';
 import { editKind } from '../lib/fileChange';
 import { searchedNothing, stepOf } from '../lib/activityFeed';
@@ -53,13 +55,8 @@ export const ToolMessage = memo(function ToolMessage({ message, reveal }: { mess
   const resultRecord = result !== null && typeof result === 'object' && !Array.isArray(result) ? (result as Record<string, unknown>) : null;
   const dataRecord = resultRecord && resultRecord.data && typeof resultRecord.data === 'object' && !Array.isArray(resultRecord.data) ? (resultRecord.data as Record<string, unknown>) : null;
   const payload = dataRecord ?? resultRecord;
-  const processData = payload?.process && typeof payload.process === 'object' ? payload.process as Record<string, unknown> : payload;
-  const processId = ['process_start', 'shell_run', 'process_poll', 'process_write', 'process_stop', 'check_run', 'check_report', 'verification_run', 'verification_report'].includes(name)
-    ? typeof processData?.id === 'string' ? processData.id : typeof payload?.processId === 'string' ? payload.processId : typeof resultRecord?.processId === 'string' ? resultRecord.processId : undefined : undefined;
-  const nativeProcess = resultRecord?.metadata && typeof resultRecord.metadata === 'object'
-    ? (resultRecord.metadata as Record<string, unknown>).family === 'harness' : request.connector === 'Harness';
-  const savedProcessState = processData?.state ?? payload?.processState ?? payload?.processStatus ?? payload?.status;
-  const ownedProcess = useOwnedProcess(message.conversationId, nativeProcess && (savedProcessState === 'running' || !savedProcessState) ? processId : undefined);
+  const { id: processId, data: processData, own: nativeProcess, running: processRuns } = processOfStep(message);
+  const ownedProcess = useOwnedProcess(message.conversationId, nativeProcess && processRuns ? processId : undefined);
   const process = ownedProcess.snapshot ?? processData;
   const processState = processId ? String(process?.state ?? payload?.processState ?? payload?.processStatus ?? payload?.status
     ?? (resultRecord?.isError ? 'failed' : 'exited')) : undefined;
@@ -128,7 +125,8 @@ export const ToolMessage = memo(function ToolMessage({ message, reveal }: { mess
   const displayOutput = stdout || legacyOutput;
   // Keep structured records out of the terminal channel so log excerpts show
   // actual output, including for shell tools that return without a log.
-  const rawResult = message.status !== 'streaming' && !displayOutput && !stderr && !diff && !diagnosticResult && !processId
+  const blank = resultRecord !== null && isBlankResult(resultRecord);
+  const rawResult = message.status !== 'streaming' && !blank && !displayOutput && !stderr && !diff && !diagnosticResult && !processId
     ? resultRecord?.data ?? result ?? (hasRecord ? record : undefined) : undefined;
   const resultValue = structuredResult ?? rawResult;
   const structuredJson = resultValue == null ? null : JSON.stringify(resultValue, null, 2);
@@ -138,7 +136,8 @@ export const ToolMessage = memo(function ToolMessage({ message, reveal }: { mess
     const start = args?.start_line ?? (args?.line_count !== undefined ? 1 : undefined);
     const first = payload.content.match(/^(\d+): /)?.[1];
     const last = payload.content.match(/(?:^|\n)(\d+): [^\n]*$/)?.[1];
-    const lineRange = typeof start === 'number' && Number(first) === start && last
+    const wholeFile = first === '1' && Number(last) === totalLines;
+    const lineRange = typeof start === 'number' && Number(first) === start && last && !wholeFile
       ? first === last ? `line ${first}` : `lines ${first}–${last}` : undefined;
     return <article data-message-id={message.id} className="message message-tool" aria-label="tool message"><FileResult initiallyOpen={reveal || inspectingRead.current} path={String(payload.path ?? args?.path ?? 'File')} content={payload.content} totalLines={totalLines} lineRange={lineRange} sha256={typeof payload.sha256 === 'string' ? payload.sha256 : undefined} raw={record} /></article>;
   }
@@ -162,8 +161,12 @@ export const ToolMessage = memo(function ToolMessage({ message, reveal }: { mess
         localServerId={localName ? connector : undefined}
         draft={request.draft === true}
         lines={typeof request.lines === 'number' ? request.lines : undefined}
+        written={message.status === 'streaming' && request.draft === true ? output.written : undefined}
         startedAt={message.createdAt}
         summary={status === 'completed' ? plainResult(call.name, call.args ?? {}, payload) : undefined}
+        note={status === 'running' || !connector ? undefined : resultRecord?.shortened ? `${connector} left out part of this output.`
+          : blank && status === 'completed' && !diff ? `${connector} did not share what this returned.` : undefined}
+        reportedAs={typeof request.title === 'string' && request.title !== name ? request.title : undefined}
         status={status}
         lifecycleState={processState}
         decision={decision}
@@ -231,9 +234,12 @@ export const MessageBody = memo(function MessageBody({ message, endSaid = false,
   const { text: displayContent, attachments: attached } = useMemo(() => message.role === 'user'
     ? userMessageParts(message.content)
     : { text: message.content, attachments: [] }, [message.role, message.content]);
+  const streaming = message.status === 'streaming';
+  const fresh = useRef(Date.now() - message.createdAt < 1500);
+  const flowed = useFlow(displayContent, streaming && message.role === 'assistant', fresh.current);
   const displayMessage = useMemo(
-    () => (displayContent === message.content ? message : { ...message, content: displayContent }),
-    [message, displayContent],
+    () => (flowed === message.content ? message : { ...message, content: flowed }),
+    [message, flowed],
   );
   const article = useRef<HTMLElement>(null);
   const { copied, copyError, copyText } = useCopyFeedback();
@@ -241,7 +247,6 @@ export const MessageBody = memo(function MessageBody({ message, endSaid = false,
   const [editing, setEditing] = useState(false);
   const [rewinding, setRewinding] = useState(false);
 
-  const streaming = message.status === 'streaming';
   // An answer that breaks off still says so where it ends.
   const settledElsewhere = endSaid && message.status === 'interrupted' && !message.error && !displayContent.trim();
   if ((streaming && !message.metrics || settledElsewhere) && !displayContent.trim() && !message.presentation && !attached.length && (suppressReasoning || !message.reasoning)) return null;
@@ -260,7 +265,7 @@ export const MessageBody = memo(function MessageBody({ message, endSaid = false,
       <MessageRenderer
         message={displayMessage}
         assistant={message.role === 'assistant'}
-        streaming={streaming}
+        streaming={streaming || flowed !== displayContent}
         sourceLinks={sourceLinks}
         onSendPrompt={onSendPrompt}
         onOpenCanvas={onOpenCanvas}

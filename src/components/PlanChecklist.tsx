@@ -1,11 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, Circle, LoaderCircle } from 'lucide-react';
 import { api, nativeAvailable } from '../lib/api';
+import { agentPlan } from '../lib/planSteps';
 import type { SessionEvent, TodoItem } from '../lib/types';
-
-export function isPlanStateTool(name: string) {
-  return name === 'todo_write' || name === 'todo_add' || name === 'todo_update' || name === 'goal_set' || name === 'goal_clear';
-}
 
 export function parsePlanSteps(planText: string): TodoItem[] {
   const todos: TodoItem[] = [];
@@ -33,7 +30,9 @@ function stepText(line: string): string | null {
   return bullet ? bullet[1] : null;
 }
 
-export function todosFromPlanEvents(events: SessionEvent[]): TodoItem[] {
+export function todosFromPlanEvents(events: SessionEvent[], working = false): TodoItem[] {
+  const current = working ? agentPlan(events) : undefined;
+  if (current) return current;
   for (let i = events.length - 1; i >= 0; i--) {
     if (events[i].eventType !== 'plan_created') continue;
     const content = (events[i].payload as { content?: unknown } | null)?.content;

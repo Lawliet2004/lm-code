@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react';
 
-export interface ToolOutput { stdout: string; stderr: string }
+/** `written` is the text of a call the model has not finished asking for. */
+export interface ToolOutput { stdout: string; stderr: string; written?: string }
 const EMPTY: ToolOutput = Object.freeze({ stdout: '', stderr: '' });
 
 /** Transient transport buffers only. The journal/message remains the persisted authority.
@@ -22,11 +23,11 @@ export class ToolOutputBuffers {
     listeners.add(listener); this.listeners.set(key, listeners);
     return () => { listeners.delete(listener); if (!listeners.size) this.listeners.delete(key); };
   }
-  append(conversationId: string, callId: string, channel: 'stdout' | 'stderr', chunk: string) {
+  append(conversationId: string, callId: string, channel: keyof ToolOutput, chunk: string) {
     if (!chunk) return;
     const key = this.key(conversationId, callId);
     const current = this.buffers.get(key) ?? EMPTY;
-    let combined = current[channel] + chunk;
+    let combined = (current[channel] ?? '') + chunk;
     if (combined.length > MAX_CHANNEL_CHARS) {
       combined = combined.slice(combined.length - MAX_CHANNEL_CHARS);
     }

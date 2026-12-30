@@ -106,6 +106,13 @@ function readChange(entry: Args, kind: ChangeKind, root?: string): { change: Pro
   return { change, rest: leftover(entry, shown) };
 }
 
+/** The change a call asks for, as far as its request says how. A step that is
+ * still running has nothing else to show. */
+export function proposedChange(args: Args, root?: string): ProposedChange | undefined {
+  const change = readChange(args, 'edit', root)?.change;
+  return change && (change.diffs.length || change.content !== undefined) ? change : undefined;
+}
+
 /** The Agent Client Protocol describes an edit beside the agent's own input. */
 function protocolChanges(input: Args): Args[] {
   return (Array.isArray(input.content) ? input.content : []).filter((entry): entry is Args => isRecord(entry) && entry.type === 'diff');

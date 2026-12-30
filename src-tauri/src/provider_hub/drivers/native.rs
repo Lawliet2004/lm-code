@@ -73,6 +73,11 @@ impl Rpc {
         Self::spawn(cmd, label)
     }
 
+    /// Requests stop waiting as soon as this turns true.
+    pub fn cancelled_by(&mut self, cancel: Option<tokio::sync::watch::Receiver<bool>>) {
+        self.cancel = cancel;
+    }
+
     pub fn spawn(cmd: Command, label: &str) -> Result<Self, String> {
         Self::spawn_inner(cmd, label, false)
     }
@@ -239,6 +244,14 @@ impl Rpc {
     }
 }
 
+/// Resolves when `Turn::flush_deadline` is reached, and never without one.
+pub(in crate::provider_hub) async fn flush_due(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
 struct Tool {
     name: String,
     started: Instant,
@@ -367,7 +380,24 @@ impl<'a> Turn<'a> {
         )
     }
 
-    fn flush_deltas(&mut self) {
+    /// The prompt is with the agent. Until now the turn was only starting it.
+    pub fn working(&mut self) {
+        let label = self.ctx.instance.effective_display_name();
+        let event = self.event("external_harness", &format!("Running {label}…"));
+        let _ = self.ctx.channel.send(event);
+    }
+
+    /// When text held back to be sent together is due. Agents stream in bursts,
+    /// so the end of one must not wait for the start of the next.
+    pub fn flush_deadline(&self) -> Option<tokio::time::Instant> {
+        if self.pending_answer.is_empty() && self.pending_reasoning.is_empty() {
+            return None;
+        }
+        self.last_ipc_flush
+            .map(|last| tokio::time::Instant::from_std(last + IPC_COALESCE_INTERVAL))
+    }
+
+    pub fn flush_deltas(&mut self) {
         if self.pending_answer.is_empty() && self.pending_reasoning.is_empty() {
             return;
         }

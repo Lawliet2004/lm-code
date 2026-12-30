@@ -170,6 +170,7 @@ export interface ArtifactRecord {
 }
 
 export type ToolStreamEvent =
+  | { type: 'written'; toolCallId: string; itemId: string; chunk: string }
   | { type: 'started'; toolCallId: string; toolName: string; arguments?: Record<string, unknown>; command?: string; language?: string; cwd?: string }
   | { type: 'outputChunk'; toolCallId: string; stream: 'stdout' | 'stderr' | string; chunk: string }
   | { type: 'finished'; toolCallId: string; exitCode?: number | null; durationMs: number; error?: string | null };

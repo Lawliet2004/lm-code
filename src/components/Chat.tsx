@@ -14,6 +14,7 @@ import { FollowUpQueue } from './FollowUpQueue';
 import { ChatMark } from './ChatMark';
 import { COMPACT_EFFORT_LABELS, computeAccountBadges, formatCompactModelName, resolveApiProviderBrand, resolveModelInfo, transientAgentError } from '../lib/providerHub';
 import { ProviderIcon } from '../settings/providers/ProviderIcon';
+import { Glide } from '../lib/glide';
 import { toolRecord } from '../lib/toolActivity';
 import { statusWords } from '../lib/toolWords';
 import { reduceTurnItems } from '../lib/turnItems';
@@ -31,7 +32,7 @@ import { attachmentAccept, clipboardImageToFile, composeMessage, extractDroppedF
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 import { GIT_BRANCH_CHANGED_EVENT } from '../lib/gitEvents';
 import { prefersReducedMotion } from '../lib/appearance';
-import { afterMotion } from '../lib/motion';
+import { afterMotion, canAnimate } from '../lib/motion';
 import type { Message, Project, ContextUsage, ModelSelection, ProviderConnection, PreflightBreakdown, ToolSelection, ExternalHarnessConfig, FavoriteModel, HarnessDetectionStatus, HarnessKind, HarnessSelectionChange, VoiceStateSnapshot } from '../lib/types';
 import { HarnessModelPicker } from './HarnessModelPicker';
 import { ProjectPicker } from './ProjectPicker';
@@ -44,6 +45,7 @@ import { LiveStatus } from './LiveStatus';
 import type { LiveWords } from './ActivityTimeline';
 import { ContextControl } from './ContextControl';
 import { PlanChecklist, todosFromPlanEvents, useConversationTodos } from './PlanChecklist';
+import { Presence } from './Presence';
 import { TurnNavigator } from './TurnNavigator';
 import { transcriptCode } from './transcriptCode';
 const ConversationTurn = transcriptCode.component('ConversationTurn');
@@ -126,6 +128,8 @@ interface Props {
   planMode?: boolean;
   onTogglePlanMode?: (enabled: boolean) => void;
   liveActivity?: { state?: string; activity?: string } | null;
+  /** A message is being written, so whoever answers it can get ready. */
+  onTyping?: () => void;
   providers?: ProviderConnection[];
   onSelectModel?: (selection: ModelSelection) => Promise<void>;
   chatError?: string;
@@ -216,6 +220,7 @@ export const Chat = memo(function Chat({
   onDraftChange,
   onRestoreDraft,
   liveActivity,
+  onTyping,
   providers,
   onSelectModel,
   chatError,
@@ -275,7 +280,7 @@ export const Chat = memo(function Chat({
     knownFilesRef.current = next;
     return next;
   }, [toolMessages, sessionActivity, projectPath]);
-  const planFallback = useMemo(() => todosFromPlanEvents(sessionActivity), [sessionActivity]);
+  const planFallback = useMemo(() => todosFromPlanEvents(sessionActivity, generating), [sessionActivity, generating]);
   const todos = useConversationTodos(conversationKey, generating, planFallback);
   const [localAttachments, setLocalAttachments] = useState<Record<string, Attachment[]>>({});
   const [latestRun, setLatestRun] = useState<RunRecord | null>(null);
@@ -742,6 +747,9 @@ export const Chat = memo(function Chat({
   const seen = useRef<{ height: number; view: number } | null>(null);
   const jumping = useRef(false);
   const floor = useRef<HTMLDivElement>(null);
+  const glide = useRef<Glide | null>(null);
+  const running = useRef(generating);
+  running.current = generating;
   const settleFollow = useCallback(() => {
     const element = scroll.current;
     if (!element) return;
@@ -786,6 +794,7 @@ export const Chat = memo(function Chat({
     // as if the reader had scrolled. The floor holds the last known end in place
     // until the new one has been measured.
     let held = 0;
+    seen.current = null;
     const measure = () => {
       if (!floor.current) return;
       let end = viewport.scrollHeight;
@@ -803,13 +812,24 @@ export const Chat = memo(function Chat({
         if (bottom - viewport.scrollTop <= 1) settleFollow();
         return;
       }
+      // While a run is live, new lines are reached in one continuous motion.
+      if (running.current && seen.current && canAnimate() && bottom > viewport.scrollTop) { glide.current!.follow(); return; }
       if (Math.abs(viewport.scrollTop - bottom) > 1) viewport.scrollTop = bottom;
       aligned.current = bottom ? viewport.scrollTop : NaN;
     };
+    glide.current = new Glide(viewport, {
+      allowed: () => follow.current && !browsingTurns.current,
+      moved: top => { aligned.current = top; },
+      taken: () => {
+        if (seen.current && seen.current.height !== viewport.scrollHeight) return false;
+        settleFollow();
+        return !follow.current;
+      },
+    });
     measure();
     align();
     // The next thread, or the home page, starts from its own height.
-    const release = () => { if (floor.current) floor.current.style.height = '0px'; };
+    const release = () => { glide.current?.stop(); if (floor.current) floor.current.style.height = '0px'; };
     if (typeof ResizeObserver === 'undefined') return release;
     const observer = new ResizeObserver(() => {
       measure();
@@ -981,9 +1001,10 @@ export const Chat = memo(function Chat({
   const awaitingApproval = currentTools.some(tool => tool.status === 'streaming' && toolRecord(tool).request?.decision === 'pending');
   // Provider heartbeats accompany every token, and tools have rows of their own.
   // Only what neither of them says belongs in the status line.
+  const answering = external ? accountName : shortModelDisplay;
   const liveStatus = useMemo((): LiveWords => liveActivity?.state === 'awaiting_approval' ? { label: 'Waiting for your approval', waiting: true }
-    : isModelActivity(liveActivity?.activity, external ? accountName : undefined) ? {}
-    : statusWords(liveActivity?.activity), [liveActivity?.state, liveActivity?.activity, external, accountName]);
+    : { from: answering, ...(isModelActivity(liveActivity?.activity, external ? accountName : undefined) ? {} : statusWords(liveActivity?.activity)) },
+  [liveActivity?.state, liveActivity?.activity, external, accountName, answering]);
 
   const isDropActive = dragging || externalDragActive;
 
@@ -1225,12 +1246,12 @@ export const Chat = memo(function Chat({
         )}
         <div className="codex-composer-wrapper">
           {voicePanel}
-          <PlanChecklist
+          <Presence key={conversationKey} show={todos.length > 0 || Boolean(planMode && generating)}><PlanChecklist
             todos={todos}
             generating={generating}
             drafting={planMode && generating && todos.length === 0}
             conversationId={conversationKey}
-          />
+          /></Presence>
           <form
             className={`composer codex-composer-body ${isDropActive ? 'composer-dragging' : ''}`}
             style={{ position: 'relative' }}
@@ -1293,6 +1314,7 @@ export const Chat = memo(function Chat({
             onCut={e => history.remember(e.currentTarget)}
             onChange={e => {
               transcriptCode.preload();
+              onTyping?.();
               if (stash.notice || stash.error) stash.dismiss();
               history.record(e.currentTarget, (e.nativeEvent as InputEvent).inputType);
               setCaret(e.target.selectionStart ?? e.target.value.length);

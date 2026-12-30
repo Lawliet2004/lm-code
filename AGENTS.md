@@ -5,9 +5,9 @@ Tauri app: Rust backend in `src-tauri/`, React/TypeScript frontend in `src/`.
 ## Verification commands
 
 - Rust library suite: `cd src-tauri && cargo test --lib` (current checkpoint:
-  1265 passed, 0 failed, 34 ignored)
+  1272 passed, 0 failed, 34 ignored)
 - Rust check: `cd src-tauri && cargo check --lib`
-- Frontend tests: `npx vitest run` (1351 passed, 30 skipped); focused:
+- Frontend tests: `npx vitest run` (1415 passed, 30 skipped); focused:
   `npx vitest run src/components/ToolControls.test.tsx`
 - Typecheck: `npm run typecheck` (`tsc --noEmit`)
 
@@ -71,6 +71,11 @@ Tauri app: Rust backend in `src-tauri/`, React/TypeScript frontend in `src/`.
   `src/activity.css`, imported last. Do not add row layout to other sheets.
 - What a step says comes from `src/lib/toolWords.ts`, for drafts, rows, groups,
   the status line and approvals. A test fails when a built-in tool has no words.
+- What a connected agent sends is translated in `src/lib/agentCalls.ts`, and nowhere
+  else. Its tests use the exact fields and phrases the agents send. Check a change
+  to rows with an agent's format too, not only with LM Code's own tools.
+- An agent may be started before its message (`drivers/prepared.rs`). It must never
+  receive anything the user typed, and must not start under an organization policy.
 - An approval shows a request through `src/lib/approvalPreview.ts`. Put whatever it
   has no readable form for into `rest`, so nothing is approved unseen.
 - Git views refresh through `src/lib/gitSync.ts` (`useGitSync`, `useAutoSync`).

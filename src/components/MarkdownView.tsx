@@ -5,6 +5,7 @@ import type { PluggableList } from 'unified';
 import remarkGfm from 'remark-gfm';
 import { citationPlugin } from '../lib/sources';
 import { MarkdownBlockBuffer } from '../lib/markdownBlocks';
+import { settleMarkdown } from '../lib/liveMarkdown';
 import { mathMarkdown } from '../lib/mathMarkdown';
 import { parseFileHref, parseInlineFileMention, resolveKnownFile } from '../lib/fileLinks';
 import { classifyExternalLink, isPlainPrimaryClick } from '../lib/sidebarLinks';
@@ -272,6 +273,9 @@ export const MarkdownView = memo(function MarkdownView({ content, assistant = fa
   const stableContext = useMemo(() => ({ assistant, allowKnowledgeArtifacts, suppressOpenUi, streaming: false, getHeadingTitle, onSendPrompt, onOpenCanvas, onOpenFile, onOpenLink, onOpenCodeSidebar, workspacePath, knownFiles, allowedLinkUrls, allowImages, conversationId, messageId }), [assistant, allowKnowledgeArtifacts, suppressOpenUi, getHeadingTitle, onSendPrompt, onOpenCanvas, onOpenFile, onOpenLink, onOpenCodeSidebar, workspacePath, knownFiles, allowedLinkUrls, allowImages, conversationId, messageId]);
   const liveContext = useMemo(() => ({ ...stableContext, streaming }), [stableContext, streaming]);
   return <div className="markdown">
-    {blocks.map((block, index) => <Fragment key={block.offset}>{index > 0 ? '\n' : null}<MarkdownBlockView content={block.content} context={block.stable ? stableContext : liveContext} plainPlugins={plainPlugins} /></Fragment>)}
+    {blocks.map((block, index) => {
+      const content = streaming && index === blocks.length - 1 ? settleMarkdown(block.content) : block.content;
+      return <Fragment key={block.offset}>{index > 0 ? '\n' : null}{(content || !streaming) && <MarkdownBlockView content={content} context={block.stable ? stableContext : liveContext} plainPlugins={plainPlugins} />}</Fragment>;
+    })}
   </div>;
 });

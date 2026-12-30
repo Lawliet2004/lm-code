@@ -84,8 +84,13 @@ export function createMessageStream(
     if (event.item) { acceptDraft(event); return; }
     if (event.toolStream) {
       const stream = event.toolStream;
-      const toolMsgId = toolOperationId(stream.toolCallId, event.runId, event.stepId);
+      // A draft without a call ID is shown under its own.
+      const toolMsgId = stream.type === 'written' && !stream.toolCallId ? stream.itemId : toolOperationId(stream.toolCallId, event.runId, event.stepId);
       streamedTools.add(toolMsgId);
+      if (stream.type === 'written') {
+        toolOutput.append(conversationId, toolMsgId, 'written', stream.chunk);
+        return;
+      }
       if (stream.type === 'started') {
         flushPendingDeltas();
         const asked = requests.get(stream.toolCallId);

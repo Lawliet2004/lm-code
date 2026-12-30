@@ -1,5 +1,5 @@
-import { isPlanStateTool } from '../components/PlanChecklist';
 import { draftTool } from './activityTools';
+import { isPlanStateTool } from './planSteps';
 import type { Look } from './shellCommand';
 import { textBefore } from './messageStream';
 import { changedFiles, toolFailed, toolOwner, toolRecord, toolRowKey } from './toolActivity';
@@ -75,6 +75,8 @@ export type GroupKind = 'look' | 'image' | 'edit' | undefined;
 function groupKind(step: Step): GroupKind {
   if (!step.quiet) return undefined;
   if (step.words.kind === 'image') return 'image';
+  // Each question to the web is worth reading, and there are never many.
+  if (step.words.kind === 'web') return undefined;
   if (step.words.looks) return 'look';
   return step.words.kind === 'edit' && !/^\d+ files$| → /.test(step.words.target) ? 'edit' : undefined;
 }

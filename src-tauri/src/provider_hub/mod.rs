@@ -293,6 +293,23 @@ pub async fn upsert_provider_instance(
     changed_account(&state, &app, config, &id).await
 }
 
+/// Start the agent of a thread while its message is still being written.
+#[tauri::command]
+pub async fn prepare_agent(
+    state: State<'_, AppState>,
+    conversation_id: Option<String>,
+    project_id: Option<String>,
+    agent: types::ConversationProviderOverride,
+) -> Result<(), String> {
+    runner::prepare_provider_turn(
+        &state,
+        conversation_id.as_deref(),
+        project_id.as_deref(),
+        &agent,
+    )
+    .await
+}
+
 #[tauri::command]
 pub async fn remove_provider_instance(
     app: AppHandle,

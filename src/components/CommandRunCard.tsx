@@ -17,6 +17,8 @@ import { ActivityRoot } from '../lib/activityRoot';
 import { describeTool, relativePath } from '../lib/toolWords';
 import { resultAmount, resultEntries } from '../lib/toolResult';
 import { displayCommand } from '../lib/shellCommand';
+import { proposedChange } from '../lib/approvalPreview';
+import { registryLanguageFromPath as languageFromPath } from '../lib/fileRegistry';
 import { EntryList, readEntry } from './ToolResultViews';
 import { Parameters } from './Parameters';
 import { useElapsed } from '../hooks/useElapsed';
@@ -37,9 +39,15 @@ export interface CommandRunCardProps {
   draft?: boolean;
   /** Lines of a file written so far. */
   lines?: number;
+  /** The command, code or file text the model has written so far. */
+  written?: string;
   startedAt?: number;
   /** What the result says in plain form. The recorded data moves below it. */
   summary?: ReactNode;
+  /** What the reader should know about the result, such as that it was cut. */
+  note?: string;
+  /** What the agent itself called this step. */
+  reportedAs?: string;
   status: 'running' | 'completed' | 'failed' | 'interrupted' | 'awaiting_approval';
   lifecycleState?: string;
   decision?: 'allowed' | 'denied' | string;
@@ -68,7 +76,7 @@ export interface CommandRunCardProps {
   onStopProcess?: () => void;
 }
 
-type ResultView = 'terminal' | 'diff' | 'code' | 'raw' | 'result' | 'command';
+type ResultView = 'change' | 'terminal' | 'diff' | 'code' | 'raw' | 'result' | 'command';
 
 function parseJson(value?: string | null): unknown {
   if (!value) return null;
@@ -166,8 +174,11 @@ export function CommandRunCard({
   localServerId,
   draft = false,
   lines = 0,
+  written,
   startedAt,
   summary,
+  note,
+  reportedAs,
   status,
   decision,
   lifecycleState,
@@ -252,6 +263,7 @@ export function CommandRunCard({
   const isWeb = category === 'web';
   const isSearch = isWeb || category === 'search' || category === 'folder';
   const running = status === 'running';
+  const unfinished = running || draft;
   // Until a step has succeeded, its row says what was asked, not what was done.
   const phase = running ? 'live' : status === 'completed' ? 'done' : 'ask';
   const verb = words[phase];
@@ -269,28 +281,43 @@ export function CommandRunCard({
   [status, toolName, words, searchResult, resultObject, structuredResult, args, webSources]);
   const entries = isWeb || status !== 'completed' ? [] : searchEntries?.flatMap(entry => readEntry(entry) ?? []) ?? [];
 
+  // The text itself is ahead of the count that is reported now and then.
+  const soFar = category === 'edit' && lines > 0 && written ? Math.max(lines, written.split('\n').length - 1) : lines;
   const hasOutput = Boolean(stdout || stderr);
-  const hasShell = Boolean(command) && status === 'completed' && exitCode === 0 && !isError;
+  const typed = command ?? (draft && category === 'command' ? written : undefined);
+  const hasShell = Boolean(typed) && (unfinished || status === 'completed' && exitCode === 0 && !isError);
   const hasEdits = Boolean(edits?.length);
+  // Before there is a result, the request is what there is to see.
+  const proposal = useMemo(() => unfinished && expanded && category === 'edit' && !diff && !hasEdits
+    ? proposedChange({ ...(path && { path }), ...args }, root) : undefined, [unfinished, expanded, category, diff, hasEdits, path, args, root]);
+  const writing = unfinished && !diff && !hasEdits && category !== 'command' && !proposal?.diffs.length ? proposal?.content ?? written : undefined;
   const views: { id: ResultView; label: string }[] = [];
+  if (proposal || writing) views.push({ id: 'change', label: category === 'edit' ? 'Change' : 'Request' });
   if (hasOutput || hasShell) views.push({ id: 'terminal', label: command ? 'Shell' : 'Output' });
   if (structuredResult) views.push({ id: 'result', label: 'Result' });
   if (diff || hasEdits) views.push({ id: 'diff', label: 'Diff' });
   if (code) views.push({ id: 'code', label: 'Code' });
-  if (command) views.push({ id: 'command', label: 'Command' });
+  if (command && !draft) views.push({ id: 'command', label: 'Command' });
   // The request of an edit is the text its diff already shows.
   const requestInDetails = Boolean(args) && category === 'edit' && Boolean(diff || hasEdits);
-  if (args && !requestInDetails && Object.keys(args).length > 0) views.push({ id: 'raw', label: 'Parameters' });
+  if (args && !draft && !requestInDetails && Object.keys(args).length > 0) views.push({ id: 'raw', label: 'Parameters' });
   const preferredView = diff || hasEdits ? 'diff' : hasShell && !hasOutput ? 'terminal' : structuredResult ? 'result' : views[0]?.id;
   const activeTab = views.some(view => view.id === selectedView) ? selectedView : preferredView;
   const duration = formatDuration(durationMs);
   const builtIn = !connector && !localServerId;
   const hasMetadata = !draft && Boolean(environment !== 'Local' || localServerId || authorization || cwd || resultStatus || envelopeStatus || errorCode || diagnosticResult);
   const hasResultDetails = views.length > 0 || Boolean(artifactId);
-  const hasDetails = !draft && (Boolean(onStopProcess) || hasResultDetails || hasMetadata || Boolean(summary || error || webAnswer || webSources.length));
+  // A step can be opened from the moment it is announced.
+  const hasDetails = unfinished || Boolean(onStopProcess) || hasResultDetails || hasMetadata || Boolean(summary || note || error || webAnswer || webSources.length);
   const detailsOpen = expanded && hasDetails;
   // Channels parse independently so ANSI state never bleeds across streams.
   const terminalVisible = detailsOpen && activeTab === 'terminal';
+  const changeVisible = detailsOpen && activeTab === 'change';
+  const changeRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // What is being written grows at its end.
+    if (changeVisible && draft && changeRef.current) changeRef.current.scrollTop = changeRef.current.scrollHeight;
+  }, [changeVisible, draft, writing]);
   const stdoutLines = useTerminalLines(stdout, terminalVisible);
   const stderrLines = useTerminalLines(stderr, terminalVisible);
 
@@ -382,11 +409,13 @@ export function CommandRunCard({
         <ActivityRow kind={category} verb={verb} target={words.target} mono={words.mono} live={running} opens={hasDetails} meta={<span className="activity-meta">
           {lineRange && <span className="trace-line-range">lines {lineRange}</span>}
           {counts && (counts.added > 0 || counts.removed > 0) && <DiffCounts {...counts} />}
-          {running && draft && lines > 0 && <span className="activity-lines">{lines.toLocaleString()} {lines === 1 ? 'line' : 'lines'}</span>}
+          {running && draft && soFar > 0 && <span className="activity-lines">{soFar.toLocaleString()} {soFar === 1 ? 'line' : 'lines'}</span>}
           {amount && <span className="activity-amount">{amount}</span>}
           {renderStatusBadge()}
           {elapsed && <span className="activity-elapsed" aria-hidden="true">{elapsed}</span>}
-          {duration && !running && <span className="duration-pill" data-slow={slow || undefined} title="Execution duration">{duration}</span>}
+          {duration && !running && slow && <span className="duration-pill" data-slow title="Execution duration">{duration}</span>}
+        </span>} more={(duration && !running && !slow || command && !draft) && <span className="activity-more">
+          {duration && !running && !slow && <span className="duration-pill" title="Execution duration">{duration}</span>}
           {command && !draft && <button type="button" className="icon-action-btn command-copy"
             aria-label={copied === 'command' ? 'Command copied' : 'Copy command'}
             title="Copy command" onClick={event => { event.preventDefault(); event.stopPropagation(); void copyText('command', command); }}>
@@ -410,9 +439,9 @@ export function CommandRunCard({
 
         {hasResultDetails && <ResultDetails className={plain ? 'web-technical-details' : 'tool-output-details'}>
           {plain && <summary><ChevronRight size={13} aria-hidden="true" />Technical result</summary>}
-          {views.length > 0 && <div className="terminal-actions-bar">
+          {(views.length > 1 || stopButton || activeTab === 'diff' && diff || activeTab === 'terminal' && hasOutput) && <div className="terminal-actions-bar">
             <div className="tab-group" role="group" aria-label="Result view">
-              {views.map(({ id, label }) => (
+              {views.length > 1 && views.map(({ id, label }) => (
                 <button key={id} type="button" aria-pressed={activeTab === id}
                   className={`tab-btn ${activeTab === id ? 'active' : ''}`}
                   onClick={() => setSelectedView(id)}>
@@ -449,6 +478,13 @@ export function CommandRunCard({
             </div>
           </div>}
 
+          {activeTab === 'change' && <div className="change-viewport" ref={changeRef} data-testid="change-viewport">
+            {proposal?.place && <p className="change-place">{proposal.place}</p>}
+            {proposal?.diffs.map((part, index) => <DiffLines key={index} compact diff={part} path={path} />)}
+            {writing !== undefined && <CodeBlock code={writing} language={path ? languageFromPath(path) : undefined} title={path && relativePath(path, root)}
+              streaming={unfinished} lineNumbers={category === 'edit'} defaultWrap={category !== 'edit'} ariaLabel={category === 'edit' ? 'Text being written' : 'Request being written'} />}
+          </div>}
+
           {activeTab === 'terminal' && (
             <div
               className="terminal-viewport"
@@ -456,8 +492,8 @@ export function CommandRunCard({
               onScroll={handleScroll}
               data-testid="terminal-viewport"
             >
-              {command && <div className="shell-prompt"><span aria-hidden="true">$</span><code>{displayCommand(command, root)}</code></div>}
-              {!hasOutput && hasShell && <div className="shell-empty">No output</div>}
+              {typed && <div className="shell-prompt"><span aria-hidden="true">$</span><code>{displayCommand(typed, root)}{draft && running && <TerminalCursor />}</code></div>}
+              {!hasOutput && hasShell && !draft && <div className="shell-empty">{running ? <>Waiting for output<TerminalCursor /></> : 'No output'}</div>}
               {stdoutLines.length > 0 && <OutputChannel name={stderrLines.length ? 'stdout' : undefined} lines={stdoutLines} live={running} following={following} pageEnd={stdoutEnd} setPageEnd={setStdoutEnd} />}
               {stderrLines.length > 0 && <OutputChannel name="stderr" lines={stderrLines} live={running} following={following} pageEnd={stderrEnd} setPageEnd={setStderrEnd} />}
               {!following && hasOutput && (
@@ -586,13 +622,16 @@ export function CommandRunCard({
             </div>
           )}
         </ResultDetails>}
+        {draft && !views.length && <p className="tool-note">{running ? 'The model is writing this step.' : 'The model stopped before this step was complete.'}</p>}
+        {note && <p className="tool-note">{note}</p>}
         {hasMetadata && <details className="tool-metadata" onToggle={event => {
           if (event.currentTarget.open) setInspectedMetadata(true);
         }}>
           <summary><ChevronRight size={13} aria-hidden="true" />Execution details</summary>
           <div className="tool-meta">
             {!localServerId && environment !== 'Local' && <span>Source <code className="tool-meta-value">{environment}</code></span>}
-            {builtIn && !words.mono && <span>Tool <code className="tool-meta-value">{toolName}</code></span>}
+            {builtIn && !words.mono && !reportedAs && <span>Tool <code className="tool-meta-value">{toolName}</code></span>}
+            {reportedAs && <span>Reported as <code className="tool-meta-value">{reportedAs}</code></span>}
             {localServerId && <span>Local server <code className="tool-meta-value">{localServerId}</code></span>}
             {cwd && <span>Working directory <code className="tool-meta-value">{cwd}</code></span>}
             {authorization && <span>Authorization: {authorization}</span>}

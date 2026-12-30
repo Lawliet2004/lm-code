@@ -1,9 +1,11 @@
-import { Fragment, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, memo, useCallback, useContext, useEffect, useId, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { Message, SessionEvent } from '../lib/types';
 import { ActivityBatch } from './ActivityBatch';
 import { ActivityHistory } from './ActivityHistory';
+import { LivePane } from './LivePane';
 import { LiveStatus } from './LiveStatus';
+import { Presence } from './Presence';
 import { ReasoningDisclosure } from './ReasoningDisclosure';
 import { foldHistory, groupFeed, orderFeed, type FeedBlock, type Step, type Thought } from '../lib/activityFeed';
 import { ActivityRoot } from '../lib/activityRoot';
@@ -14,7 +16,7 @@ export { activityTools } from '../lib/activityTools';
 export { useSessionActivity } from '../hooks/useSessionActivity';
 
 /** The status line's words. Keep the object while they are unchanged. */
-export interface LiveWords { label?: string; phase?: string; waiting?: boolean }
+export interface LiveWords { label?: string; phase?: string; waiting?: boolean; /** Who the run is waiting for when nothing arrives. */ from?: string }
 
 const sameThought = (a: Thought | undefined, b: Thought) =>
   a && a.seq === b.seq && a.text === b.text && a.durationMs === b.durationMs && a.thinking === b.thinking;
@@ -63,8 +65,15 @@ export const ActivityTimeline = memo(function ActivityTimeline({ searchHit, find
   const root = useContext(ActivityRoot);
   const inspectedRows = useRef(new Set<string>());
   // Rows are memoized, so everything passed to them keeps its identity.
-  const inspectSteps = useCallback((steps: Step[]) => steps.forEach(step => inspectedRows.current.add(step.key)), []);
-  const inspectThought = useCallback((seq: number) => { inspectedRows.current.add(String(seq)); }, []);
+  const [, inspected] = useReducer((count: number) => count + 1, 0);
+  const inspect = useCallback((keys: string[]) => {
+    const known = inspectedRows.current.size;
+    keys.forEach(key => inspectedRows.current.add(key));
+    // What the row shows from now on does not have to be shown below it.
+    if (inspectedRows.current.size !== known) inspected();
+  }, []);
+  const inspectSteps = useCallback((steps: Step[]) => inspect(steps.map(step => step.key)), [inspect]);
+  const inspectThought = useCallback((seq: number) => inspect([String(seq)]), [inspect]);
   const notes = useRef(new Map<string, Message>());
   const thoughtCache = useRef<Thought[]>([]);
   const [turnWorkOpen, setTurnWorkOpen] = useState(false);
@@ -189,6 +198,21 @@ export const ActivityTimeline = memo(function ActivityTimeline({ searchHit, find
 
   const steps = entries.flatMap(entry => entry.type === 'step' ? [entry.step] : []);
   const busy = steps.some(step => step.live);
+  // What the newest row is producing, unless that row is open and shows all of it.
+  const working = generating && collapseWork && !waiting && !remaining.trim();
+  const newest = working && busy ? [...steps].reverse().find(step => step.live) : undefined;
+  const producing = working && thinking && tail.type === 'thought' ? { id: tail.key, block: tail.key, open: inspecting.has(String(tail.thought.seq)) }
+    : newest && { id: newest.key, block: blocks.find(block => block.type === 'group' && block.steps.includes(newest))?.key, open: inspecting.has(newest.key) };
+  // A pane folds where it stood, while the next one grows under its own row.
+  const panes = useRef<{ id: string; block?: string }[]>([]);
+  const lastPane = panes.current[panes.current.length - 1];
+  if (producing && lastPane?.id !== producing.id) panes.current = [...panes.current.slice(-1), producing];
+  else if (producing) lastPane.block = producing.block;
+  const paneOf = (pane: { id: string }) => <LivePane key={`pane-${pane.id}`}
+    thought={producing && !producing.open && pane.id === producing.id && tail.type === 'thought' && tail.key === pane.id ? tail.thought : undefined}
+    step={producing && !producing.open && newest?.key === pane.id && pane.id === producing.id ? newest : undefined} />;
+  const log = panes.current.length ? blocks.flatMap((block, index) => [feed[index], ...panes.current.filter(pane => pane.block === block.key).map(paneOf)])
+    .concat(panes.current.filter(pane => !blocks.some(block => block.key === pane.block)).map(paneOf)) : feed;
   const hasActiveRequirement = tools.some(tool => {
     if (tool.status === 'streaming') return true;
     const record = toolRecord(tool);
@@ -250,7 +274,7 @@ export const ActivityTimeline = memo(function ActivityTimeline({ searchHit, find
       </button>}
       <div className="activity-fold turn-work-fold" data-open={showWork} inert={!showWork} id={workId}>
         <div className="turn-work-steps">
-          {(showWork || turnWorkInspected || !folded) && feed}
+          {(showWork || turnWorkInspected || !folded) && log}
         </div>
       </div>
     </div>
@@ -262,6 +286,6 @@ export const ActivityTimeline = memo(function ActivityTimeline({ searchHit, find
     </div></div>
     {generating && collapseWork && <LiveStatus {...status} label={status?.label ?? (planning ? 'Updating the plan' : undefined)}
       covered={thinking ? 'row' : busy ? 'steps' : undefined} answer={planning ? 0 : remaining.trim().length} started={steps.length > 0} />}
-    {fileDetails}
+    <Presence show={Boolean(fileDetails)}>{fileDetails}</Presence>
   </div>;
 });

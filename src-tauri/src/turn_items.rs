@@ -1,11 +1,17 @@
 //! Journal-backed lifecycle for the reasoning emitted during one model round.
 //! The same committed event is delivered live and read back from the journal.
-use crate::{chat::ChatEvent, sessions::SessionEvent, AppState};
+use crate::{
+    chat::{ChatEvent, ToolStreamEvent},
+    sessions::SessionEvent,
+    AppState,
+};
 use serde_json::json;
 use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 
 const FLUSH_INTERVAL: Duration = Duration::from_millis(350);
+/// Text being written is sent as often as the text of an answer.
+const TEXT_INTERVAL: Duration = Duration::from_millis(34);
 /// A growing line count alone is not worth a journal row at the full rate.
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -300,6 +306,19 @@ struct ToolDraft {
     started: Instant,
     /// When the unsent change should be recorded.
     due: Option<Instant>,
+    /// Readable text of the call: how much was seen, and what was not sent yet.
+    seen: usize,
+    unsent: String,
+    last_text: Option<Instant>,
+}
+
+impl ToolDraft {
+    fn text_due(&self) -> Option<Instant> {
+        if self.unsent.is_empty() {
+            return None;
+        }
+        Some(self.last_text.map_or(self.started, |last| last + TEXT_INTERVAL))
+    }
 }
 
 /// A tool draft only describes what the model is still writing. Completion of
@@ -402,11 +421,37 @@ impl<'a> ToolDraftItems<'a> {
                         last_flush: now,
                         started: now,
                         due: None,
+                        seen: 0,
+                        unsent: String::new(),
+                        last_text: None,
                     },
                 );
             }
         }
+        for (index, draft) in &mut self.drafts {
+            let text = calls.written(*index);
+            draft.unsent.push_str(text.get(draft.seen..).unwrap_or_default());
+            draft.seen = text.len();
+        }
         self.flush(false);
+    }
+    /// The text of a call goes to the open window only. The journal records the
+    /// whole call once it is made, so pieces of it are never stored.
+    fn send_text(&mut self, force: bool) {
+        for draft in self.drafts.values_mut() {
+            if !draft.text_due().is_some_and(|due| force || Instant::now() >= due) {
+                continue;
+            }
+            let mut live = ChatEvent::progress(self.run_id, self.step_id, self.message_id, "", None);
+            live.activity = None;
+            live.tool_stream = Some(ToolStreamEvent::Written {
+                tool_call_id: draft.last.id.clone(),
+                item_id: draft.id.clone(),
+                chunk: std::mem::take(&mut draft.unsent),
+            });
+            let _ = self.channel.send(live);
+            draft.last_text = Some(Instant::now());
+        }
     }
     fn flush(&mut self, force: bool) {
         let mut updates = Vec::new();
@@ -420,6 +465,7 @@ impl<'a> ToolDraftItems<'a> {
         for update in updates {
             self.emit("item.updated", update);
         }
+        self.send_text(force);
     }
     pub fn flush_deadline(&self) -> Option<tokio::time::Instant> {
         if self.unavailable {
@@ -427,8 +473,10 @@ impl<'a> ToolDraftItems<'a> {
         }
         self.drafts
             .values()
-            .filter_map(|draft| draft.due.map(tokio::time::Instant::from_std))
+            .flat_map(|draft| [draft.due, draft.text_due()])
+            .flatten()
             .min()
+            .map(tokio::time::Instant::from_std)
     }
     pub fn flush_pending(&mut self) {
         self.flush(false);
@@ -752,6 +800,58 @@ mod tests {
         assert_eq!(push(&mut items, "two\\n"), Some(PROGRESS_INTERVAL));
         let draft = items.drafts.values().next().unwrap();
         assert_eq!(ToolDraftItems::payload(&draft.last)["lines"], 2);
+    }
+
+    #[test]
+    fn the_text_of_a_call_is_sent_while_it_is_written_and_never_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::app_state(dir.path());
+        let chat = state.database().unwrap().create_conversation().unwrap().id;
+        state
+            .database()
+            .unwrap()
+            .save_run(&crate::agent_run::RunRecord {
+                id: "run".into(),
+                conversation_id: chat.clone(),
+                status: crate::agent_run::RunState::Generating,
+                model_provider: None,
+                model_id: None,
+                checkpoint: None,
+                error: None,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        let sent: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sink = sent.clone();
+        let channel = Channel::<ChatEvent>::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(text) = body {
+                let value: serde_json::Value = serde_json::from_str(&text)?;
+                if value["toolStream"]["type"] == "written" {
+                    assert_eq!(value["toolStream"]["toolCallId"], "a");
+                    assert!(value.get("activity").is_none());
+                    sink.lock()
+                        .unwrap()
+                        .push(value["toolStream"]["chunk"].as_str().unwrap().into());
+                }
+            }
+            Ok(())
+        });
+        let mut calls = crate::tool_calls::ToolCalls::default();
+        let mut items = ToolDraftItems::new(&state, &channel, &chat, "run", "step", "message", 0);
+        for arguments in ["{\"path\":\"a.ts\",", "\"content\":\"secret", " one\\n", "two", " three\"}"] {
+            calls.push(&json!({"tool_calls":[{"index":0,"id":"a","function":{"name":"write_file","arguments":arguments}}]})).unwrap();
+            items.observe(&calls);
+        }
+        // What came too soon after the last piece has a time at which it is due.
+        assert_eq!(*sent.lock().unwrap(), ["secret"]);
+        assert!(items.flush_deadline().is_some());
+        std::thread::sleep(TEXT_INTERVAL);
+        items.flush_pending();
+        assert_eq!(*sent.lock().unwrap(), ["secret", " one\ntwo three"]);
+        items.finish(true);
+        let saved = state.database().unwrap().session_events(&chat, None, None).unwrap();
+        assert!(!saved.iter().any(|event| event.payload.to_string().contains("secret")));
     }
 
     #[test]

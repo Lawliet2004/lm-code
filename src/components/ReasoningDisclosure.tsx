@@ -4,17 +4,8 @@ import { ThinkingIndicator } from './ActivityIndicator';
 import { MarkdownView } from './MarkdownView';
 import { Disclosure } from './Disclosure';
 import { useElapsed } from '../hooks/useElapsed';
+import { useFlow } from '../hooks/useFlow';
 import { formatWorkDuration } from '../lib/workSummary';
-
-const plain = (text: string) => text.replace(/^\s*(?:#{1,6}|[-*+>]|\d+[.)])\s+/, '').replace(/[*_`]+/g, '').replace(/\s+/g, ' ').trim();
-
-/** The newest finished sentence. It changes when a thought is complete, which
- * reads calmly where a tail that moves with every token does not. */
-export function latestSentence(text: string): string {
-  const sentences = text.slice(-1200).split(/(?<=[.!?。！？])\s+|\n+/).map(plain).filter(Boolean);
-  const unfinished = !/[.!?。！？]\s*$/.test(text);
-  return sentences[sentences.length - (unfinished && sentences.length > 1 ? 2 : 1)] ?? '';
-}
 
 /** Models that title their thoughts say more than a duration does. */
 function topicOf(text: string): string | undefined {
@@ -28,8 +19,9 @@ export const ReasoningDisclosure = memo(function ReasoningDisclosure({ text, act
 }) {
   const [open, setOpen] = useState(false);
   const [inspected, setInspected] = useState(false);
+  const flowed = useFlow(text, active && open);
   const inspectedText = useRef(text);
-  if (open) inspectedText.current = text;
+  if (open) inspectedText.current = flowed;
   // While reasoning streams, show elapsed seconds so a long pause reads as progress.
   const elapsed = useElapsed(active);
   // The journal reports a duration only when the whole round is over. Until then
@@ -46,13 +38,12 @@ export const ReasoningDisclosure = memo(function ReasoningDisclosure({ text, act
   return <div className="reasoning-activity" data-active={active} data-arriving={arriving || undefined}>
     <Disclosure className="trace-thought-details" data-testid="turn-reasoning" open={open}
       onOpenChange={next => { if (seq !== undefined) onInspect?.(seq); setOpen(next); setInspected(true); }}>
-      <summary className="activity-row" data-opens aria-label={active ? 'Thinking' : topic ? `${topic} · ${spent}` : spent}>
-        <ActivityRow kind="thought" live={active} verb={active ? 'Thinking' : topic ?? spent}
-          detail={active && !open ? topic ?? latestSentence(text) : undefined}
+      <summary className="activity-row" data-opens aria-label={active ? topic ? `Thinking: ${topic}` : 'Thinking' : topic ? `${topic} · ${spent}` : spent}>
+        <ActivityRow kind="thought" live={active} verb={topic ?? (active ? 'Thinking' : spent)}
           icon={active ? <ThinkingIndicator /> : undefined}
           meta={time && <span className="activity-meta thought-elapsed">{time}</span>} opens />
       </summary>
-      {(open || inspected) && <div className="trace-thought-content"><MarkdownView content={open ? text : inspectedText.current} assistant streaming={active && open} /></div>}
+      {(open || inspected) && <div className="trace-thought-content"><MarkdownView content={inspectedText.current} assistant streaming={active && open} /></div>}
     </Disclosure>
   </div>;
 });

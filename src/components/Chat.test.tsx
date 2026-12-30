@@ -594,7 +594,8 @@ describe('chat action reporting and submission', () => {
     render(<Chat {...props} messages={[message]} />);
     expect(screen.queryByLabelText('File changes excerpt')).toBeNull();
     fireEvent.click(screen.getAllByText('note.txt')[0]);
-    expect(screen.getByText('Diff')).toBeVisible();
+    // With nothing to choose between, there are no tabs.
+    expect(screen.queryByRole('button', { name: 'Diff' })).toBeNull();
     expect(screen.getByTestId('diff-viewport')).toHaveTextContent('-old');
     expect(screen.getByTestId('diff-viewport')).toHaveTextContent('+new');
     // The row names the file, so the patch header does not repeat it.
@@ -713,7 +714,7 @@ it('renders live activity timeline during generation', () => {
       liveActivity={{ state: 'ExecutingTools', activity: 'Querying system_time…' }}
     />
   );
-  expect(screen.getByRole('status')).toHaveTextContent('Querying system_time…');
+  expect(screen.getByRole('status')).toHaveTextContent(/^Querying system_time$/);
   expect(screen.queryByText('Using tools')).toBeNull();
 });
 
@@ -727,7 +728,7 @@ it('never shows a tool identifier, and keeps Stop and permissions in reach while
   expect(screen.getByRole('status')).toHaveTextContent(/^Thinking$/);
   const activity = { state: 'executing_tools', activity: 'Checking remaining work…' };
   view.rerender(<Chat {...props} messages={[]} generating liveActivity={activity} onCancel={onCancel} />);
-  expect(screen.getByRole('status')).toHaveTextContent('Checking remaining work…');
+  expect(screen.getByRole('status')).toHaveTextContent(/^Checking remaining work$/);
   for (const name of ['commandExecution', 'fileChange', 'Running tool…', 'Finished shell_run']) {
     view.rerender(<Chat {...props} messages={[]} generating liveActivity={{ state: 'executing_tools', activity: name }} onCancel={onCancel} />);
     expect(screen.getByRole('status')).toHaveTextContent(/^Thinking$/);

@@ -8,7 +8,7 @@
 //!   `--gemini-dir` profile directory to keep separate Google accounts isolated
 //! - Zero hardcoded model catalogs.
 
-use super::native::{input, require_model, Rpc, Turn};
+use super::native::{flush_due, input, require_model, Rpc, Turn};
 use crate::provider_hub::{
     process::{expand_tilde, non_empty_str, probe_cli_version, resolve_binary, user_home_dir},
     registry::{
@@ -156,6 +156,7 @@ pub(crate) fn invalidate_profile(profile_dir: Option<&Path>) {
     let mut inner = state.inner.lock().unwrap_or_else(|e| e.into_inner());
     inner.generation += 1;
     inner.cached_probe = None;
+    super::prepared::discard();
 }
 
 struct InFlightProbeGuard {
@@ -826,37 +827,123 @@ fn prompt_usage(result: &Value) -> Option<crate::inference::InferenceUsage> {
     )
 }
 
-pub(super) async fn run_acp_turn(
-    ctx: NativeTurnContext<'_>,
-) -> Result<ProtocolTurnResult, String> {
-    let prompt = input(&ctx)?;
-    // Only Antigravity has its own modes and account errors.
-    let generic = ctx.instance.driver != ProviderDriverKind::Antigravity;
-    let copilot = ctx.instance.driver == ProviderDriverKind::Copilot;
-    let label = match ctx.instance.driver {
-        ProviderDriverKind::Acp => "The ACP agent",
-        driver => driver.display_name(),
-    };
-    let profile_dir = if generic {
-        Some(ctx.invocation.executable.clone())
-    } else {
-        profile_dir_from_args(&ctx.invocation.args)
-    };
-    let _session_guard = enter_session(profile_dir.as_deref());
-    let state = profile_state(profile_dir.as_deref());
-    let mut cancel = ctx.cancellation.clone();
-    let startup_guard = tokio::select! {
-        biased;
-        _ = cancel.changed() => {
-            return Err("Generation cancelled.".into());
-        }
-        guard = state.request_lock.lock() => guard,
-    };
-    if *ctx.cancellation.borrow() {
-        return Err("Generation cancelled.".into());
+/// What an open session depends on. An agent started ahead of its message only
+/// serves the turn that would have started exactly the same one.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct SessionKey {
+    driver: ProviderDriverKind,
+    invocation: CliInvocation,
+    resume: Option<String>,
+    /// Changes with every sign-in and sign-out of the profile.
+    generation: u64,
+}
+
+impl SessionKey {
+    pub fn new(
+        driver: ProviderDriverKind,
+        invocation: &CliInvocation,
+        resume: Option<&str>,
+    ) -> Self {
+        let mut key = Self {
+            driver,
+            invocation: invocation.clone(),
+            resume: resume.map(str::to_owned),
+            generation: 0,
+        };
+        let state = profile_state(key.profile_dir().as_deref());
+        key.generation = state
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .generation;
+        key
     }
-    let mut rpc = Rpc::launch(&ctx)?;
-    let result = async {
+
+    /// Only Antigravity has profiles. Other agents share one state per program.
+    fn profile_dir(&self) -> Option<PathBuf> {
+        if self.driver == ProviderDriverKind::Antigravity {
+            profile_dir_from_args(&self.invocation.args)
+        } else {
+            Some(self.invocation.executable.clone())
+        }
+    }
+}
+
+/// A started agent with an open session, ready for a prompt.
+pub(super) struct OpenSession {
+    pub rpc: Rpc,
+    /// Its answers to `initialize` and to opening the session.
+    info: Value,
+    setup: Value,
+    /// Made for this turn, so nobody misses it when no turn follows.
+    created: bool,
+    profile: Arc<ProfileState>,
+    /// Keeps background checks away from this profile.
+    guard: SessionGuard,
+}
+
+impl OpenSession {
+    /// Close a session no message was sent to.
+    pub async fn discard(mut self) {
+        let id = self.setup["sessionId"].as_str().filter(|_| {
+            self.created
+                && self
+                    .info
+                    .pointer("/agentCapabilities/sessionCapabilities/close")
+                    .is_some()
+        });
+        if let Some(id) = id {
+            let _ = tokio::time::timeout(
+                ANTIGRAVITY_SESSION_CLOSE_TIMEOUT,
+                self.rpc.call("session/close", json!({"sessionId":id})),
+            )
+            .await;
+        }
+        self.rpc.stop().await;
+    }
+
+    /// The turn is over. The agent saves its session on the way out, which the
+    /// next start of this profile waits for, but the reader does not.
+    async fn finish(mut self) {
+        let exit = Arc::clone(&self.profile.request_lock).try_lock_owned();
+        match exit {
+            Ok(exit) if crate::enterprise::current().is_none() => {
+                tokio::spawn(async move {
+                    self.rpc.stop().await;
+                    drop(self.guard);
+                    drop(exit);
+                });
+            }
+            _ => self.rpc.stop().await,
+        }
+    }
+}
+
+/// Start the agent and open the session. This never involves a message.
+pub(super) async fn open_session(
+    key: &SessionKey,
+    name: &str,
+    mut cancel: Option<watch::Receiver<bool>>,
+) -> Result<OpenSession, String> {
+    let generic = key.driver != ProviderDriverKind::Antigravity;
+    let cancelled = || Err("Generation cancelled.".to_string());
+    let profile_dir = key.profile_dir();
+    let guard = enter_session(profile_dir.as_deref());
+    let profile = profile_state(profile_dir.as_deref());
+    let startup = match cancel.as_mut() {
+        Some(cancel) => tokio::select! {
+            biased;
+            _ = cancel.changed() => return cancelled(),
+            guard = profile.request_lock.lock() => guard,
+        },
+        None => profile.request_lock.lock().await,
+    };
+    if cancel.as_ref().is_some_and(|cancel| *cancel.borrow()) {
+        return cancelled();
+    }
+    let mut rpc = Rpc::from_invocation(&key.invocation, name)?;
+    rpc.cancelled_by(cancel);
+    let opened: Result<(Value, Value), String> = async {
         let info = rpc.call("initialize", json!({
             "protocolVersion": 1,
             "clientInfo": {"name":"lm-code", "title":"LM Code", "version":env!("CARGO_PKG_VERSION")},
@@ -865,8 +952,8 @@ pub(super) async fn run_acp_turn(
         if generic && info["protocolVersion"] != 1 {
             return Err("Unsupported ACP protocol version.".into());
         }
-        let mut params = json!({"cwd":ctx.cwd,"mcpServers":[]});
-        let setup = if let Some(saved) = ctx.resume_session_id {
+        let mut params = json!({"cwd":key.invocation.cwd,"mcpServers":[]});
+        let setup = if let Some(saved) = &key.resume {
             params["sessionId"] = json!(saved);
             let resume = if info
                 .pointer("/agentCapabilities/sessionCapabilities/resume")
@@ -884,7 +971,67 @@ pub(super) async fn run_acp_turn(
         } else {
             rpc.call("session/new", params).await?
         };
-        drop(startup_guard);
+        Ok((info, setup))
+    }
+    .await;
+    drop(startup);
+    match opened {
+        Ok((info, setup)) => Ok(OpenSession {
+            rpc,
+            info,
+            setup,
+            created: key.resume.is_none(),
+            profile,
+            guard,
+        }),
+        Err(error) => {
+            rpc.stop().await;
+            Err(error)
+        }
+    }
+}
+
+/// Start an ACP agent ahead of its message.
+pub(in crate::provider_hub) fn prepare_acp_session(
+    instance: &ProviderInstanceConfig,
+    invocation: &CliInvocation,
+    resume: Option<&str>,
+) {
+    super::prepared::prepare(
+        SessionKey::new(instance.driver, invocation, resume),
+        instance.effective_display_name().to_string(),
+    );
+}
+
+pub(super) async fn run_acp_turn(
+    ctx: NativeTurnContext<'_>,
+) -> Result<ProtocolTurnResult, String> {
+    let prompt = input(&ctx)?;
+    // Only Antigravity has its own modes and account errors.
+    let generic = ctx.instance.driver != ProviderDriverKind::Antigravity;
+    let copilot = ctx.instance.driver == ProviderDriverKind::Copilot;
+    let label = match ctx.instance.driver {
+        ProviderDriverKind::Acp => "The ACP agent",
+        driver => driver.display_name(),
+    };
+    let key = SessionKey::new(ctx.instance.driver, ctx.invocation, ctx.resume_session_id);
+    let mut cancel = ctx.cancellation.clone();
+    let ready = super::prepared::take(&key, &mut cancel).await;
+    if *ctx.cancellation.borrow() {
+        if let Some(session) = ready {
+            tokio::spawn(session.discard());
+        }
+        return Err("Generation cancelled.".into());
+    }
+    let mut session = match ready {
+        Some(session) => session,
+        None => {
+            open_session(&key, ctx.instance.effective_display_name(), Some(cancel)).await?
+        }
+    };
+    session.rpc.cancelled_by(Some(ctx.cancellation.clone()));
+    let OpenSession { rpc, setup, .. } = &mut session;
+    let result = async {
         let id = non_empty_str(setup.get("sessionId"))
             .or_else(|| ctx.resume_session_id.map(str::to_owned))
             .ok_or_else(|| format!("{label} did not return a session ID."))?;
@@ -896,7 +1043,7 @@ pub(super) async fn run_acp_turn(
                 .find(|entry| entry["category"] == name || entry["id"] == name)
         };
         if let Some(model) = ctx.model {
-            let (models, _) = parse_acp_session_setup(&setup);
+            let (models, _) = parse_acp_session_setup(setup);
             require_model(model, &models, &ctx.instance.hidden_models)?;
         }
         let mode = acp_mode(ctx.approval_mode);
@@ -941,6 +1088,7 @@ pub(super) async fn run_acp_turn(
         let prompt_id = rpc
             .request("session/prompt", json!({"sessionId":id,"prompt":prompt}))
             .await?;
+        turn.working();
         const RPC_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
         loop {
             if turn.result.cancelled || *turn.ctx.cancellation.borrow() {
@@ -951,9 +1099,11 @@ pub(super) async fn run_acp_turn(
                 break;
             }
             let idle_deadline = tokio::time::Instant::now() + RPC_IDLE_TIMEOUT;
+            let flush = turn.flush_deadline();
             let msg = tokio::select! {
                 biased;
                 _=turn.ctx.cancellation.changed()=>{turn.result.cancelled=true;continue;},
+                _=flush_due(flush)=>{turn.flush_deltas();continue;},
                 _=tokio::time::sleep_until(idle_deadline)=>{
                     turn.result.error = Some(format!("{label} stopped responding for 10 minutes."));
                     break;
@@ -1069,7 +1219,7 @@ pub(super) async fn run_acp_turn(
         Ok(turn.complete())
     }
     .await;
-    rpc.stop().await;
+    session.finish().await;
     result
 }
 

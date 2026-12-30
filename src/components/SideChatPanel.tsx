@@ -849,7 +849,7 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
             }
           }
           if (event.state || event.activity) {
-            setLiveActivity({ state: event.state, activity: event.activity });
+            setLiveActivity({ state: event.state, activity: event.toolStream ? undefined : event.activity });
           }
           accept(event);
         },

@@ -1157,9 +1157,9 @@ describe('independent running conversations', () => {
       f.channels.get('one')!({ messageId: 'one-answer', content: '', reasoning: 'Checking the evidence.' });
     });
     const reasoning = screen.getByLabelText('Thinking');
-    expect(reasoning).toBeInTheDocument();
-    expect(reasoning).toHaveTextContent('Checking the evidence.');
+    expect(await screen.findByTestId('live-pane')).toHaveTextContent('Checking the evidence.');
     fireEvent.click(reasoning);
+    await waitFor(() => expect(screen.queryByTestId('live-pane')).toBeNull());
     expect(screen.getByText('Checking the evidence.')).toBeInTheDocument();
     await act(async () => f.finish.get('one')!());
   });

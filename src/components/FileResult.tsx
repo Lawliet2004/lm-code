@@ -29,7 +29,7 @@ export function FileResult({ initiallyOpen = false, path, content, totalLines, l
     <summary className="activity-row" data-opens aria-label={`Read ${shownPath}${lineRange ? ` (${lineRange})` : ''}`}>
       <ActivityRow kind="read" verb="Read" target={shownPath} opens meta={<span className="activity-meta">
         <span className="file-result-range">{lineRange ?? <>{returnedLines} {returnedLines === 1 ? 'line' : 'lines'}{lineCount !== undefined && lineCount > returnedLines ? ` of ${lineCount}` : ''}</>}</span>
-        {sidebar && path && path !== 'File' && (
+      </span>} more={sidebar && path && path !== 'File' && <span className="activity-more">
           <button
             type="button"
             className="icon-action-btn file-result-open-sidebar"
@@ -43,7 +43,6 @@ export function FileResult({ initiallyOpen = false, path, content, totalLines, l
           >
             <PanelRight size={13} aria-hidden="true" />
           </button>
-        )}
       </span>} />
     </summary>
     {source && <div className="file-result-content">

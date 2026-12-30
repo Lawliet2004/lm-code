@@ -163,6 +163,8 @@ struct PartialCall {
     lines: u32,
     /// The last fragment ended on the backslash of a JSON escape.
     escaped: bool,
+    /// The readable text received so far, for display only.
+    written: crate::written_text::WrittenText,
 }
 
 impl PartialCall {
@@ -401,6 +403,10 @@ impl ToolCalls {
             })
             .collect()
     }
+    /// The file, command or message a call holds so far. Never an argument.
+    pub fn written(&self, index: u64) -> &str {
+        self.0.get(&index).map_or("", |call| call.written.as_str())
+    }
     /// Assemble one OpenAI-compatible streaming delta. Some local runtimes
     /// (AREX-family templates) interleave `content` reasoning prose with tool
     /// deltas in the same round; prose is ignored here and separated by the
@@ -444,6 +450,7 @@ impl ToolCalls {
                 )?;
                 entry.arguments.push_str(text);
                 entry.count_lines(text);
+                entry.written.push(text);
                 if !entry.preview_final {
                     if entry.arguments.len() > 4096 {
                         entry.preview_final = true;

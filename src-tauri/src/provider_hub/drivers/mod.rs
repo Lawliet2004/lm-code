@@ -8,6 +8,7 @@ pub mod copilot;
 pub mod grok;
 pub(crate) mod native;
 pub mod opencode;
+mod prepared;
 
 use crate::provider_hub::registry::DriverRegistry;
 use std::sync::OnceLock;

@@ -13,10 +13,15 @@ use crate::{
             conversation_override, load_config, load_external_session, resolve_instance_env,
             save_external_session, set_conversation_override,
         },
-        drivers::{native::Turn, registry},
+        drivers::{
+            antigravity::prepare_acp_session,
+            native::{flush_due, Turn},
+            registry,
+        },
         registry::{NativeTurnContext, ProtocolTurnResult, ProviderDriver},
         types::{
-            ConversationProviderOverride, ExternalEvent,
+            ConversationProviderOverride, ExternalEvent, ProviderDriverKind,
+            ProviderInstanceConfig,
         },
     },
     store::PendingTurn,
@@ -320,6 +325,7 @@ async fn execute_cli_attempt(
 
     let mut reader = BufReader::new(stdout);
     let mut line_buf = Vec::new();
+    let mut started = false;
     let mut reported_steps = HashSet::new();
     let mut closed: HashSet<String> = HashSet::new();
     let mut fallback_plain = String::new();
@@ -345,12 +351,14 @@ async fn execute_cli_attempt(
             let read = bounded.read_until(b'\n', &mut line_buf);
             tokio::pin!(read);
             loop {
+                let flush = turn.flush_deadline();
                 tokio::select! {
                     biased;
                     _ = turn.ctx.cancellation.changed() => {
                         turn.result.cancelled = true;
                         break 'output;
                     }
+                    _ = flush_due(flush) => turn.flush_deltas(),
                     _ = tokio::time::sleep_until(idle_deadline) => {
                         last_error = Some(format!("{label} stopped responding for 10 minutes."));
                         break 'output;
@@ -389,6 +397,9 @@ async fn execute_cli_attempt(
                 push_bounded(&mut fallback_plain, trimmed, MAX_FALLBACK_BYTES);
             }
             continue;
+        }
+        if !std::mem::replace(&mut started, true) {
+            turn.working();
         }
         for event in parsed {
             match event {
@@ -561,6 +572,113 @@ impl Drop for TempFiles {
     }
 }
 
+/// What a thread chose over the defaults of its account.
+fn apply_choice(instance: &mut ProviderInstanceConfig, chosen: &ConversationProviderOverride) {
+    let given = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    if let Some(model) = given(&chosen.model) {
+        instance.model = model;
+    }
+    // An explicit empty effort clears the previous model's preference.
+    if let Some(effort) = chosen.reasoning_effort.as_deref() {
+        instance.reasoning_effort = effort.trim().to_string();
+    }
+    if let Some(mode) = given(&chosen.approval_mode) {
+        instance.approval_mode = mode;
+    }
+}
+
+/// The thread's own folder, for one that belongs to no project. Never turn the
+/// user's entire home into a writable project.
+fn own_folder(state: &AppState, conversation_id: &str) -> Result<PathBuf, String> {
+    let id = uuid::Uuid::parse_str(conversation_id).map_err(|_| "Select a project folder.")?;
+    let path = state
+        .data_dir
+        .join("agent-workspaces")
+        .join(id.to_string());
+    std::fs::create_dir_all(&path).map_err(|e| format!("Could not create chat workspace: {e}"))?;
+    Ok(path)
+}
+
+/// Start the agent a thread uses while its message is still being written, if it
+/// is one that takes seconds. A new thread has a project but no ID yet.
+pub async fn prepare_provider_turn(
+    state: &AppState,
+    conversation_id: Option<&str>,
+    project_id: Option<&str>,
+    chosen: &ConversationProviderOverride,
+) -> Result<(), String> {
+    // An organization's rules are checked with the message, so nothing starts before it.
+    if crate::enterprise::current().is_some() {
+        return Ok(());
+    }
+    if let Some(id) = conversation_id {
+        if state.session_runs.is_active(id)? {
+            return Ok(());
+        }
+    }
+    let (config, session, folder) = {
+        let store = state.database()?;
+        let config = load_config(&store, Some(&state.vault))?;
+        let folder = match (conversation_id, project_id) {
+            (Some(id), _) => crate::workspace_ui::task_workspace(&store, id)?
+                .unwrap_or(store.workspace_path()?),
+            (None, Some(project)) => crate::workspace_ui::index(&store)?
+                .projects
+                .into_iter()
+                .find(|entry| entry.id == project)
+                .map(|entry| entry.path)
+                .unwrap_or_default(),
+            (None, None) => String::new(),
+        };
+        let project = crate::workspace_ui::project_at_path(&store, &folder)?;
+        if !config.is_instance_enabled_for_project(
+            &chosen.instance_id,
+            project.as_ref().map(|p| p.id.as_str()),
+        ) {
+            return Ok(());
+        }
+        let session = conversation_id
+            .map(|id| load_external_session(&store, id, &chosen.instance_id))
+            .transpose()?
+            .flatten();
+        (config, session, folder)
+    };
+    let cwd = match (folder.trim(), conversation_id) {
+        ("", Some(id)) => own_folder(state, id)?,
+        // The folder of a thread without a project is named after the thread.
+        ("", None) => return Ok(()),
+        (path, _) => PathBuf::from(path),
+    };
+    let Some(mut instance) = config.instance(&chosen.instance_id).cloned() else {
+        return Ok(());
+    };
+    let slow = matches!(
+        instance.driver,
+        ProviderDriverKind::Antigravity | ProviderDriverKind::Copilot | ProviderDriverKind::Acp
+    );
+    let Some(driver) = registry().get(instance.driver).filter(|_| slow && cwd.is_dir()) else {
+        return Ok(());
+    };
+    instance.enabled = true;
+    apply_choice(&mut instance, chosen);
+    let env = {
+        let (instance, vault) = (instance.clone(), state.vault.clone());
+        tokio::task::spawn_blocking(move || resolve_instance_env(&instance, Some(&vault)))
+            .await
+            .map_err(|e| format!("Failed resolving provider environment: {e}"))?
+    };
+    let invocation =
+        driver.build_cli_invocation(&instance, &env, "", &cwd, session.as_deref())?;
+    prepare_acp_session(&instance, &invocation, session.as_deref());
+    Ok(())
+}
+
 /// Execute a chat turn against the resolved provider instance (`instance_id`).
 #[allow(clippy::too_many_arguments)]
 pub async fn run_provider_turn(
@@ -614,21 +732,7 @@ pub async fn run_provider_turn(
         if ov.instance_id != instance.id {
             return Err("The selected agent changed while sending. Please retry.".into());
         }
-        if let Some(m) = ov.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            instance.model = m.to_string();
-        }
-        // An explicit empty effort clears the previous model's preference.
-        if let Some(eff) = ov.reasoning_effort.as_deref().map(str::trim) {
-            instance.reasoning_effort = eff.to_string();
-        }
-        if let Some(mode) = ov
-            .approval_mode
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            instance.approval_mode = mode.to_string();
-        }
+        apply_choice(&mut instance, ov);
     }
 
     if plan_mode {
@@ -637,12 +741,7 @@ pub async fn run_provider_turn(
     let cwd = if !workspace_path.trim().is_empty() {
         PathBuf::from(&workspace_path)
     } else {
-        // Never turn the user's entire home into a writable project.
-        let id = uuid::Uuid::parse_str(conversation_id).map_err(|_| "Select a project folder.")?;
-        let path = state.data_dir.join("agent-workspaces").join(id.to_string());
-        std::fs::create_dir_all(&path)
-            .map_err(|e| format!("Could not create chat workspace: {e}"))?;
-        path
+        own_folder(state, conversation_id)?
     };
     if !cwd.is_dir() {
         return Err(format!(
@@ -781,7 +880,7 @@ pub async fn run_provider_turn(
         &run,
         Some("external_harness"),
         seq,
-        &activity_label,
+        &format!("Starting {label}…"),
         &assistant.id,
         "",
         "",

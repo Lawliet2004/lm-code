@@ -101,6 +101,26 @@
 }
 .chat-transcript .reasoning-activity .activity-row { color: var(--muted); }
 
+/* What the newest row is producing, on the rail its opened content would use. */
+.live-pane { overflow: hidden; }
+.live-pane-body {
+  box-sizing: border-box;
+  margin-inline-start: calc(var(--activity-icon-size) / 2);
+  padding: 2px 0 8px;
+}
+.live-pane-view {
+  max-height: calc(6 * 1.6 * var(--step-size));
+  padding-inline-start: calc(var(--activity-indent) - var(--activity-icon-size) / 2 - 1px);
+  border-inline-start: 1px solid var(--border);
+  overflow: hidden;
+  color: var(--muted);
+}
+/* Lines that have moved up fade out instead of being cut. */
+.live-pane-view[data-cut] { mask-image: linear-gradient(to bottom, transparent, #000 2.4em); }
+.live-pane-thought { margin: 0; font: var(--step-size)/1.6 var(--chat-font); white-space: pre-line; overflow-wrap: anywhere; }
+.live-pane-code { margin: 0; font: calc(var(--step-size) - 1.5px)/1.6 var(--font-mono); white-space: pre; overflow: hidden; }
+.live-pane-code code { padding: 0; border: 0; background: transparent; font: inherit; }
+
 /* Results and arrow */
 .chat-transcript .activity-end {
   grid-column: 3;
@@ -118,12 +138,13 @@
   white-space: nowrap;
 }
 .chat-transcript .activity-meta:empty { display: none; }
+.chat-transcript .activity-more { display: flex; align-items: center; gap: var(--activity-gap); color: var(--muted); font: 400 calc(var(--step-size) - 1.5px)/1.4 var(--font-sans); font-variant-numeric: tabular-nums; }
 .chat-transcript .activity-chevron {
   flex: none;
   color: var(--muted);
   transition: transform var(--activity-dur) var(--activity-ease), opacity var(--dur) var(--ease);
 }
-.chat-transcript .activity-row .activity-chevron { opacity: 0; }
+.chat-transcript .activity-row .activity-chevron { opacity: .55; }
 .chat-transcript .activity-row:is(:hover, :focus-visible, [aria-expanded=true]) .activity-chevron,
 .chat-transcript details[open] > .activity-row .activity-chevron { opacity: 1; }
 .chat-transcript :is(
@@ -176,6 +197,12 @@ details[data-moving] { overflow: hidden; }
   overflow: hidden;
 }
 .chat-transcript .command-run-card .card-body > p { margin: 0; padding: 9px 12px; overflow-wrap: anywhere; }
+/* A step without a result yet: the change it asks for, or the text so far. */
+.chat-transcript .change-viewport { max-height: 340px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.chat-transcript .change-viewport .code-block-wrapper { margin: 0; border: 0; border-radius: 0; }
+.chat-transcript .change-viewport .diff-lines + .diff-lines { border-block-start: 1px solid var(--code-border); }
+.chat-transcript .command-run-card .card-body .change-place { margin: 0; padding: 8px 14px 0; color: var(--muted); font: 12px/1.5 var(--font-sans); }
+.chat-transcript .command-run-card .card-body > .tool-note { color: var(--muted); font: calc(var(--step-size) - 1px)/1.5 var(--chat-font); }
 .chat-transcript .file-result-content { min-width: 0; margin: 4px 0 12px var(--activity-indent); }
 .chat-transcript .file-result .file-read-code { margin: 0 0 6px; }
 .chat-transcript .trace-thought-content {
@@ -334,6 +361,11 @@ details[data-moving] { overflow: hidden; }
 .activity-fold[data-open=false] { grid-template-rows: 0fr; visibility: hidden; opacity: 0; }
 /* A closed fold must not leave the gaps around its contents behind. */
 .chat-transcript .activity-batch .activity-fold[data-open=false] > div { margin-block: 0; }
+/* Cards that join or leave the page while it is being read. */
+.presence { display: grid; grid-template-rows: 1fr; min-width: 0; }
+.presence > div { min-width: 0; min-height: 0; }
+.presence[data-open=false] { grid-template-rows: 0fr; opacity: 0; }
+.presence:is([data-open=false], [data-arriving]) > div { overflow: hidden; }
 /* The edited-files panel already spans its own frame. */
 .file-changes-fold { --activity-row-pad: 0px; }
 .assistant-work .file-change-kind { padding-inline: 6px; border-radius: 4px; background: var(--hover); color: var(--secondary); font-size: 11px; line-height: 1.6; }
@@ -361,6 +393,15 @@ details[data-moving] { overflow: hidden; }
     transition: opacity calc(120ms * var(--motion-scale)) var(--ease);
   }
   :root:not([data-motion=reduced]) .turn-answer[data-withdrawn] { animation: activity-withdraw calc(220ms * var(--motion-scale)) var(--activity-ease); }
+  :root:not([data-motion=reduced]) .presence {
+    transition: grid-template-rows calc(240ms * var(--motion-scale)) var(--activity-ease, ease-out), opacity calc(200ms * var(--motion-scale)) var(--ease);
+  }
+  :root:not([data-motion=reduced]) .presence[data-arriving] { animation: presence-arrive calc(260ms * var(--motion-scale)) cubic-bezier(.22, .8, .24, 1); }
+  :root:not([data-motion=reduced]) .live-pane {
+    transition: height calc(200ms * var(--motion-scale)) var(--activity-ease), opacity calc(200ms * var(--motion-scale)) var(--ease);
+  }
+  :root:not([data-motion=reduced]) .live-pane[data-open=false] { opacity: 0; }
+  :root:not([data-motion=reduced]) .live-pane { animation: activity-appear calc(200ms * var(--motion-scale)) var(--ease); }
   /* A short gap between two steps is not worth announcing. */
   :root:not([data-motion=reduced]) .activity-live > .activity-row {
     animation: activity-appear calc(180ms * var(--motion-scale)) var(--ease) 260ms backwards;
@@ -379,6 +420,7 @@ details[data-moving] { overflow: hidden; }
 @keyframes activity-enter { from { opacity: 0; transform: translateY(-3px); } }
 @keyframes activity-withdraw { from { grid-template-rows: 1fr; opacity: 1; } }
 @keyframes activity-appear { from { opacity: 0; } }
+@keyframes presence-arrive { from { grid-template-rows: 0fr; opacity: 0; } }
 @keyframes activity-sweep { from { background-position: 100% 0; } to { background-position: 0 0; } }
 
 @container (max-width: 520px) {

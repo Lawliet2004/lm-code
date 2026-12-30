@@ -19,7 +19,7 @@ function Target({ text, mono, path }: { text: string; mono?: boolean; path?: boo
 
 /** The line every step shares: icon, words, results, arrow. `activity.css` is
  * the only owner of its geometry. */
-export function ActivityRow({ kind, verb, target, mono, detail, meta, live = false, opens = false, icon }: {
+export function ActivityRow({ kind, verb, target, mono, detail, meta, more, live = false, opens = false, icon }: {
   kind: ToolKind;
   verb?: string;
   target?: string;
@@ -27,6 +27,8 @@ export function ActivityRow({ kind, verb, target, mono, detail, meta, live = fal
   /** Quieter words after the label, such as the files a group read. */
   detail?: string;
   meta?: ReactNode;
+  /** Controls and facts that only show on demand. They stand after the arrow. */
+  more?: ReactNode;
   live?: boolean;
   opens?: boolean;
   icon?: ReactNode;
@@ -41,9 +43,10 @@ export function ActivityRow({ kind, verb, target, mono, detail, meta, live = fal
       </ActivityLabel>
       {detail && <span className="activity-detail">{detail}</span>}
     </span>
-    {(meta || opens) && <span className="activity-end">
+    {(meta || more || opens) && <span className="activity-end">
       {meta}
       {opens && <ChevronRight size={14} className="activity-chevron" aria-hidden="true" />}
+      {more}
     </span>}
   </>;
 }

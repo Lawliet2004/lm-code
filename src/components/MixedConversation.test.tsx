@@ -123,13 +123,11 @@ describe('mixed conversation fixture', () => {
     fireEvent.click(reasoning[0].querySelector('summary')!);
     expect(reasoning[0]).toHaveTextContent('constant');
 
-    // Looking around shares a row. Commands, edits and failures stay in view.
+    // Commands, edits, failures and questions to the web each have a row.
     expect(screen.getByTestId('status-exit-101')).toBeVisible();
     expect(screen.getByLabelText('Ran npm test')).toBeVisible();
     expect(screen.getByLabelText('Edited src/timer.ts')).toBeVisible();
-    expect(screen.queryByText('Searched the web')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /^Explored 1 web search, 1 file/ }));
-    expect(screen.getByText('Searched the web')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Searched the web'));
     const links = screen.getAllByRole('link', { name: 'Vitest docs' });
     expect(links[0]).toHaveAttribute('href', 'https://vitest.dev/guide/');
 
@@ -149,10 +147,9 @@ describe('mixed conversation fixture', () => {
     await waitFor(() => expect(document.querySelector('.conversation-turn')).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole('button', { name: 'Worked · 7 steps' }));
-    fireEvent.click(screen.getByRole('button', { name: /^Explored/ }));
     // File read renders through the dedicated path card.
-    expect(document.querySelector('.file-result > summary')).toHaveAccessibleName('Read src/timer.ts (lines 1–3)');
-    expect(screen.getByText('lines 1–3')).toBeInTheDocument();
+    expect(document.querySelector('.file-result > summary')).toHaveAccessibleName('Read src/timer.ts');
+    expect(screen.getByText('3 lines')).toBeInTheDocument();
     expect(screen.getAllByTitle('src/timer.ts').length).toBeGreaterThanOrEqual(1);
 
     // Diff counts appear on the work summary and the edit card header.

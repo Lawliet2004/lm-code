@@ -134,9 +134,20 @@ project, and tool identifiers never appear in a row.
 
 Icons are neutral. A failed step turns red and one waiting for approval turns
 amber, so color always means that something needs attention. One light passes
-over whatever is happening now; nothing else moves by itself. Rows are only
-added below, and height animates when a person opens or folds something, when
-finished work folds, and when an answer is taken back.
+over whatever is happening now. Rows are only added below, and height animates
+when a person opens or folds something, when finished work folds, and when an
+answer is taken back.
+
+The reader sees the work itself, not only its name. Under the newest row the last
+few lines of what it produces pass by: a thought in plain muted text, code in its
+colors, the output of a command. The lines stand on the same rail the opened row
+uses, fade out at the top, and fold into the row when the step is over. Steps that
+are over at once show nothing, so quick work never flickers.
+
+Every step has a quiet arrow and opens at any moment, also while the model is
+still writing it. Text flows at an even pace whatever the size of the pieces it
+arrives in, and the page glides after it. Cards that join or leave the page grow
+and fold. With reduced motion all of this is still shown, only without movement.
 
 A permission request is worded as the action and shows the change, file or
 command itself. Raw arguments stay one click away.

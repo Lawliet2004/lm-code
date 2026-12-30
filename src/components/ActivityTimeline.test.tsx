@@ -4,6 +4,7 @@ import { ActivityTimeline, activityTools } from './ActivityTimeline';
 import { ToolMessage } from './ConversationTurn';
 import { textBefore } from '../lib/messageStream';
 import { toolOperationId } from '../lib/toolActivity';
+import { toolOutput } from '../lib/toolOutput';
 import type { Message, SessionEvent } from '../lib/types';
 const event = (seq: number, eventType: string, payload: unknown, toolCallId?: string, runId = 'run'): SessionEvent => ({ id: String(seq), conversationId: 'chat', runId, seq, eventType, payload, toolCallId, createdAt: seq, ignorable: false });
 const assistant = (status: Message['status'] = 'complete'): Message => ({ id: 'answer', conversationId: 'chat', role: 'assistant', status, content: 'Answer first.', reasoning: 'Private thought.', createdAt: 1 });
@@ -39,7 +40,6 @@ it('respects the reasoning disclosure while streaming and after completion', () 
   const view = render(<ActivityTimeline {...props} messages={[message]} events={[]} generating />);
   const disclosure = screen.getByTestId('turn-reasoning');
   expect(disclosure).not.toHaveAttribute('open');
-  expect(screen.getByText('First thought')).toHaveClass('activity-detail');
   fireEvent.click(screen.getByLabelText('Thinking'));
   expect(disclosure).toHaveAttribute('open');
   view.rerender(<ActivityTimeline {...props} messages={[{ ...message, reasoning: 'First thought and more' }]} events={[]} generating />);
@@ -192,7 +192,7 @@ it('keeps one row from the first words of a call to its result', () => {
   expect(row).toHaveTextContent('+2−1');
 });
 
-it('counts the lines of a file while it is being written, without an arrow that opens nothing', () => {
+it('counts the lines of a file while it is being written, and opens to them', async () => {
   const message = { ...assistant('streaming'), content: '', reasoning: '' };
   const start = event(1, 'item.started', { item: { id: 'draft', runId: 'run', round: 0, kind: 'tool', status: 'running', startedAt: 1, payload: { name: 'write_file', arguments: { path: 'src/new.ts' } } } });
   const update = event(2, 'item.updated', { itemId: 'draft', payload: { name: 'write_file', arguments: { path: 'src/new.ts' }, lines: 1240 } });
@@ -200,7 +200,10 @@ it('counts the lines of a file while it is being written, without an arrow that 
   const { container, rerender } = render(<ActivityTimeline {...real} messages={[message]} events={[start, update]} generating />);
   expect(screen.getByLabelText('Writing src/new.ts')).toBeInTheDocument();
   expect(container.querySelector('.activity-lines')).toHaveTextContent(`${(1240).toLocaleString()} lines`);
-  expect(container.querySelector('.activity-chevron')).toBeNull();
+  fireEvent.click(screen.getByLabelText('Writing src/new.ts'));
+  expect(screen.getByText('The model is writing this step.')).toBeVisible();
+  act(() => toolOutput.append('chat', 'draft', 'written', 'export const a = 1;\n'));
+  expect(await screen.findByTestId('change-viewport')).toHaveTextContent('export const a = 1;');
   rerender(<ActivityTimeline {...real} messages={[message]} events={[start, update, end]} />);
   expect(container.querySelector('.activity-lines')).toBeNull();
 });
@@ -519,4 +522,58 @@ it('says that the plan is being written, since the plan has no row of its own', 
   // Then the answer speaks for itself again.
   view.rerender(<ActivityTimeline {...real} collapseWork generating events={draft('completed')} messages={[answer]} />);
   expect(screen.queryByRole('status')).toBeNull();
+});
+
+it('folds a thought where it stood while the next step starts below it', () => {
+  vi.useFakeTimers();
+  try {
+    const message = { ...assistant('streaming'), content: '', reasoning: 'The list never sees the query.' };
+    const step = event(2, 'tool_call', { name: 'execute_command', arguments: { command: 'npm test' } }, 'call');
+    const show = (events: SessionEvent[], generating = true) => <ActivityTimeline {...real} messages={[message]} events={events} generating={generating} collapseWork />;
+    const { container, rerender } = render(show([]));
+    act(() => { vi.advanceTimersByTime(300); });
+    const pane = screen.getByTestId('live-pane');
+    expect(pane).toHaveTextContent('The list never sees the query.');
+    rerender(show([event(1, 'reasoning', { text: message.reasoning, durationMs: 900 }), step]));
+    expect(screen.getByTestId('live-pane')).toBe(pane);
+    expect(pane).toHaveAttribute('data-open', 'false');
+    const order = [...container.querySelectorAll('[data-testid=turn-reasoning], [data-testid=live-pane], [data-testid=command-run-card]')].map(node => node.getAttribute('data-testid'));
+    expect(order).toEqual(['turn-reasoning', 'live-pane', 'command-run-card']);
+    act(() => { vi.advanceTimersByTime(300); });
+    expect(screen.queryByTestId('live-pane')).toBeNull();
+    // Stopping a run folds what it was producing instead of removing it.
+    act(() => { toolOutput.append('chat', toolOperationId('call', 'run'), 'stdout', 'running\n'); vi.advanceTimersByTime(700); });
+    expect(screen.getByTestId('live-pane')).toHaveTextContent('running');
+    rerender(show([event(1, 'reasoning', { text: message.reasoning, durationMs: 900 }), step, event(3, 'turn_end', {})], false));
+    expect(screen.getByTestId('live-pane')).toHaveAttribute('data-open', 'false');
+  } finally { vi.useRealTimers(); }
+});
+
+it('shows output in one place when a second row is opened', () => {
+  vi.useFakeTimers();
+  try {
+    const message = { ...assistant('streaming'), content: '', reasoning: '' };
+    const events = [event(1, 'tool_call', { name: 'execute_command', arguments: { command: 'npm run build' } }, 'first'), event(2, 'tool_result', { name: 'execute_command', result: { stdout: 'built', exitCode: 0 } }, 'first'),
+      event(3, 'tool_call', { name: 'execute_command', arguments: { command: 'npm test' } }, 'second')];
+    render(<ActivityTimeline {...real} messages={[message]} events={events} generating collapseWork />);
+    fireEvent.click(screen.getByLabelText('Ran npm run build'));
+    act(() => { toolOutput.append('chat', toolOperationId('second', 'run'), 'stdout', 'running\n'); vi.advanceTimersByTime(700); });
+    expect(screen.getByTestId('live-pane')).toHaveAttribute('data-open', 'true');
+    // Nothing else happens in the run, so the click alone has to do it.
+    fireEvent.click(screen.getByLabelText('Running npm test'));
+    expect(screen.getByTestId('live-pane')).toHaveAttribute('data-open', 'false');
+  } finally { vi.useRealTimers(); }
+});
+
+it('hides what a step is producing once its row is open', () => {
+  vi.useFakeTimers();
+  try {
+    const message = { ...assistant('streaming'), content: '', reasoning: 'The list never sees the query.' };
+    render(<ActivityTimeline {...real} messages={[message]} events={[]} generating collapseWork />);
+    act(() => { vi.advanceTimersByTime(300); });
+    fireEvent.click(screen.getByLabelText('Thinking'));
+    act(() => { vi.advanceTimersByTime(600); });
+    expect(screen.queryByTestId('live-pane')).toBeNull();
+    expect(screen.getByTestId('turn-reasoning')).toHaveTextContent('The list never sees the query.');
+  } finally { vi.useRealTimers(); }
 });

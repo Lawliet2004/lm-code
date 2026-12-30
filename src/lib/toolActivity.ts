@@ -1,3 +1,4 @@
+import { readAgentRecord } from './agentCalls';
 import type { Message } from './types';
 
 export type ToolKind = 'web' | 'edit' | 'task' | 'command' | 'search' | 'folder' | 'explore' | 'image' | 'read' | 'tool' | 'thought' | 'system'
@@ -8,7 +9,7 @@ export function toolRecord(message: Message): Record<string, any> {
   const cached = records.get(message);
   if (cached) return cached;
   let record: Record<string, any> = {};
-  try { const value = JSON.parse(message.content); if (value && typeof value === 'object' && !Array.isArray(value)) record = value; } catch { /* Legacy text. */ }
+  try { const value = JSON.parse(message.content); if (value && typeof value === 'object' && !Array.isArray(value)) record = readAgentRecord(value); } catch { /* Legacy text. */ }
   records.set(message, record);
   return record;
 }

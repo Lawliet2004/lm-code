@@ -199,6 +199,18 @@ mounting until first inspection, then retain state across closing and reopening.
 - WeakMap caches reuse parsed immutable tool records and normalized replay rows.
   Matching uses run identity or call timestamp intervals to keep reused provider
   call IDs from crossing runs; duplicate journal delivery keeps row order.
+- Models send text in bursts, some of them half a paragraph at a time.
+  `useFlow` (`lib/flow.ts`) spreads each burst over the time until the next one
+  is due and stops only between words. It decides what is painted, never what is
+  stored: ordering, notes and the journal always work with the whole text. What
+  is left when a run ends is shown within a quarter of a second.
+- `settleMarkdown` (`lib/liveMarkdown.ts`) gives text whose end is missing the
+  form it is about to have. Open emphasis is closed, a link shows its words until
+  its address is complete, and a marker without content waits. Finished text is
+  always rendered as it was written.
+- While a run is live the thread glides to its end (`lib/glide.ts`). Every
+  position the glide writes is reported to the code that decides whether the
+  reader scrolled. A position it did not write ends the glide.
 - Terminal follow/auto-scroll honors scroll-up intent; disclosures are
   native `<details>` elements preserving their open state.
 - While a turn streams, the message array changes on every token but finished
@@ -370,6 +382,24 @@ See [implementation and acceptance evidence](INFERENCE_AND_RESPONSE_FIX_RESULTS_
   shows how many lines have arrived. The backend counts them as fragments
   stream in (`tool_calls.rs`) and records a count alone at most once a second
   (`turn_items.rs`). History pages keep only the last update of a finished draft.
+- Every step has an arrow and opens from the moment it is announced. Before there
+  is a result it shows the request: a prompt that waits for output, the change an
+  edit asks for, or the text written so far. The arrow stands directly after the
+  visible words. Whatever appears on hover comes after it.
+- `LivePane` stands under the newest row and shows what that step is producing: a
+  thought, the text of a file, the last lines of a command. It appears only once a
+  step has lasted a moment, and folds away when its row can say what came of it.
+  Opening the row replaces it. It is hidden from screen readers, because the row
+  and the status line already speak.
+- The text of a call that is still being written is collected in
+  `written_text.rs` and sent to the open window only. It is never journaled and
+  never read as an argument.
+- Connected agents that speak ACP describe a call with a sentence and report its
+  result as text. `lib/agentCalls.ts` turns both into the form LM Code's own tools
+  have, in `toolRecord`, before anything else reads them. Add an agent's wording
+  there and not in a row, or groups, counts and failures will disagree with it.
+- An agent's own checklist (`lib/planSteps.ts`) drives the plan card while the
+  agent works. Its updates get no rows, like LM Code's own plan tools.
 - `lib/activityFeed.ts` orders notes, thoughts and steps, then groups them. Looks
   at files, searches and folders share a row, and so do edits to one file. A
   group only gains steps, so rows never regroup while a run continues. A long
@@ -385,12 +415,34 @@ See [implementation and acceptance evidence](INFERENCE_AND_RESPONSE_FIX_RESULTS_
 - `Disclosure` is a `<details>` that animates its height when the user clicks
   it. While closing it stays `open` with `data-closing`; code that asks whether
   a row is open must check both. Lists that stay mounted use `.activity-fold`.
+- `Presence` lets a card grow into the page and fold out of it. What was there
+  from the start does not move.
 - Script-driven motion asks `canAnimate()` in `lib/motion.ts`. CSS motion is
   already switched off globally in `appearance.css` for the in-app setting.
 - Turns are remounted while scrolling, so entrance animations are limited to
   `.conversation-turn[data-latest=true]`.
 - The side chat gives each turn to the same `ActivityTimeline`, inside
   `.chat-transcript` for the row design and with a smaller `--chat-font-size`.
+
+## The wait for a connected agent
+
+An agent is a program that starts anew for every message, and an ACP agent takes
+seconds to sign in, load its tools and reopen the session. `useAgentPreparation`
+asks for that start while the message is being typed, and
+`provider_hub/drivers/prepared.rs` keeps the one started agent until the turn
+takes it over.
+
+- Nothing that was typed is involved, not even its length.
+- The waiting session serves only the turn that would have started exactly the
+  same one: account, folder, access mode, saved session and sign-in.
+- Without a message it is closed after two minutes. A new session is closed
+  through the protocol first, so no empty thread stays with the agent.
+- Where an organization's rules apply, nothing starts before the message is checked.
+
+The status line says "Starting …" until the agent has the message, and only then
+that it is thinking. After a few seconds of silence it adds who it is waiting for.
+Text an agent sends is held back for at most 34 ms (`Turn::flush_deadline`). A new
+read loop for an agent has to wait for that deadline as well.
 
 ## Permission requests
 

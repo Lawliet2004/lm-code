@@ -8,7 +8,7 @@
 //!   `models_cache.json` per instance while sharing sessions/skills/plugins
 //! - Zero hardcoded model lists.
 
-use super::native::{input, require_model, Rpc, Turn};
+use super::native::{flush_due, input, require_model, Rpc, Turn};
 use crate::provider_hub::{
     process::{
         extract_content_text, non_empty_str, probe_cli_version, resolve_binary,
@@ -478,11 +478,13 @@ async fn run_checked_turn(
         "threadId":id,"input":input,"cwd":turn.ctx.cwd,"model":turn.ctx.model,"effort":turn.ctx.effort,
         "approvalPolicy":approval,"approvalsReviewer":"user"
     })).await?;
+    turn.working();
     let mut turn_id: Option<String> = None;
     let mut route = crate::provider_hub::steering::Route::new(turn.ctx.conversation_id, &turn.ctx.run.id);
     let mut pending: Option<(u64, crate::provider_hub::steering::Correction)> = None;
     let mut last_total = None;
     let mut current_message = None;
+    let mut plans = 0;
     const RPC_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
     let loop_result: Result<(), String> = async {
     loop {
@@ -496,9 +498,11 @@ async fn run_checked_turn(
             break;
         }
         let idle_deadline = tokio::time::Instant::now() + RPC_IDLE_TIMEOUT;
+        let flush = turn.flush_deadline();
         let msg = tokio::select! {
             biased;
             _=turn.ctx.cancellation.changed()=>{turn.result.cancelled=true;continue;},
+            _=flush_due(flush)=>{turn.flush_deltas();continue;},
             Some(correction) = route.inbox.recv(), if pending.is_none() && turn_id.is_some() => {
                 if correction.receipt.is_closed() { continue; }
                 let request_id = rpc.request("turn/steer", json!({
@@ -611,6 +615,13 @@ async fn run_checked_turn(
             }
             "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
                 turn.delta(params["delta"].as_str().unwrap_or_default(), true)
+            }
+            // Recorded like the checklist tools of other agents, for the plan card.
+            "turn/plan/updated" => {
+                plans += 1;
+                let call = format!("plan-{plans}");
+                turn.start(&call, "update_plan", None, json!({"plan":params["plan"]}));
+                turn.finish(&call, Some(0), None, json!({}));
             }
             "item/started" | "item/completed" => {
                 let item = &params["item"];

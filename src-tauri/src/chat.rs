@@ -29,6 +29,12 @@ pub enum ToolStreamEvent {
         stream: String,
         chunk: String,
     },
+    /// Readable text of a call the model is still writing. Display only.
+    Written {
+        tool_call_id: String,
+        item_id: String,
+        chunk: String,
+    },
     Finished {
         tool_call_id: String,
         exit_code: Option<i32>,

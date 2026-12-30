@@ -18,6 +18,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { createPortal } from 'react-dom';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { mergeAccounts, useProviderHub } from './hooks/useProviderHub';
+import { useAgentPreparation } from './hooks/useAgentPreparation';
 import { useAgentSelection } from './hooks/useAgentSelection';
 import { useAppEvents } from './hooks/useAppEvents';
 import { useConversationNavigation } from './hooks/useConversationNavigation';
@@ -623,6 +624,8 @@ export default function App() {
   const chatReady = !waitingForDirectory && !agent.pending && !agent.readFailed && (usingExternalHarness
     ? nativeAvailable && activeAccount?.connected === true && !!resolvedExternalModelInfo
     : remoteReady && !active?.providerSelectionRequired);
+  const prepareAgent = useAgentPreparation({ enabled: usingExternalHarness && chatReady, generating, conversationId: activeId, projectId: draftProjectId,
+    agent: () => agent.forNewChat(resolvedExternalModelInfo?.id) });
 
   const modelLabel = usingExternalHarness
     ? externalHarnessModelDisplay
@@ -1306,7 +1309,7 @@ export default function App() {
 
         if (event.state || event.activity) {
 
-          setLiveActivity({ state: event.state, activity: event.activity });
+          setLiveActivity({ state: event.state, activity: event.toolStream ? undefined : event.activity });
 
         }
 
@@ -2522,6 +2525,7 @@ export default function App() {
         onTogglePlanMode={setPlanMode}
 
         liveActivity={liveActivity}
+        onTyping={prepareAgent}
 
         providers={data.providers}
 

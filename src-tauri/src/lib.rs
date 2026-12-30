@@ -111,6 +111,7 @@ pub mod voice_agent;
 mod workspace;
 mod workspace_preview;
 mod workspace_ui;
+mod written_text;
 
 use std::sync::Mutex;
 use tauri::Manager;
@@ -863,6 +864,7 @@ pub fn run() {
                 provider_hub::create_provider_instance,
                 provider_hub::upsert_provider_instance,
                 provider_hub::remove_provider_instance,
+                provider_hub::prepare_agent,
                 provider_hub::set_project_provider_override,
                 provider_hub::probe_provider_instance,
                 provider_hub::antigravity_usage_limits,

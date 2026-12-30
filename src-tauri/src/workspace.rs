@@ -724,51 +724,93 @@ fn is_device(part: &str) -> bool {
             && (stem.starts_with("COM") || stem.starts_with("LPT"))
             && stem.as_bytes()[3].is_ascii_digit())
 }
+/// Largest table for comparing two changed regions. Beyond it the whole region
+/// counts as replaced, which is what a rewrite of that size mostly is.
+const DIFF_CELLS: usize = 1_000_000;
+
+/// Kept (` `), removed (`-`) and added (`+`) lines, with as few changes as possible.
+fn line_changes<'a>(before: &[&'a str], after: &[&'a str]) -> Vec<(char, &'a str)> {
+    let shared = |pairs: &mut dyn Iterator<Item = (&&'a str, &&'a str)>| {
+        pairs.take_while(|(a, b)| a == b).count()
+    };
+    let start = shared(&mut before.iter().zip(after));
+    let (old, new) = (&before[start..], &after[start..]);
+    let end = shared(&mut old.iter().rev().zip(new.iter().rev()));
+    let (old, new) = (&old[..old.len() - end], &new[..new.len() - end]);
+
+    let mut lines: Vec<_> = before[..start].iter().map(|line| (' ', *line)).collect();
+    let width = new.len() + 1;
+    if (old.len() + 1).saturating_mul(width) > DIFF_CELLS {
+        lines.extend(old.iter().map(|line| ('-', *line)));
+        lines.extend(new.iter().map(|line| ('+', *line)));
+    } else {
+        // `common[i * width + j]` is how many lines `old[i..]` and `new[j..]` share.
+        let mut common = vec![0u32; (old.len() + 1) * width];
+        for i in (0..old.len()).rev() {
+            for j in (0..new.len()).rev() {
+                common[i * width + j] = if old[i] == new[j] {
+                    common[(i + 1) * width + j + 1] + 1
+                } else {
+                    common[(i + 1) * width + j].max(common[i * width + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < old.len() || j < new.len() {
+            if i < old.len() && j < new.len() && old[i] == new[j] {
+                lines.push((' ', old[i]));
+                i += 1;
+                j += 1;
+            } else if i < old.len()
+                && (j == new.len()
+                    || common[(i + 1) * width + j] >= common[i * width + j + 1])
+            {
+                lines.push(('-', old[i]));
+                i += 1;
+            } else {
+                lines.push(('+', new[j]));
+                j += 1;
+            }
+        }
+    }
+    lines.extend(before[before.len() - end..].iter().map(|line| (' ', *line)));
+    lines
+}
+
+/// The changed places of a file with a few lines around each.
 pub(crate) fn unified_diff(path: &str, before: &str, after: &str) -> String {
-    // A small reviewable hunk around the single unique replacement site.
-    // The edit backend already guarantees exactly one match.
-    let before_lines: Vec<&str> = before.lines().collect();
-    let after_lines: Vec<&str> = after.lines().collect();
-    let mut start = 0;
-    while start < before_lines.len()
-        && start < after_lines.len()
-        && before_lines[start] == after_lines[start]
-    {
-        start += 1;
+    const CONTEXT: usize = 3;
+    let before: Vec<&str> = before.lines().collect();
+    let after: Vec<&str> = after.lines().collect();
+    let lines = line_changes(&before, &after);
+    let mut hunks: Vec<std::ops::Range<usize>> = Vec::new();
+    for (index, _) in lines.iter().enumerate().filter(|(_, (kind, _))| *kind != ' ') {
+        let around = index.saturating_sub(CONTEXT)..(index + 1 + CONTEXT).min(lines.len());
+        match hunks.last_mut() {
+            Some(last) if around.start <= last.end => last.end = around.end,
+            _ => hunks.push(around),
+        }
     }
-    let mut end_before = before_lines.len();
-    let mut end_after = after_lines.len();
-    while end_before > start
-        && end_after > start
-        && before_lines[end_before - 1] == after_lines[end_after - 1]
-    {
-        end_before -= 1;
-        end_after -= 1;
+    if hunks.is_empty() {
+        // Only the end of the last line changed, or nothing did.
+        hunks.push(lines.len().saturating_sub(CONTEXT)..lines.len());
     }
-    let context = 3;
-    let show_start = start.saturating_sub(context);
-    let show_end_before = (end_before + context).min(before_lines.len());
-    let show_end_after = (end_after + context).min(after_lines.len());
     let mut diff = format!("--- a/{path}\n+++ b/{path}\n");
-    diff.push_str(&format!(
-        "@@ -{},{} +{},{} @@\n",
-        show_start + 1,
-        show_end_before - show_start,
-        show_start + 1,
-        show_end_after - show_start
-    ));
-    for (index, line) in before_lines[show_start..start].iter().enumerate() {
-        let _ = index;
-        diff.push_str(&format!(" {line}\n"));
-    }
-    for line in &before_lines[start..end_before] {
-        diff.push_str(&format!("-{line}\n"));
-    }
-    for line in &after_lines[start..end_after] {
-        diff.push_str(&format!("+{line}\n"));
-    }
-    for line in &after_lines[end_after..show_end_after] {
-        diff.push_str(&format!(" {line}\n"));
+    let (mut at, mut old, mut new) = (0, 1, 1);
+    for hunk in hunks {
+        for (kind, _) in &lines[at..hunk.start] {
+            old += usize::from(*kind != '+');
+            new += usize::from(*kind != '-');
+        }
+        let count = |skip: char| lines[hunk.clone()].iter().filter(|(kind, _)| *kind != skip).count();
+        let (removed, added) = (count('+'), count('-'));
+        diff.push_str(&format!("@@ -{old},{removed} +{new},{added} @@\n"));
+        for (kind, line) in &lines[hunk.clone()] {
+            diff.push(*kind);
+            diff.push_str(line);
+            diff.push('\n');
+        }
+        (at, old, new) = (hunk.end, old + removed, new + added);
     }
     if diff.len() > 16_384 {
         let mut boundary = 16_384;
@@ -1829,6 +1871,28 @@ pub async fn set_workspace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_diff_marks_only_the_lines_that_changed() {
+        let before = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\n";
+        assert_eq!(
+            unified_diff("x.ts", before, &before.replace("c\n", "C\n")),
+            "--- a/x.ts\n+++ b/x.ts\n@@ -1,6 +1,6 @@\n a\n b\n-c\n+C\n d\n e\n f\n"
+        );
+        // An import at the top and one line further down are two places.
+        assert_eq!(
+            unified_diff("x.ts", before, &format!("new\n{}", before.replace("k\n", "K\n"))),
+            "--- a/x.ts\n+++ b/x.ts\n@@ -1,3 +1,4 @@\n+new\n a\n b\n c\n@@ -8,5 +9,5 @@\n h\n i\n j\n-k\n+K\n l\n"
+        );
+        // Places close to each other share their surroundings.
+        let near = unified_diff("x.ts", before, &before.replace("c\n", "").replace("g\n", "G\n"));
+        assert_eq!(near.matches("@@ -").count(), 1);
+        assert_eq!(unified_diff("n", "", "one\ntwo\n"), "--- a/n\n+++ b/n\n@@ -1,0 +1,2 @@\n+one\n+two\n");
+        assert_eq!(unified_diff("n", "one\n", ""), "--- a/n\n+++ b/n\n@@ -1,1 +1,0 @@\n-one\n");
+        // Two unlike files of this size are a rewrite, and take no time to say so.
+        let (old, new): (String, String) = (0..3_000).map(|n| (format!("a{n}\n"), format!("b{n}\n"))).unzip();
+        assert!(unified_diff("big", &old, &new).ends_with("…diff truncated…\n"));
+    }
 
     #[test]
     #[cfg(unix)]
