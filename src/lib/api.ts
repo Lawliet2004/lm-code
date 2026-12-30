@@ -271,6 +271,8 @@ export const api = {
   getHooks: () => invoke<import('./types').Hook[]>('get_hooks'),
   saveHooks: (hooks: import('./types').Hook[]) => invoke<void>('save_hooks', { hooks }),
   probeModelTools: (providerId: string, modelId: string) => invoke<{ verified: boolean; supported: boolean; detail: string; probedAt: string }>('probe_model_tools_command', { providerId, modelId }),
+  /** The same check against an unsaved draft. Nothing is recorded. */
+  probeModelToolsDraft: (draft: ProviderDraft, modelId: string) => invoke<{ verified: boolean; supported: boolean; detail: string; probedAt: string }>('probe_model_tools_draft', { draft, modelId }),
   listProviderModelsDraft: (draft: ProviderDraft) => invoke<RemoteModel[]>('list_provider_models_draft', { draft }),
   listProviderModels: (id: string) => invoke<ProviderConnection>('list_provider_models', { id }),
   testProviderInference: (id: string, modelId: string) => invoke<ProviderTestResult>('test_provider_inference', { id, modelId }),
@@ -429,11 +431,13 @@ export const api = {
   threadWindows: () => invoke<string[]>('thread_windows'),
   onThreadWindows: (onChange: (ids: string[]) => void) =>
     listen<string[]>('lmcode://thread-windows', event => onChange(event.payload)),
-  openThreadWindow: (conversationId: string) => invoke<void>('open_thread_window', { conversationId }),
+  /** `messageId` is shown when the thread already has a window. */
+  openThreadWindow: (conversationId: string, messageId?: string) => invoke<void>('open_thread_window', { conversationId, messageId }),
+  onRevealMessage: (onReveal: (messageId: string) => void) => listen<string>('lmcode://reveal-message', event => onReveal(event.payload)),
   closeThreadWindow: (conversationId: string) => invoke<void>('close_thread_window', { conversationId }),
   /** `edited` names the message whose text is the opened thread's draft. */
-  showInMainWindow: (target: { conversationId?: string; page?: string; edited?: { conversationId: string; messageId: string } }) => invoke<void>('show_in_main_window', target),
-  onMainNavigate: (onOpen: (target: { conversationId?: string | null; page?: string | null; edited?: { conversationId: string; messageId: string } | null }) => void) =>
+  showInMainWindow: (target: { conversationId?: string; messageId?: string; page?: string; edited?: { conversationId: string; messageId: string } }) => invoke<void>('show_in_main_window', target),
+  onMainNavigate: (onOpen: (target: { conversationId?: string | null; messageId?: string | null; page?: string | null; edited?: { conversationId: string; messageId: string } | null }) => void) =>
     listen<Parameters<typeof onOpen>[0]>('lmcode://main-navigate', event => onOpen(event.payload)),
   interruptSubagent: (childRunId: string) => invoke<boolean>('interrupt_subagent', { childRunId }),
   listFacts: (scope: string, limit?: number) => invoke<MemoryFact[]>('list_facts', { scope, limit }),
@@ -451,6 +455,9 @@ export const api = {
   /** Messages of one thread that contain the text, oldest first, with how often. */
   findInConversation: (conversationId: string, query: string) =>
     invoke<{ messageId: string; count: number }[]>('find_in_conversation', { conversationId, query }),
+  /** Bookmarked messages from any thread. Deleted ones are left out. */
+  bookmarkedMessages: (messageIds: string[], query: string) =>
+    invoke<import('./types').BookmarkedMessage[]>('bookmarked_messages', { messageIds, query }),
   /** The opening message and the last few, without loading the thread. */
   conversationExcerpts: (conversationId: string) =>
     invoke<Pick<Message, 'role' | 'content'>[]>('conversation_excerpts', { conversationId }),

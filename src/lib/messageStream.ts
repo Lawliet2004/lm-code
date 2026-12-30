@@ -2,6 +2,20 @@ import type { ChatEvent, Message } from './types';
 import { toolOperationId } from './toolActivity';
 import { toolOutput } from './toolOutput';
 
+/** How much answer text stood before each live call, by row or draft ID. Text and
+ * calls share one ordered channel, but the journal records the text later. */
+export const textBefore = new Map<string, number>();
+const MAX_CUTS = 400;
+function rememberCut(id: string, rows: Message[], messageId: string) {
+  if (textBefore.has(id)) return;
+  textBefore.set(id, rows.find(row => row.id === messageId)?.content.length ?? 0);
+  if (textBefore.size > MAX_CUTS) textBefore.delete(textBefore.keys().next().value!);
+}
+
+/** What a draft already said about its call. The live row starts with it, since
+ * the event that starts a shell command does not repeat the command. */
+type DraftRequest = { name?: string; arguments?: Record<string, unknown> };
+
 // One buffer per send, including background conversations. The caller flushes
 // before presentation changes and on settlement, even after cancellation.
 export function createMessageStream(
@@ -11,7 +25,11 @@ export function createMessageStream(
 ) {
   // Leading-edge + trailing-edge rAF throttle: flush the first chunk
   // immediately (0 ms TTFT), and coalesce dense bursts to <= 1 commit/frame.
-  const pendingDeltas = new Map<string, { content: string; reasoning: string }>();
+  const pendingDeltas = new Map<string, { content: string; reasoning: string; before?: readonly string[] }>();
+  const draftIds = new Map<string, string>();
+  const requests = new Map<string, DraftRequest>();
+  /** Calls the current round is still writing. */
+  let drafting: { stepId?: string | null; ids: string[] } = { ids: [] };
   let deltaFrame: number | null = null;
   let lastDeltaFlush = 0;
   const flushPendingDeltas = () => {
@@ -35,24 +53,45 @@ export function createMessageStream(
           if (!changed) { next = next.slice(); changed = true; }
           const message = next[idx];
           next[idx] = { ...message, content: message.content + delta.content, reasoning: message.reasoning + delta.reasoning };
+          for (const id of delta.before ?? []) textBefore.set(id, next[idx].content.length);
         } else if (delta.content || delta.reasoning) {
           if (!changed) { next = next.slice(); changed = true; }
           next.push({ id: messageId, conversationId, role: 'assistant', content: delta.content, reasoning: delta.reasoning, status: 'streaming', createdAt: Date.now() });
+          for (const id of delta.before ?? []) textBefore.set(id, delta.content.length);
         }
       }
       return next;
     });
   };
 
+  function acceptDraft(event: ChatEvent) {
+    const payload = event.item!.payload as { itemId?: string; payload?: Record<string, unknown>; item?: { id?: string; kind?: string; payload?: Record<string, unknown> } } | null;
+    const id = payload?.item?.id ?? payload?.itemId;
+    if (!id || payload?.item && payload.item.kind !== 'tool') return;
+    if (payload?.item) {
+      flushPendingDeltas();
+      setMessages(current => { rememberCut(id, current, event.messageId); return current; });
+      if (drafting.stepId !== event.stepId) drafting = { stepId: event.stepId, ids: [] };
+      drafting.ids = [...drafting.ids, id];
+    }
+    const draft = payload?.item?.payload ?? payload?.payload;
+    if (typeof draft?.callId === 'string') draftIds.set(id, draft.callId);
+    const callId = draftIds.get(id);
+    if (callId && draft) requests.set(callId, { ...requests.get(callId), ...(draft as DraftRequest) });
+  }
+
   function accept(event: ChatEvent) {
+    if (event.item) { acceptDraft(event); return; }
     if (event.toolStream) {
       const stream = event.toolStream;
       const toolMsgId = toolOperationId(stream.toolCallId, event.runId, event.stepId);
       streamedTools.add(toolMsgId);
       if (stream.type === 'started') {
         flushPendingDeltas();
+        const asked = requests.get(stream.toolCallId);
         setMessages(current => {
           if (current.some(m => m.id === toolMsgId)) return current;
+          rememberCut(toolMsgId, current, event.messageId);
           return [
             ...current,
             {
@@ -66,7 +105,8 @@ export function createMessageStream(
                   stepId: event.stepId,
                   name: stream.toolName,
                   arguments: {
-                    ...stream.arguments,
+                    ...asked?.arguments,
+                    ...Object.fromEntries(Object.entries(stream.arguments ?? {}).filter(([, value]) => value != null)),
                     ...(stream.command != null && { command: stream.command }),
                     ...(stream.language != null && { language: stream.language }),
                     ...(stream.cwd != null && { cwd: stream.cwd }),
@@ -132,12 +172,16 @@ export function createMessageStream(
       });
       return;
     }
+    // Text is sent in batches, calls at once, so a call can overtake the end of
+    // the sentence before it. All text of a round comes before its calls.
+    const before = event.content && drafting.ids.length && drafting.stepId === event.stepId ? drafting.ids : undefined;
     const entry = pendingDeltas.get(event.messageId);
     if (entry) {
       entry.content += event.content;
       entry.reasoning += event.reasoning;
+      entry.before = before ?? entry.before;
     } else {
-      pendingDeltas.set(event.messageId, { content: event.content, reasoning: event.reasoning });
+      pendingDeltas.set(event.messageId, { content: event.content, reasoning: event.reasoning, before });
     }
     if (lastDeltaFlush === 0) {
       flushPendingDeltas();

@@ -209,6 +209,24 @@
   color: var(--text);
 }
 
+.settings-modal .settings-control-result { justify-content: space-between; }
+.settings-modal .settings-control-result small {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+/* The control a search result opened. */
+.settings-modal [data-setting-found] {
+  border-radius: var(--radius-sm);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  background: var(--accent-soft);
+}
+
 .settings-modal .settings-no-results {
   padding: 12px 10px;
   font-size: 12.5px;
@@ -912,24 +930,10 @@
 
 .settings-state[data-active="true"] { color: var(--cat-read); }
 
-.settings-modal .settings-page :is(.model-status, .provider-card, .provider-editor, .ph-master-detail, .ph-detail-section-body, .appearance-reading-preview, .appearance-motion-preview) {
+.settings-modal .settings-page :is(.provider-card, .provider-editor, .ph-master-detail, .ph-detail-section-body, .appearance-reading-preview, .appearance-motion-preview) {
   border: 1px solid var(--settings-line);
   box-shadow: none;
   border-radius: 12px;
-}
-
-.settings-modal .models-page .model-icon {
-  background: var(--cat-command-soft);
-  border-color: var(--cat-command-border);
-  color: var(--cat-command);
-}
-.settings-modal .model-status .model-setup-link {
-  margin-top: 6px;
-  color: var(--accent);
-  font-size: 12.5px;
-  font-weight: 500;
-  text-decoration: underline;
-  text-underline-offset: 3px;
 }
 
 .settings-modal .settings-page .tabs {

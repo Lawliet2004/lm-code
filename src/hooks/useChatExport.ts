@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { save } from '@tauri-apps/plugin-dialog';
 import { api, errorMessage } from '../lib/api';
-import { bookmarks } from '../components/MessageBookmark';
+import { bookmarks } from '../lib/bookmarks';
 
 export function useChatExport(setError: (message: string) => void) {
   const [exporting, setExporting] = useState(false);

@@ -5,9 +5,9 @@ Tauri app: Rust backend in `src-tauri/`, React/TypeScript frontend in `src/`.
 ## Verification commands
 
 - Rust library suite: `cd src-tauri && cargo test --lib` (current checkpoint:
-  1261 passed, 0 failed, 34 ignored)
+  1265 passed, 0 failed, 34 ignored)
 - Rust check: `cd src-tauri && cargo check --lib`
-- Frontend tests: `npx vitest run` (1289 passed, 30 skipped); focused:
+- Frontend tests: `npx vitest run` (1351 passed, 30 skipped); focused:
   `npx vitest run src/components/ToolControls.test.tsx`
 - Typecheck: `npm run typecheck` (`tsc --noEmit`)
 
@@ -69,6 +69,10 @@ Tauri app: Rust backend in `src-tauri/`, React/TypeScript frontend in `src/`.
   Contract and palette notes: `docs/RENDERING.md`.
 - Activity row geometry (icon | label | result | arrow) lives only in
   `src/activity.css`, imported last. Do not add row layout to other sheets.
+- What a step says comes from `src/lib/toolWords.ts`, for drafts, rows, groups,
+  the status line and approvals. A test fails when a built-in tool has no words.
+- An approval shows a request through `src/lib/approvalPreview.ts`. Put whatever it
+  has no readable form for into `rest`, so nothing is approved unseen.
 - Git views refresh through `src/lib/gitSync.ts` (`useGitSync`, `useAutoSync`).
   Do not add separate polling to a panel. Background reloads stay silent.
 - Interface text calls the saved item a **thread**. "Chat" names only the surface
@@ -77,6 +81,14 @@ Tauri app: Rust backend in `src-tauri/`, React/TypeScript frontend in `src/`.
   `New conversation` is data (`UNTITLED`); show titles through `historyTitle`.
 - A page of a transcript is not always the latest one. While
   `transcript.loadNewer` is set, nothing may act on "the latest turn".
+- Bookmarks go through `lib/bookmarks.ts`. Another window may write at any time,
+  so never keep a copy of them; read again or subscribe.
+- A settings control the search should open is listed in `settings/controls.ts`
+  by its label. A test fails when the page renames it.
+- A provider test in the editor uses the draft (`draft_connection`). A saved key
+  is only used for the URL and API format it was saved for.
+- Native smoke scripts choose tools through `scripts/smoke-tools.mjs`. A test
+  fails when a script looks for a class the app no longer renders.
 - A palette command that cannot run gives its reason in `disabled`
   (`lib/paletteCommands.ts`). Trashed threads and side chats never appear there.
 - Search text comes from `message_text()` (`store/search.rs`). Attachment data
@@ -121,3 +133,15 @@ Tauri app: Rust backend in `src-tauri/`, React/TypeScript frontend in `src/`.
   and pre-text waiting). Do not re-add a text-streaming `Writing` indicator
   during future migrations or UI refactors unless the user explicitly asks for
   it again.
+
+## Removed "Response details" panel — do not restore
+
+- The user explicitly removed the expandable `Response details` panel below
+  assistant replies (`ResponseMetrics` / `.response-metrics`: rates, token
+  counts and timings) on 30 December 2026 because it cluttered the chat. Do not
+  add it, or an equivalent per-message metrics display, to the chat or the side
+  chat unless the user explicitly asks for it again.
+- Response metrics are still recorded and stored with each message
+  (`message.metrics`). Only the display was removed; keep the recording.
+- Older plans and reports that describe the panel are historical evidence, not
+  instructions to restore it.

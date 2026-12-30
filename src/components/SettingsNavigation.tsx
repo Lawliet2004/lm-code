@@ -1,13 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import type { Page } from './Sidebar';
+import { matchControls, type SettingsControl } from '../settings/controls';
 import { getSettingsNavItem, SETTINGS_GROUPS, SETTINGS_REGISTRY } from '../settings/registry';
 import { useManaged } from '../enterprise/status';
 
 
 const UNLABELED_GROUPS = new Set<string>(['General', 'System']);
 
-export function SettingsNavigation({ page, onPage }: { page: Page; onPage: (page: Page) => void }) {
+export function SettingsNavigation({ page, onPage, onControl }: {
+  page: Page;
+  onPage: (page: Page) => void;
+  /** Opens a page at one of its controls. */
+  onControl?: (control: SettingsControl) => void;
+}) {
   const [query, setQuery] = useState('');
   const input = useRef<HTMLInputElement>(null);
   const navigation = useRef<HTMLElement>(null);
@@ -57,6 +63,27 @@ export function SettingsNavigation({ page, onPage }: { page: Page; onPage: (page
 
   // The list is grouped, so its first row is not always the first match.
   const visible = SETTINGS_GROUPS.flatMap((group) => filtered.filter((item) => item.group === group));
+  const controls = onControl ? matchControls(trimmedQuery) : [];
+  // Typing a page's name means the page. Anything else is more likely a control.
+  const namesPage = visible.some((item) => {
+    const name = `${item.label} ${item.navLabel ?? ''}`.toLowerCase();
+    return terms.every((term) => name.includes(term));
+  });
+  const controlResults = controls.length > 0 && (
+    <div className="settings-navigation-group" key="controls">
+      <p className="settings-group-heading">Settings</p>
+      {controls.map((control) => {
+        const place = getSettingsNavItem(control.page)?.label ?? '';
+        return (
+          <button key={`${control.page}-${control.label}`} type="button" className="settings-control-result"
+            aria-label={`${control.label}, in ${place}`} onClick={() => onControl?.(control)}>
+            <span>{control.label}</span>
+            <small>{place}</small>
+          </button>
+        );
+      })}
+    </div>
+  );
 
   return (
     <aside className="settings-sidebar" aria-label="Settings">
@@ -76,9 +103,10 @@ export function SettingsNavigation({ page, onPage }: { page: Page; onPage: (page
               event.preventDefault();
               event.stopPropagation();
               setQuery('');
-            } else if (event.key === 'Enter' && trimmedQuery && filtered.length) {
+            } else if (event.key === 'Enter' && trimmedQuery && (visible.length || controls.length)) {
               event.preventDefault();
-              onPage(visible[0].page);
+              if (controls.length && !namesPage) onControl?.(controls[0]);
+              else onPage(visible[0].page);
             } else if (event.key === 'ArrowDown') {
               event.preventDefault();
               navigation.current?.querySelector('button')?.focus();
@@ -115,6 +143,7 @@ export function SettingsNavigation({ page, onPage }: { page: Page; onPage: (page
           else buttons[next]?.focus();
         }}
       >
+        {!namesPage && controlResults}
         {SETTINGS_GROUPS.map((group) => {
           const items = filtered.filter((item) => item.group === group);
           if (items.length === 0) return null;
@@ -146,7 +175,8 @@ export function SettingsNavigation({ page, onPage }: { page: Page; onPage: (page
             </div>
           );
         })}
-        {filtered.length === 0 && (
+        {namesPage && controlResults}
+        {filtered.length === 0 && controls.length === 0 && (
           <div className="settings-no-results" role="status">
             No settings found for &ldquo;{query.trim()}&rdquo;.
             <button

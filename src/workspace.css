@@ -1679,10 +1679,6 @@ a.web-source-link::after { content: ''; position: absolute; inset: 0; border-rad
 .web-source-domain { color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .web-source-open { color: var(--muted); opacity: 0; flex-shrink: 0; transition: opacity .12s ease; }
 .web-source:hover .web-source-open, .web-source:focus-within .web-source-open { opacity: 1; }
-.command-run-card .web-technical-details > summary { display: flex; align-items: center; gap: 6px; padding: 8px 14px; border-top: 1px solid var(--border); font-size: 12px; color: var(--secondary); cursor: pointer; list-style: none; }
-.command-run-card .web-technical-details > summary::-webkit-details-marker { display: none; }
-.command-run-card .web-technical-details > summary::after { content: ''; width: 5px; height: 5px; margin-left: auto; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(45deg); }
-.command-run-card .web-technical-details[open] > summary::after { transform: rotate(225deg); }
 .answer-source-snippet { margin: 3px 0 0; color: var(--secondary); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
 .answer-sources ol.web-source-list { padding: 0; gap: 4px; }
 .answer-sources .web-source { align-items: start; }
@@ -1718,18 +1714,19 @@ a.web-source-link::after { content: ''; position: absolute; inset: 0; border-rad
 .sidechat-empty h3 { margin: 0; font-size: 14px; font-weight: 600; color: var(--text); }
 .sidechat-empty p { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
 
-.sidechat-messages { display: flex; flex-direction: column; gap: 14px; padding: 4px 0 8px; }
+/* The space at the sides holds the hover background of the rows. */
+.sidechat-messages { display: flex; flex-direction: column; gap: 14px; padding: 4px 8px 8px; }
 .sidechat-message { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: 13.5px; line-height: 1.55; color: var(--text); }
 .sidechat-message-user { padding: 10px 13px; border-radius: 14px 14px 4px 14px; background: var(--hover); border: 0; align-self: flex-end; max-width: 90%; }
-.sidechat-message-assistant { padding: 2px 2px; }
+.sidechat-message-assistant { padding-block: 2px; }
 .sidechat-message-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .sidechat-message-byline { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; color: var(--secondary); }
 .sidechat-message-byline .chat-mark, .sidechat-message-byline svg { width: 14px; height: 14px; flex-shrink: 0; }
 .sidechat-copy { width: 22px; height: 22px; border-radius: var(--radius-xs); color: var(--muted); opacity: 0.75; }
 .sidechat-copy:hover { opacity: 1; color: var(--text); }
 .sidechat-message .markdown { font-size: 13.5px; }
-/* Borrows the transcript's row design from activity.css. */
-.sidechat-tool { min-width: 0; --chat-font-size: 14px; }
+/* The main thread's work log, at this panel's size. See activity.css. */
+.sidechat-work { min-width: 0; --chat-font-size: 13.5px; }
 
 
 .sidechat-jump { align-self: center; display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: var(--radius-pill); background: var(--elevated); border: 1px solid var(--border-strong); color: var(--text); font-size: 11.5px; box-shadow: var(--shadow-sm); cursor: pointer; }
@@ -1845,7 +1842,6 @@ a.web-source-link::after { content: ''; position: absolute; inset: 0; border-rad
 .message-attachment-btn:focus-visible { outline: 2px solid var(--focus-border); outline-offset: 1px; }
 .file-result-open-sidebar { display: inline-flex; align-items: center; justify-content: center; padding: 2px 4px; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--muted); cursor: pointer; transition: color var(--dur) var(--ease), background-color var(--dur) var(--ease); }
 .file-result-open-sidebar:hover { color: var(--text); background: var(--hover); }
-.diff-sidebar-action { display: flex; justify-content: flex-end; padding: 4px 8px; border-bottom: 1px solid var(--border); background: var(--code-header-bg); }
 
 /* Universal right-sidebar file viewers (image, spreadsheet, word, presentation, media, archive, binary) */
 .sidebar-image-zoom { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--overlay); padding: 1px 3px; }

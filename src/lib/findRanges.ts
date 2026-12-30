@@ -47,11 +47,23 @@ export function textRanges(root: Element, query: string): Range[] {
   return ranges;
 }
 
-/** Progress notes of a reply are rendered on their own, under a derived ID. */
-export function messageRanges(container: Element, messageId: string, query: string): Range[] {
-  return Array.from(container.querySelectorAll<HTMLElement>('[data-message-id]'))
-    .filter(node => node.dataset.messageId === messageId || node.dataset.messageId?.startsWith(`${messageId}-round-`))
-    .flatMap(node => textRanges(node, query));
+/** The rendered elements of each message, in reading order. */
+export type MessageIndex = ReadonlyMap<string, HTMLElement[]>;
+
+/** Reads the document once, however many messages are looked up after it.
+ * Progress notes of a reply are rendered on their own, under a derived ID. */
+export function indexMessages(container: Element): MessageIndex {
+  const index = new Map<string, HTMLElement[]>();
+  for (const node of container.querySelectorAll<HTMLElement>('[data-message-id]')) {
+    const id = node.dataset.messageId!.replace(/-round-\d+$/, '');
+    const nodes = index.get(id);
+    if (nodes) nodes.push(node); else index.set(id, [node]);
+  }
+  return index;
+}
+
+export function messageRanges(index: MessageIndex, messageId: string, query: string): Range[] {
+  return index.get(messageId)?.flatMap(node => textRanges(node, query)) ?? [];
 }
 
 const ALL = 'thread-find';

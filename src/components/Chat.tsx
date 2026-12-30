@@ -7,13 +7,17 @@ import { useFindInThread } from '../hooks/useFindInThread';
 import { VirtualTurns, type TurnWindow } from './VirtualTurns';
 import { usePromptStash } from '../hooks/usePromptStash';
 const PromptStashMenu = lazy(() => import('./PromptStashMenu').then(m => ({ default: m.PromptStashMenu })));
+import { useComposerSuggestions } from '../hooks/useComposerSuggestions';
 import { useDraftHistory } from '../hooks/useDraftHistory';
+import { usePasteFiles } from '../hooks/usePasteFiles';
 import { FollowUpQueue } from './FollowUpQueue';
 import { ChatMark } from './ChatMark';
 import { COMPACT_EFFORT_LABELS, computeAccountBadges, formatCompactModelName, resolveApiProviderBrand, resolveModelInfo, transientAgentError } from '../lib/providerHub';
 import { ProviderIcon } from '../settings/providers/ProviderIcon';
-import { toolKindOf, toolRecord } from '../lib/toolActivity';
+import { toolRecord } from '../lib/toolActivity';
+import { statusWords } from '../lib/toolWords';
 import { reduceTurnItems } from '../lib/turnItems';
+import { turnKey } from '../lib/turnKeys';
 import { useTranscript } from '../hooks/useTranscript';
 import { useStableList } from '../hooks/useStableList';
 import { ImageLightboxAttachContext, ImagePreviewDialog, type EditedImageAttachInput } from './ImageLightbox';
@@ -23,51 +27,39 @@ import { ArrowDown, ArrowUp, Clock, GitBranch, Mic, Play, Square, Upload, X } fr
 import { collectKnownFiles, sameFileMap } from '../lib/fileLinks';
 import { useSidebarRouter } from '../lib/sidebarContext';
 import { friendlyResponseError } from '../lib/friendlyError';
-import { attachmentAccept, clipboardImageToFile, composeMessage, extractClipboardFiles, extractDroppedFiles, hasClipboardImageUri, isFileDrag, readAttachment, type Attachment } from '../lib/attachments';
+import { attachmentAccept, clipboardImageToFile, composeMessage, extractDroppedFiles, isFileDrag, readAttachment, type Attachment } from '../lib/attachments';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 import { GIT_BRANCH_CHANGED_EVENT } from '../lib/gitEvents';
 import { prefersReducedMotion } from '../lib/appearance';
 import { afterMotion } from '../lib/motion';
-import type { Message, Project, ContextUsage, ModelSelection, ProviderConnection, PreflightBreakdown, ToolSelection, ExternalHarnessConfig, FavoriteModel, HarnessDetectionStatus, HarnessKind, HarnessSelectionChange, SkillView, VoiceStateSnapshot } from '../lib/types';
+import type { Message, Project, ContextUsage, ModelSelection, ProviderConnection, PreflightBreakdown, ToolSelection, ExternalHarnessConfig, FavoriteModel, HarnessDetectionStatus, HarnessKind, HarnessSelectionChange, VoiceStateSnapshot } from '../lib/types';
 import { HarnessModelPicker } from './HarnessModelPicker';
 import { ProjectPicker } from './ProjectPicker';
 import { ComposerTools } from './ComposerTools';
 import { activityTools } from '../lib/activityTools';
-import { protectPaste } from '../lib/contextTransfer';
 import { QuotaRecovery } from './QuotaRecovery';
 import { useSessionActivity } from '../hooks/useSessionActivity';
-import { isModelActivity, pauseHiddenMotion, ThinkingIndicator } from './ActivityIndicator';
-import { LiveToolRow } from './LiveToolRow';
+import { isModelActivity, pauseHiddenMotion } from './ActivityIndicator';
+import { LiveStatus } from './LiveStatus';
+import type { LiveWords } from './ActivityTimeline';
 import { ContextControl } from './ContextControl';
-import { isPlanStateTool, PlanChecklist, todosFromPlanEvents, useConversationTodos } from './PlanChecklist';
+import { PlanChecklist, todosFromPlanEvents, useConversationTodos } from './PlanChecklist';
 import { TurnNavigator } from './TurnNavigator';
-const ConversationTurn = lazy(() => import('./ConversationTurn').then(m => ({ default: m.ConversationTurn })));
-const MessageBody = lazy(() => import('./ConversationTurn').then(m => ({ default: m.MessageBody })));
+import { transcriptCode } from './transcriptCode';
+const ConversationTurn = transcriptCode.component('ConversationTurn');
+const MessageBody = transcriptCode.component('MessageBody');
 const CanvasPanel = lazy(() => import('./CanvasPanel').then(m => ({ default: m.CanvasPanel })));
 import { artifactVersions, extractArtifacts, findArtifact } from '../lib/canvas';
 import type { PendingTurn, RunRecord, SessionEvent, TaskOutcome } from '../lib/types';
 import { usePresentationMode } from '../hooks/usePresentationMode';
 import { usePopoverFit } from '../hooks/usePopoverFit';
-import { availableToConnectedAgents, matchSlashCommands, parseLeadingSlashCommand, stripLeadingSketchCommand, type KnowledgeSlashCommand } from '../knowledge/artifacts/slashCommands';
-import { extractFileMentions, findActiveMention, formatMentionPath, normalizeMentionPath, rankWorkspaceSuggestions, removeFileMention } from '../lib/mentions';
+import { parseLeadingSlashCommand, stripLeadingSketchCommand, type KnowledgeSlashCommand } from '../knowledge/artifacts/slashCommands';
+import { removeFileMention } from '../lib/mentions';
 import { useChatSettings } from '../lib/chatSettings';
 import { nextSketchFilename, type SketchElement, type SketchRenderResult } from '../lib/sketch';
 const SketchPad = lazy(() => import('./SketchPad').then(module => ({ default: module.SketchPad })));
 import { SelectionQuoteToolbar } from './SelectionQuoteToolbar';
 import { MAX_QUOTES_PER_DRAFT, appendQuote, prependQuotesToDraft, type QuotedSelection } from '../lib/quotes';
-
-const ACTIVITY_STATE_LABELS: Record<string, string> = {
-  Preparing: 'Preparing',
-  ExecutingTools: 'Using tools',
-  queued: 'Queued',
-  generating: 'Writing',
-  awaiting_approval: 'Needs approval',
-  Streaming: 'Writing',
-};
-
-function activityStateLabel(state: string) {
-  return ACTIVITY_STATE_LABELS[state] ?? state.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ');
-}
 
 const EMPTY_ATTACHMENTS: Attachment[] = [];
 const EMPTY_QUOTES: QuotedSelection[] = [];
@@ -172,10 +164,6 @@ interface Props {
   onOpenReview?: (turn: import('./TurnReview').TurnReviewData) => void;
   onForkMessage?: (messageId: string) => void;
   forkBusy?: boolean;
-}
-
-function singleLineText(value: string): string {
-  return value.replace(/\s+/g, ' ').trim();
 }
 
 export const Chat = memo(function Chat({
@@ -434,15 +422,6 @@ export const Chat = memo(function Chat({
   const fileInput = useRef<HTMLInputElement>(null);
   const reading = useRef(false);
   const dragDepth = useRef(0);
-  const pasteHandled = useRef(false);
-  const pasteFallbackTimer = useRef<number | null>(null);
-  useEffect(() => () => {
-    if (pasteFallbackTimer.current !== null) {
-      window.clearTimeout(pasteFallbackTimer.current);
-      pasteFallbackTimer.current = null;
-    }
-  }, [draftOwner]);
-
   async function attach(files: File[]) {
     if (reading.current || loading || disabled || (!generating && submitting.current.has(draftOwner))) return;
     if (attachments.length + files.length > 8) {
@@ -479,56 +458,11 @@ export const Chat = memo(function Chat({
     }
   }
 
-  function isOtherEditableTarget(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false;
-    if (target === input.current) return false;
-    return Boolean(target.closest('input, textarea, [contenteditable="true"], [contenteditable=""]'));
-  }
-
-  function handlePaste(event: React.ClipboardEvent) {
-    if (isOtherEditableTarget(event.target)) return;
-    pasteHandled.current = true;
-    if (pasteFallbackTimer.current !== null) {
-      window.clearTimeout(pasteFallbackTimer.current);
-      pasteFallbackTimer.current = null;
-    }
-    protectPaste(event, setDraft, setAttachmentError);
-    if (event.defaultPrevented) return;
-    const files = extractClipboardFiles(event.clipboardData);
-    if (files.length) {
-      event.preventDefault();
-      void attach(files);
-      return;
-    }
-    const plainText = typeof event.clipboardData?.getData === 'function' ? event.clipboardData.getData('text/plain') : '';
-    const uriListHasImage = hasClipboardImageUri(event.clipboardData);
-    if (nativeAvailable && (!plainText.trim() || uriListHasImage)) {
-      if (uriListHasImage) event.preventDefault();
-      void attachFromNativeClipboard();
-    }
-  }
-
-  function handlePasteShortcut(event: React.KeyboardEvent) {
-    if (!nativeAvailable || event.defaultPrevented || event.nativeEvent.isComposing || isOtherEditableTarget(event.target)) return;
-    const key = event.key.toLowerCase();
-    const isPaste =
-      ((event.ctrlKey || event.metaKey) && !event.altKey && key === 'v') ||
-      (event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && event.key === 'Insert');
-    if (!isPaste) return;
-    pasteHandled.current = false;
-    if (pasteFallbackTimer.current !== null) window.clearTimeout(pasteFallbackTimer.current);
-    pasteFallbackTimer.current = window.setTimeout(() => {
-      pasteFallbackTimer.current = null;
-      if (!pasteHandled.current) {
-        pasteHandled.current = true;
-        void attachFromNativeClipboard();
-      }
-    }, 50);
-  }
-
+  const input = useRef<HTMLTextAreaElement>(null);
   const [localDraft, setLocalDraft] = useState('');
   const draft = controlledDraft ?? localDraft;
   const setDraft = onDraftChange ?? setLocalDraft;
+  const { handlePaste, handlePasteShortcut } = usePasteFiles({ owner: draftOwner, input, setDraft, onError: setAttachmentError, attach, attachFromNativeClipboard });
   const history = useDraftHistory(draftOwner, draft, setDraft);
   const chatSettings = useChatSettings();
   const [sketchOpen, setSketchOpen] = useState(false);
@@ -590,139 +524,15 @@ export const Chat = memo(function Chat({
     setSketchOpen(false);
     setSketchError('');
   }, [conversationKey]);
-  const [slashIndex, setSlashIndex] = useState(0);
-  const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
-  const slashMatches = useMemo(() => matchSlashCommands(draft), [draft]);
-  const slashSkillQuery = useMemo(() => {
-    const trimmed = draft.trimStart();
-    if (!chatSettings.showSkillsInSlashMenu || !trimmed.startsWith('/') || /\s/.test(trimmed)) return null;
-    return trimmed.slice(1).toLowerCase();
-  }, [chatSettings.showSkillsInSlashMenu, draft]);
-
-  // @ file mention and $ skill mention autocomplete (cursor-aware)
-  const [caret, setCaret] = useState<number>(draft.length);
-  const pendingCaretRef = useRef<number | null>(null);
-  const effectiveCaret = Math.min(draft.length, Math.max(0, caret));
-  const mentionMatch = useMemo(
-    () => findActiveMention(draft, effectiveCaret),
-    [draft, effectiveCaret],
-  );
-  const mentionedFiles = useMemo(
-    () => extractFileMentions(draft, knownFiles, 8),
-    [draft, knownFiles],
-  );
-  const [mentionIndex, setMentionIndex] = useState(0);
-  const [mentionDismissedFor, setMentionDismissedFor] = useState<string | null>(null);
-  const [rawFilePaths, setRawFilePaths] = useState<string[]>([]);
-  const [skillCatalog, setSkillCatalog] = useState<SkillView[] | null>(null);
-
-  useEffect(() => {
-    const pos = pendingCaretRef.current;
-    if (pos === null || !input.current) return;
-    pendingCaretRef.current = null;
-    input.current.focus();
-    try {
-      input.current.setSelectionRange(pos, pos);
-    } catch { /* Ignore in non-supporting environments. */ }
-    setCaret(pos);
-  }, [draft]);
-
-  useEffect(() => {
-    if (!mentionMatch || mentionMatch.trigger !== '@' || !nativeAvailable || !projectPath || typeof api.workspaceSearch !== 'function') {
-      setRawFilePaths([]);
-      return;
-    }
-    const query = normalizeMentionPath(mentionMatch.query);
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      void api.workspaceSearch(query || '.', projectPath).then(res => {
-        if (cancelled) return;
-        const files = (res?.results ?? [])
-          .filter(item => item.kind !== 'directory')
-          .map(item => item.path);
-        setRawFilePaths(files);
-      }).catch(() => { if (!cancelled) setRawFilePaths([]); });
-    }, 100);
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, [mentionMatch?.trigger, mentionMatch?.query, projectPath]);
-
-  useEffect(() => {
-    const wantsSkills = (mentionMatch?.trigger === '$' || slashSkillQuery !== null) && skillCatalog === null;
-    if (!wantsSkills || !nativeAvailable || typeof api.listSkills !== 'function') return;
-    let cancelled = false;
-    void api.listSkills().then(list => {
-      if (!cancelled) setSkillCatalog(Array.isArray(list) ? list : []);
-    }).catch(() => { if (!cancelled) setSkillCatalog([]); });
-    return () => { cancelled = true; };
-  }, [mentionMatch?.trigger, slashSkillQuery, skillCatalog]);
-
   const connectedAgent = activeHarness !== 'lmcode';
-  const slashPopoverRef = useRef<HTMLDivElement>(null);
-  const mentionPopoverRef = useRef<HTMLDivElement>(null);
-  const slashItems = useMemo(() => {
-    const available = connectedAgent ? slashMatches.filter(availableToConnectedAgents) : slashMatches;
-    const commands = available.map(command => ({
-      kind: 'command' as const,
-      key: command.command,
-      command,
-      label: command.command,
-      tag: undefined as string | undefined,
-      description: singleLineText(command.description),
-    }));
-    // LM Code's skills run in its own API loop. A connected agent has its own.
-    if (slashSkillQuery === null || connectedAgent) return commands;
-    const skills = (skillCatalog ?? [])
-      .filter(s => `${s.id} ${s.description}`.toLowerCase().includes(slashSkillQuery))
-      .slice(0, 6)
-      .map(skill => ({
-        kind: 'skill' as const,
-        key: `skill:${skill.id}`,
-        skillId: skill.id,
-        label: `/${skill.id}`,
-        tag: 'Skill',
-        description: singleLineText(skill.description),
-      }));
-    return [...commands, ...skills];
-  }, [slashMatches, slashSkillQuery, skillCatalog, connectedAgent]);
-  const showSlashPopover = !generating && !loading && slashItems.length > 0 && slashDismissedFor !== draft;
-  const activeSlashIndex = slashItems.length ? Math.min(slashIndex, slashItems.length - 1) : 0;
-
-  const mentionSuggestions = useMemo<{ label: string; detail?: string; inChat?: boolean }[]>(() => {
-    if (!mentionMatch) return [];
-    if (mentionMatch.trigger === '@') {
-      if (!projectPath) return [];
-      return rankWorkspaceSuggestions(rawFilePaths, mentionMatch.query, knownFiles, 8).map(item => {
-        const { dir } = formatMentionPath(item.path);
-        return { label: item.path, detail: dir, inChat: item.inChat };
-      });
-    }
-    if (connectedAgent) return [];
-    const q = mentionMatch.query.toLowerCase();
-    return (skillCatalog ?? [])
-      .filter(s => `${s.id} ${s.description}`.toLowerCase().includes(q))
-      .slice(0, 8)
-      .map(s => ({ label: s.id, detail: singleLineText(s.description) }));
-  }, [mentionMatch, projectPath, rawFilePaths, knownFiles, skillCatalog, connectedAgent]);
-
-  const showNoProjectMentionHint = !showSlashPopover && !loading && mentionMatch?.trigger === '@' && !projectPath && mentionDismissedFor !== draft;
-  const showMentionPopover = !showSlashPopover && !loading && Boolean(mentionMatch) && mentionSuggestions.length > 0 && mentionDismissedFor !== draft;
-  const activeMentionIndex = mentionSuggestions.length ? Math.min(mentionIndex, mentionSuggestions.length - 1) : 0;
-
-  useEffect(() => {
-    if (!showSlashPopover) return;
-    const active = slashPopoverRef.current?.querySelector<HTMLElement>('.kw-slash-option.is-active');
-    if (active && typeof active.scrollIntoView === 'function') {
-      active.scrollIntoView({ block: 'nearest' });
-    }
-  }, [showSlashPopover, activeSlashIndex]);
-
-  useEffect(() => {
-    if (!showMentionPopover) return;
-    const active = mentionPopoverRef.current?.querySelector<HTMLElement>('.kw-slash-option.is-active');
-    if (active && typeof active.scrollIntoView === 'function') {
-      active.scrollIntoView({ block: 'nearest' });
-    }
-  }, [showMentionPopover, activeMentionIndex]);
+  const {
+    slashItems, activeSlashIndex, showSlashPopover, slashPopoverRef, setSlashIndex, setSlashDismissedFor,
+    mentionMatch, mentionSuggestions, activeMentionIndex, showMentionPopover, showNoProjectMentionHint, mentionPopoverRef, setMentionIndex, setMentionDismissedFor,
+    mentionedFiles, setCaret, applyMention, insertShortcut,
+  } = useComposerSuggestions({
+    draft, setDraft, input, generating, loading: Boolean(loading), projectPath, knownFiles, connectedAgent,
+    showSkills: chatSettings.showSkillsInSlashMenu,
+  });
 
   function openSketchPadFromDraft() {
     setSketchError('');
@@ -759,40 +569,6 @@ export const Chat = memo(function Chat({
     input.current?.focus();
   }
 
-  function insertShortcut(key: '@' | '$' | '/') {
-    const el = input.current;
-    const pos = el?.selectionStart ?? draft.length;
-    const before = draft.slice(0, pos);
-    const after = draft.slice(el?.selectionEnd ?? pos);
-    const leadSpace = before && !/\s$/.test(before) ? ' ' : '';
-    const next = `${before}${leadSpace}${key}${after}`;
-    pendingCaretRef.current = before.length + leadSpace.length + key.length;
-    setDraft(next);
-    el?.focus();
-  }
-
-  function applyMention(item: { label: string }) {
-    if (!mentionMatch) return;
-    const before = draft.slice(0, mentionMatch.start);
-    const after = draft.slice(mentionMatch.end);
-    const inserted = `${mentionMatch.trigger}${item.label}`;
-    const trailing = after && /^\s/.test(after) ? '' : ' ';
-    const next = `${before}${inserted}${trailing}${after}`;
-    pendingCaretRef.current = before.length + inserted.length + trailing.length;
-    setDraft(next);
-    input.current?.focus();
-  }
-
-  useEffect(() => {
-    setSlashIndex(0);
-    setMentionIndex(0);
-    if (slashDismissedFor && slashDismissedFor !== draft) {
-      setSlashDismissedFor(null);
-    }
-    if (mentionDismissedFor && mentionDismissedFor !== draft) {
-      setMentionDismissedFor(null);
-    }
-  }, [draft, slashDismissedFor, mentionDismissedFor]);
   const [preflightIssue, setPreflightIssue] = useState('');
   const [contextPreview, setContextPreview] = useState<{ owner: string; breakdown: PreflightBreakdown } | null>(null);
   const preflight = contextPreview?.owner === draftOwner ? contextPreview.breakdown : undefined;
@@ -814,7 +590,6 @@ export const Chat = memo(function Chat({
     target.focus({ preventScroll: true });
     viewport.scrollTo({ top, behavior: target.closest('.virtual-turns') || prefersReducedMotion() ? 'instant' : 'smooth' });
   }, []);
-  const input = useRef<HTMLTextAreaElement>(null);
   const submitting = useRef(new Set<string>());
   const stash = usePromptStash(draftOwner, { draft, attachments, quotes },
     Boolean(loading || disabled || readingFiles), next => {
@@ -959,14 +734,35 @@ export const Chat = memo(function Chat({
     }
   }
 
-  const handleTranscriptScroll = useCallback(() => {
+  const isFollowing = useCallback(() => follow.current, []);
+  // Where the app itself last scrolled to. A scroll event reports that move one
+  // frame later, when newer content may already sit below it. Only a position
+  // the app did not choose says what the reader wants.
+  const aligned = useRef(NaN);
+  const seen = useRef<{ height: number; view: number } | null>(null);
+  const jumping = useRef(false);
+  const floor = useRef<HTMLDivElement>(null);
+  const settleFollow = useCallback(() => {
     const element = scroll.current;
     if (!element) return;
     const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
-    if (distance <= 1) browsingTurns.current = false;
-    const isNearBottom = distance <= 1 || (!browsingTurns.current && distance < 120);
-    follow.current = isNearBottom;
-    setShowJumpToLatest(prev => (prev === !isNearBottom ? prev : !isNearBottom));
+    if (distance <= 1) browsingTurns.current = jumping.current = false;
+    follow.current = distance <= 1 || jumping.current || (!browsingTurns.current && distance < 24);
+    setShowJumpToLatest(!follow.current);
+  }, []);
+  const handleTranscriptScroll = useCallback(() => {
+    const element = scroll.current;
+    if (!element) return;
+    // Content that changed since the last layout can clamp or strand the
+    // position by itself. The observer below brings the end back into view.
+    const resized = seen.current && (seen.current.height !== element.scrollHeight || seen.current.view !== element.clientHeight);
+    if (follow.current && (resized || Math.abs(element.scrollTop - aligned.current) <= 1)) return;
+    settleFollow();
+  }, [settleFollow]);
+  const leaveEnd = useCallback(() => {
+    if (!scroll.current?.scrollTop) return;
+    browsingTurns.current = true;
+    follow.current = jumping.current = false;
   }, []);
 
   useLayoutEffect(() => {
@@ -985,17 +781,44 @@ export const Chat = memo(function Chat({
     const viewport = scroll.current;
     const content = messagesRef.current;
     if (!viewport || !content) return;
-    const align = () => {
-      if (!follow.current || browsingTurns.current) return;
-      const bottom = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
-      if (Math.abs(viewport.scrollTop - bottom) > 1) viewport.scrollTop = bottom;
+    // WebKit can lay the page out halfway through replacing a row. For that
+    // moment the thread is a row shorter, and the position is pulled up to fit,
+    // as if the reader had scrolled. The floor holds the last known end in place
+    // until the new one has been measured.
+    let held = 0;
+    const measure = () => {
+      if (!floor.current) return;
+      let end = viewport.scrollHeight;
+      if (held && end <= held) {
+        floor.current.style.height = '0px';
+        end = viewport.scrollHeight;
+      }
+      held = end > viewport.clientHeight ? end : 0;
+      floor.current.style.height = `${held}px`;
     };
+    const align = () => {
+      const bottom = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+      if (!follow.current || browsingTurns.current) {
+        // Content that shrank may have brought the end into view.
+        if (bottom - viewport.scrollTop <= 1) settleFollow();
+        return;
+      }
+      if (Math.abs(viewport.scrollTop - bottom) > 1) viewport.scrollTop = bottom;
+      aligned.current = bottom ? viewport.scrollTop : NaN;
+    };
+    measure();
     align();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(align);
+    // The next thread, or the home page, starts from its own height.
+    const release = () => { if (floor.current) floor.current.style.height = '0px'; };
+    if (typeof ResizeObserver === 'undefined') return release;
+    const observer = new ResizeObserver(() => {
+      measure();
+      seen.current = { height: viewport.scrollHeight, view: viewport.clientHeight };
+      align();
+    });
     observer.observe(content);
     observer.observe(viewport);
-    return () => observer.disconnect();
+    return () => { observer.disconnect(); release(); };
   }, [conversationKey, loading, Boolean(messages.length || generating || pendingTurn)]);
 
   const lastHeightMeasureRef = useRef<{ key: string; lines: number; len: number }>({ key: '', lines: 0, len: 0 });
@@ -1149,44 +972,18 @@ export const Chat = memo(function Chat({
     : '';
   const shortModelDisplay = formatCompactModelName(modelLabel.replace(/^.*? · /, ''));
   const chooseAgent = () => connected.length ? openPicker(connected[0].id) : onConfigureHarnesses?.();
-  // Provider heartbeats accompany every text and reasoning delta.
-  const heartbeat = external && liveActivity?.activity === `Running ${accountName}…`;
   const waiting = liveActivity?.state === 'awaiting_approval' || liveActivity?.state === 'queued';
-  const genericActivity = !waiting && isModelActivity(liveActivity?.activity, external ? accountName : undefined);
   const currentTurn = turns[turns.length - 1] ?? [];
-  const streamingAnswer = [...currentTurn].reverse().find(message => message.role === 'assistant' && message.status === 'streaming');
-  const answerHasText = Boolean(streamingAnswer?.content.trim());
-  const reasoningIsVisible = genericActivity && Boolean(streamingAnswer?.reasoning.trim()) && !answerHasText;
   const currentEvents = turnActivity[turns.length - 1];
   const currentItems = useMemo(() => reduceTurnItems(currentEvents ?? []), [currentEvents]);
   const currentToolMessages = useStableList(currentTurn.filter(message => message.role === 'tool'));
   const currentTools = useMemo(() => activityTools(currentEvents ?? [], currentToolMessages, currentItems, generating), [currentEvents, currentToolMessages, currentItems, generating]);
   const awaitingApproval = currentTools.some(tool => tool.status === 'streaming' && toolRecord(tool).request?.decision === 'pending');
-  const working = generating && (currentTools.some(tool => tool.status === 'streaming') ||
-    currentItems.some(item => item.kind === 'tool' && item.status === 'running'));
-  // Native chat can report the same action through its status and tool stream.
-  // Keep the status available until the corresponding transcript row arrives.
-  const toolStatus = /^(Executing|Running|Finished) (\S+)$/.exec(liveActivity?.activity ?? '');
-  const toolIsActive = toolStatus?.[1] !== 'Finished';
-  const toolPhase = /^executing[ _]?tools$/i.test(liveActivity?.state ?? '');
-  const runningCommand = !genericActivity && !waiting && toolIsActive && (toolStatus
-    ? toolKindOf(toolStatus[2].replace(/[… .]+$/, '')) === 'command'
-    : toolPhase || /^Running /i.test(liveActivity?.activity ?? ''));
-  const toolInProgress = generating && !isHome && !waiting && (working || toolPhase || runningCommand);
-  const toolStatusCovered = toolStatus && !isPlanStateTool(toolStatus[2]) && currentTools.some(message => {
-    if ((message.status === 'streaming') !== toolIsActive) return false;
-    const record = toolRecord(message);
-    return (record.request ?? record).name === toolStatus[2];
-  });
-  const showLiveStatus = generating && !toolStatusCovered && !awaitingApproval &&
-    !(working && (genericActivity || toolPhase || runningCommand || liveActivity?.activity?.startsWith('Running '))) &&
-    !(genericActivity && (answerHasText || reasoningIsVisible));
-  const betweenTools = genericActivity && currentTools.length > 0;
-  const phase = !genericActivity && liveActivity?.state ? activityStateLabel(liveActivity.state) : '';
-  const liveLabel = waiting ? liveActivity?.activity || phase
-    : betweenTools ? 'Working'
-    : heartbeat || liveActivity?.activity?.startsWith('Thinking') ? 'Thinking'
-    : genericActivity ? 'Writing the answer' : liveActivity?.activity?.replace(/^(Running|Executing)\s+/i, '') || 'Working';
+  // Provider heartbeats accompany every token, and tools have rows of their own.
+  // Only what neither of them says belongs in the status line.
+  const liveStatus = useMemo((): LiveWords => liveActivity?.state === 'awaiting_approval' ? { label: 'Waiting for your approval', waiting: true }
+    : isModelActivity(liveActivity?.activity, external ? accountName : undefined) ? {}
+    : statusWords(liveActivity?.activity), [liveActivity?.state, liveActivity?.activity, external, accountName]);
 
   const isDropActive = dragging || externalDragActive;
 
@@ -1199,14 +996,14 @@ export const Chat = memo(function Chat({
           const events = turnActivity[turnIndex];
           const previousUserCreatedAt = turnIndex > 0 ? turns[turnIndex - 1].find(message => message.role === 'user')?.createdAt : undefined;
           const canResume = !generating && !pendingTurn && (latest || events.some(event => event.eventType === 'turn_end' && resumableRuns.has(event.runId)));
-          return <ConversationTurn findText={turnIndex === findTurn ? findText : undefined} searchHit={searchHit && turn.some(m => m.id === searchHit) ? sourceToolId ?? searchHit : undefined} key={turn[0].id} liveItems={latest ? currentItems : undefined} liveTools={latest ? currentTools : undefined} messages={turn} events={events} run={latest ? latestRun : undefined} latest={latest} generating={generating && latest} waiting={latest && (waiting || awaitingApproval)} canAct={ready && !generating && !loading && !disabled} canFork={!generating && !loading && !disabled} forkBusy={forkBusy} workspacePath={projectPath} knownFiles={knownFiles} previousUserCreatedAt={previousUserCreatedAt} onSendPrompt={sendTranscriptPrompt} onOpenCanvas={openCanvas} onOpenFile={onOpenFile} onOpenReview={onOpenReview} onForkMessage={onForkMessage} onResume={canResume ? onResume : undefined} />;
+          return <ConversationTurn findText={turnIndex === findTurn ? findText : undefined} searchHit={searchHit && turn.some(m => m.id === searchHit) ? sourceToolId ?? searchHit : undefined} key={turnKey(turn[0].id)} liveItems={latest ? currentItems : undefined} liveTools={latest ? currentTools : undefined} messages={turn} events={events} run={latest ? latestRun : undefined} latest={latest} generating={generating && latest} waiting={latest && (waiting || awaitingApproval)} status={latest ? liveStatus : undefined} isFollowing={isFollowing} canAct={ready && !generating && !loading && !disabled} canFork={!generating && !loading && !disabled} forkBusy={forkBusy} workspacePath={projectPath} knownFiles={knownFiles} previousUserCreatedAt={previousUserCreatedAt} onSendPrompt={sendTranscriptPrompt} onOpenCanvas={openCanvas} onOpenFile={onOpenFile} onOpenReview={onOpenReview} onForkMessage={onForkMessage} onResume={canResume ? onResume : undefined} />;
         }}
       </VirtualTurns>
     </Suspense>
   ), [
     conversationKey, turns, turnIds, first, findTurn, findText, searchHit, sourceToolId, loading, onSearchHitShown, turnActivity,
     generating, pendingTurn, resumableRuns, currentItems, currentTools, latestRun, waiting,
-    awaitingApproval, atLatest, ready, disabled, forkBusy, projectPath, knownFiles, sendTranscriptPrompt,
+    awaitingApproval, liveStatus, isFollowing, atLatest, ready, disabled, forkBusy, projectPath, knownFiles, sendTranscriptPrompt,
     openCanvas, onOpenFile, onOpenReview, onForkMessage, onResume,
   ]);
 
@@ -1292,16 +1089,19 @@ export const Chat = memo(function Chat({
             // often still fit; one frame in, every disclosure would.
             const messages = messagesRef.current;
             requestAnimationFrame(() => messages && afterMotion(messages, () => {
-              if (scroll.current && !follow.current) handleTranscriptScroll();
+              if (scroll.current && !follow.current) settleFollow();
             }));
           }
         }}
         onWheel={event => {
-          if (event.deltaY < 0 && event.currentTarget.scrollTop > 0 &&
-              !(event.target as Element).closest('.activity-history-list, .terminal-viewport, .code-block-pre')) {
-            browsingTurns.current = true;
-            follow.current = false;
-          }
+          if (event.deltaY < 0 && !(event.target as Element).closest('.activity-history-list, .terminal-viewport, .code-block-pre')) leaveEnd();
+        }}
+        onKeyDown={event => {
+          if (['PageUp', 'Home', 'ArrowUp'].includes(event.key) && event.target === event.currentTarget) leaveEnd();
+        }}
+        onPointerDown={event => {
+          // Only its scrollbar and its empty margins belong to the viewport itself.
+          if (event.target === event.currentTarget && event.nativeEvent.offsetX >= event.currentTarget.clientWidth) leaveEnd();
         }}
         onScroll={handleTranscriptScroll}
       >
@@ -1338,15 +1138,7 @@ export const Chat = memo(function Chat({
                 <button type="button" className="secondary" disabled={loading || recoveryBusy} aria-label="Discard saved request" onClick={onDiscardPending}>Discard</button>
               </div>
             </section></Suspense>}
-            {showLiveStatus && (
-              <div className="activity-live" data-between-tools={betweenTools} role="status">
-                {genericActivity || waiting || !(toolPhase || toolStatus || runningCommand) ? <>
-                  {genericActivity && <ThinkingIndicator />}
-                  <span className="activity-live-text">{liveLabel}</span>
-                  {waiting && phase && !liveLabel.toLowerCase().startsWith(phase.toLowerCase()) && <span className="activity-badge">{phase}</span>}
-                </> : <LiveToolRow key={liveLabel} kind={runningCommand ? 'command' : 'tool'} label={liveLabel} />}
-              </div>
-            )}
+            {generating && !turns.length && <LiveStatus {...liveStatus} />}
           </div>
         ) : (
           <div className="welcome">
@@ -1354,6 +1146,7 @@ export const Chat = memo(function Chat({
             <h1 aria-label="New thread">What are we working on?</h1>
           </div>
         )}
+        <div className="transcript-floor" ref={floor} aria-hidden="true" />
       </div>
       <SelectionQuoteToolbar
         containerRef={messagesRef}
@@ -1382,7 +1175,7 @@ export const Chat = memo(function Chat({
             }
             scroll.current.scrollTo({ top: scroll.current.scrollHeight, behavior: prefersReducedMotion() ? 'instant' : 'smooth' });
             browsingTurns.current = false;
-            follow.current = true;
+            follow.current = jumping.current = true;
             setShowJumpToLatest(false);
           }}
         >
@@ -1499,6 +1292,7 @@ export const Chat = memo(function Chat({
             onPaste={e => history.remember(e.currentTarget)}
             onCut={e => history.remember(e.currentTarget)}
             onChange={e => {
+              transcriptCode.preload();
               if (stash.notice || stash.error) stash.dismiss();
               history.record(e.currentTarget, (e.nativeEvent as InputEvent).inputType);
               setCaret(e.target.selectionStart ?? e.target.value.length);
@@ -1640,7 +1434,7 @@ export const Chat = memo(function Chat({
               />}
             </div>
             <div className="composer-actions composer-send">
-              {!toolInProgress && composerPermissions}
+              {composerPermissions}
               <div className="composer-model-group">
                 <button
                   type="button"
@@ -1689,7 +1483,7 @@ export const Chat = memo(function Chat({
                       <ArrowUp size={18} />
                     </button>
                   </>}
-                  {!toolInProgress && <button type="button" className="send-button send-stop" aria-label="Stop response" onClick={onCancel}><Square size={15} fill="currentColor" /></button>}
+                  <button type="button" className="send-button send-stop" aria-label="Stop response" title="Stop response (Esc)" onClick={onCancel}><Square size={15} fill="currentColor" /></button>
                 </>
               ) : (
                 <button

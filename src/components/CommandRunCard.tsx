@@ -1,17 +1,25 @@
-import { friendlyToolError } from '../lib/friendlyError';
+import { friendlyToolError, shortToolError } from '../lib/friendlyError';
 import { collectSources, SourceList } from './AnswerSources';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
-import { memo, useState, useEffect, useMemo, useRef } from 'react';
-import { ArrowDown, Check, Copy, ChevronRight, AlertCircle, PanelRight, XCircle } from 'lucide-react';
+import { memo, useContext, useState, useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { ArrowDown, Check, Columns2, Copy, ChevronRight, AlertCircle, PanelRight, Square } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
 import { AccumulatedAnsiParser, type AnsiLine } from '../lib/ansi';
 import { useSidebarRouter } from '../lib/sidebarContext';
-import { TraceIcon, toolKindOf } from './TraceIcon';
-import { pauseHiddenMotion, TerminalCursor } from './ActivityIndicator';
+import { TraceIcon } from './TraceIcon';
+import { ActivityRow } from './ActivityRow';
+import { TerminalCursor } from './ActivityIndicator';
 import { CodeBlock } from './CodeBlock';
 import type { ChangedFile } from '../lib/toolActivity';
-import { changeKind, changeWords, editKind, type ChangeKind } from '../lib/fileChange';
+import { changeKind, changeWords, type ChangeKind } from '../lib/fileChange';
 import { formatWorkDuration } from '../lib/workSummary';
+import { ActivityRoot } from '../lib/activityRoot';
+import { describeTool, relativePath } from '../lib/toolWords';
+import { resultAmount, resultEntries } from '../lib/toolResult';
+import { displayCommand } from '../lib/shellCommand';
+import { EntryList, readEntry } from './ToolResultViews';
+import { Parameters } from './Parameters';
+import { useElapsed } from '../hooks/useElapsed';
 import { Disclosure } from './Disclosure';
 import { DiffCounts, DiffLines, diffCounts } from './DiffView';
 
@@ -22,7 +30,16 @@ export interface CommandRunCardProps {
   code?: string;
   cwd?: string;
   environment?: string;
+  /** The connector that owns the tool, when it is not one of LM Code's own. */
+  connector?: string;
   localServerId?: string;
+  /** The model is still writing this call, or stopped before it was complete. */
+  draft?: boolean;
+  /** Lines of a file written so far. */
+  lines?: number;
+  startedAt?: number;
+  /** What the result says in plain form. The recorded data moves below it. */
+  summary?: ReactNode;
   status: 'running' | 'completed' | 'failed' | 'interrupted' | 'awaiting_approval';
   lifecycleState?: string;
   decision?: 'allowed' | 'denied' | string;
@@ -52,27 +69,6 @@ export interface CommandRunCardProps {
 }
 
 type ResultView = 'terminal' | 'diff' | 'code' | 'raw' | 'result' | 'command';
-
-const localToolLabels = new Map([
-  ['artifact_read', 'Saved output'],
-  ['outline', 'File outline'],
-  ['process_poll', 'Process output'],
-  ['process_write', 'Process input'],
-  ['project_inspect', 'Project overview'],
-  ['development_guide', 'Development guide'],
-  ['check_run', 'Run checks'],
-  ['check_report', 'Check report'],
-  ['verification_run', 'Run verification'],
-  ['verification_report', 'Verification report'],
-]);
-
-/** Built-in tools read as actions, not as function names: git_diff → Git diff. */
-function localToolLabel(name: string) {
-  const known = localToolLabels.get(name);
-  if (known || !/^[a-z]+(?:_[a-z]+)+$/.test(name)) return known;
-  const words = name.replace(/^workspace_/, '').replace(/_/g, ' ');
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
 
 function parseJson(value?: string | null): unknown {
   if (!value) return null;
@@ -166,7 +162,12 @@ export function CommandRunCard({
   code,
   cwd,
   environment = 'Local',
+  connector,
   localServerId,
+  draft = false,
+  lines = 0,
+  startedAt,
+  summary,
   status,
   decision,
   lifecycleState,
@@ -194,6 +195,7 @@ export function CommandRunCard({
 }: CommandRunCardProps) {
   const error = recordedError && friendlyToolError(recordedError);
   const [selectedView, setSelectedView] = useState<ResultView>();
+  const [split, setSplit] = useState(false);
   const { copied, copyError, copyText } = useCopyFeedback();
   const sidebar = useSidebarRouter();
   const [expanded, setExpanded] = useState(status === 'awaiting_approval');
@@ -213,22 +215,29 @@ export function CommandRunCard({
   // A card opened while running stays open after it completes, so the output
   // the user watched is still there. Only a pending decision opens on its own;
   // a failure states its reason on the row instead of expanding the log.
+  const openedForDecision = useRef(status === 'awaiting_approval');
   useEffect(() => {
-    if (status === 'awaiting_approval') { setExpanded(true); setInspected(true); }
+    if (status === 'awaiting_approval') { openedForDecision.current = true; setExpanded(true); setInspected(true); }
+    // What the app opened to be decided on, it closes once that is done.
+    else if (openedForDecision.current) { openedForDecision.current = false; setExpanded(false); }
   }, [status]);
 
+  const root = useContext(ActivityRoot);
   const command = recordedCommand || (typeof args?.CommandLine === 'string' ? args.CommandLine : undefined);
-  const paths = edits?.length ? edits.map(edit => edit.path) : Array.isArray(args?.changes) ? args.changes.flatMap(change => typeof change?.path === 'string' ? [change.path] : []) : [];
-  const path = textArg(args?.path, args?.file_path, args?.AbsolutePath, args?.TargetFile, args?.DirectoryPath, resultPath, paths[0]);
+  const path = textArg(args?.path, args?.file_path, args?.AbsolutePath, args?.TargetFile, args?.DirectoryPath, resultPath, edits?.[0]?.path);
   const startLine = args?.StartLine ?? args?.startLine ?? args?.start;
   const endLine = args?.EndLine ?? args?.endLine ?? args?.end;
   const lineRange = typeof startLine === 'number' && typeof endLine === 'number' ? `${startLine}–${endLine}` : undefined;
-  const category = toolKindOf(toolName, { ...args, ...(command ? { command } : {}), ...(code ? { code } : {}) }, diff ? { diff } : { changes: edits });
-  const change = category === 'edit' ? recordedChange ?? editKind(toolName, args, edits) : undefined;
-  const destination = change === 'move' || change === 'copy' ? textArg(args?.destination) : undefined;
+  const words = useMemo(() => {
+    const changes = edits ?? (diff && path ? [{ path, kind: recordedChange ?? 'edit', diff }] : []);
+    const described = describeTool(toolName, { ...(path && { path }), ...args, ...(command && { command }), ...(code && { code }) }, { root, changes, connector });
+    // A recorded diff makes any tool an edit, whatever it is called.
+    return recordedChange && described.kind === 'edit' ? { ...described, ...changeWords(recordedChange) } : described;
+  }, [toolName, args, command, code, path, diff, edits, recordedChange, root, connector]);
+  const category = words.kind;
   const counts = useMemo(() => {
     // Moving a file is recorded as every line removed and added again.
-    if (change === 'move' || change === 'copy') return null;
+    if (['Moved', 'Copied'].includes(words.done)) return null;
     if (diff) return diffCounts(diff);
     const totals = { added: 0, removed: 0 };
     for (const edit of edits ?? []) {
@@ -238,107 +247,47 @@ export function CommandRunCard({
       totals.removed += file.removed;
     }
     return totals.added || totals.removed ? totals : null;
-  }, [change, diff, edits]);
-  const summaryTitle = textArg(args?.toolSummary, args?.taskName, args?.prompt, args?.Prompt, args?.Description, args?.description, args?.toolAction);
+  }, [words.done, diff, edits]);
 
   const isWeb = category === 'web';
-  const isEdit = category === 'edit';
   const isSearch = isWeb || category === 'search' || category === 'folder';
-  const isRead = category === 'read';
-  const isTask = category === 'task';
-  const isCommand = category === 'command';
-  const isDirectory = category === 'folder' && toolName !== 'project_inspect';
-
-  const action = objectRecord(args?.action);
-  const webOpen = ['WebFetch', 'web_open', 'visit', 'web_fetch_url', 'web_fetch', 'read_url_content', 'view_content_chunk'].includes(toolName)
-    || action?.type === 'openPage' || args?.acpKind === 'fetch';
-
   const running = status === 'running';
-  let displayVerb = running ? 'Running tool' : 'Tool';
-  const unsettled = status === 'awaiting_approval' || status === 'failed' || status === 'interrupted';
-  if (isWeb) {
-    displayVerb = unsettled ? 'Browse' : status === 'running' ? 'Browsing' : webOpen ? 'Opened' : toolName === 'web_find' ? 'Found' : 'Searched the web';
-  } else if (change) displayVerb = changeWords(change)[unsettled ? 'ask' : running ? 'live' : 'done'];
-  else if (category === 'image') displayVerb = unsettled ? 'View image' : running ? 'Viewing image' : 'Viewed image';
-  else if (isRead) displayVerb = status === 'running' ? 'Reading file' : 'Read file';
-  else if (toolName === 'project_inspect') displayVerb = unsettled ? 'Inspect project' : running ? 'Inspecting project' : 'Inspected project';
-  else if (isDirectory) displayVerb = unsettled ? 'List directory' : status === 'running' ? 'Listing directory' : 'Listed directory';
-  else if (isSearch) displayVerb = unsettled ? 'Search files' : status === 'running' ? 'Searching files' : 'Searched files';
-  else if (isTask) {
-    const action = typeof args?.Action === 'string' ? args.Action : '';
-    displayVerb = running ? 'Checking task' : action === 'status' || action === 'check' || !action ? 'Checked task' : 'Task';
-  } else if (isCommand) {
-    displayVerb = status === 'running' ? 'Running' : unsettled ? 'Run' : 'Ran';
-  }
+  // Until a step has succeeded, its row says what was asked, not what was done.
+  const phase = running ? 'live' : status === 'completed' ? 'done' : 'ask';
+  const verb = words[phase];
+  const spoken = verb || (words.mono ? { live: 'Running', ask: 'Run', done: 'Ran' }[phase] : '');
+  const elapsed = useElapsed(running && !draft, startedAt);
 
   const searchResult = useMemo(() => isSearch ? parseJson(structuredResult) ?? (isWeb ? parseJson(stdout) : null) : null,
     [isSearch, isWeb, stdout, structuredResult]);
   const resultObject = objectRecord(searchResult);
-  const searchQuery = textArg(args?.Query, args?.query, args?.question, args?.Pattern, args?.pattern, args?.url, args?.Url, args?.term, action?.query, action?.queries, action?.url, resultObject?.query);
-  const taskTitle = summaryTitle ?? textArg(args?.command, args?.CommandLine, args?.TaskId);
-  const mcpTitle = toolName === 'mcpToolCall' && typeof args?.tool === 'string'
-    ? [textArg(args.server), args.tool].filter(Boolean).join(' · ') : undefined;
-  const localLabel = environment === 'Local' && !localServerId && ['tool', 'command', 'folder'].includes(category) ? localToolLabel(toolName) : undefined;
-  const toolTitle = localLabel ?? `${environment} · ${toolName}`;
-  const commandTitle = summaryTitle || toolTitle;
-
-  const displayTitle = isTask
-    ? (taskTitle || 'Task')
-    : isSearch
-    ? (isDirectory ? path || searchQuery || '.' : searchQuery || path || toolTitle)
-    : isCommand
-    ? commandTitle
-    : path && destination ? `${path} → ${destination}`
-    : isEdit && paths.length > 1 ? `${paths.length} files`
-    : (path || mcpTitle || toolTitle);
-
   const webSources = useMemo(() => isWeb && resultObject ? collectSources([resultObject]) : [], [isWeb, resultObject]);
   const webAnswer = isWeb && resultObject && typeof resultObject.answer === 'string' ? resultObject.answer.trim() : '';
-  const searchEntries: unknown[] | undefined = [resultObject?.matches, resultObject?.results, resultObject?.entries, searchResult].find(Array.isArray);
-  const partialSearch = Boolean(resultObject?.hasMore || resultObject?.incomplete || resultObject?.truncated);
-  const searchResultCount = isWeb && (resultObject?.sources || webSources.length) ? webSources.length
-    : (partialSearch ? searchEntries?.length : undefined) ??
-      [args?.resultCount, args?.totalResults, resultObject?.totalResults, searchEntries?.length].find(
-        (value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0,
-      );
-  const searchTargets = isWeb ? webSources.slice(0, 2).map(source => source.title || new URL(source.url).hostname)
-    : searchEntries?.slice(0, 3).flatMap(entry => {
-      if (typeof entry === 'string') return [entry];
-      const match = objectRecord(entry);
-      if (typeof match?.path === 'string') return [typeof match.line === 'number' ? `${match.path}:${match.line}` : match.path];
-      return typeof match?.name === 'string' ? [match.name] : [];
-    }) ?? [];
+  const searchEntries = Array.isArray(searchResult) ? searchResult : resultObject ? resultEntries(resultObject) : undefined;
+  const amount = useMemo(() => status !== 'completed' ? undefined
+    : resultAmount(toolName, words, Array.isArray(searchResult) ? { results: searchResult } : resultObject ?? objectRecord(parseJson(structuredResult)), args, webSources.length),
+  [status, toolName, words, searchResult, resultObject, structuredResult, args, webSources]);
+  const entries = isWeb || status !== 'completed' ? [] : searchEntries?.flatMap(entry => readEntry(entry) ?? []) ?? [];
 
-  const operation = isCommand && command ? (language === 'powershell' || toolName === 'PowerShell' ? 'PowerShell' : 'Bash')
-    : mcpTitle ? 'MCP'
-    : localLabel ?? (isWeb ? webOpen ? 'WebOpen' : 'WebSearch'
-      : isRead ? 'Read' : isEdit ? 'Update' : isDirectory ? 'List' : isSearch ? 'Search' : isCommand ? 'Terminal' : toolName);
-  const target = isCommand && command ? command
-    : displayTitle === operation ? ''
-    : displayTitle === toolTitle && operation === toolName ? environment : displayTitle;
-  const actionLabel = isCommand && command ? null
-    : isEdit || isRead || isSearch || category === 'image' ? displayVerb
-    : operation;
-  const accessibleTarget = category === 'tool' && operation === toolName ? `${operation}${target ? ` ${target}` : ''}` : target || operation;
-
-  const targetName = isEdit && status === 'completed' && path === target ? fileName(target) : target;
-  const preview = targetName.length > 512 ? targetName.slice(0, 512) + '…' : targetName;
   const hasOutput = Boolean(stdout || stderr);
-  const hasShell = isCommand && command && status === 'completed' && exitCode === 0 && !isError;
+  const hasShell = Boolean(command) && status === 'completed' && exitCode === 0 && !isError;
   const hasEdits = Boolean(edits?.length);
   const views: { id: ResultView; label: string }[] = [];
-  if (hasOutput || hasShell) views.push({ id: 'terminal', label: isCommand && command ? 'Shell' : 'Output' });
+  if (hasOutput || hasShell) views.push({ id: 'terminal', label: command ? 'Shell' : 'Output' });
   if (structuredResult) views.push({ id: 'result', label: 'Result' });
   if (diff || hasEdits) views.push({ id: 'diff', label: 'Diff' });
   if (code) views.push({ id: 'code', label: 'Code' });
   if (command) views.push({ id: 'command', label: 'Command' });
-  if (args && Object.keys(args).length > 0) views.push({ id: 'raw', label: 'Parameters' });
+  // The request of an edit is the text its diff already shows.
+  const requestInDetails = Boolean(args) && category === 'edit' && Boolean(diff || hasEdits);
+  if (args && !requestInDetails && Object.keys(args).length > 0) views.push({ id: 'raw', label: 'Parameters' });
   const preferredView = diff || hasEdits ? 'diff' : hasShell && !hasOutput ? 'terminal' : structuredResult ? 'result' : views[0]?.id;
   const activeTab = views.some(view => view.id === selectedView) ? selectedView : preferredView;
   const duration = formatDuration(durationMs);
-  const hasMetadata = Boolean(environment !== 'Local' || localServerId || authorization || cwd || resultStatus || envelopeStatus || errorCode || localLabel || diagnosticResult);
+  const builtIn = !connector && !localServerId;
+  const hasMetadata = !draft && Boolean(environment !== 'Local' || localServerId || authorization || cwd || resultStatus || envelopeStatus || errorCode || diagnosticResult);
   const hasResultDetails = views.length > 0 || Boolean(artifactId);
-  const hasDetails = Boolean(onStopProcess) || hasResultDetails || hasMetadata || Boolean(error || (path && path !== displayTitle) || webAnswer || webSources.length);
+  const hasDetails = !draft && (Boolean(onStopProcess) || hasResultDetails || hasMetadata || Boolean(summary || error || webAnswer || webSources.length));
   const detailsOpen = expanded && hasDetails;
   // Channels parse independently so ANSI state never bleeds across streams.
   const terminalVisible = detailsOpen && activeTab === 'terminal';
@@ -387,30 +336,34 @@ export function CommandRunCard({
   }
 
   const renderStatusBadge = () => {
+    if (draft && !running) return <span className="status-badge interrupted" data-testid="status-interrupted">Not run</span>;
     if (running) return null;
     if (status === 'awaiting_approval') return <span className="status-badge awaiting" data-testid="status-awaiting">Awaiting approval</span>;
-    if (decision === 'denied') return <span className="status-badge failure" data-testid="status-denied"><XCircle size={12} />Denied</span>;
+    if (decision === 'denied') return <span className="status-badge failure" data-testid="status-denied">Denied</span>;
     if (status === 'interrupted' || lifecycleState === 'stopped' || lifecycleState === 'unknown') {
       const label = lifecycleState === 'stopped' ? 'Stopped' : lifecycleState === 'unknown' ? 'Process outcome unknown' : 'Stopped · outcome unknown';
-      return <span className="status-badge interrupted" data-testid="status-interrupted"><AlertCircle size={12} />{label}</span>;
+      return <span className="status-badge interrupted" data-testid="status-interrupted">{label}</span>;
     }
     if (status === 'failed' || isError || (exitCode != null && exitCode !== 0)) {
       return <span className="status-badge failure" data-testid="status-failed">
-        <AlertCircle size={12} />
         {lifecycleState === 'timed_out' || errorCode === 'timeout' ? 'Timed out' : 'Failed'}
         {exitCode != null && <span data-testid={`status-exit-${exitCode}`}><span aria-hidden="true"> · </span>Exit {exitCode}</span>}
       </span>;
     }
     return <span className="status-badge success" data-testid={exitCode === 0 ? 'status-exit-0' : 'status-finished'}>
-      <Check size={14} className="activity-check" aria-hidden="true" />
       {exitCode === 0 ? <span className="exit-text">Exit 0</span> : <span className="finished-text">Finished</span>}
     </span>;
   };
+  const slow = durationMs !== undefined && durationMs >= 1000;
+  const reason = status === 'failed' && recordedError ? shortToolError(recordedError) : '';
 
   const hasWebSummary = isWeb && Boolean(webAnswer || webSources.length);
-  const ResultDetails = hasWebSummary ? 'details' : 'div';
-  const searchSummary = isSearch && status === 'completed' && searchResultCount !== undefined
-    ? `${searchResultCount} ${searchResultCount === 1 ? 'result' : 'results'}${partialSearch ? ' shown' : ''}` : null;
+  // Once the result reads well by itself, the record behind it steps back.
+  const plain = hasWebSummary || Boolean(summary) || entries.length > 0;
+  const ResultDetails = plain ? 'details' : 'div';
+  const stopButton = running && onStopProcess && <button type="button" className="icon-action-btn stop-tool" aria-label="Stop process" title="Stop process"
+    onClick={onStopProcess}><Square size={10} fill="currentColor" aria-hidden="true" /><span>Stop</span></button>;
+  const exitOnly = Boolean(error) && /^Exited with code \d+\.$/.test(error!);
   return <>
     <Disclosure
       className={`command-run-card ${status} tool-record`}
@@ -420,55 +373,34 @@ export function CommandRunCard({
       onOpenChange={open => {
         if (!hasDetails) return;
         setInspected(true);
+        openedForDecision.current = false;
         setExpanded(open);
         onInspect?.(open);
       }}
     >
-      {/* Title Bar */}
-      <summary className="card-header" aria-label={`${displayVerb} ${accessibleTarget}`}>
-        <div className="header-left">
-          <TraceIcon kind={category} size={17} live={running && isCommand} />
-          <span ref={running ? pauseHiddenMotion : undefined}
-            className={running ? 'activity-entry-label activity-sweep' : 'activity-entry-label'}
-            role={running ? 'status' : undefined} data-testid={running ? 'status-running' : undefined}>
-            {actionLabel && <strong className="activity-kind">{actionLabel}</strong>}
-            {target && <>{actionLabel && ' '}<span className="tool-target"><code className={command ? 'command-preview' : 'cmd-title'} title={target}>{preview}</code></span></>}
-          </span>
-        </div>
-
-        <div className="header-right">
-          {lineRange && <span className="trace-line-range">#L{lineRange}</span>}
-          {counts && <DiffCounts {...counts} />}
+      <summary className="activity-row" data-opens={hasDetails || undefined} aria-label={`${spoken} ${words.target}`.trim()}>
+        <ActivityRow kind={category} verb={verb} target={words.target} mono={words.mono} live={running} opens={hasDetails} meta={<span className="activity-meta">
+          {lineRange && <span className="trace-line-range">lines {lineRange}</span>}
+          {counts && (counts.added > 0 || counts.removed > 0) && <DiffCounts {...counts} />}
+          {running && draft && lines > 0 && <span className="activity-lines">{lines.toLocaleString()} {lines === 1 ? 'line' : 'lines'}</span>}
+          {amount && <span className="activity-amount">{amount}</span>}
           {renderStatusBadge()}
-          {duration && (
-            <span className="duration-pill" title="Execution duration">
-              {duration}
-            </span>
-          )}
-          {command && <button type="button" className="icon-action-btn command-copy"
+          {elapsed && <span className="activity-elapsed" aria-hidden="true">{elapsed}</span>}
+          {duration && !running && <span className="duration-pill" data-slow={slow || undefined} title="Execution duration">{duration}</span>}
+          {command && !draft && <button type="button" className="icon-action-btn command-copy"
             aria-label={copied === 'command' ? 'Command copied' : 'Copy command'}
             title="Copy command" onClick={event => { event.preventDefault(); event.stopPropagation(); void copyText('command', command); }}>
             {copied === 'command' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
           </button>}
-        </div>
-
-        {hasDetails && <ChevronRight size={14} className="trace-chevron" aria-hidden="true" />}
-        {status === 'failed' && error && !detailsOpen && error !== `Exited with code ${exitCode}.` && <span className="activity-reason">{error.split('\n', 1)[0]}</span>}
+        </span>} />
+        {reason && !detailsOpen && reason !== `Exited with code ${exitCode}.` && <span className="activity-reason">{reason}</span>}
       </summary>
 
       {hasDetails && (detailsOpen || inspected) && <div className="card-body">
-        {running && onStopProcess && <button type="button" className="icon-action-btn stop-tool" onClick={onStopProcess}>Stop process</button>}
-        {searchSummary && <div className="activity-excerpt">
-          <p className="transcript-branch">{searchSummary}</p>
-          {searchTargets.length > 0 && <ul className="search-excerpt" aria-label="Result excerpt">
-            {searchTargets.map((target, index) => {
-              const label = target.length > 240 ? `${target.slice(0, 240)}…` : target;
-              return <li key={index}>{isWeb ? label : <code>{label}</code>}</li>;
-            })}
-          </ul>}
-        </div>}
-        {error && <p className="tool-error" role="alert"><AlertCircle size={15} aria-hidden="true" /><span>{error}</span></p>}
-        {path && path !== displayTitle && <p className="muted">{path}</p>}
+        {!(hasResultDetails && views.length) && stopButton}
+        {summary}
+        {entries.length > 0 && <EntryList entries={entries} />}
+        {error && !(exitOnly && command) && <p className="tool-error" role="alert"><AlertCircle size={15} aria-hidden="true" /><span>{error}</span></p>}
         {hasWebSummary && (
           <div className="web-result-summary">
             {webAnswer && <p className="web-answer-excerpt">{webAnswer.length > 280 ? `${webAnswer.slice(0, 280).trim()}…` : webAnswer}</p>}
@@ -476,8 +408,8 @@ export function CommandRunCard({
           </div>
         )}
 
-        {hasResultDetails && <ResultDetails className={hasWebSummary ? 'web-technical-details' : 'tool-output-details'}>
-          {hasWebSummary && <summary>Technical result</summary>}
+        {hasResultDetails && <ResultDetails className={plain ? 'web-technical-details' : 'tool-output-details'}>
+          {plain && <summary><ChevronRight size={13} aria-hidden="true" />Technical result</summary>}
           {views.length > 0 && <div className="terminal-actions-bar">
             <div className="tab-group" role="group" aria-label="Result view">
               {views.map(({ id, label }) => (
@@ -490,6 +422,19 @@ export function CommandRunCard({
             </div>
 
             <div className="action-buttons">
+              {stopButton}
+              {activeTab === 'diff' && diff && <>
+                <button type="button" className="icon-action-btn" aria-pressed={split} title="Side by side" aria-label="Side by side"
+                  onClick={() => setSplit(value => !value)}><Columns2 size={14} aria-hidden="true" /></button>
+                {sidebar && <button type="button" className="icon-action-btn" title="Open in right sidebar" aria-label="Open diff in sidebar"
+                  onClick={() => sidebar.openDocument({
+                    kind: 'document',
+                    title: path ? `${path.split(/[\\/]/).pop()}.diff` : `${toolName}.diff`,
+                    content: diff,
+                    path: path ? `${path}.diff` : undefined,
+                    language: 'diff',
+                  })}><PanelRight size={14} aria-hidden="true" /></button>}
+              </>}
               {activeTab === 'terminal' && hasOutput && (
                 <button
                   type="button"
@@ -511,7 +456,7 @@ export function CommandRunCard({
               onScroll={handleScroll}
               data-testid="terminal-viewport"
             >
-              {isCommand && command && <div className="shell-prompt"><span aria-hidden="true">$</span><code>{command}</code></div>}
+              {command && <div className="shell-prompt"><span aria-hidden="true">$</span><code>{displayCommand(command, root)}</code></div>}
               {!hasOutput && hasShell && <div className="shell-empty">No output</div>}
               {stdoutLines.length > 0 && <OutputChannel name={stderrLines.length ? 'stdout' : undefined} lines={stdoutLines} live={running} following={following} pageEnd={stdoutEnd} setPageEnd={setStdoutEnd} />}
               {stderrLines.length > 0 && <OutputChannel name="stderr" lines={stderrLines} live={running} following={following} pageEnd={stderrEnd} setPageEnd={setStderrEnd} />}
@@ -523,7 +468,7 @@ export function CommandRunCard({
             </div>
           )}
 
-          {activeTab === 'terminal' && isCommand && exitCode != null && !running &&
+          {activeTab === 'terminal' && command && exitCode != null && !running &&
             <div className="shell-exit">{hasShell ? <span title="Exit code 0"><Check size={14} aria-hidden="true" /> Success</span> : <>Exit code {exitCode}</>}</div>}
 
           {activeTab === 'result' && structuredResult && (
@@ -540,7 +485,7 @@ export function CommandRunCard({
                     title="Open in right sidebar"
                     onClick={() => sidebar.openDocument({
                       kind: 'document',
-                      title: `${displayTitle || toolName} result.json`,
+                      title: `${words.target || toolName} result.json`,
                       content: structuredResult,
                       language: 'json',
                     })}
@@ -558,27 +503,7 @@ export function CommandRunCard({
           </div>}
           {activeTab === 'diff' && !hasEdits && diff && (
             <div className="diff-viewport" data-testid="diff-viewport">
-              {sidebar && (
-                <div className="diff-sidebar-action">
-                  <button
-                    type="button"
-                    className="code-block-copy-btn"
-                    aria-label="Open diff in sidebar"
-                    title="Open in right sidebar"
-                    onClick={() => sidebar.openDocument({
-                      kind: 'document',
-                      title: path ? `${path.split(/[\\/]/).pop()}.diff` : `${toolName}.diff`,
-                      content: diff,
-                      path: path ? `${path}.diff` : undefined,
-                      language: 'diff',
-                    })}
-                  >
-                    <PanelRight size={12} />
-                    <span>Open in sidebar</span>
-                  </button>
-                </div>
-              )}
-              <DiffLines diff={diff} path={path} />
+              <DiffLines compact defaultSplit={split} diff={diff} path={path} />
             </div>
           )}
 
@@ -637,20 +562,7 @@ export function CommandRunCard({
             </div>
           )}
 
-          {activeTab === 'raw' && args && (
-            <div className="raw-viewport">
-              <dl className="param-list">
-                {Object.entries(args).map(([key, value]) => (
-                  <div key={key} className="param-row">
-                    <dt className="param-key">{key}</dt>
-                    <dd className="param-value">
-                      {value !== null && typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value)}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            </div>
-          )}
+          {activeTab === 'raw' && args && <div className="raw-viewport"><Parameters args={args} /></div>}
 
           {artifactId && (
             <div className="tool-artifact-box artifact-bar">
@@ -680,7 +592,7 @@ export function CommandRunCard({
           <summary><ChevronRight size={13} aria-hidden="true" />Execution details</summary>
           <div className="tool-meta">
             {!localServerId && environment !== 'Local' && <span>Source <code className="tool-meta-value">{environment}</code></span>}
-            {localLabel && <span>Tool <code className="tool-meta-value">{toolName}</code></span>}
+            {builtIn && !words.mono && <span>Tool <code className="tool-meta-value">{toolName}</code></span>}
             {localServerId && <span>Local server <code className="tool-meta-value">{localServerId}</code></span>}
             {cwd && <span>Working directory <code className="tool-meta-value">{cwd}</code></span>}
             {authorization && <span>Authorization: {authorization}</span>}
@@ -689,6 +601,7 @@ export function CommandRunCard({
             </span>}
             {errorCode && <span>Error code <code className="tool-meta-value">{errorCode}</code></span>}
           </div>
+          {inspectedMetadata && requestInDetails && <Parameters args={args!} />}
           {inspectedMetadata && diagnosticResult && <div className="code-view">
             <CodeBlock code={JSON.stringify(diagnosticResult, null, 2)} language="json" ariaLabel="Raw tool result" />
           </div>}
@@ -699,20 +612,19 @@ export function CommandRunCard({
   </>;
 }
 
-const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
-
 function PatchEdit({ edit, initiallyOpen }: { edit: ChangedFile; initiallyOpen: boolean }) {
   const [open, setOpen] = useState(initiallyOpen);
   const counts = useMemo(() => edit.diff && diffCounts(edit.diff), [edit.diff]);
-  const path = edit.destination || edit.path;
+  const root = useContext(ActivityRoot);
+  const path = relativePath(edit.destination || edit.path, root);
   const [inspected, setInspected] = useState(initiallyOpen);
   return <Disclosure open={open} onOpenChange={next => { setOpen(next); setInspected(true); }}>
     <summary>
       <TraceIcon kind="edit" size={16} />
-      <span>{changeWords(changeKind(edit)).done} <span className="patch-name" title={path}>{fileName(path)}</span></span>
+      <span>{changeWords(changeKind(edit)).done} <span className="patch-name" title={path}>{path}</span></span>
       {counts && <DiffCounts {...counts} />}
       <ChevronRight size={14} className="trace-chevron" aria-hidden="true" />
     </summary>
-    {(open || inspected) && <div className="diff-viewport">{edit.diff ? <DiffLines diff={edit.diff} path={path} /> : <p>{path} · No line changes were recorded.</p>}</div>}
+    {(open || inspected) && <div className="diff-viewport">{edit.diff ? <DiffLines compact diff={edit.diff} path={path} /> : <p>{path} · No line changes were recorded.</p>}</div>}
   </Disclosure>;
 }

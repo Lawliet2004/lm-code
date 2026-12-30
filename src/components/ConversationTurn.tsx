@@ -4,8 +4,12 @@ import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { useStableList } from '../hooks/useStableList';
 import { useOwnedProcess } from '../lib/ownedProcess';
 import { useToolOutput } from '../lib/toolOutput';
-import { changedFiles, imageArtifactIds, toolRecord } from '../lib/toolActivity';
+import { changedFiles, imageArtifactIds, toolOwner, toolRecord } from '../lib/toolActivity';
 import { editKind } from '../lib/fileChange';
+import { searchedNothing, stepOf } from '../lib/activityFeed';
+import { ActivityRoot } from '../lib/activityRoot';
+import { resolvedCall } from '../lib/toolWords';
+import { plainResult } from './ToolResultViews';
 import { reduceTurnItems, type TurnItem } from '../lib/turnItems';
 import { FileResult } from './FileResult';
 import { WorkSummary } from './WorkSummary';
@@ -13,7 +17,7 @@ import { AnswerSources, useAnswerEvidence, answerSourceLinks } from './AnswerSou
 import { MessageCopyIcon, UserMessageCopyIcon, UserMessageEditIcon } from './MessageCopyIcon';
 import { ScreenshotPreview } from './ScreenshotPreview';
 import { ImageLightbox } from './ImageLightbox';
-import { Component, type ErrorInfo, type ReactNode, memo, useCallback, useMemo, useRef, useState } from 'react';
+import { Component, type ErrorInfo, type ReactNode, memo, useCallback, useContext, useMemo, useRef, useState } from 'react';
 import { ChevronRight, GitFork, History } from 'lucide-react';
 import { RewindFiles } from './RewindFiles';
 import { formatClockTime, formatTurnTimestamp, normalizeEpochMs, shouldShowTurnTimestamp } from '../lib/messageTime';
@@ -28,9 +32,8 @@ import { userMessageParts } from '../lib/attachments';
 import { MessageEditForm } from './MessageEditForm';
 import { nativeAvailable } from '../lib/api';
 import type { Message } from '../lib/types';
-import { ResponseMetrics } from './ResponseMetrics';
 import { ToolResultExtras } from './ToolResultExtras';
-import { ActivityTimeline, activityTools } from './ActivityTimeline';
+import { ActivityTimeline, activityTools, type LiveWords } from './ActivityTimeline';
 import { ReasoningDisclosure } from './ReasoningDisclosure';
 import { CommandRunCard } from './CommandRunCard';
 import { AnswerNavigation } from './AnswerNavigation';
@@ -44,8 +47,7 @@ export const ToolMessage = memo(function ToolMessage({ message, reveal }: { mess
   const record: Record<string, unknown> = toolRecord(message);
   const request = record.request && typeof record.request === 'object' ? (record.request as Record<string, unknown>) : record;
   const name = typeof request.name === 'string' ? request.name : 'Tool';
-  const connector = typeof request.connector === 'string' ? request.connector : 'Connector';
-  const displayConnector = connector === 'Harness' ? 'Local' : connector;
+  const connector = typeof request.connector === 'string' ? request.connector : undefined;
   const localName = typeof request.localServerName === 'string' && request.localServerName ? request.localServerName : undefined;
   const result = record.result;
   const resultRecord = result !== null && typeof result === 'object' && !Array.isArray(result) ? (result as Record<string, unknown>) : null;
@@ -84,7 +86,7 @@ export const ToolMessage = memo(function ToolMessage({ message, reveal }: { mess
   const singleChange = Array.isArray(payload?.changes) && payload.changes.length === 1 ? payload.changes[0] : null;
   const diff = typeof payload?.diff === 'string' ? payload.diff
     : typeof resultRecord?.diff === 'string' ? resultRecord.diff
-    : typeof singleChange?.diff === 'string' ? singleChange.diff : null;
+    : typeof singleChange?.diff === 'string' || changes.length === 1 ? changes[0]?.diff ?? null : null;
   const stdout = processStdout || (message.status === 'streaming' && output.stdout ? output.stdout : typeof logsRecord?.stdout === 'string' ? logsRecord.stdout : resultRecord && typeof resultRecord.stdout === 'string' ? resultRecord.stdout : typeof dataRecord?.stdout === 'string' ? dataRecord.stdout : '');
   const stderr = processStderr || (message.status === 'streaming' && output.stderr ? output.stderr : typeof logsRecord?.stderr === 'string' ? logsRecord.stderr : resultRecord && typeof resultRecord.stderr === 'string' ? resultRecord.stderr : typeof dataRecord?.stderr === 'string' ? dataRecord.stderr : '');
   const exitCode = typeof process?.exitCode === 'number' ? process.exitCode : dataRecord && typeof dataRecord.exitCode === 'number' ? dataRecord.exitCode : resultRecord && typeof resultRecord.exitCode === 'number' ? resultRecord.exitCode : null;
@@ -94,7 +96,10 @@ export const ToolMessage = memo(function ToolMessage({ message, reveal }: { mess
   const errorCode = typeof errorRecord?.code === 'string' ? errorRecord.code : undefined;
   const envelopeStatus = resultRecord && typeof resultRecord.status === 'string' ? resultRecord.status : undefined;
   const isError = resultRecord !== null && resultRecord.isError === true;
-  const failed = message.status === 'error' || isError || Boolean(error) || (exitCode !== null && exitCode !== 0) || ['error', 'failed', 'failure', 'denied', 'cancelled', 'unknown'].includes(envelopeStatus ?? '');
+  const words = stepOf(message, useContext(ActivityRoot)).words;
+  // A search that found nothing exits with 1. That is an answer, not a failure.
+  const foundNothing = exitCode === 1 && !error && searchedNothing(words, stdout, stderr);
+  const failed = !foundNothing && (message.status === 'error' || isError || Boolean(error) || (exitCode !== null && exitCode !== 0) || ['error', 'failed', 'failure', 'denied', 'cancelled', 'unknown'].includes(envelopeStatus ?? ''));
   const decision = typeof request.decision === 'string' ? request.decision : undefined;
   const status = ownedProcess.notice && processState === 'running' ? 'interrupted' : processState === 'running' ? 'running' : ['stopped', 'unknown'].includes(processState ?? '') ? 'interrupted' : ['failed', 'timed_out'].includes(processState ?? '') ? 'failed' : message.status === 'interrupted'
     ? 'interrupted'
@@ -108,6 +113,7 @@ export const ToolMessage = memo(function ToolMessage({ message, reveal }: { mess
     ? 'failed'
     : 'completed';
   const args = request.arguments as Record<string, unknown> | undefined;
+  const call = resolvedCall(name, args);
   const command = typeof args?.command === 'string' ? args.command : undefined;
   const code = typeof args?.code === 'string' ? args.code : undefined;
   const language = typeof args?.language === 'string' ? args.language : undefined;
@@ -127,8 +133,7 @@ export const ToolMessage = memo(function ToolMessage({ message, reveal }: { mess
   const resultValue = structuredResult ?? rawResult;
   const structuredJson = resultValue == null ? null : JSON.stringify(resultValue, null, 2);
 
-  if (/^(workspace_read_file|read_file|view_file|file_read)$/.test(name) && status === 'completed' && typeof resultRecord?._artifactId !== 'string' && typeof payload?.content === 'string') {
-    const args = request.arguments as Record<string, unknown> | undefined;
+  if (/^(workspace_read_file|read_file|view_file|file_read)$/.test(call.name) && status === 'completed' && typeof resultRecord?._artifactId !== 'string' && typeof payload?.content === 'string') {
     const totalLines = typeof payload.totalLines === 'number' ? payload.totalLines : undefined;
     const start = args?.start_line ?? (args?.line_count !== undefined ? 1 : undefined);
     const first = payload.content.match(/^(\d+): /)?.[1];
@@ -152,13 +157,18 @@ export const ToolMessage = memo(function ToolMessage({ message, reveal }: { mess
         code={code}
         language={language}
         cwd={cwd}
-        environment={localName ?? displayConnector}
+        environment={localName ?? (connector === 'Harness' ? undefined : connector)}
+        connector={toolOwner(request)}
         localServerId={localName ? connector : undefined}
+        draft={request.draft === true}
+        lines={typeof request.lines === 'number' ? request.lines : undefined}
+        startedAt={message.createdAt}
+        summary={status === 'completed' ? plainResult(call.name, call.args ?? {}, payload) : undefined}
         status={status}
         lifecycleState={processState}
         decision={decision}
-        isError={isError}
-        exitCode={exitCode}
+        isError={isError && !foundNothing}
+        exitCode={foundNothing ? 0 : exitCode}
         stdout={displayOutput}
         stderr={stderr}
         diff={diff}
@@ -170,7 +180,7 @@ export const ToolMessage = memo(function ToolMessage({ message, reveal }: { mess
         resultPath={typeof singleChange?.path === 'string' ? singleChange.path : typeof payload?.path === 'string' ? payload.path : undefined}
         structuredResult={structuredJson}
         edits={Array.isArray(payload?.changes) && payload.changes.length > 1 ? changes : undefined}
-        change={changes.length ? editKind(name, request.arguments as Record<string, unknown> | undefined, changes) : undefined}
+        change={changes.length ? editKind(name, args, changes) : undefined}
         diagnosticResult={diagnosticResult}
         arguments={request.arguments as Record<string, unknown> | undefined}
         artifactId={artifactId}
@@ -210,8 +220,10 @@ class MessageErrorBoundary extends Component<
   }
 }
 
-export const MessageBody = memo(function MessageBody({ message, suppressReasoning = false, commentary = false, sourceLinks = '{}', onSendPrompt, onOpenCanvas, onOpenFile, workspacePath, knownFiles, onForkMessage, forkBusy = false, canAct = false, canFork = false }: {
+export const MessageBody = memo(function MessageBody({ message, endSaid = false, suppressReasoning = false, commentary = false, sourceLinks = '{}', onSendPrompt, onOpenCanvas, onOpenFile, workspacePath, knownFiles, onForkMessage, forkBusy = false, canAct = false, canFork = false }: {
   message: Message; suppressReasoning?: boolean; commentary?: boolean; sourceLinks?: string;
+  /** The turn already says that it was stopped, so the message need not repeat it. */
+  endSaid?: boolean;
   onSendPrompt?: (text: string) => void; onOpenCanvas?: (code: string, language: string) => void;
   onOpenFile?: (path: string, line?: number) => void; workspacePath?: string; knownFiles?: ReadonlyMap<string, string>;
   onForkMessage?: (messageId: string) => void; forkBusy?: boolean; canAct?: boolean; canFork?: boolean;
@@ -230,7 +242,9 @@ export const MessageBody = memo(function MessageBody({ message, suppressReasonin
   const [rewinding, setRewinding] = useState(false);
 
   const streaming = message.status === 'streaming';
-  if (streaming && !displayContent.trim() && !message.presentation && !message.metrics && !attached.length && (suppressReasoning || !message.reasoning)) return null;
+  // An answer that breaks off still says so where it ends.
+  const settledElsewhere = endSaid && message.status === 'interrupted' && !message.error && !displayContent.trim();
+  if ((streaming && !message.metrics || settledElsewhere) && !displayContent.trim() && !message.presentation && !attached.length && (suppressReasoning || !message.reasoning)) return null;
 
   const isUser = message.role === 'user';
   const attachedImages = isUser ? attached.filter(file => Boolean(file.imageUrl)) : [];
@@ -418,7 +432,7 @@ export const MessageBody = memo(function MessageBody({ message, suppressReasonin
         }
         return <details key={index} className="message-attachment"><summary><FileTypeIcon path={file.name} size={14} /> <span>{file.name}</span></summary>{isPdf ? <p className="muted">PDF attachment</p> : <CodeBlock code={file.content ?? ''} language={languageFromPath(file.name)} defaultWrap lineNumbers ariaLabel={file.name} />}</details>;
       })}</div>}
-      {(message.status === 'interrupted' || message.status === 'error') && (
+      {(message.status === 'interrupted' || message.status === 'error') && !settledElsewhere && (
         <MessageState message={message} />
       )}
       {message.content && !commentary && message.status !== 'streaming' && !editing && (
@@ -446,16 +460,14 @@ export const MessageBody = memo(function MessageBody({ message, suppressReasonin
               <GitFork size={16} strokeWidth={1.75} aria-hidden="true" />
             </button>
           )}
-          {message.metrics && <ResponseMetrics message={message} />}
         </div>
       )}
-      {message.metrics && !message.content && <ResponseMetrics message={message} />}
       {copyError && <small role="alert">Could not access the clipboard. Select the text to copy it.</small>}
     </article>
   );
 });
 
-function MessageState({ message }: { message: Message }) {
+export function MessageState({ message }: { message: Message }) {
   const className = `message-state message-state-${message.status}`;
   const { summary, detail } = friendlyResponseError(message.error
     || (message.status === 'interrupted' ? 'Response stopped before it finished.' : 'The response stopped because of an error.'));
@@ -473,11 +485,14 @@ const RUN_OUTCOMES: Record<string, string> = {
   outcome_unknown: 'This run ended without a recorded result. Check the steps above before trying again.',
 };
 
-export const ConversationTurn = memo(function ConversationTurn({ searchHit, findText, messages, events, liveItems, liveTools, run, latest, generating, waiting, canAct, canFork, forkBusy, workspacePath, knownFiles, previousUserCreatedAt, onSendPrompt, onOpenCanvas, onOpenFile, onOpenReview, onForkMessage, onResume }: {
+export const ConversationTurn = memo(function ConversationTurn({ searchHit, findText, messages, events, liveItems, liveTools, run, latest, generating, waiting, status, isFollowing, canAct, canFork, forkBusy, workspacePath, knownFiles, previousUserCreatedAt, onSendPrompt, onOpenCanvas, onOpenFile, onOpenReview, onForkMessage, onResume }: {
   searchHit?: string;
   /** Text being looked for in this turn. Folded work that holds it opens. */
   findText?: string;
   liveItems?: TurnItem[]; liveTools?: Message[];
+  /** What the run reports while no row on screen says it. */
+  status?: LiveWords;
+  isFollowing?: () => boolean;
   messages: Message[]; events: SessionEvent[]; run?: RunRecord | null; latest: boolean; generating: boolean; waiting: boolean; canAct: boolean; canFork: boolean; forkBusy: boolean;
   workspacePath?: string; knownFiles?: ReadonlyMap<string, string>; previousUserCreatedAt?: number;
   onSendPrompt: (text: string) => void; onOpenCanvas: (code: string, language: string) => void;
@@ -504,9 +519,12 @@ export const ConversationTurn = memo(function ConversationTurn({ searchHit, find
   const turnTools = useMemo(() => liveTools ?? activityTools(events, messages, turnItems, generating), [liveTools, events, messages, turnItems, generating]);
   const workMeta = useMemo(() => computeWorkMeta(turnTools.length, events, run), [turnTools.length, events, run]);
   const settledByMessage = messages.some(message => message.role === 'assistant' && (message.status === 'interrupted' || message.status === 'error'));
+  // Work without an answer ends in a line of its own, such as "Stopped after 3s".
+  const endSaid = turnTools.length > 0 && workMeta.verb === 'Stopped';
   const renderMessage = useCallback((message: Message, variant?: 'commentary') => (
     <MessageBody
       message={message}
+      endSaid={endSaid}
       suppressReasoning
       commentary={variant === 'commentary'}
       sourceLinks={sourceLinks}
@@ -520,7 +538,7 @@ export const ConversationTurn = memo(function ConversationTurn({ searchHit, find
       canAct={canAct}
       canFork={canFork}
     />
-  ), [sourceLinks, onSendPrompt, onOpenCanvas, onOpenFile, workspacePath, knownFiles, onForkMessage, forkBusy, canAct, canFork]);
+  ), [endSaid, sourceLinks, onSendPrompt, onOpenCanvas, onOpenFile, workspacePath, knownFiles, onForkMessage, forkBusy, canAct, canFork]);
   const renderTool = useCallback((message: Message) => <ToolMessage message={message} reveal={message.id === searchHit} />, [searchHit]);
   const userEpochMs = user ? normalizeEpochMs(user.createdAt) : null;
   const showTurnTimestamp = user ? shouldShowTurnTimestamp(user.createdAt, previousUserCreatedAt) : false;
@@ -534,6 +552,7 @@ export const ConversationTurn = memo(function ConversationTurn({ searchHit, find
     {events.filter(event => event.eventType === 'turn_steered').map(event =>
       <p className="turn-correction" key={event.id}><strong>Correction</strong> {String((event.payload as { content?: string }).content ?? '')}</p>)}
     <ResearchContext.Provider value={research}>
+      <ActivityRoot.Provider value={workspacePath}>
       <WorkSummary
         turnTools={turnTools}
         messages={messages}
@@ -555,17 +574,20 @@ export const ConversationTurn = memo(function ConversationTurn({ searchHit, find
           messages={messages}
           generating={generating}
           waiting={waiting}
+          status={status}
+          isFollowing={isFollowing}
           renderMessage={renderMessage}
           renderTool={renderTool}
           workLabel={workMeta.toggleLabel}
           collapseWork
         />}
       </WorkSummary>
+      </ActivityRoot.Provider>
     </ResearchContext.Provider>
-    <AnswerSources messages={messages} events={events} evidence={evidence} />
+    {!generating && <AnswerSources messages={messages} events={events} evidence={evidence} />}
     {run && !workMeta.outcome && !settledByMessage && RUN_OUTCOMES[run.status] && <p role="status" className="run-outcome">{RUN_OUTCOMES[run.status]}</p>}
     {!generating && onOpenReview && nativeAvailable && (settledByMessage || run?.status === 'outcome_unknown') &&
-      <button type="button" className="secondary" onClick={() => onOpenReview({ conversationId: messages[0].conversationId, turnId: messages[0].id, files: [] })}>
+      <button type="button" className="secondary turn-review" onClick={() => onOpenReview({ conversationId: messages[0].conversationId, turnId: messages[0].id, files: [] })}>
         Check what changed
       </button>}
   </div>;

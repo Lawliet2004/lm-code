@@ -7,7 +7,7 @@ import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useMemo,
 import { createPortal } from 'react-dom';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { ChevronLeft, ChevronRight, CircleDot, CodeXml, File, FileDiff, Files, FileText, FolderOpen, FolderTree, GitPullRequest, Globe, Loader2, Maximize2, MessagesSquare, Minimize2, PanelBottom, PanelRight, Plus, RotateCw, SquareTerminal, Trash2, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, CodeXml, File, FileDiff, Files, FileText, FolderOpen, FolderTree, Globe, Maximize2, MessagesSquare, Minimize2, PanelBottom, PanelRight, Plus, SquareTerminal, Trash2, X } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 import { prefersReducedMotion } from '../lib/appearance';
 import type { EditorMutation } from '../lib/api';
@@ -15,7 +15,6 @@ import { classifyExternalLink, isPdfPath, type ExternalLinkKind } from '../lib/s
 import { shouldOpenInUniversalViewer } from '../lib/fileRegistry';
 import {
   browserOriginKey,
-  fileUrlLeafName,
   pathBaseName,
   pathParentName,
   resolveBrowserTabDisplay,
@@ -27,7 +26,11 @@ import {
 } from '../lib/tabLabels';
 import type { SidebarDocumentPayload, SidebarOpenLinkOptions } from '../lib/sidebarContext';
 import { discardEditorCopy, moveEditorCopies, recoveryFiles } from '../lib/editorRecovery';
+import { browserTabTooltip, makeTab, readPanelDock, readPanelSize, type TabKind, type WorkspaceTab } from '../lib/workspaceTabs';
+import { browserIconForKind, BrowserTabIcon } from './BrowserTabIcon';
 import { FileTypeIcon } from './FileTypeIcon';
+import { FloatingBrowserPreview } from './FloatingBrowserPreview';
+import { BrowserPanel } from './LazyBrowserPanel';
 import { Section } from './Section';
 import { WorkspaceTree } from './EditorTree';
 import type { TreeAction } from './EditorTree';
@@ -37,7 +40,6 @@ import type { DialogOptions, DialogResult } from './WorkspaceDialog';
 import type { SideChatContext, SideChatHandle } from './SideChatPanel';
 
 const TerminalPanel = lazy(() => import('./TerminalPanel').then(m => ({ default: m.TerminalPanel })));
-const BrowserPanel = lazy(() => import('./BrowserPanel').then(m => ({ default: m.BrowserPanel })));
 const FilePeek = lazy(() => import('./FilePeek').then(m => ({ default: m.FilePeek })));
 const FileEditor = lazy(() => import('./FileEditor').then(m => ({ default: m.FileEditor })));
 const ReviewPanel = lazy(() => import('./ReviewPanel').then(m => ({ default: m.ReviewPanel })));
@@ -85,28 +87,6 @@ const SideChatTab = memo(function SideChatTab({
   );
 });
 
-type TabKind = 'review' | 'terminal' | 'browser' | 'files' | 'file' | 'sidechat' | 'pdf' | 'image' | 'viewer' | 'document';
-interface WorkspaceTab {
-  id: string;
-  kind: TabKind;
-  title: string;
-  fallbackTitle?: string;
-  path?: string;
-  root?: string;
-  url?: string;
-  pageTitle?: string | null;
-  favicon?: string | null;
-  loading?: boolean;
-  linkKind?: ExternalLinkKind;
-  navRequest?: { url: string; seq: number } | null;
-  cwd?: string | null;
-  home?: string | null;
-  processName?: string | null;
-  oscTitle?: string | null;
-  doc?: SidebarDocumentPayload;
-  dirty?: boolean;
-  focusLine?: { line: number; seq: number } | null;
-}
 export type WorkspacePanelRequest =
   | { kind: 'review' | 'terminal' | 'files' | 'sidechat'; seq: number; command?: string; quote?: string; turn?: TurnReviewData }
   | { kind: 'file'; preview?: boolean; seq: number; path: string; line?: number }
@@ -132,279 +112,6 @@ const TAB_ICONS = {
   viewer: File,
   document: CodeXml,
 } as const;
-function browserIconForKind(linkKind?: ExternalLinkKind) {
-  if (linkKind === 'pr') return GitPullRequest;
-  if (linkKind === 'issue') return CircleDot;
-  return Globe;
-}
-function BrowserTabIcon({
-  url,
-  linkKind,
-  favicon,
-  loading,
-  size = 13,
-  className = 'workspace-tab-icon',
-  faviconClassName = 'workspace-tab-favicon',
-}: {
-  url?: string;
-  linkKind?: ExternalLinkKind;
-  favicon?: string | null;
-  loading?: boolean;
-  size?: number;
-  className?: string;
-  faviconClassName?: string;
-}) {
-  const safeIcon = safeFaviconDataUrl(favicon);
-  const [failedIcon, setFailedIcon] = useState<string | null>(null);
-  if (loading) {
-    return <Loader2 size={size} className={`${className} is-spinning`} aria-hidden="true" />;
-  }
-  if (safeIcon && failedIcon !== safeIcon) {
-    return (
-      <img
-        src={safeIcon}
-        alt=""
-        width={size + 1}
-        height={size + 1}
-        className={faviconClassName}
-        draggable={false}
-        aria-hidden="true"
-        onError={() => setFailedIcon(safeIcon)}
-      />
-    );
-  }
-  const fileLeaf = fileUrlLeafName(url);
-  if (fileLeaf) {
-    return <FileTypeIcon path={fileLeaf} size={size + 1} className={className} />;
-  }
-  const Icon = browserIconForKind(linkKind);
-  return <Icon size={size} className={className} aria-hidden="true" />;
-}
-function browserTabTooltip(tab: WorkspaceTab, isFloating: boolean): string {
-  const suffix = isFloating ? ' (floating over chat)' : '';
-  if (tab.url && tab.url !== 'about:blank') {
-    return tab.pageTitle && tab.pageTitle !== tab.url
-      ? `${tab.pageTitle}\n${tab.url}${suffix}`
-      : `${tab.url}${suffix}`;
-  }
-  return `${tab.title}${suffix}`;
-}
-let tabSeq = 0;
-function nextTerminalTitle(existing: WorkspaceTab[]): string {
-  const used = new Set(
-    existing
-      .filter(tab => tab.kind === 'terminal')
-      .map(tab => {
-        const label = tab.fallbackTitle ?? tab.title;
-        const match = /^Terminal (\d+)$/.exec(label);
-        return match ? Number(match[1]) : 0;
-      })
-      .filter(n => n > 0),
-  );
-  let num = 1;
-  while (used.has(num)) num += 1;
-  return `Terminal ${num}`;
-}
-function makeTab(kind: TabKind, patch: Partial<WorkspaceTab> = {}, existing: WorkspaceTab[] = []): WorkspaceTab {
-  const terminalFallback = kind === 'terminal' ? nextTerminalTitle(existing) : undefined;
-  const folderDisplay = kind === 'files' ? resolveFolderTabDisplay(patch.root) : null;
-  const terminalDisplay = kind === 'terminal' && terminalFallback
-    ? resolveTerminalTabDisplay({
-        cwd: patch.cwd,
-        home: patch.home,
-        processName: patch.processName,
-        oscTitle: patch.oscTitle,
-        fallbackRoot: patch.root,
-        fallbackTitle: terminalFallback,
-      })
-    : null;
-  const titles: Record<TabKind, string> = {
-    review: 'Diff',
-    terminal: terminalDisplay?.title ?? terminalFallback ?? 'Terminal',
-    browser: 'Browser',
-    files: folderDisplay?.title ?? 'Files',
-    file: 'File',
-    sidechat: 'Side chat',
-    pdf: 'PDF',
-    image: 'Image',
-    viewer: 'Preview',
-    document: 'Document',
-  };
-  return {
-    id: `${kind}-${++tabSeq}`,
-    kind,
-    title: titles[kind],
-    ...(terminalFallback ? { fallbackTitle: terminalFallback } : {}),
-    ...patch,
-  };
-}
-
-function readPanelSize(): number {
-  try {
-    const value = Number(localStorage.getItem('lmcode-workspace-panel-size'));
-    return Number.isFinite(value) && value >= 20 && value <= 80 ? value : 45;
-  } catch { return 45; }
-}
-function readPanelDock(): 'right' | 'bottom' {
-  try {
-    return localStorage.getItem('lmcode-workspace-panel-dock') === 'bottom' ? 'bottom' : 'right';
-  } catch { return 'right'; }
-}
-
-function FloatingBrowserPreview({
-  tab,
-  reloadSeq,
-  onReload,
-  onDock,
-  onClose,
-  onStateChange,
-  onError,
-  onAttachImage,
-}: {
-  tab: WorkspaceTab;
-  reloadSeq: number;
-  onReload: () => void;
-  onDock: () => void;
-  onClose: () => void;
-  onStateChange: (meta: BrowserPageMeta) => void;
-  onError: (message: string) => void;
-  onAttachImage?: (attachment: { name: string; dataUrl: string }) => void;
-}) {
-  const cardRef = useRef<HTMLDivElement | null>(null);
-  const [size, setSize] = useState({ width: 360, height: 240 });
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
-  const dragRef = useRef<{ mode: 'move' | 'resize'; pointerId: number; startX: number; startY: number; origLeft: number; origTop: number; origW: number; origH: number } | null>(null);
-
-  const clampRect = (left: number, top: number, width: number, height: number) => {
-    const parent = cardRef.current?.parentElement;
-    const maxW = parent ? Math.max(260, Math.min(760, parent.clientWidth - 24)) : 760;
-    const maxH = parent ? Math.max(170, Math.min(560, parent.clientHeight - 24)) : 560;
-    const nextW = Math.round(Math.max(260, Math.min(maxW, width)));
-    const nextH = Math.round(Math.max(170, Math.min(maxH, height)));
-    const maxLeft = parent ? Math.max(12, parent.clientWidth - nextW - 12) : Math.max(12, left);
-    const maxTop = parent ? Math.max(12, parent.clientHeight - nextH - 12) : Math.max(12, top);
-    return {
-      left: Math.round(Math.max(12, Math.min(maxLeft, left))),
-      top: Math.round(Math.max(12, Math.min(maxTop, top))),
-      width: nextW,
-      height: nextH,
-    };
-  };
-
-  const beginDrag = (mode: 'move' | 'resize', event: React.PointerEvent<HTMLElement>) => {
-    if (event.button !== 0 || (event.target as HTMLElement).closest('button')) return;
-    const card = cardRef.current;
-    const parent = card?.parentElement;
-    if (!card || !parent) return;
-    event.preventDefault();
-    const cardRect = card.getBoundingClientRect();
-    const parentRect = parent.getBoundingClientRect();
-    dragRef.current = {
-      mode,
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      origLeft: cardRect.left - parentRect.left,
-      origTop: cardRect.top - parentRect.top,
-      origW: cardRect.width,
-      origH: cardRect.height,
-    };
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-  };
-
-  const onDragMove = (event: React.PointerEvent<HTMLElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    const dx = event.clientX - drag.startX;
-    const dy = event.clientY - drag.startY;
-    if (drag.mode === 'move') {
-      const next = clampRect(drag.origLeft + dx, drag.origTop + dy, drag.origW, drag.origH);
-      setPos({ left: next.left, top: next.top });
-    } else {
-      const next = clampRect(drag.origLeft + dx, drag.origTop + dy, drag.origW - dx, drag.origH - dy);
-      setPos({ left: next.left, top: next.top });
-      setSize({ width: next.width, height: next.height });
-    }
-  };
-
-  const endDrag = (event: React.PointerEvent<HTMLElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    dragRef.current = null;
-    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-  };
-
-  return (
-    <section
-      ref={cardRef}
-      className="floating-preview-card"
-      aria-label={`Floating preview: ${tab.title}`}
-      style={{
-        width: `${size.width}px`,
-        height: `${size.height}px`,
-        ...(pos ? { left: `${pos.left}px`, top: `${pos.top}px`, right: 'auto', bottom: 'auto' } : {}),
-      }}
-    >
-      <div
-        className="floating-preview-resize"
-        aria-hidden="true"
-        onPointerDown={e => beginDrag('resize', e)}
-        onPointerMove={onDragMove}
-        onPointerUp={endDrag}
-        onPointerCancel={endDrag}
-        onLostPointerCapture={endDrag}
-      />
-      <header
-        className="floating-preview-header"
-        onPointerDown={e => beginDrag('move', e)}
-        onPointerMove={onDragMove}
-        onPointerUp={endDrag}
-        onPointerCancel={endDrag}
-        onLostPointerCapture={endDrag}
-      >
-        <BrowserTabIcon
-          url={tab.url}
-          linkKind={tab.linkKind}
-          favicon={tab.favicon}
-          loading={tab.loading}
-          size={12}
-          className="floating-preview-icon"
-          faviconClassName="floating-preview-favicon"
-        />
-        <span className="floating-preview-title" title={browserTabTooltip(tab, false)}>{tab.title}</span>
-        <div className="floating-preview-actions">
-          <button type="button" className="icon-button" aria-label="Reload floating preview" title="Reload" disabled={!tab.url} onClick={onReload}>
-            <RotateCw size={12} />
-          </button>
-          <button type="button" className="icon-button" aria-label="Open preview in panel" title="Expand to panel" onClick={onDock}>
-            <Maximize2 size={12} />
-          </button>
-          <button type="button" className="icon-button" aria-label="Close floating preview" title="Close preview" onClick={onClose}>
-            <X size={13} />
-          </button>
-        </div>
-      </header>
-      <div className="floating-preview-body">
-        <Section name={tab.title}>
-          <BrowserPanel
-            tabId={tab.id}
-            initialUrl={tab.url}
-            linkKind={tab.linkKind}
-            navigationRequest={tab.navRequest}
-            floating
-            reloadSeq={reloadSeq}
-            onError={onError}
-            onStateChange={onStateChange}
-            onAttachImage={onAttachImage}
-          />
-        </Section>
-      </div>
-    </section>
-  );
-}
-
 export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onReviewSource, onAttachContext, draftOwner, visible = true, onReveal, onChooseWorkspace, reviewRequest = 0, panelRequest = null, host, toggleHost, floatingHost, workspacePath, sideChat, onAttachImage, onOpenWorkspaceImage: _onOpenWorkspaceImage, onFollowUp, onTopRightChange, onWindowControlsHostChange }: { host?: HTMLElement | null; toggleHost?: HTMLElement | null; floatingHost?: HTMLElement | null; onChooseWorkspace?: (path: string) => Promise<string>; workspacePath?: string; busy: boolean; revision: string; draftOwner?: string; onAttachContext?: AttachContext; visible?: boolean; onReveal?: () => void; reviewRequest?: number; onReviewSource?: (turnId: string, toolId: string) => void; panelRequest?: WorkspacePanelRequest | null; sideChat?: SideChatContext; onAttachImage?: (attachment: { name: string; dataUrl: string }) => void; onOpenWorkspaceImage?: (root: string, path: string) => void; onFollowUp?: (text: string) => void; onTopRightChange?: (occupies: boolean) => void; onWindowControlsHostChange?: (el: HTMLElement | null) => void }) {
   const [open, setOpen] = useState(false);
   const [size, setSize] = useState(readPanelSize);

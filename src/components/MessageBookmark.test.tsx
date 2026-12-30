@@ -1,6 +1,7 @@
 import { render, screen, fireEvent } from '@testing-library/react';
 import { expect, it, onTestFinished } from 'vitest';
-import { MessageBookmark, bookmarks } from './MessageBookmark';
+import { bookmarks } from '../lib/bookmarks';
+import { MessageBookmark } from './MessageBookmark';
 
 it('saves and removes a named bookmark without storing message contents', () => {
   render(<MessageBookmark message={{ conversationId: 'a', id: 'b', role: 'assistant', status: 'complete', content: 'private message', reasoning: '', createdAt: 0 }} />);

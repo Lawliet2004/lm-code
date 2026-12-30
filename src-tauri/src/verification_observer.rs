@@ -102,23 +102,18 @@ impl Completion {
         let mut drained = false;
         if marker.is_ok() {
             let notified = self.pending.barrier_notify.notified();
-            if self
-                .pending
-                .state
-                .lock()
-                .map(|v| v.barrier_observed)
-                .unwrap_or(false)
-            {
-                drained = cfg!(target_os = "linux");
-            } else if tokio::time::timeout(std::time::Duration::from_secs(1), notified)
-                .await
-                .is_ok()
-                && self
-                    .pending
+            let observed = || {
+                self.pending
                     .state
                     .lock()
                     .map(|v| v.barrier_observed)
                     .unwrap_or(false)
+            };
+            if observed()
+                || (tokio::time::timeout(std::time::Duration::from_secs(1), notified)
+                    .await
+                    .is_ok()
+                    && observed())
             {
                 drained = cfg!(target_os = "linux");
             }

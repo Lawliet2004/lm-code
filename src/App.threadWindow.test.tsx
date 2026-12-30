@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   thread: null as string | null, close: vi.fn(async () => {}), calls: {} as Record<string, ReturnType<typeof import('vitest').vi.fn>>,
-  windows: [] as string[], changed: undefined as undefined | ((ids: string[]) => void),
+  windows: [] as string[], reveal: undefined as undefined | ((id: string) => void), changed: undefined as undefined | ((ids: string[]) => void),
 }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ save: vi.fn(), open: vi.fn(), confirm: vi.fn() }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({
@@ -38,6 +38,7 @@ beforeEach(() => {
     getConversationHarness: vi.fn(async () => ({ defaultHarness: 'lmcode' })),
     threadWindows: vi.fn(async () => mocks.windows),
     onThreadWindows: vi.fn(async (listener: (ids: string[]) => void) => { mocks.changed = listener; return () => {}; }),
+    onRevealMessage: vi.fn(async (listener: (id: string) => void) => { mocks.reveal = listener; return () => {}; }), bookmarkedMessages: vi.fn(async () => []),
     openThreadWindow: vi.fn(async () => {}), closeThreadWindow: vi.fn(async () => {}), showInMainWindow: vi.fn(async () => {}),
   });
 });
@@ -66,4 +67,40 @@ it('the main window brings an open thread window forward and reads its queue aft
   fireEvent.click((await screen.findAllByText('First chat'))[0]);
   expect(await screen.findByText('Question in one')).toBeInTheDocument();
   expect(await screen.findByText(/left in the queue/)).toBeInTheDocument();
+});
+
+it('opens a bookmark in the window that shows its thread', async () => {
+  const chosen = async () => {
+    fireEvent.keyDown(window, { key: 'P', ctrlKey: true, shiftKey: true });
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Search commands', hidden: true }), { target: { value: 'marked' } });
+    fireEvent.click(await screen.findByRole('button', { name: /Marked place/, hidden: true }));
+  };
+  localStorage.setItem('lmcode:bookmarks:one', JSON.stringify([{ id: 'm-one', name: 'Marked place' }]));
+  mocks.windows = ['one'];
+  const main = render(<App />);
+  await waitFor(() => expect(mocks.calls.threadWindows).toHaveBeenCalled());
+  await screen.findAllByText('First chat');
+  await chosen();
+  await waitFor(() => expect(mocks.calls.openThreadWindow).toHaveBeenCalledWith('one', 'm-one'));
+  main.unmount();
+
+  // A thread window hands other threads to the main window, message included.
+  mocks.thread = 'two';
+  render(<App />);
+  await screen.findByText('Question in two');
+  await chosen();
+  await waitFor(() => expect(mocks.calls.showInMainWindow).toHaveBeenCalledWith({ conversationId: 'one', messageId: 'm-one' }));
+});
+
+it('a thread window scrolls to the message the main window asks for', async () => {
+  const page = { messages: [{ id: 'm-one', conversationId: 'one', role: 'user', content: 'Question in one', reasoning: '', status: 'complete', createdAt: 1 }], presentations: [], hasMore: false, hasNewer: false };
+  // jsdom has no layout. Revealing the message needs this.
+  Element.prototype.scrollIntoView ??= () => {};
+  mocks.calls.transcriptPage = vi.fn(async () => page);
+  mocks.thread = 'one';
+  render(<App />);
+  await screen.findByText('Question in one');
+  await act(async () => { mocks.reveal?.('m-one'); });
+  await waitFor(() => expect(mocks.calls.transcriptPage).toHaveBeenLastCalledWith('one', undefined, 'm-one'));
+  delete mocks.calls.transcriptPage;
 });

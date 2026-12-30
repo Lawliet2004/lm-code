@@ -43,6 +43,24 @@ it('gives the first thing to fix as the reason a command is unavailable', () => 
   expect(reasonFor('export-project', { scope: null })).toBe('Open a project first');
 });
 
+it('lists this thread\'s bookmarks and finds the ones of other open threads by typing', () => {
+  const act = actions();
+  const bookmarks = [
+    { conversationId: 't0', id: 'm0', name: 'Deploy here' }, { conversationId: 't7', id: 'm7', name: 'Deploy there' }, { conversationId: 't8', id: 'm8', name: 'Deploy trashed' },
+  ];
+  const tasks = { t8: { ...task, trashedAt: 5 } };
+  const commands = paletteCommands(state({ bookmarks, workspace: { ...state().workspace, tasks } }), act);
+  expect(ids(matchCommands(commands, ''), 'bookmark-')).toEqual(['bookmark-m0']);
+  const other = matchCommands(commands, 'deploy').filter(item => item.category === 'Bookmark');
+  expect(other.map(item => item.id)).toEqual(['bookmark-m0', 'bookmark-m7']);
+  expect(other[1].detail).toBe('Thread 7');
+  other[1].run();
+  expect(act.openBookmark).toHaveBeenCalledWith('t7', 'm7');
+  const elsewhere = paletteCommands(state({ bookmarks: bookmarks.slice(1) }), actions());
+  expect(elsewhere.find(item => item.id === 'export-bookmarks')?.disabled).toBe('This thread has no bookmarks');
+  expect(matchCommands(commands, 'saved messages')[0].id).toBe('browse-bookmarks');
+});
+
 it('matches words in any order and ranks titles above keywords', () => {
   const command = (id: string, label: string, keywords = '') => ({ id, label, keywords, run: vi.fn() });
   const found = matchCommands([command('a', 'Open notes', 'zoom'), command('b', 'Reset zoom'), command('c', 'Zoom in')], 'zoom');

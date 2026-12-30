@@ -1,9 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
+import { ChevronRight } from 'lucide-react';
 import { CodeBlock } from './CodeBlock';
 import { DiffLines } from './DiffView';
 import { errorMessage } from '../lib/api';
 import type { ToolApproval } from '../lib/types';
 import { MarkdownView } from './MarkdownView';
+import { Parameters } from './Parameters';
+import { approvalPreview, type ProposedChange } from '../lib/approvalPreview';
+import { changeWords } from '../lib/fileChange';
+import { languageFromPath } from '../lib/highlight';
 
 export { PermissionSelector } from './PermissionSelector';
 
@@ -139,7 +144,19 @@ function McpInputDialog({ request, sessionLabel, onResolve }: { request: ToolApp
   </dialog>;
 }
 
-export function ApprovalDialog({ request, sessionLabel, onResolve, onResolveAskUser, onResolveMcpInput }: { request: ToolApproval; sessionLabel?: string; onResolve: (allow: boolean) => Promise<void>; onResolveAskUser?: (choice: string | null) => Promise<void>; onResolveMcpInput?: (action: 'accept' | 'decline' | 'cancel', content?: Record<string, unknown>) => Promise<void> }) {
+/** One file of a request, as the change it would make. */
+function ChangePreview({ change, named }: { change: ProposedChange; named: boolean }) {
+  const path = change.destination ?? change.path;
+  if (!named && !change.diffs.length && change.content === undefined && !change.place) return null;
+  return <section className="approval-patch" data-unplaced={!change.placed || undefined} aria-label={named ? `Proposed change to ${path}` : 'Proposed change'}>
+    {named && <p className="approval-file">{changeWords(change.kind).ask} <code>{change.destination ? `${change.path} → ${path}` : path}</code></p>}
+    {change.place && <p className="approval-file">{change.place}</p>}
+    {change.diffs.map((diff, index) => <DiffLines key={index} compact diff={diff} path={path} />)}
+    {change.content !== undefined && <CodeBlock title={named ? undefined : path} code={change.content} language={languageFromPath(path)} ariaLabel="Proposed file" />}
+  </section>;
+}
+
+export function ApprovalDialog({ root, fromAgent, request, sessionLabel, onResolve, onResolveAskUser, onResolveMcpInput }: { root?: string; fromAgent?: boolean; request: ToolApproval; sessionLabel?: string; onResolve: (allow: boolean) => Promise<void>; onResolveAskUser?: (choice: string | null) => Promise<void>; onResolveMcpInput?: (action: 'accept' | 'decline' | 'cancel', content?: Record<string, unknown>) => Promise<void> }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -150,7 +167,12 @@ export function ApprovalDialog({ request, sessionLabel, onResolve, onResolveAskU
     if (!element.open) {
       if (typeof element.showModal === 'function') element.showModal();
       else element.setAttribute('open', '');
+      // It can open while someone is typing a follow-up. A key meant for the
+      // composer must not press a button, so the dialog itself takes the focus.
+      if (request.kind === undefined || request.kind === 'tool') element.focus({ preventScroll: true });
     }
+    // Only on opening: the request of an open dialog never changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   async function resolve(allow: boolean) {
     setBusy(true); setError('');
@@ -170,15 +192,6 @@ export function ApprovalDialog({ request, sessionLabel, onResolve, onResolveAskU
   const isPlanApproval = request.kind === 'plan_approval';
   const question = typeof request.arguments.question === 'string' ? request.arguments.question : '';
   const options = Array.isArray(request.arguments.options) ? (request.arguments.options as unknown[]).filter((o): o is string => typeof o === 'string') : [];
-  const raw = request.arguments.rawInput;
-  const input = raw && typeof raw === 'object' && !Array.isArray(raw)
-    ? { ...raw, ...request.arguments } as Record<string, unknown> : request.arguments;
-  const command = typeof input.command === 'string' ? input.command : typeof input.CommandLine === 'string' ? input.CommandLine : null;
-  const cwd = input.cwd ?? input.Cwd;
-  const changes = Array.isArray(request.arguments.changes) ? request.arguments.changes : [];
-  const sourceSnapshot = request.arguments.approved_source;
-  const sourceCode = typeof request.arguments.code === 'string' ? request.arguments.code
-    : sourceSnapshot && typeof sourceSnapshot === 'object' && 'code' in sourceSnapshot && typeof sourceSnapshot.code === 'string' ? sourceSnapshot.code : null;
   if (request.connector === 'Local execution' && request.name === 'install_package' && request.installCommand) {
     return <dialog ref={dialog} className="tool-approval" aria-labelledby="approval-title" onCancel={event => { event.preventDefault(); if (!busy) void resolve(false); }}>
       <h2 id="approval-title">Install <code>{String(request.arguments.package)}</code> as administrator?</h2>
@@ -229,31 +242,30 @@ export function ApprovalDialog({ request, sessionLabel, onResolve, onResolveAskU
       {error && <p role="alert">{error}</p>}
     </dialog>;
   }
-  return <dialog ref={dialog} className="tool-approval" aria-labelledby="approval-title" onCancel={event => { event.preventDefault(); if (!busy) void resolve(false); }}>
-    <h2 id="approval-title">{request.localServerName ? `Allow local server ${request.localServerName} to run this tool?` : request.connector === 'Local execution' ? 'Run this code on your computer?' : `Allow ${request.connector} to run this tool?`}</h2>
-    {sessionLabel && <p className="approval-session">Thread: {sessionLabel}</p>}
+  const preview = approvalPreview(request, { root, fromAgent });
+  return <dialog ref={dialog} tabIndex={-1} className="tool-approval" aria-labelledby="approval-title" onCancel={event => { event.preventDefault(); if (!busy) void resolve(false); }}>
+    <h2 id="approval-title">{preview.title}</h2>
+    {sessionLabel && <p className="approval-session">Thread: {sessionLabel}{request.subagentLabel && ` · Subagent: ${request.subagentLabel}`}</p>}
     {request.localServerName && <p>This local server runs with your account’s file and network permissions. Review the arguments before allowing this action. Server ID: <code>{request.connector}</code></p>}
-    {request.purpose && <p className="approval-purpose">Current task: {request.purpose}</p>}
-    <p><strong>{request.name}</strong></p><p>{request.connector === 'Local execution' ? 'This code runs unsandboxed with your account’s permissions. It can access files outside the workspace and the network. Review the complete code before allowing it.' : request.connector === 'Daytona' ? 'Cloud execution is unavailable. This call will not be sent. Historical cloud records stay readable.' : request.connector === 'Computer' ? 'This action can read your screen or control the focused desktop app. Coordinates use the primary monitor. Review the arguments before allowing it.' : request.connector === 'Browser' ? 'This action controls this thread’s isolated browser. It may read pages, enter text, submit forms, or capture a screenshot.' : request.connector === 'Workspace' ? 'This action will access the workspace folder on your computer using the arguments below.' : request.connector === 'Skills' ? 'Read a verified file from an active skill’s local package. This does not execute scripts or contact a service.' : command ? 'Review the command and working directory. This action may change files or access the network.' : changes.length ? 'Review the proposed file changes and the full request before allowing this action.' : 'The arguments below will be sent to this service. The action may read or change external data.'}</p>
-    {typeof cwd === 'string' && <p>Working directory <code>{cwd}</code></p>}
-    {changes.map((change, index) => typeof change?.diff === 'string' && typeof change.path === 'string'
-      ? <section key={index} className="approval-patch">
-          <code>{change.path}</code>
-          <DiffLines diff={change.diff} path={change.path} />
-        </section> : null)}
-    {command && <CodeBlock code={command} language="bash" defaultWrap ariaLabel="Requested command" />}
-    {sourceCode !== null && <>
-      <p>Language: {String(request.arguments.language ?? 'python')} · Timeout: {request.arguments.timeout_seconds === undefined ? 'Configured limit' : `${String(request.arguments.timeout_seconds)} seconds`}</p>
-      {typeof request.arguments.file === 'string' && <p>Script: {request.arguments.file}. The file must still match this source when execution begins.</p>}
-      <CodeBlock code={sourceCode} language={String(request.arguments.language ?? 'python')} defaultWrap ariaLabel="Requested script" />
+    {request.purpose && <p className="approval-purpose">{fromAgent ? '' : 'Current task: '}{request.purpose}</p>}
+    {preview.tool && <p><strong>{preview.tool}</strong></p>}
+    <p className="approval-notes">{preview.note}</p>
+    {preview.cwd && <p>Working directory <code>{preview.cwd}</code></p>}
+    {preview.plan && <div className="approval-plan"><MarkdownView content={preview.plan} /></div>}
+    {preview.changes.map((change, index) => <ChangePreview key={index} change={change} named={preview.changes.length > 1} />)}
+    {preview.command !== undefined && <CodeBlock code={preview.command} language="bash" defaultWrap ariaLabel="Requested command" />}
+    {preview.description && <p className="approval-purpose">{preview.description}</p>}
+    {preview.source && <>
+      <p>Language: {preview.source.language} · Timeout: {preview.source.timeout === undefined ? 'Configured limit' : `${preview.source.timeout} seconds`}</p>
+      {preview.source.file && <p>Script: {preview.source.file}. The file must still match this source when execution begins.</p>}
+      <CodeBlock code={preview.source.code} language={preview.source.language} defaultWrap ariaLabel="Requested script" />
     </>}
-    {sourceCode !== null || command || changes.length > 0
-      ? <details open={changes.length > 0 || Boolean(command && Object.keys(request.arguments).some(key => !['command', 'CommandLine', 'cwd', 'Cwd'].includes(key)))}>
-          <summary>Full request</summary>
-          <pre className="approval-arguments">{JSON.stringify(request.arguments, null, 2)}</pre>
-        </details>
-      : <pre className="approval-arguments">{JSON.stringify(request.arguments, null, 2)}</pre>}
+    {Object.keys(preview.rest).length > 0 && <Parameters args={preview.rest} />}
+    <details className="approval-request">
+      <summary><ChevronRight size={14} aria-hidden="true" />Full request</summary>
+      <pre className="approval-arguments">{JSON.stringify(request.arguments, null, 2)}</pre>
+    </details>
     {error && <p role="alert">{error}</p>}
-    <div className="connector-actions"><button type="button" autoFocus className="secondary" disabled={busy} onClick={() => void resolve(false)}>Deny</button><button type="button" className="primary" disabled={busy} onClick={() => void resolve(true)}>Allow once</button></div>
+    <div className="connector-actions"><button type="button" className="secondary" disabled={busy} onClick={() => void resolve(false)}>Deny</button><button type="button" className="primary" disabled={busy} onClick={() => void resolve(true)}>Allow once</button></div>
   </dialog>;
 }

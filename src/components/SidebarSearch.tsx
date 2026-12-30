@@ -105,6 +105,13 @@ export function SavedSearches({ current, projects, onApply }: {
   </div>;
 }
 
+/** Threads found by title and messages found by text are different things, so
+ * they are never added up. `more` means the count of messages is not final. */
+export function searchSummary(threads: number, messages: number, more: boolean) {
+  const count = (value: number, noun: string, open = false) => `${value}${open ? '+' : ''} ${noun}${value === 1 && !open ? '' : 's'}`;
+  return [threads > 0 && count(threads, 'thread'), messages > 0 && count(messages, 'matching message', more)].filter(Boolean).join(' · ');
+}
+
 export function SearchHits({ hits, pattern, activeId, disabled, onOpen }: {
   hits: Hit[]; pattern: RegExp | null; activeId: string | null; disabled: boolean; onOpen: (hit: Hit) => void;
 }) {

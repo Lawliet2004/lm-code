@@ -1,4 +1,5 @@
 import { chromium, expect } from '@playwright/test';
+import { startThread } from './smoke-tools.mjs';
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -14,6 +15,7 @@ async function invoke(command, args = {}) {
 }
 const originalWorkspace = await invoke('get_workspace');
 const originalPreferences = (await invoke('bootstrap')).preferences;
+const originalTools = await invoke('get_remembered_tools');
 const report = { testedAt: new Date().toISOString(), scenarios: [] };
 try {
   await invoke('save_preferences', { preferences: { ...originalPreferences, maxTokens: 2048, temperature: 0 } });
@@ -27,13 +29,9 @@ try {
     { mode: 'fullAccess', tool: 'run_code', prompt: 'Use run_code with language python and code print(6 * 7). Execute it once and report stdout.', ask: false },
   ];
   for (const scenario of scenarios) {
-    await page.getByRole('button', { name: 'New thread', exact: true }).click();
+    await startThread(page, { sources: [scenario.tool === 'run_code' ? 'Local code' : 'Workspace files'], mode: scenario.mode });
     const mode = page.getByRole('combobox', { name: 'Permission mode' });
-    await expect(mode).toHaveValue('ask');
-    await mode.selectOption(scenario.mode);
-    const picker = page.locator('.tool-picker');
-    if (await picker.getAttribute('open') === null) await picker.locator('summary').first().click();
-    await page.getByRole('checkbox', { name: scenario.tool === 'run_code' ? 'Local code' : 'Workspace files', exact: true }).check();
+    await expect(mode).toHaveValue(scenario.mode);
     await page.getByRole('textbox', { name: 'Message', exact: true }).fill(scenario.prompt);
     await page.getByRole('button', { name: 'Send message', exact: true }).click();
     await expect(mode).toBeDisabled();
@@ -70,8 +68,9 @@ try {
   await page.getByRole('button', { name: state.conversations[0].title, exact: true }).click();
   await expect(page.getByRole('combobox', { name: 'Permission mode' })).toHaveValue('fullAccess');
   await page.screenshot({ path: 'test-results/native-permissions.png' });
+  // A new thread starts with the mode chosen last.
   await page.getByRole('button', { name: 'New thread', exact: true }).click();
-  await expect(page.getByRole('combobox', { name: 'Permission mode' })).toHaveValue('ask');
+  await expect(page.getByRole('combobox', { name: 'Permission mode' })).toHaveValue('fullAccess');
   writeFileSync('test-results/permissions-smoke.json', JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report));
 } finally {
@@ -79,5 +78,6 @@ try {
   await expect(page.getByRole('button', { name: 'Stop response' })).toHaveCount(0, { timeout: 20000 });
   await invoke('set_workspace', { path: originalWorkspace.path });
   await invoke('save_preferences', { preferences: originalPreferences });
+  await invoke('save_remembered_tools', { tools: originalTools });
   await browser.close();
 }

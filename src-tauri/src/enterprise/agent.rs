@@ -336,7 +336,7 @@ pub fn acp_discovery(
     }
     snapshot.record_once(
         AuditEvent::new(Category::PolicyViolation, "agent.discovery_blocked")
-            .target(&format!("provider:{provider}"))
+            .target(format!("provider:{provider}"))
             .project(rules.projects.first().cloned())
             .decided_by(&decision),
     );

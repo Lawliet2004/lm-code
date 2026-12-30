@@ -32,3 +32,4 @@
 @keyframes thinking-flow {
   to { transform: translateX(-32px); }
 }
+@keyframes activity-pulse { 50% { opacity: .42; } }

@@ -87,7 +87,6 @@
 
 /* Align tool targets, live states, and their evidence in the same reading column. */
 
-.activity-feed .message-assistant { padding-block: 8px 16px; }
 
 .desktop-app .assistant-work > .work-summary { margin: 8px 0 16px; padding-bottom: 8px; border-bottom: 1px solid var(--border); font-size: 14px; }
 .desktop-app .assistant-work > .work-summary > summary { padding: 3px 0; flex-direction: row-reverse; color: var(--secondary); }
@@ -253,15 +252,8 @@
 /* The transcript keeps a steady reading column; work is a compact trail and
    expanded evidence is a bounded inset, with no extra frame around prose. */
 .desktop-app .conversation-turn { min-width: 0; margin-block-end: 36px; }
-.desktop-app .activity-feed > .message-assistant:not(.message-commentary) {
-  padding-block: 6px 4px;
-}
-.desktop-app .activity-feed > .message-assistant:not(.message-commentary, :first-child) {
-  margin-block-start: 4px;
-  padding-block-start: 6px;
-}
-.desktop-app .activity-feed .message-commentary { padding-block: 6px; margin: 0; }
-.desktop-app .activity-feed .message-commentary .markdown { color: var(--text); font-size: var(--chat-font-size, 16px); line-height: 1.65; }
+.desktop-app .activity-feed .message-commentary { margin: 0; }
+.desktop-app .activity-feed .message-commentary .markdown { color: var(--text); }
 .desktop-app .message-commentary .commentary-label { display: none; }
 .desktop-app .activity-feed .message-tool { padding: 0; margin: 0; min-width: 0; }
 
@@ -277,8 +269,8 @@
   background: var(--error-bg);
 }
 .command-run-card .tool-error svg { flex-shrink: 0; margin-block-start: 2px; color: var(--error); }
-.command-run-card .tool-metadata { border-top: 1px solid var(--border); }
-.command-run-card .tool-metadata > summary {
+.command-run-card :is(.tool-metadata, .web-technical-details) { border-top: 1px solid var(--border); }
+.command-run-card :is(.tool-metadata, .web-technical-details) > summary {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -287,9 +279,10 @@
   cursor: pointer;
   list-style: none;
 }
-.command-run-card .tool-metadata > summary::-webkit-details-marker { display: none; }
-.command-run-card .tool-metadata > summary:hover { background: var(--hover); color: var(--text); }
-.command-run-card .tool-metadata[open] > summary > svg { transform: rotate(90deg); }
+.command-run-card :is(.tool-metadata, .web-technical-details) > summary::-webkit-details-marker { display: none; }
+.command-run-card :is(.tool-metadata, .web-technical-details) > summary:hover { background: var(--hover); color: var(--text); }
+.command-run-card :is(.tool-metadata, .web-technical-details)[open] > summary > svg { transform: rotate(90deg); }
+.command-run-card .card-body > :is(.tool-metadata, .web-technical-details):first-child { border-top: 0; }
 .command-run-card .tool-meta {
   display: grid;
   gap: 3px;
@@ -316,6 +309,7 @@
 .task-outcome li + li { margin-top: 4px; }
 .checks-passed { display: flex; align-items: center; gap: 6px; margin: 8px 0 0; color: var(--secondary); font: 12px/1.5 var(--font-sans); }
 .checks-passed svg { color: var(--diff-add-fg); }
+.turn-review { margin-block-start: 10px; }
 .run-outcome { margin: 10px 0 0; color: var(--secondary); font: 13px/1.5 var(--font-sans); }
 .earlier-activity { margin-block: 8px 16px; }
 .desktop-app .assistant-work .file-change-list { margin-top: 14px; border-radius: var(--radius-md); box-shadow: none; }
@@ -384,11 +378,34 @@
 .desktop-app .command-run-card .terminal-content { min-width: 0; overflow-wrap: anywhere; }
 .desktop-app .command-run-card .web-source-list { max-height: 320px; overflow: auto; scrollbar-width: thin; }
 .desktop-app .web-source:focus-within { outline: 2px solid var(--focus-border); outline-offset: -2px; }
-.desktop-app .tool-approval { border-radius: var(--radius-lg); padding: clamp(14px, 4vw, 24px); overflow-wrap: anywhere; }
-.desktop-app .tool-approval h2 { margin-block-start: 0; font-size: 18px; }
+.desktop-app .tool-approval {
+  --approval-pad: clamp(16px, 4vw, 24px);
+  width: min(620px, calc(100vw - 32px));
+  max-height: min(86vh, 860px);
+  padding: var(--approval-pad);
+  overflow: auto;
+  border-radius: var(--radius-lg);
+  overflow-wrap: anywhere;
+}
+/* The dialog holds the focus until someone picks a button. */
+.desktop-app .tool-approval:focus { outline: none; }
+.desktop-app .tool-approval h2 { margin: 0; font-size: 17px; line-height: 1.4; }
+.desktop-app .tool-approval p { margin: 8px 0 0; font-size: 13px; line-height: 1.55; }
+.desktop-app .tool-approval .approval-session { margin-top: 2px; color: var(--muted); font-size: 12.5px; }
+.desktop-app .tool-approval :is(.approval-notes, .approval-purpose) { color: var(--secondary); }
+.desktop-app .tool-approval :is(.code-block-wrapper, .param-list, .approval-plan) { margin-block: 14px 0; }
 .desktop-app .tool-approval .code-block-pre { border: 0; border-radius: 0; background: var(--code-bg); }
+.desktop-app .tool-approval .param-list { max-height: 40vh; overflow: auto; border: 1px solid var(--code-border); border-radius: var(--radius-md); background: var(--code-bg); }
 .desktop-app .tool-approval .connector-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
-.desktop-app .tool-approval .approval-session { color: var(--muted); }
+/* However long the request is, the decision stays in reach. */
+.desktop-app .tool-approval > .connector-actions:last-child {
+  position: sticky;
+  z-index: 1;
+  bottom: calc(-1 * var(--approval-pad));
+  margin: 6px calc(-1 * var(--approval-pad)) calc(-1 * var(--approval-pad));
+  padding: 12px var(--approval-pad) var(--approval-pad);
+  background: var(--elevated);
+}
 /* Questions, plans and MCP forms inside the approval dialog. */
 .tool-approval form,
 .tool-approval form label { display: grid; gap: 8px; min-width: 0; }
@@ -399,18 +416,23 @@
 .tool-approval .mcp-form-field fieldset { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .tool-approval .mcp-form-field legend { margin-bottom: 8px; padding: 0; color: var(--secondary); font-size: 12.5px; font-weight: 500; }
 .tool-approval form .mcp-form-choice { grid-template-columns: auto minmax(0, 1fr); align-items: center; color: var(--text); font-weight: 400; }
-.approval-purpose { color: var(--secondary); }
 .approval-plan { max-height: 45vh; margin-block: 12px; padding: 4px 16px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-md); }
-.desktop-app .tool-approval summary { color: var(--secondary); font-size: 13px; cursor: pointer; }
+.approval-request { margin-block-start: 12px; }
+.approval-request > summary { display: inline-flex; align-items: center; gap: 5px; margin-inline-start: -2px; border-radius: var(--radius-xs); color: var(--secondary); font-size: 12.5px; line-height: 1.6; cursor: pointer; list-style: none; }
+.approval-request > summary::-webkit-details-marker { display: none; }
+.approval-request > summary:hover { color: var(--text); }
+.approval-request > summary > svg { color: var(--muted); transition: transform var(--dur) var(--ease); }
+.approval-request[open] > summary > svg { transform: rotate(90deg); }
+.approval-request > pre { margin: 8px 0 0; }
 
-.approval-patch { display: grid; gap: 6px; margin-block: 12px; min-width: 0; }
-.approval-patch > code { overflow-wrap: anywhere; font-size: 12px; }
-.approval-patch .diff-lines { min-width: 0; padding-inline: 0; }
-.approval-patch .diff-line { display: flex; gap: 8px; padding-inline: 6px; }
-.approval-patch .diff-gutter { user-select: none; color: var(--muted); }
-.approval-patch .diff-line.add { background: var(--diff-add-bg); color: var(--diff-add-fg); }
-.approval-patch .diff-line.del { background: var(--diff-del-bg); color: var(--diff-del-fg); }
-.approval-patch .diff-line.hdr { background: var(--diff-hdr-bg); color: var(--diff-hdr-fg); }
+.approval-patch { display: grid; gap: 6px; margin-block: 14px 0; min-width: 0; }
+.desktop-app .tool-approval .approval-file { margin: 0; color: var(--secondary); }
+.approval-file > code { color: var(--text); font-size: 12.5px; }
+.desktop-app .tool-approval .approval-patch .code-block-wrapper { margin: 0; }
+.tool-approval .approval-patch .diff-lines { min-width: 0; max-height: 45vh; margin: 0; padding: 6px 0; border: 1px solid var(--code-border); background: var(--code-bg); }
+/* The request holds the text, not where it is, so there are no numbers to show. */
+.approval-patch[data-unplaced] .diff-gutter { display: none; }
+.tool-approval .approval-patch .diff-content { white-space: pre-wrap; overflow-wrap: anywhere; }
 .diff-lines { margin: 0; line-height: 1.6; }
 .command-run-card .stop-tool { color: var(--error); font-weight: 500; }
 .command-run-card .terminal-pages .icon-action-btn:disabled { opacity: .6; cursor: default; }
@@ -474,8 +496,10 @@
   padding-inline-end: 1ch;
   color: var(--change-color, var(--muted));
 }
-.diff-lines .diff-line .diff-content { padding-inline-start: 1ch; }
+/* The sign has a column of its own, and a wrapped line continues under the code. */
+.diff-lines .diff-line .diff-content { padding-inline-start: 3ch; text-indent: -2ch; }
+.diff-lines .diff-sign { display: inline-block; width: 2ch; text-indent: 0; }
 .diff-lines .diff-line:is(.add, .del) .diff-content { color: var(--code-fg); }
-.diff-lines .diff-content > span:first-child { color: var(--change-color, inherit); }
+.diff-lines .diff-sign { color: var(--change-color, inherit); }
 .diff-lines .diff-content mark { background: var(--change-mark); color: inherit; border-radius: 2px; }
 .diff-lines .diff-context-control { padding: 2px 10px; }

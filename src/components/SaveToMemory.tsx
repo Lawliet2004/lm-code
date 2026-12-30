@@ -1,4 +1,4 @@
-import { BookmarkPlus } from 'lucide-react';
+import { BookCheck, NotebookPen } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 import type { Message } from '../lib/types';
@@ -13,6 +13,7 @@ export function SaveToMemory({ message }: { message: Message }) {
   useEffect(() => { if (editing) dialog.current?.showModal(); }, [editing]);
   if (!nativeAvailable) return null;
   const title = saved ? 'Saved to project memory' : 'Save to project memory';
+  const Icon = saved ? BookCheck : NotebookPen;
   async function save(form: FormData) {
     setBusy(true);
     setError('');
@@ -28,8 +29,9 @@ export function SaveToMemory({ message }: { message: Message }) {
     }
   }
   return <>
-    <button type="button" className="icon-button message-action-icon" aria-label={title} title={title} onClick={() => setEditing(true)}>
-      <BookmarkPlus size={15} fill={saved ? 'currentColor' : 'none'} />
+    <button type="button" className="icon-button message-action-icon" aria-label={title}
+      title={saved ? title : 'Save a summary to project memory for later threads'} onClick={() => setEditing(true)}>
+      <Icon size={15} />
     </button>
     {editing && <dialog ref={dialog} className="bookmark-dialog memory-dialog" aria-label="Save to project memory"
       onClose={() => { setEditing(false); setError(''); }}>

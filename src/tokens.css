@@ -514,10 +514,8 @@
 }
 :root[data-theme=dark] { --appearance-swatch-ink: #202b21; }
 
-/* Keep the transcript typography while inheriting the active app palette. */
-.chat-transcript {
-  --activity-sweep-highlight: color-mix(in srgb, var(--accent-strong) 72%, var(--text));
-}
+/* The light that passes over a step while it runs. */
+.chat-transcript { --activity-sweep-light: var(--text); }
 
 /* Floating Voice Agent pill surface palettes (semantic tokens only). */
 :root {

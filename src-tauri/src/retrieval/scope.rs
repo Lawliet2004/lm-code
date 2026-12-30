@@ -146,7 +146,7 @@ impl Scope {
         }
         let mut base = String::new();
         let mut ignored = false;
-        for depth in 0..parts.len() {
+        for part in &parts {
             let rulefile = format!("{base}.gitignore");
             if !self.ignores.contains_key(&rulefile) {
                 if !self.permits(&rulefile) {
@@ -172,7 +172,7 @@ impl Scope {
             if !decision.is_none() {
                 ignored = decision.is_ignore();
             }
-            base.push_str(parts[depth]);
+            base.push_str(part);
             base.push('/');
         }
         Ok(ignored)

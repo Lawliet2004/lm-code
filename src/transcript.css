@@ -13,9 +13,12 @@
   color: var(--text);
 }
 .desktop-app .chat-transcript > .chat-scroll {
+  position: relative;
   padding: clamp(18px, 4vh, 38px) 0 4px;
   scrollbar-gutter: stable both-edges;
 }
+/* As tall as the thread last was. Chat.tsx sets it. */
+.transcript-floor { position: absolute; inset: 0 auto auto 0; width: 1px; visibility: hidden; pointer-events: none; }
 .chat-transcript > .chat-scroll:focus-visible { outline: 1px solid var(--focus-border); outline-offset: -1px; }
 .desktop-app .chat-transcript .messages,
 .chat-transcript .transcript-status {
@@ -32,8 +35,6 @@
    WebKit substitute estimates while scrolling through long transcripts. */
 .chat-transcript .conversation-turn { contain: layout style; }
 .chat-transcript .conversation-turn[data-latest=true] { margin-bottom: 12px; }
-/* A live tool status is the next step of this turn, not a new turn. */
-
 /* Use the space between the sidebar and the reading column. The track scrolls
    independently when there are more prompts than fit beside the transcript. */
 .turn-navigator {
@@ -352,13 +353,7 @@
 .file-ref-icon { flex-shrink: 0; }
 .file-ref-link code { background: transparent; border: 0; padding: 0; color: inherit; font: inherit; }
 
-/* Unified finished-turn work disclosure ("Worked for 2m >"). */
-
 .chat-transcript .message-user .markdown p { white-space: pre-wrap; }
-.chat-transcript .activity-feed .message-commentary .markdown { font-size: var(--chat-font-size); }
-.chat-transcript .activity-feed .message-assistant:last-child { padding-bottom: 0; }
-
-/* Visually align the icon, the action, and its expandable evidence. */
 
 .chat-transcript .work-summary .diff-added { color: var(--diff-add-fg); }
 .chat-transcript .work-summary .diff-removed { color: var(--diff-del-fg); }
@@ -519,8 +514,6 @@
   min-width: 0;
 }
 
-/* Indent only the children of an expandable summary. */
-
 .terminal-cursor {
   display: inline-block;
   width: .48em;
@@ -531,55 +524,18 @@
   background: var(--cat-command);
 }
 
-/* One small marker for live prose. Terminal output has its own caret. */
-.chat-transcript .activity-marker {
-  display: inline-grid;
-  place-items: center;
-  flex: 0 0 18px;
-  width: 18px;
-  height: 18px;
-  color: var(--secondary);
-}
-.activity-marker > span {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: currentColor;
-}
-.activity-marker > span[data-active=false] { background: transparent; border: 1.5px solid currentColor; }
-
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  :root:not([data-motion=reduced]) .activity-marker > span[data-active=true] {
-    animation: activity-pulse calc(1.6s * var(--motion-scale)) ease-in-out infinite;
-  }
-
   :root:not([data-motion=reduced]) .terminal-cursor {
     animation: terminal-blink calc(1.15s * var(--motion-scale)) steps(1, end) infinite;
   }
-  /* Automatic folding must settle in one layout pass during streaming. */
-
   .command-run-card.running .terminal-line:nth-last-child(-n+3) {
     animation: log-arrival var(--dur) var(--ease) backwards;
   }
 }
-@keyframes activity-glaze { 0%, 100% { opacity: 1; } 50% { opacity: .66; } }
-@keyframes activity-pulse { 50% { opacity: .42; } }
 @keyframes terminal-blink { 55% { opacity: .18; } }
 @keyframes log-arrival { from { opacity: .4; transform: translateY(.32em); } }
 
-/* Quiet activity timeline. Steps read as one calm column of small, muted rows;
-   only the step the user opens, or the one running, earns emphasis. */
-
-.chat-transcript .activity-feed .message-commentary { padding-block: 6px; }
 .desktop-app .chat-transcript .activity-feed .message-tool { padding: 0; margin: 0; }
-
-/* Thought topics stay in the same column as tools and progress updates. */
-
-/* Tool rows: one line when folded, label then muted target. */
-
-/* Meta stays out of the way until the row is hovered or opened. */
-
-/* Expanded evidence: one quiet panel, compact tabs, shorter output. */
 
 .chat-transcript .command-run-card .tool-error {
   margin: 0;
@@ -607,8 +563,6 @@
 .chat-transcript .command-run-card .tab-btn.active { color: var(--text); box-shadow: inset 0 -1.5px 0 var(--text); border-radius: 0; }
 .chat-transcript .command-run-card .terminal-viewport { max-height: 280px; }
 .chat-transcript .command-run-card .terminal-lines { font-size: max(11.5px, calc(var(--code-font-size) - 1px)); }
-/* Keep the prompt and the output on the same text grid. */
-
 .chat-transcript .command-run-card .shell-prompt {
   display: flex;
   gap: .65em;
@@ -749,10 +703,6 @@
   .chat-transcript .file-changes-summary-btn { gap: 3px; }
 }
 
-/* A bounded activity log keeps the surrounding reply in view. */
-
-/* Keep the disclosure column fixed as a running command finishes. */
-
 .desktop-app .composer-region .composer-error {
   margin-block: 6px;
   padding: 4px 8px;
@@ -772,4 +722,5 @@
 
 .bookmark-dialog { color: var(--text); background: var(--elevated); border: 1px solid var(--border); border-radius: 12px; padding: 20px; max-width: min(90vw, 380px); }
 .bookmark-dialog label { display: grid; gap: 8px; }
+.bookmark-dialog .bookmark-browse { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; text-decoration: underline; }
 .bookmark-dialog input { padding: 8px; font: inherit; color: var(--text); background: var(--background); border: 1px solid var(--border); border-radius: 6px; }

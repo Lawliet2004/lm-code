@@ -1084,9 +1084,6 @@ impl McpHub {
             }
         }
     }
-    fn token(&self, id: &str) -> Result<Option<String>, String> {
-        token_from(&self.vault, id)
-    }
     /// Store a connector's API token in the vault.
     ///
     /// The keyring call blocks, so the async caller path uses

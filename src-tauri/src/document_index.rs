@@ -92,7 +92,8 @@ pub fn retrieve_from_indexes(
     hits.sort_by_key(|hit| std::cmp::Reverse(hit.0));
     Ok(hits.into_iter().take(3).map(|(_, hit)| hit).collect())
 }
-pub fn retrieve(store: &Store, root: &str, query: &str) -> Result<Vec<DocumentHit>, String> {
+#[cfg(test)]
+fn retrieve(store: &Store, root: &str, query: &str) -> Result<Vec<DocumentHit>, String> {
     let indexes = settings(store)?;
     if indexes.is_empty() {
         return Ok(Vec::new());

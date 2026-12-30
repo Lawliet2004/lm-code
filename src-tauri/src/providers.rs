@@ -344,6 +344,39 @@ pub fn connection_from_draft(draft: ProviderDraft) -> Result<ProviderConnection,
     })
 }
 
+/// The key a draft may be tested with. A blank key field means "keep the saved
+/// key", and a saved key belongs only to the URL and API format it was saved
+/// for. This is the same rule Save follows.
+pub fn draft_api_key(
+    draft: &ProviderDraft,
+    saved: &ProviderConnection,
+    saved_key: Option<Vec<u8>>,
+) -> Result<String, String> {
+    if let Some(key) = &draft.api_key {
+        return Ok(key.clone());
+    }
+    if saved_key.is_some() && !same_endpoint(saved, &draft.base_url, &draft.api_format)? {
+        return Err(NEW_ENDPOINT_KEY.into());
+    }
+    let target = ProviderConnection {
+        api_format: draft.api_format.clone(),
+        base_url: draft.base_url.clone(),
+        ..saved.clone()
+    };
+    resolve_api_key(&target, saved_key)
+}
+
+pub const NEW_ENDPOINT_KEY: &str = "Enter an API key for the new endpoint. A saved key cannot be reused after changing the base URL or API format.";
+
+/// Whether a draft still points at the endpoint its saved key was entered for.
+pub fn same_endpoint(
+    saved: &ProviderConnection,
+    base_url: &str,
+    api_format: &str,
+) -> Result<bool, String> {
+    Ok(saved.base_url == validate_base_url(base_url)? && saved.api_format == api_format)
+}
+
 pub fn validate_models(models: &[RemoteModel]) -> Result<(), String> {
     if models.len() > MAX_PROVIDER_MODELS {
         return Err(format!(
@@ -1005,6 +1038,54 @@ pub fn merge_listed_models(existing: &[RemoteModel], listed: &[RemoteModel]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draft_tests_use_the_saved_key_only_for_the_endpoint_it_belongs_to() {
+        let saved = ProviderConnection {
+            id: "p".into(),
+            name: "P".into(),
+            api_format: OPENAI_CHAT_COMPLETIONS.into(),
+            base_url: "https://api.example.com/v1".into(),
+            verified: true,
+            last_tested_at: None,
+            models: vec![],
+            has_api_key: true,
+        };
+        let draft = |url: &str, format: &str, key: Option<&str>| ProviderDraft {
+            id: Some("p".into()),
+            name: "P".into(),
+            api_format: format.into(),
+            base_url: url.into(),
+            api_key: key.map(str::to_owned),
+            models: vec![],
+        };
+        let resolve = |draft: ProviderDraft, key: Option<&str>| {
+            draft_api_key(&draft, &saved, key.map(|key| key.as_bytes().to_vec()))
+        };
+        let same = "https://api.example.com/v1/";
+        let kept = resolve(draft(same, OPENAI_CHAT_COMPLETIONS, None), Some("saved"));
+        assert_eq!(kept.unwrap(), "saved");
+        let typed = resolve(draft(same, OPENAI_CHAT_COMPLETIONS, Some("new")), None);
+        assert_eq!(typed.unwrap(), "new");
+        // The saved key never reaches another URL or protocol.
+        for moved in [
+            draft(
+                "https://other.example.com/v1",
+                OPENAI_CHAT_COMPLETIONS,
+                None,
+            ),
+            draft(same, CLAUDE_MESSAGES, None),
+        ] {
+            assert_eq!(resolve(moved, Some("saved")).unwrap_err(), NEW_ENDPOINT_KEY);
+        }
+        let keyless = draft(
+            "https://other.example.com/v1",
+            OPENAI_CHAT_COMPLETIONS,
+            None,
+        );
+        assert_eq!(resolve(keyless, None).unwrap(), "");
+        assert!(resolve(draft(same, CLAUDE_MESSAGES, None), None).is_err());
+    }
 
     #[test]
     fn inference_probes_use_the_same_token_limit_field_as_chat() {

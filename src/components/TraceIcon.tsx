@@ -1,16 +1,21 @@
 import type { ComponentType, ReactNode } from 'react';
 import {
   Archive,
+  BookOpen,
+  Bot,
   Compass,
-  Pencil,
-  Images,
-  Eye,
-  FolderSearch,
+  FileText,
+  FolderOpen,
+  GitBranch,
   Globe,
+  Image,
+  Lightbulb,
   ListChecks,
+  MessageCircleQuestionMark,
+  NotebookText,
+  Pencil,
+  Plug,
   Search,
-  Brain,
-  Wrench,
 } from 'lucide-react';
 
 import { pauseHiddenMotion } from './ActivityIndicator';
@@ -31,20 +36,25 @@ function TerminalIcon({ size }: { size?: number | string }) {
 export const TRACE_ICONS: Record<TraceKind, IconComponent> = {
   web: Globe,
   edit: Pencil,
-  image: Images,
+  image: Image,
   task: ListChecks,
   command: TerminalIcon,
   search: Search,
-  folder: FolderSearch,
+  folder: FolderOpen,
   explore: Compass,
-  read: Eye,
-  tool: Wrench,
-  thought: Brain,
+  read: FileText,
+  tool: Plug,
+  thought: Lightbulb,
   system: Archive,
+  memory: NotebookText,
+  git: GitBranch,
+  agent: Bot,
+  skill: BookOpen,
+  question: MessageCircleQuestionMark,
 };
 
 export function TraceIcon({ kind, size = 13, children, live = false }: { kind: TraceKind; live?: boolean; size?: number; children?: ReactNode }) {
-  const Icon = TRACE_ICONS[kind] ?? Wrench;
+  const Icon = TRACE_ICONS[kind] ?? Plug;
   return (
     <i ref={live ? pauseHiddenMotion : undefined} data-live={live || undefined} className={`trace-icon trace-icon-${kind}`} aria-hidden="true">
       {children ?? <Icon size={size} />}

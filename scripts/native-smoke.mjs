@@ -22,7 +22,7 @@ try {
   await page.getByRole('button', { name: 'Rename thread', exact: true }).click();
   await page.getByRole('textbox', { name: 'Thread title' }).fill(smokeTitle);
   await page.getByRole('button', { name: 'Save title' }).click();
-  await expect(page.locator('.workspace-title')).toHaveText(smokeTitle);
+  await expect(page.locator('.conversation-topbar-thread')).toHaveText(smokeTitle);
   await page.reload();
   await page.getByRole('button', { name: smokeTitle, exact: true }).click();
   await expect(page.locator('.message-assistant .markdown')).toContainText('42');

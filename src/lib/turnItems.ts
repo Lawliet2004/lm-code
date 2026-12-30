@@ -5,6 +5,7 @@ export type TurnItemStatus = 'running' | 'completed' | 'failed' | 'interrupted' 
 export interface TurnItem {
   id: string;
   runId: string;
+  stepId?: string;
   round: number;
   kind: TurnItemKind;
   status: TurnItemStatus;
@@ -55,7 +56,7 @@ function applyTurnEvent(
         (outerRunId !== undefined && value.runId !== outerRunId) ||
         !finite(value.round) || !Number.isInteger(value.round) || !finite(value.startedAt) ||
         !kinds.has(value.kind as TurnItemKind) || !statuses.has(value.status as TurnItemStatus) || items.has(value.id)) return;
-    items.set(value.id, { id: value.id, runId: value.runId, round: value.round, kind: value.kind as TurnItemKind,
+    items.set(value.id, { id: value.id, runId: value.runId, stepId: event.stepId ?? undefined, round: value.round, kind: value.kind as TurnItemKind,
       status: value.status as TurnItemStatus, startedAt: value.startedAt, seq: event.seq,
       parentItemId: typeof value.parentItemId === 'string' ? value.parentItemId : undefined,
       payload: { ...(record(value.payload) ?? {}) } });

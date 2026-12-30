@@ -1,6 +1,7 @@
 import type { Message } from './types';
 
-export type ToolKind = 'web' | 'edit' | 'task' | 'command' | 'search' | 'folder' | 'explore' | 'image' | 'read' | 'tool' | 'thought' | 'system';
+export type ToolKind = 'web' | 'edit' | 'task' | 'command' | 'search' | 'folder' | 'explore' | 'image' | 'read' | 'tool' | 'thought' | 'system'
+  | 'memory' | 'git' | 'agent' | 'skill' | 'question';
 const records = new WeakMap<Message, Record<string, any>>();
 /** Parse an immutable message once for every transcript consumer. */
 export function toolRecord(message: Message): Record<string, any> {
@@ -31,6 +32,8 @@ export function toolKindOf(name: string, args: Record<string, unknown> = {}, res
   if (typeof name !== 'string') return 'tool';
   const native = name.replace(/^workspace_/, '');
   if (web.has(name)) return 'web';
+  // Reading a diff is not an edit, although its result carries one.
+  if (/^(?:git|worktree)_/.test(native)) return 'git';
   if (edits.has(native) || typeof result.diff === 'string' || (Array.isArray(result.changes) && result.changes.length > 0)) return 'edit';
   if (['collabAgentToolCall', 'manage_task', 'plan_submit', 'todo_write', 'todo_read', 'subagent', 'workflow_run'].includes(name)) return 'task';
   if (commands.has(name)) return 'command';
@@ -54,20 +57,47 @@ export function toolFailed(record: Record<string, any>): boolean {
   const result = record.result ?? {};
   return Boolean(result.error || result.isError || ['error', 'failed', 'failure', 'denied', 'interrupted', 'cancelled', 'unknown'].includes(result.status) || record.request?.decision === 'denied');
 }
+/** Connectors that are LM Code itself. Their tools read as actions, without an owner. */
+const BUILT_IN = new Set(['Harness', 'Local', 'Workspace', 'Local execution', 'Skills', 'System', 'Browser', 'Computer', 'Daytona', 'Unavailable']);
+/** The server a tool belongs to, when it is not one of LM Code's own. A live row
+ * does not know its connector yet, and an agent's own tools need no owner. */
+export function toolOwner(request: Record<string, any>): string | undefined {
+  if (typeof request.localServerName === 'string' && request.localServerName) return request.localServerName;
+  return typeof request.connector !== 'string' || BUILT_IN.has(request.connector) || request.stepId === 'external_tool' ? undefined : request.connector;
+}
+/** A new or deleted file is often recorded as its text. Show it as the lines
+ * that were added or removed, like every other change. */
+function wholeFileDiff(path: string, text: string, kind: string): string {
+  const removed = /^(?:delete|remove)/.test(kind);
+  if (/^@@ /m.test(text) || !removed && !/^(?:create|add)/.test(kind) || !text) return text;
+  const lines = text.replace(/\n$/, '').split('\n');
+  const range = removed ? `@@ -1,${lines.length} +0,0 @@` : `@@ -0,0 +1,${lines.length} @@`;
+  return [removed ? `--- a/${path}` : '--- /dev/null', removed ? '+++ /dev/null' : `+++ b/${path}`, range, ...lines.map(line => (removed ? '-' : '+') + line)].join('\n');
+}
 export interface ChangedFile { path: string; destination?: string; kind: string; beforeSha256?: string; sha256?: string; diff?: string }
+const changed = new WeakMap<Message, ChangedFile[]>();
 export function changedFiles(message: Message): ChangedFile[] {
+  const cached = changed.get(message);
+  if (cached) return cached;
+  const files = readChanges(message);
+  changed.set(message, files);
+  return files;
+}
+function readChanges(message: Message): ChangedFile[] {
   const record = toolRecord(message), request = record.request ?? record, result = record.result ?? {}, data = result.data ?? result;
   if (message.status !== 'complete' || toolFailed(record) || toolKindOf(request.name ?? '', request.arguments, data) !== 'edit') return [];
   const raw = Array.isArray(data.changes) ? data.changes : [{ ...data, path: data.path ?? request.arguments?.path ?? request.arguments?.file_path ?? request.arguments?.TargetFile }];
+  const creates = /^(?:workspace_)?create_file$|^file_write$/.test(request.name ?? '');
   return raw.flatMap((change: Record<string, unknown>) => {
     if (typeof change?.path !== 'string') return [];
-    const kind = change.kind && typeof change.kind === 'object' && 'type' in change.kind ? change.kind.type : change.kind;
+    const named = change.kind && typeof change.kind === 'object' && 'type' in change.kind ? change.kind.type : change.kind;
+    const kind = typeof named === 'string' ? named : creates ? 'create' : /create/.test(request.name ?? '') ? 'write' : 'edit';
+    const body = typeof change.diff === 'string' ? change.diff : creates && !data.reformatted && !Array.isArray(data.changes) ? request.arguments?.content : undefined;
     return [{
-      path: change.path, destination: typeof change.destination === 'string' ? change.destination : undefined,
-      kind: typeof kind === 'string' ? kind : /create|file_write/.test(request.name ?? '') ? 'write' : 'edit',
+      path: change.path, destination: typeof change.destination === 'string' ? change.destination : undefined, kind,
       beforeSha256: typeof change.beforeSha256 === 'string' ? change.beforeSha256 : undefined,
       sha256: typeof change.sha256 === 'string' ? change.sha256 : undefined,
-      diff: typeof change.diff === 'string' ? change.diff : undefined,
+      diff: typeof body === 'string' ? wholeFileDiff(change.path, body, kind) : undefined,
     }];
   });
 }

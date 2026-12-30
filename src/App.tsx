@@ -1,6 +1,6 @@
 import { lightweightStartup } from './lib/startup';
 import { useChatExport } from './hooks/useChatExport';
-import { bookmarks } from './components/MessageBookmark';
+import { allBookmarks, BROWSE_BOOKMARKS } from './lib/bookmarks';
 import { useProjectSettings, updateProjectSettings, loadProjectSettingsMap, type ProjectDefaultModel } from './lib/projectSettings';
 import { usePullWatches } from './lib/linkedWork';
 import { useThreadWindows, windowThread } from './lib/threadWindow';
@@ -13,12 +13,15 @@ import { refreshTranscript, useTranscriptPages } from './hooks/useTranscriptPage
 import { createMessageStream } from './lib/messageStream';
 import { toolOutput } from './lib/toolOutput';
 import { publishTurnItem } from './lib/turnItems';
+import { keepTurnKey } from './lib/turnKeys';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
 import { createPortal } from 'react-dom';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { mergeAccounts, useProviderHub } from './hooks/useProviderHub';
 import { useAgentSelection } from './hooks/useAgentSelection';
+import { useAppEvents } from './hooks/useAppEvents';
 import { useConversationNavigation } from './hooks/useConversationNavigation';
+import { useSideChatContext } from './hooks/useSideChatContext';
 import { useRunRecovery } from './hooks/useRunRecovery';
 import { type FollowUp, useSessionRuns } from './hooks/useSessionRuns';
 import { useZoom } from './hooks/useZoom';
@@ -33,7 +36,7 @@ import { confirm, open } from '@tauri-apps/plugin-dialog';
 
 import { api, errorMessage, nativeAvailable } from './lib/api';
 
-import { type Message, type PendingTurn, type ToolApproval, type ToolSelection, type AccessMode, type ModelSelection, type RememberedTools, type FavoriteModel, type HarnessApprovalMode, type HarnessReasoningEffort, type HarnessSelectionChange, type VoiceStateSnapshot } from './lib/types';
+import { type Message, type PendingTurn, type ToolApproval, type ToolSelection, type AccessMode, type ModelSelection, type RememberedTools, type FavoriteModel, type HarnessApprovalMode, type HarnessReasoningEffort, type HarnessSelectionChange } from './lib/types';
 import { formatHarnessName, resolveActiveModelInfo } from './components/HarnessModelPicker';
 import { buildUpdatedDefaultConfig, snapshotToLegacyState } from './lib/providerHub';
 
@@ -51,7 +54,8 @@ import { PermissionSelector } from './components/PermissionSelector';
 const ManagedBadge = lazy(() => import('./enterprise/ManagedBadge'));
 const ManagedHost = lazy(() => import('./enterprise/ManagedHost'));
 const ShareDialog = lazy(() => import('./enterprise/ShareDialog'));
-const ApprovalDialog = lazy(() => import('./components/ToolControls').then(m => ({ default: m.ApprovalDialog })));
+const approvalCode = onDemand(() => import('./components/ToolControls'));
+const ApprovalDialog = approvalCode.component('ApprovalDialog');
 
 import { WindowControls } from './components/WindowControls';
 import { WorkspacePanel, type WorkspacePanelRequest } from './components/WorkspacePanel';
@@ -65,6 +69,7 @@ import { SETTINGS_REGISTRY } from './settings/registry';
 import { refreshEnterprise, useManaged } from './enterprise/status';
 import { useAppearance } from './lib/useAppearance';
 
+const BookmarksDialog = lazy(() => import('./components/BookmarksDialog').then(m => ({ default: m.BookmarksDialog })));
 const CommandPalette = lazy(() => import('./components/CommandPalette').then(m => ({ default: m.CommandPalette })));
 const LiveVoice = lazy(() => import('./components/LiveVoice').then(m => ({ default: m.LiveVoice })));
 
@@ -73,6 +78,8 @@ import type { WorkspaceIndex } from './lib/types';
 import { allProjects, conversationProjectId, effectiveFolder, findProject, touchWorkspaceProject } from './lib/projects';
 import { loadPreferredEditorId, resolvePrimaryEditor, useDetectedEditors } from './lib/editors';
 import { remoteModelReady } from './lib/providers';
+import { onDemand } from './lib/onDemand';
+import { transcriptCode } from './components/transcriptCode';
 
 import './styles.css';
 
@@ -327,6 +334,8 @@ export default function App() {
   const [privateValuesFor, setPrivateValuesFor] = useState<string | null>(null);
   const session = sessions.get(sessionKey);
   const { generating, activity: liveActivity, error: chatError, notice: chatNotice, planMode } = session;
+  // A run may have to ask. The dialog should not be loading by then.
+  useEffect(() => { if (generating) approvalCode.preload(); }, [generating]);
   const setChatError = (error: string) => sessions.update(sessionKey, { error });
   const setChatNotice = (notice: string) => sessions.update(sessionKey, { notice });
   const setPlanMode = useCallback((nextPlanMode: boolean) => sessions.update(sessionKey, { planMode: nextPlanMode }), [sessions.update, sessionKey]);
@@ -403,6 +412,12 @@ export default function App() {
   const { exporting, exportedPath, setExportedPath, runExport } = useChatExport(setError);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  useEffect(() => {
+    const show = () => setBookmarksOpen(true);
+    window.addEventListener(BROWSE_BOOKMARKS, show);
+    return () => window.removeEventListener(BROWSE_BOOKMARKS, show);
+  }, []);
   const [findRequest, setFindRequest] = useState(0);
   const [search, setSearch] = useState('');
 
@@ -550,89 +565,12 @@ export default function App() {
   const voiceSend = useRef<((text:string)=>Promise<void>)|null>(null);
   const liveVoice = voiceOwner === sessionKey && page === 'chat';
   useEffect(()=>{ if(!liveVoice) setVoiceOwner(null); },[liveVoice]);
-  const [voiceState, setVoiceState] = useState<VoiceStateSnapshot | null>(null);
-
-  useEffect(() => {
-    if (!nativeAvailable) return;
-    let disposed = false;
-    const cleanups: Array<() => void> = [];
-
-    if (typeof api.voiceAgentGetState === 'function') {
-      void api.voiceAgentGetState()
-        .then(state => { if (!disposed) setVoiceState(state); })
-        .catch(() => {});
-    }
-    if (typeof api.onVoiceState === 'function') {
-      void api.onVoiceState(next => { if (!disposed) setVoiceState(next); })
-        .then(stop => { if (disposed) stop(); else cleanups.push(stop); })
-        .catch(() => {});
-    }
-    if (api.onScheduler) {
-      let revision=0;
-      void api.onScheduler(()=>{
-        const request=++revision;
-        void Promise.all([api.bootstrap(),api.workspaceIndex()]).then(([next,index])=>{
-          if (!disposed && revision===request){setData(normalizeBootstrap(next));setWorkspaceIndex(index);}
-        }).catch(()=>{});
-      },e=>{if(!disposed)setError(e);}).then(stop=>{if(disposed)stop();else cleanups.push(stop);}).catch(()=>{});
-    }
-    if (typeof api.onVoiceAgentUpdated === 'function') {
-      void api.onVoiceAgentUpdated(update => {
-        if (disposed) return;
-        if (typeof api.bootstrap === 'function') {
-          void api.bootstrap()
-            .then(next => { if (!disposed) setData(normalizeBootstrap(next)); })
-            .catch(() => {});
-        }
-        if (typeof api.workspaceIndex === 'function') {
-          void api.workspaceIndex()
-            .then(idx => { if (!disposed) setWorkspaceIndex(idx); })
-            .catch(() => {});
-        }
-        if (update.conversationId && activeIdRef.current === update.conversationId && typeof api.messages === 'function') {
-          void api.messages(update.conversationId)
-            .then(saved => {
-              if (!disposed && activeIdRef.current === update.conversationId) {
-                setMessages(saved);
-              }
-            })
-            .catch(() => {});
-        }
-      })
-        .then(stop => { if (disposed) stop(); else cleanups.push(stop); })
-        .catch(() => {});
-    }
-    if (!windowThread && api.onMainNavigate) {
-      void api.onMainNavigate(({ conversationId, page: target, edited }) => {
-        if (disposed) return;
-        if (conversationId) void openFromElsewhere(conversationId);
-        if (conversationId && edited) void restoreAttachments(conversationId, edited);
-        else if (target) navigate(target as Page);
-      }).then(stop => { if (disposed) stop(); else cleanups.push(stop); }).catch(() => {});
-    }
-    if (!windowThread && typeof api.onOpenConversation === 'function') {
-      void api.onOpenConversation(conversationId => {
-        if (disposed) return;
-        void openFromElsewhere(conversationId);
-      })
-        .then(stop => { if (disposed) stop(); else cleanups.push(stop); })
-        .catch(() => {});
-    }
-    if (!windowThread && typeof api.onOpenSettings === 'function') {
-      void api.onOpenSettings(targetPage => {
-        if (!disposed && targetPage === 'voice-agent') {
-          navigate('voice-agent');
-        }
-      })
-        .then(stop => { if (disposed) stop(); else cleanups.push(stop); })
-        .catch(() => {});
-    }
-
-    return () => {
-      disposed = true;
-      for (const stop of cleanups) stop();
-    };
-  }, [nativeAvailable]);
+  const voiceState = useAppEvents({
+    activeId: () => activeIdRef.current, setData, setWorkspaceIndex, setMessages, setError, navigate,
+    openThread: (id, messageId) => void openFromElsewhere(id, messageId),
+    revealMessage: messageId => sidebarOnHit(windowThread!, messageId),
+    restoreAttachments: (id, edited) => void restoreAttachments(id, edited),
+  });
 
   async function toggleFavoriteModel(fav: FavoriteModel) {
     if (!nativeAvailable || !snapshot) return;
@@ -706,10 +644,10 @@ export default function App() {
   }
 
   /** Another window or a notification asked for this thread. */
-  async function openFromElsewhere(id: string) {
+  async function openFromElsewhere(id: string, messageId?: string) {
     const index = await refreshNavigation();
     // Select with the refreshed list, after it has rendered.
-    setTimeout(() => void sidebarActionsRef.current.selectConversation(id, false, undefined, index), 0);
+    setTimeout(() => void sidebarActionsRef.current.selectConversation(id, false, undefined, index, messageId), 0);
   }
 
   /** Give a copied thread's draft the files of the message being edited. */
@@ -1082,10 +1020,10 @@ export default function App() {
 
   async function selectConversation(id: string, fromHistory = false, historyCursor?: number, workspaceOverride?: WorkspaceIndex, revealHit?: string) {
 
-    if (windowThread && id !== windowThread) { showInMain({ conversationId: id }); return; }
+    if (windowThread && id !== windowThread) { showInMain({ conversationId: id, messageId: revealHit }); return; }
     if (threadWindows.current.current.has(id)) {
       sessions.update(id, { unread: false });
-      await api.openThreadWindow(id).catch(e => setError(errorMessage(e)));
+      await (revealHit ? api.openThreadWindow(id, revealHit) : api.openThreadWindow(id)).catch(e => setError(errorMessage(e)));
       return;
     }
     if (navigationBusy || toolSave.current) return;
@@ -1095,7 +1033,7 @@ export default function App() {
     const version = ++selection.current;
 
     // Fetch the rich renderer alongside the first native reads, never on empty startup.
-    void import('./components/ConversationTurn').catch(() => {});
+    transcriptCode.preload();
     setHit(revealHit ? { id: revealHit } : null);
     switchDraft(id);
 
@@ -1219,6 +1157,20 @@ export default function App() {
     let shown = messages;
     let earlierUnloaded = Boolean(transcript.loadEarlier);
     let previousIds = new Set(shown.map(message => message.id));
+    const pendingId = `pending-user-${crypto.randomUUID()}`;
+    const showPending = (conversationId: string) => {
+      if (!resumeFailedMessageId) setMessages(current => [...current.filter(message => message.id !== pendingId),
+        { id: pendingId, conversationId, role: 'user', content, reasoning: '', status: 'complete', createdAt: sentAt }]);
+    };
+    const sentAt = Date.now();
+    const adopt = (saved: Message[]) => {
+      const user = saved.filter(message => message.role === 'user').pop();
+      if (user && !previousIds.has(user.id)) keepTurnKey(user.id, pendingId);
+      return saved;
+    };
+    // The new turn appears in the same frame as Send. Until it exists, the run
+    // would look like more work on the previous answer.
+    if (!transcript.loadNewer) showPending(id ?? draftOwner);
     const firstPrompt = transcript.firstPrompt ?? messages.find(message => message.role === 'user')?.content ?? content.trim();
     const promptTitle = automaticPromptTitle(firstPrompt);
     const existingTitle = id ? data.conversations.find(conversation => conversation.id === id)?.title : null;
@@ -1320,7 +1272,7 @@ export default function App() {
 
       const conversationId = id;
 
-      if (!resumeFailedMessageId) setMessages(current => [...current, { id: 'pending-user', conversationId, role: 'user', content, reasoning: '', status: 'complete', createdAt: Date.now() }]);
+      showPending(conversationId);
 
       request.backendStarted = true;
       const { accept, flushPendingDeltas } = createMessageStream(conversationId, setMessages, streamedTools);
@@ -1333,7 +1285,7 @@ export default function App() {
           retriedEarlyStop = true;
           request.stops.push(api.cancelGeneration(conversationId).catch(() => {}));
         }
-        if (event.item) { publishTurnItem(event.item); return; }
+        if (event.item) { accept(event); publishTurnItem(event.item); return; }
         if (event.presentation) {
           flushPendingDeltas();
           setMessages(current => current.map(message => message.id === event.messageId ? { ...message, presentation: { ...event.presentation!, sourceText: event.presentation!.sourceText || message.presentation?.sourceText || message.content } } : message));
@@ -1378,7 +1330,10 @@ export default function App() {
 
       // An inference failure can happen after the user message has already been saved.
 
-      if (!id) throw Object.assign(new Error(errorMessage(e)), { conversationId: draftOwner });
+      if (!id) {
+        setMessages(current => current.filter(message => message.id !== pendingId));
+        throw Object.assign(new Error(errorMessage(e)), { conversationId: draftOwner });
+      }
 
       let saved: Message[];
 
@@ -1392,7 +1347,7 @@ export default function App() {
 
       }
 
-      setMessages(saved);
+      setMessages(adopt(saved));
 
       // A persisted prompt was accepted even when inference failed. The
       // explicit Retry control remains available; it is no longer an unsent draft.
@@ -1414,7 +1369,7 @@ export default function App() {
 
     finally {
 
-      try { if (id) setMessages(await refreshTranscript(id, earlierUnloaded ? shown : undefined)); }
+      try { if (id) setMessages(adopt(await refreshTranscript(id, earlierUnloaded ? shown : undefined))); }
 
       catch (e) {
 
@@ -1857,16 +1812,11 @@ export default function App() {
       await selectConversation(convId);
     },
   };
-  const sideChatCallbacksRef = useRef(sideChatCallbacks);
-  sideChatCallbacksRef.current = sideChatCallbacks;
-
-  const sideChatBusy = modelBusy || agent.pending || savingTools;
-  const sideChatContext = useMemo(() => ({
+  const sideChatContext = useSideChatContext({
     ready: chatReady,
-    busy: sideChatBusy,
+    busy: modelBusy || agent.pending || savingTools,
     modelLabel,
     projectId: scope,
-    agentForNewChat: () => sideChatCallbacksRef.current.agentForNewChat(),
     modelSelection: usingExternalHarness ? undefined : modelSelection,
     preferredModel: data.preferredModel,
     reasoningMode: data.preferences.reasoningMode,
@@ -1880,40 +1830,8 @@ export default function App() {
     activeHarnessEffort,
     activeHarnessApprovalMode,
     providers: data.providers,
-    onToggleFavoriteModel: (fav: FavoriteModel) => sideChatCallbacksRef.current.onToggleFavoriteModel(fav),
-    onSetDefaultProvider: (
-      instanceId: string,
-      options?: { modelId?: string; preferredModel?: ModelSelection },
-    ) => sideChatCallbacksRef.current.onSetDefaultProvider(instanceId, options),
-    onRefreshHarnesses: () => sideChatCallbacksRef.current.onRefreshHarnesses(),
     refreshingHarnesses,
-    onConfigureHarnesses: (account?: string) => sideChatCallbacksRef.current.onConfigureHarnesses(account),
-    onConfigureApi: () => sideChatCallbacksRef.current.onConfigureApi(),
-    onConfigureModel: () => sideChatCallbacksRef.current.onConfigureModel(),
-    onTaskMetaChanged: (index: WorkspaceIndex) => sideChatCallbacksRef.current.onTaskMetaChanged(index),
-    onBringBack: (text: string) => sideChatCallbacksRef.current.onBringBack(text),
-    onPromoteConversation: (convId: string) => sideChatCallbacksRef.current.onPromoteConversation(convId),
-  }), [
-    chatReady,
-    sideChatBusy,
-    modelLabel,
-    scope,
-    usingExternalHarness,
-    modelSelection,
-    data.preferredModel,
-    data.preferences.reasoningMode,
-    selectedConnectors,
-    selectedTools,
-    accessMode,
-    scopedHarnesses,
-    externalHarnessConfig,
-    activeHarness,
-    activeHarnessModel,
-    activeHarnessEffort,
-    activeHarnessApprovalMode,
-    data.providers,
-    refreshingHarnesses,
-  ]);
+  }, sideChatCallbacks);
 
   const attachImageToDraft = useCallback(({ name, dataUrl }: { name: string; dataUrl: string }) => {
     const owner = sessionKey;
@@ -2341,11 +2259,11 @@ export default function App() {
 
     {privateValuesFor && <PrivateValues conversationId={privateValuesFor} onClose={() => setPrivateValuesFor(null)}
       onUse={name => { if (activeId === privateValuesFor) changeDraft(previous => [previous.trim(), `The environment variable ${name} holds a private value for shell commands. Use it by name and do not print it.`].filter(Boolean).join('\n\n')); }} />}
-    {approval && <Suspense fallback={<p role="status">Opening approval…</p>}><ApprovalDialog key={approval.id} sessionLabel={historyTitle(data.conversations.find(item => item.id === approvalEntry?.id)?.title ?? '')} request={approval} onResolve={allow => api.resolveToolApproval(approval.id, allow)} onResolveAskUser={(choice) => api.resolveAskUser(approval.id, choice)} onResolveMcpInput={(action, content) => api.resolveMcpInput(approval.id, action, content)} /></Suspense>}
+    {approval && <Suspense fallback={null}><ApprovalDialog key={approval.id} root={approvalEntry?.id === activeId ? activeProject?.path : undefined} fromAgent={usingExternalHarness} sessionLabel={historyTitle(data.conversations.find(item => item.id === approvalEntry?.id)?.title ?? '')} request={approval} onResolve={allow => api.resolveToolApproval(approval.id, allow)} onResolveAskUser={(choice) => api.resolveAskUser(approval.id, choice)} onResolveMcpInput={(action, content) => api.resolveMcpInput(approval.id, action, content)} /></Suspense>}
 
     <main className="workspace" id="main-content">{paletteOpen && <Suspense fallback={null}><CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={paletteCommands({
       threads: data.conversations, workspace: workspaceIndex, projects, settings: SETTINGS_REGISTRY.filter(item => !item.managed || managed),
-      bookmarks: activeId ? bookmarks(activeId) : [], activeId, scope,
+      bookmarks: allBookmarks(), activeId, scope,
       hasPrompt: messages.some(m => m.role === 'user'), hasReply: messages.some(m => m.role === 'assistant' && m.status === 'complete'),
       onChatPage: page === 'chat', native: nativeAvailable, connectedAgent: usingExternalHarness, managed: Boolean(managed?.signedIn), threadWindow: Boolean(windowThread),
       generating, anyGenerating, loading, exporting, busy, navigationBusy, globalBusy, planMode,
@@ -2375,7 +2293,8 @@ export default function App() {
         const reply = [...latest].reverse().find(m => m.role === 'assistant' && m.status === 'complete');
         if (activeId && reply) void forkConversationAt(activeId, reply.id);
       }),
-      openBookmark: messageId => { if (activeId) sidebarOnHit(activeId, messageId); },
+      openBookmark: sidebarOnHit,
+      browseBookmarks: () => setBookmarksOpen(true),
       exportThread: kind => void exportChat(kind),
       renameThread: () => { if (active) { setTitle(active.title); setRenaming(true); } },
       trashThread: () => void removeConversation(),
@@ -2391,6 +2310,9 @@ export default function App() {
       zoomIn: viewZoom.zoomIn, zoomOut: viewZoom.zoomOut, zoomReset: viewZoom.resetZoom,
       toggleTheme,
     })} /></Suspense>}
+    {bookmarksOpen && <Suspense fallback={null}><BookmarksDialog threads={data.conversations} workspace={workspaceIndex}
+      blocked={id => (id === activeId ? busy : navigationBusy) ? 'Wait for the current work to finish' : undefined}
+      onOpen={sidebarOnHit} onClose={() => setBookmarksOpen(false)} /></Suspense>}
 
 
 

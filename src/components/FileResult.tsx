@@ -1,7 +1,9 @@
-import { useMemo, useState, useEffect } from 'react';
-import { ChevronRight, PanelRight } from 'lucide-react';
+import { useContext, useMemo, useState, useEffect } from 'react';
+import { PanelRight } from 'lucide-react';
 import { useSidebarRouter } from '../lib/sidebarContext';
-import { TraceIcon } from './TraceIcon';
+import { ActivityRoot } from '../lib/activityRoot';
+import { relativePath } from '../lib/toolWords';
+import { ActivityRow } from './ActivityRow';
 import { CodeBlock } from './CodeBlock';
 import { Disclosure } from './Disclosure';
 import { splitNumberedText } from '../lib/numberedText';
@@ -15,6 +17,7 @@ export function FileResult({ initiallyOpen = false, path, content, totalLines, l
   }, [initiallyOpen]);
   const [rawOpen, setRawOpen] = useState(false);
   const sidebar = useSidebarRouter();
+  const shownPath = relativePath(path, useContext(ActivityRoot));
   const lineCount = !lineRange && typeof totalLines === 'number' && totalLines >= 0 ? totalLines : undefined;
   const language = languageFromPath(path);
   // Prose reads better wrapped. Code keeps its lines, so its numbers line up.
@@ -23,28 +26,25 @@ export function FileResult({ initiallyOpen = false, path, content, totalLines, l
   const source = useMemo(() => shown ? splitNumberedText(content) : undefined, [shown, content]);
   const returnedLines = content ? content.replace(/\r?\n$/, '').split('\n').length : 0;
   return <Disclosure className="file-result" open={open} onOpenChange={next => { setOpen(next); setInspected(true); }}>
-    <summary aria-label={`Read file ${path}${lineRange ? ` (${lineRange})` : ''}`}>
-      <TraceIcon kind="read" size={15} />
-      <span className="file-result-label"><strong>Read</strong> <code className="file-result-path">{path}</code></span>
-      <span className="header-right">
-      <span className="file-result-range">{lineRange ?? <>{returnedLines} {returnedLines === 1 ? 'line' : 'lines'}{lineCount !== undefined && lineCount > returnedLines ? ` of ${lineCount}` : ''}</>}</span>
-      {sidebar && path && path !== 'File' && (
-        <button
-          type="button"
-          className="icon-action-btn file-result-open-sidebar"
-          aria-label={`Open ${path} in right sidebar`}
-          title="Open in right sidebar"
-          onClick={event => {
-            event.preventDefault();
-            event.stopPropagation();
-            sidebar.openFile(path);
-          }}
-        >
-          <PanelRight size={13} aria-hidden="true" />
-        </button>
-      )}
-      </span>
-      <ChevronRight size={14} className="trace-chevron" aria-hidden="true" />
+    <summary className="activity-row" data-opens aria-label={`Read ${shownPath}${lineRange ? ` (${lineRange})` : ''}`}>
+      <ActivityRow kind="read" verb="Read" target={shownPath} opens meta={<span className="activity-meta">
+        <span className="file-result-range">{lineRange ?? <>{returnedLines} {returnedLines === 1 ? 'line' : 'lines'}{lineCount !== undefined && lineCount > returnedLines ? ` of ${lineCount}` : ''}</>}</span>
+        {sidebar && path && path !== 'File' && (
+          <button
+            type="button"
+            className="icon-action-btn file-result-open-sidebar"
+            aria-label={`Open ${shownPath} in right sidebar`}
+            title="Open in right sidebar"
+            onClick={event => {
+              event.preventDefault();
+              event.stopPropagation();
+              sidebar.openFile(path);
+            }}
+          >
+            <PanelRight size={13} aria-hidden="true" />
+          </button>
+        )}
+      </span>} />
     </summary>
     {source && <div className="file-result-content">
       <CodeBlock code={source.text} firstLine={source.firstLine} lineNumbers={source.firstLine !== undefined} language={language} defaultWrap={prose} className="file-read-code" ariaLabel={`Contents of ${path}`} />

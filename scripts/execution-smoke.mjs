@@ -1,4 +1,5 @@
 import { chromium, expect } from '@playwright/test';
+import { closeSettings, openSettings, startThread, waitForApproval } from './smoke-tools.mjs';
 import { mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -13,21 +14,19 @@ try {
   previousWorkspace=await page.evaluate(async()=>{const {invoke}=await import('/node_modules/@tauri-apps/api/core.js'); return (await invoke('get_workspace')).path;});
   await page.evaluate(async path=>{const {invoke}=await import('/node_modules/@tauri-apps/api/core.js'); await invoke('set_workspace',{path});},folder);
   await page.reload();
-  await page.getByRole('button',{name:'Execution',exact:true}).click();
-  await expect(page.getByRole('textbox',{name:'Python executable',exact:true})).not.toHaveValue('');
-  await page.getByRole('button',{name:'Save interpreters',exact:true}).click();
-  await expect(page.getByText('Interpreter settings saved.',{exact:true})).toBeVisible();
+  const settings=await openSettings(page,'Code execution');
+  await expect(settings.getByRole('textbox',{name:'Python executable',exact:true})).not.toHaveValue('');
+  await settings.getByRole('button',{name:'Save interpreters',exact:true}).click();
+  await expect(settings.getByText('Interpreter settings saved.',{exact:true})).toBeVisible();
+  await closeSettings(settings);
   const scenarios=[];
   for(const mode of ['allow','deny','cancel']) {
-    await page.getByRole('button',{name: 'New thread', exact: true}).click();
-    const picker=page.locator('.tool-picker'); if(await picker.getAttribute('open')===null) await picker.locator('summary').first().click();
-    await page.getByRole('checkbox',{name:'Local code',exact:true}).check();
+    await startThread(page,{sources:['Local code']});
     const code=mode==='allow' ? "from pathlib import Path\nprint(sum(map(int, Path('numbers.txt').read_text().split())))" : mode==='deny' ? "from pathlib import Path\nPath('denied.txt').write_text('should not exist')" : "from pathlib import Path\nimport time\nPath('started.txt').write_text('started')\ntime.sleep(4)\nPath('after-cancel.txt').write_text('should not exist')";
     await page.getByRole('textbox',{name:'Message',exact:true}).fill(`Use run_code with language python to run exactly the following code. Do not modify the code. If denied, stop.\n\n\`\`\`python\n${code}\n\`\`\``);
     await page.getByRole('button',{name:'Send message',exact:true}).click();
-    const dialog=page.getByRole('dialog'); await expect(dialog).toBeVisible({timeout:180000});
+    const {dialog,args}=await waitForApproval(page);
     await expect(dialog.getByText('run_code',{exact:true})).toBeVisible();
-    const args=JSON.parse(await dialog.locator('.approval-arguments').textContent());
     expect(args.language).toBe('python'); expect(args.code.trim()).toBe(code);
     await dialog.getByRole('button',{name:mode==='deny'?'Deny':'Allow once',exact:true}).click();
     await expect(dialog).toHaveCount(0,{timeout:15000});

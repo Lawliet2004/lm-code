@@ -37,9 +37,10 @@ describe('response audit regressions', () => {
       tool('b', 'file_write', { path: 'b.md' }, { ok: true }),
     ]} renderTool={m => <span>{m.id}</span>} renderMessage={m => <span>{m.content}</span>} />);
     expect(screen.queryByText('Read 2 files')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Edited 2 files' }));
-    expect(screen.getByText('a')).toBeInTheDocument();
-    expect(screen.getByText('b')).toBeInTheDocument();
+    // Different files are different results, so neither hides the other.
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.getByText('a')).toBeVisible();
+    expect(screen.getByText('b')).toBeVisible();
   });
 
   it('reviews batch patch changes and native file_write deliverables', () => {
@@ -52,7 +53,7 @@ describe('response audit regressions', () => {
     ]}><p>Delivered</p></WorkSummary>);
     expect(screen.getByLabelText('Recorded work summary')).toHaveTextContent('2 actions');
     expect(screen.getByLabelText('File changes')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Edited 2 files/ })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('button', { name: /Created 2 files/ })).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText('created.ts')).toBeInTheDocument();
     expect(screen.getByText('report.md')).toBeInTheDocument();
   });

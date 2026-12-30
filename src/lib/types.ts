@@ -88,7 +88,7 @@ export interface McpInputField {
   minItems?: number; maxItems?: number;
 }
 export interface McpInputForm { message: string; fields: McpInputField[] }
-export interface ToolApproval { installCommand?: string | null; purpose?: string | null; id: string; kind?: 'tool' | 'ask_user' | 'mcp_input' | 'plan_approval'; connector: string; localServerName?: string | null; name: string; arguments: Record<string, unknown>; form?: McpInputForm | null; closed?: boolean }
+export interface ToolApproval { installCommand?: string | null; purpose?: string | null; id: string; kind?: 'tool' | 'ask_user' | 'mcp_input' | 'plan_approval'; connector: string; localServerName?: string | null; subagentLabel?: string | null; name: string; arguments: Record<string, unknown>; form?: McpInputForm | null; closed?: boolean }
 export interface ActiveRunSnapshot {
   conversationId: string;
   instanceId: string;
@@ -173,6 +173,10 @@ export type ToolStreamEvent =
   | { type: 'started'; toolCallId: string; toolName: string; arguments?: Record<string, unknown>; command?: string; language?: string; cwd?: string }
   | { type: 'outputChunk'; toolCallId: string; stream: 'stdout' | 'stderr' | string; chunk: string }
   | { type: 'finished'; toolCallId: string; exitCode?: number | null; durationMs: number; error?: string | null };
+/** What a bookmark points at. `matched` means the text contains the query. */
+export interface BookmarkedMessage {
+  messageId: string; conversationId: string; role: string; createdAt: number; excerpt: string; matched: boolean;
+}
 export interface Hit {
   conversationId: string;
   conversationTitle: string;

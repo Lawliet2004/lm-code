@@ -4,6 +4,7 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 const PREFIX: &str = "thread-";
 const CHANGED: &str = "lmcode://thread-windows";
+const REVEAL: &str = "lmcode://reveal-message";
 
 /// The conversation a window label belongs to. Only this module creates such
 /// labels, so a page in the preview browser can never have one.
@@ -30,13 +31,15 @@ pub fn thread_windows(app: AppHandle) -> Vec<String> {
     open_ids(&app)
 }
 
-/// Opens the thread's window, or brings it forward.
+/// Opens the thread's window, or brings it forward and, when a message is
+/// named, scrolls to it. The main window lists which threads have one.
 // Building a window in a synchronous command can deadlock on Windows.
 #[tauri::command]
 pub async fn open_thread_window(
     app: AppHandle,
     state: tauri::State<'_, crate::AppState>,
     conversation_id: String,
+    message_id: Option<String>,
 ) -> Result<(), String> {
     let label = format!("{PREFIX}{conversation_id}");
     if conversation(&label).is_none() {
@@ -53,6 +56,9 @@ pub async fn open_thread_window(
         .map_err(|_| "That thread no longer exists.")?;
     if let Some(window) = app.get_webview_window(&label) {
         let _ = window.unminimize();
+        if let Some(message) = message_id {
+            let _ = app.emit_to(label.as_str(), REVEAL, message);
+        }
         return window.set_focus().map_err(|e| e.to_string());
     }
     let window = WebviewWindowBuilder::new(
@@ -107,6 +113,7 @@ pub struct EditedMessage {
 pub fn show_in_main_window(
     app: AppHandle,
     conversation_id: Option<String>,
+    message_id: Option<String>,
     page: Option<String>,
     edited: Option<EditedMessage>,
 ) {
@@ -114,7 +121,7 @@ pub fn show_in_main_window(
     let _ = app.emit_to(
         "main",
         "lmcode://main-navigate",
-        serde_json::json!({ "conversationId": conversation_id, "page": page, "edited": edited }),
+        serde_json::json!({ "conversationId": conversation_id, "messageId": message_id, "page": page, "edited": edited }),
     );
 }
 

@@ -121,6 +121,22 @@ pub async fn find_in_conversation(
     .map_err(|e| e.to_string())?
 }
 
+/// The messages behind saved bookmarks, from any thread. The bookmarks and
+/// their names stay in the window's own storage.
+#[tauri::command]
+pub async fn bookmarked_messages(
+    state: tauri::State<'_, crate::AppState>,
+    message_ids: Vec<String>,
+    query: String,
+) -> Result<Vec<crate::store::search::Bookmarked>, String> {
+    let db_path = state.db_path.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::store::Store::open_secondary(&db_path)?.bookmarked_messages(&message_ids, &query)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// The few messages a reference or handoff quotes, without the whole history.
 #[tauri::command]
 pub async fn conversation_excerpts(

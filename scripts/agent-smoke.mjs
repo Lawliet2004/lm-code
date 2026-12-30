@@ -1,33 +1,40 @@
 import { chromium, expect } from '@playwright/test';
+import { chooseTools, closeSettings, openSettings, openTools, waitForApproval } from './smoke-tools.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 const browser = await chromium.connectOverCDP('http://127.0.0.1:9223');
 const page = browser.contexts()[0].pages().find(value => value.url().includes('1420'));
 if (!page) throw new Error('Native LM Code webview is unavailable.');
 page.setDefaultTimeout(15000);
+const invoke = (command, args = {}) => page.evaluate(async ({ command, args }) => {
+  const { invoke } = await import('/node_modules/@tauri-apps/api/core.js');
+  return invoke(command, args);
+}, { command, args });
+const originalTools = await invoke('get_remembered_tools');
 const report = { testedAt: new Date().toISOString(), scenarios: [] };
 try {
-  await page.getByRole('button', { name: 'Connectors', exact: true }).click();
-  await page.getByRole('searchbox', { name: 'Search connectors' }).fill('deepwiki');
-  const connector = page.locator('.catalog-list .catalog-item');
+  const settings = await openSettings(page, 'Plugins', 'Connectors');
+  await settings.getByRole('searchbox', { name: 'Search connectors' }).fill('deepwiki');
+  const connector = settings.locator('.catalog-list .catalog-item');
   if (await connector.getAttribute('open') === null) await connector.locator('summary').first().click();
   if (await connector.getByRole('button', { name: 'Connect', exact: true }).count()) {
     await connector.getByRole('button', { name: 'Connect', exact: true }).click();
     await expect(connector.getByRole('button', { name: 'Disconnect', exact: true })).toBeVisible({ timeout: 70000 });
   }
+  await closeSettings(settings);
+  // A single connector tool is chosen in saved data. New threads start with it.
+  await invoke('save_remembered_tools', { tools: { sources: [], tools: [{ connectorId: 'deepwiki', toolName: 'read_wiki_structure' }], accessMode: 'ask' } });
+  await page.reload();
   for (const decision of ['allow', 'deny', 'cancel']) {
-    await page.getByRole('button', { name: 'New thread' }).click();
-    const picker = page.locator('.tool-picker');
-    if (await picker.getAttribute('open') === null) await picker.locator('summary').first().click();
-    const group = picker.locator('.connector-tool-group').filter({ hasText: 'deepwiki' });
-    if (await group.getAttribute('open') === null) await group.locator('summary').click();
-    await group.getByRole('checkbox', { name: 'read_wiki_structure', exact: true }).check();
-    await expect(picker.locator('summary').first()).toContainText('1/32 enabled');
+    await page.getByRole('button', { name: 'New thread', exact: true }).click();
+    await chooseTools(page);
+    const tools = await openTools(page);
+    await expect(tools.locator('.tools-summary')).toContainText('1 connector tool');
+    await expect(tools.getByRole('button', { name: 'Remove deepwiki · read_wiki_structure', exact: true })).toBeVisible();
+    await closeSettings(tools);
     await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Use the read_wiki_structure tool for the public repository tauri-apps/tauri. Call it exactly once, then briefly name one section from its result. If permission is denied, stop and say it was denied.');
     await page.getByRole('button', { name: 'Send message', exact: true }).click();
-    const dialog = page.getByRole('dialog');
-    await expect(dialog).toBeVisible({ timeout: 180000 });
+    const { dialog, args } = await waitForApproval(page);
     await expect(dialog.getByText('read_wiki_structure', { exact: true })).toBeVisible();
-    const args = JSON.parse(await dialog.locator('pre').innerText());
     expect(args.repoName).toBe('tauri-apps/tauri');
     if (decision === 'cancel') {
       await page.evaluate(async () => { const { invoke } = await import('/node_modules/@tauri-apps/api/core.js'); await invoke('cancel_generation'); });
@@ -53,4 +60,7 @@ try {
   await page.screenshot({ path: 'test-results/native-agent.png' });
   writeFileSync('test-results/agent-smoke.json', JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report));
-} finally { await browser.close(); }
+} finally {
+  await invoke('save_remembered_tools', { tools: originalTools }).catch(() => {});
+  await browser.close();
+}

@@ -291,7 +291,7 @@ try:
     time.sleep(1)
     # Settled turns hide their tool and reasoning rows until work is expanded.
     click(app, f'Worked · {len(tools)} steps')
-    thought = find_node(app, 'Reasoning · 1.2s')
+    thought = find_node(app, 'Thought for 1s')
     opened_ms = (time.monotonic() - opened_at) * 1000
     action = thought.get_action_iface()
     if not action or not action.get_n_actions(): raise RuntimeError('Reasoning disclosure is not actionable.')
@@ -309,7 +309,7 @@ try:
     if approval_fixture:
         capture(window, 'approval-before-send')
         click(app, 'Send saved request')
-        find_node(app, 'Allow Workspace to run this tool?')
+        find_node(app, 'Create review-output.txt?')
         def approval_item_saved():
             with sqlite3.connect(f'file:{database}?mode=ro', uri=True) as db:
                 return db.execute("SELECT 1 FROM session_events WHERE event_type='item.started' AND payload LIKE '%native-approval-call%' AND payload LIKE '%approval%' LIMIT 1").fetchone()

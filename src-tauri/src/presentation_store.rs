@@ -1,6 +1,6 @@
 //! Additive SQLite presentation/state storage. Model history remains in the incumbent tables.
 use crate::presentation::{Mode, ModeSettings, Record, LIBRARY_VERSION, MAX_PROGRAM};
-use crate::store::Store;
+use crate::store::{transcript::Rows, Store};
 use rusqlite::{params, OptionalExtension};
 use serde_json::Value;
 pub fn initialize(connection: &rusqlite::Connection) -> Result<(), String> {
@@ -90,13 +90,18 @@ impl Store {
     }
 
     pub(crate) fn changed_presentations(&self, id: &str, since: Option<i64>) -> Result<Vec<Record>, String> {
-        let filter = if since.is_some() {
-            " AND m.id IN (SELECT message_id FROM transcript_changes WHERE conversation_id=?1 AND revision>?2)"
-        } else { " AND ?2 IS NULL" };
-        let sql = format!("SELECT p.record_json,m.id,m.content FROM message_presentations p JOIN messages m ON m.id=p.message_id WHERE m.conversation_id=?1{filter} ORDER BY m.created_at,m.rowid");
+        self.presentations_where(id, Rows::changed(since), since)
+    }
+
+    pub(crate) fn selected_presentations(&self, id: &str, ids: &[String]) -> Result<Vec<Record>, String> {
+        self.presentations_where(id, Rows::Named, serde_json::json!(ids).to_string())
+    }
+
+    fn presentations_where(&self, id: &str, rows: Rows, value: impl rusqlite::ToSql) -> Result<Vec<Record>, String> {
+        let sql = format!("SELECT p.record_json,m.id,m.content FROM message_presentations p JOIN messages m ON m.id=p.message_id WHERE m.conversation_id=?1 AND {} ORDER BY m.created_at,m.rowid", rows.filter());
         let mut query = self.connection.prepare_cached(&sql).map_err(|e| e.to_string())?;
         let rows = query
-            .query_map(params![id, since], |r| {
+            .query_map(params![id, value], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,

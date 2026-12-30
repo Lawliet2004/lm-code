@@ -1,10 +1,11 @@
 // Settings open as a large floating modal over the chat surface. A native
 // <dialog> supplies the backdrop, Escape handling and focus containment;
 // below 760px it becomes a full-screen sheet with a horizontal nav strip.
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronRight, RotateCcw, X } from 'lucide-react';
 import type { Page } from './Sidebar';
 import { SettingsNavigation } from './SettingsNavigation';
+import { revealControl, type SettingsControl } from '../settings/controls';
 import { getSettingsNavItem, getSettingsTabs } from '../settings/registry';
 import '../settings/settings.css';
 
@@ -30,9 +31,20 @@ export function SettingsModal({
   // Capture the trigger before the dialog takes focus so close restores it.
   const opener = useRef<HTMLElement | null>(null);
 
+  // The control a search result named. Each choice is a new object, so the same
+  // control can be shown again.
+  const [wanted, setWanted] = useState<SettingsControl>();
+  const stopReveal = useRef<() => void>(undefined);
+
   useEffect(() => {
+    stopReveal.current?.();
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
   }, [page]);
+  useEffect(() => {
+    if (!wanted || !scrollRef.current) return;
+    stopReveal.current = revealControl(scrollRef.current, wanted);
+    return stopReveal.current;
+  }, [wanted]);
 
   useEffect(() => {
     const element = dialog.current;
@@ -79,7 +91,7 @@ export function SettingsModal({
       }}
     >
       <div className="settings-modal-body">
-        <SettingsNavigation page={page} onPage={onPage} />
+        <SettingsNavigation page={page} onPage={onPage} onControl={control => { onPage(control.page); setWanted({ ...control }); }} />
         <div className="settings-modal-content">
           <header className="settings-topbar">
             <nav className="settings-breadcrumb" aria-label="Settings location">

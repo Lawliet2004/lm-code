@@ -16,8 +16,11 @@ stay unchanged, and live events and persisted history share the same components.
 
 ## Two color axes
 
-Activity **category** and execution **status** are separate axes. A failed
-command keeps its blue command icon while its badge turns red.
+Activity **category** and execution **status** are separate axes. In the work log
+the icon's shape says the category and its color stays neutral. Only a step that
+needs attention changes hue: `--error` when it failed, `--warn` while it waits
+for approval. The category colors below remain for syntax labels, badges,
+avatars and generated charts.
 
 Category (`--cat-*` foreground, `--cat-*-soft` tint, `--cat-*-border`):
 
@@ -33,9 +36,8 @@ Category (`--cat-*` foreground, `--cat-*-soft` tint, `--cat-*-border`):
 Status reuses the existing `--accent` (success/finished), `--warn`
 (awaiting approval) and `--error` (failed/denied) tokens; interrupted runs
 use a neutral badge labelled "Stopped · outcome unknown". Categories pick up
-icons via `TraceIcon`/`toolKindOf`, card left borders via
-`data-kind` on `.command-run-card`, and labels via `displayVerb`; status only
-changes badges, never the category color.
+icons via `TraceIcon`/`toolKindOf` and words via `describeTool` in
+`lib/toolWords.ts`.
 
 All `--cat-*` foregrounds measure ≥ 4.5:1 against their `--*-soft`
 backgrounds and the message surface in both themes (light: violet 6.22, blue
@@ -191,9 +193,9 @@ mounting until first inspection, then retain state across closing and reopening.
   delivery avoids rewriting the message array and parsing/serializing tool JSON.
   Lifecycle metadata still updates immediately. Completed messages and persisted
   journals remain authoritative; transient buffers are cleared at turn cleanup.
-- `ActivityTimeline` keeps one reasoning disclosure per turn; expansion
-  state survives streaming and live→persisted replays; durations display
-  only from recorded event data.
+- `ActivityTimeline` gives each round's reasoning its own row; expansion
+  state survives streaming and live→persisted replays. The recorded duration
+  wins. Until the journal has one, the time measured on screen stands in.
 - WeakMap caches reuse parsed immutable tool records and normalized replay rows.
   Matching uses run identity or call timestamp intervals to keep reused provider
   call IDs from crossing runs; duplicate journal delivery keeps row order.
@@ -206,6 +208,11 @@ mounting until first inspection, then retain state across closing and reopening.
 - Chat observes content resizing while following. Scrolling up or opening a
   disclosure pauses following for reading; Latest resumes it and stays available
   after generation completes. A conversation change resets following.
+- Only the reader ends following. WebKit can lay the page out halfway through
+  replacing a row, clamp the scroll position to the shorter page and report that
+  as a scroll. `.transcript-floor` holds the last measured height so this cannot
+  happen. Anything that changes how rows are mounted should be tried in the
+  native app with a second message in the same thread.
 
 ## Journal delivery
 
@@ -272,8 +279,9 @@ The Codex screenshot references supersede the earlier answer-first card layout.
 Completed activity uses neutral, borderless disclosure rows with action labels.
 The 22 October refinement groups only adjacent successful reads, searches and
 exploration, collapsed by default and inspectable afterward. Commands and edits
-always retain separate chronological rows, as do running work, pending approvals,
-failures, cancellations and unknown outcomes. Detailed code, terminal output,
+to different files retain separate chronological rows, as do pending approvals,
+failures, cancellations and unknown outcomes. Since 30 December a step joins its
+group when it starts, not when it ends. Detailed code, terminal output,
 artifacts and raw results retain their shared renderers and semantic colors.
 
 When non-final `model_response` events exactly match the saved answer prefix,
@@ -351,10 +359,29 @@ See [implementation and acceptance evidence](INFERENCE_AND_RESPONSE_FIX_RESULTS_
 - `lib/fileChange.ts` owns every verb for a file change. A row, a group and the
   summary must agree on created, edited, written, deleted, moved or copied. Use
   "written" when the agent does not report whether the file already existed.
-- `LiveToolRow` shows a step that has no result yet. A file being written also
+- `lib/toolWords.ts` owns the words of every other step: asked, running and
+  finished, with its target. Drafts, live rows, saved rows, groups, the status
+  line and approvals all read them, so a step keeps its wording from start to
+  finish. A test fails when a built-in tool has no words. `lib/shellCommand.ts`
+  unwraps shells and recognizes commands that only look at files, and
+  `lib/toolResult.ts` says what a result amounts to.
+- `ActivityRow` draws the one line all steps share. A step without a result yet
+  is the same row with a light passing over it. A file being written also
   shows how many lines have arrived. The backend counts them as fragments
   stream in (`tool_calls.rs`) and records a count alone at most once a second
   (`turn_items.rs`). History pages keep only the last update of a finished draft.
+- `lib/activityFeed.ts` orders notes, thoughts and steps, then groups them. Looks
+  at files, searches and folders share a row, and so do edits to one file. A
+  group only gains steps, so rows never regroup while a run continues. A long
+  stretch folds its older rows, but never a failed, running or opened one.
+- Text and calls travel separately, and text is sent in batches. `messageStream.ts`
+  records how much text stood before each call, so a sentence stays above the
+  call it introduced and is never cut in two.
+- `LiveStatus` speaks only when no row on screen says that the run is busy. Its
+  height is always reserved. It never captions answer text that is arriving.
+- An answer the run takes back (`replaceDraft`) folds away instead of vanishing.
+- `lib/onDemand.ts` loads code when it is needed and draws it in the same frame
+  once it is there. A plain `lazy` holds its fallback for 300 ms even then.
 - `Disclosure` is a `<details>` that animates its height when the user clicks
   it. While closing it stays `open` with `data-closing`; code that asks whether
   a row is open must check both. Lists that stay mounted use `.activity-fold`.
@@ -362,8 +389,23 @@ See [implementation and acceptance evidence](INFERENCE_AND_RESPONSE_FIX_RESULTS_
   already switched off globally in `appearance.css` for the in-app setting.
 - Turns are remounted while scrolling, so entrance animations are limited to
   `.conversation-turn[data-latest=true]`.
-- The side chat renders tools with the same `ToolMessage`, wrapped in
-  `.chat-transcript .activity-feed` to borrow the row design.
+- The side chat gives each turn to the same `ActivityTimeline`, inside
+  `.chat-transcript` for the row design and with a smaller `--chat-font-size`.
+
+## Permission requests
+
+`lib/approvalPreview.ts` turns a request into the thing being decided: a diff, a
+new file, a command, a plan. Edits quote whole passages to change one line, so
+`lib/lineDiff.ts` finds the lines that differ. Whatever has no readable form goes
+into `rest` and is listed, so nothing is allowed without having been shown. The
+exact arguments stay under Full request, which the smoke scripts read.
+
+Only LM Code's own tools and connected agents get this treatment. A tool on a
+server may be called `write_file` and do anything, so it is shown as a call to
+that server with the arguments it would be sent.
+
+The dialog takes the focus itself. It can open while someone is typing a
+follow-up, and a key meant for the composer must not press a button.
 
 ## Settings pages and panel tabs
 

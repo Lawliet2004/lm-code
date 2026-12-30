@@ -1,4 +1,5 @@
 import { chromium, expect } from '@playwright/test';
+import { closeSettings, openTools } from './smoke-tools.mjs';
 import { writeFileSync } from 'node:fs';
 const browser = await chromium.connectOverCDP('http://127.0.0.1:9223');
 const page = browser.contexts()[0].pages().find(page => page.url().includes('1420'));
@@ -8,53 +9,55 @@ const suffix = Date.now();
 async function invoke(command, args = {}) {
   return page.evaluate(async ({ command, args }) => { const { invoke } = await import('/node_modules/@tauri-apps/api/core.js'); return invoke(command, args); }, { command, args });
 }
-async function openTools() {
-  const picker = page.locator('.tool-picker');
-  if (await picker.getAttribute('open') === null) await picker.locator('summary').first().click();
-  const group = picker.locator('.connector-tool-group').filter({ hasText: 'deepwiki' });
-  if (await group.getAttribute('open') === null) await group.locator('summary').click();
-  return group;
+const READ = { connectorId: 'deepwiki', toolName: 'read_wiki_structure' };
+const ASK = { connectorId: 'deepwiki', toolName: 'ask_question' };
+/** Reads the connector tools listed for the open thread in Settings. */
+async function expectTools(shown, hidden) {
+  const settings = await openTools(page);
+  const row = tool => settings.getByRole('button', { name: `Remove ${tool.connectorId} · ${tool.toolName}`, exact: true });
+  await expect(row(shown)).toBeVisible();
+  await expect(row(hidden)).toHaveCount(0);
+  return { settings, row };
 }
+const openThread = name => page.getByRole('button', { name: `Tool settings ${name} ${suffix}`, exact: true }).click();
+const originalTools = await invoke('get_remembered_tools');
 try {
   await invoke('connect_connector', { id: 'deepwiki' });
   // Start from a known default so the inheritance checks are deterministic.
-  await invoke('save_remembered_tools', { tools: { sources: [], tools: [] } });
-  for (const name of ['A', 'B']) {
+  await invoke('save_remembered_tools', { tools: { sources: [], tools: [], accessMode: 'ask' } });
+  for (const [name, tool] of [['A', READ], ['B', ASK]]) {
     const chat = await invoke('create_conversation'); chats.push(chat);
     await invoke('rename_conversation', { id: chat.id, title: `Tool settings ${name} ${suffix}` });
+    await invoke('save_conversation_tools', { id: chat.id, tools: { sources: [], tools: [tool], accessMode: 'ask' } });
   }
   await page.reload();
-  await page.getByRole('button', { name: `Tool settings A ${suffix}`, exact: true }).click();
-  let group = await openTools();
-  await group.getByRole('checkbox', { name: 'read_wiki_structure', exact: true }).click();
-  await expect.poll(() => invoke('get_conversation_tools', { id: chats[0].id })).toEqual({ accessMode: 'ask', sources: [], tools: [{ connectorId: 'deepwiki', toolName: 'read_wiki_structure' }] });
-  await expect.poll(() => invoke('get_remembered_tools', {})).toEqual({ sources: [], tools: [{ connectorId: 'deepwiki', toolName: 'read_wiki_structure' }] });
-  await page.getByRole('button', { name: `Tool settings B ${suffix}`, exact: true }).click();
-  await expect(group.getByRole('checkbox', { name: 'read_wiki_structure', exact: true })).not.toBeChecked();
-  await group.getByRole('checkbox', { name: 'ask_question', exact: true }).click();
-  await expect.poll(() => invoke('get_conversation_tools', { id: chats[1].id })).toEqual({ accessMode: 'ask', sources: [], tools: [{ connectorId: 'deepwiki', toolName: 'ask_question' }] });
-  await expect.poll(() => invoke('get_remembered_tools', {})).toEqual({ sources: [], tools: [{ connectorId: 'deepwiki', toolName: 'ask_question' }] });
+  await openThread('A');
+  await closeSettings((await expectTools(READ, ASK)).settings);
+  await openThread('B');
+  const { settings } = await expectTools(ASK, READ);
+  // A change in Settings is saved for this thread and for new ones, not for A.
+  await settings.getByRole('combobox', { name: 'Permission mode' }).selectOption('autoApprove');
+  await expect.poll(() => invoke('get_conversation_tools', { id: chats[1].id })).toEqual({ accessMode: 'autoApprove', sources: [], tools: [ASK] });
+  await expect.poll(() => invoke('get_remembered_tools')).toEqual({ accessMode: 'autoApprove', sources: [], tools: [ASK] });
+  expect(await invoke('get_conversation_tools', { id: chats[0].id })).toEqual({ accessMode: 'ask', sources: [], tools: [READ] });
+  await closeSettings(settings);
   await page.reload();
-  await page.getByRole('button', { name: `Tool settings A ${suffix}`, exact: true }).click();
-  group = await openTools();
-  await expect(group.getByRole('checkbox', { name: 'read_wiki_structure', exact: true })).toBeChecked();
-  await expect(group.getByRole('checkbox', { name: 'ask_question', exact: true })).not.toBeChecked();
+  await openThread('A');
+  await closeSettings((await expectTools(READ, ASK)).settings);
   // Merely opening an older conversation must not overwrite the future-chat default.
-  await expect.poll(() => invoke('get_remembered_tools', {})).toEqual({ sources: [], tools: [{ connectorId: 'deepwiki', toolName: 'ask_question' }] });
+  expect(await invoke('get_remembered_tools')).toEqual({ accessMode: 'autoApprove', sources: [], tools: [ASK] });
   await page.getByRole('button', { name: 'New thread', exact: true }).click();
-  group = await openTools();
-  await expect(page.locator('.tool-picker > summary')).toHaveText('Tools · 1/32 enabled');
-  await expect(group.getByRole('checkbox', { name: 'ask_question', exact: true })).toBeChecked();
-  await expect(group.getByRole('checkbox', { name: 'read_wiki_structure', exact: true })).not.toBeChecked();
+  const fresh = await expectTools(ASK, READ);
   // An explicitly empty selection is valid and persists for future chats.
-  await group.getByRole('checkbox', { name: 'ask_question', exact: true }).click();
-  await expect.poll(() => invoke('get_remembered_tools', {})).toEqual({ sources: [], tools: [] });
-  await expect(page.locator('.tool-picker > summary')).toHaveText('Tools · Off');
+  await fresh.row(ASK).click();
+  await expect.poll(async () => (await invoke('get_remembered_tools')).tools).toEqual([]);
+  await closeSettings(fresh.settings);
   const report = { testedAt: new Date().toISOString(), isolation: true, reload: true, newChatInheritsRemembered: true, openDoesNotOverwriteRemembered: true, explicitClearPersists: true };
   writeFileSync('test-results/conversation-tools-smoke.json', JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report));
 } finally {
   for (const chat of chats) await invoke('delete_conversation', { id: chat.id });
+  await invoke('save_remembered_tools', { tools: originalTools });
   await page.reload();
   await browser.close();
 }

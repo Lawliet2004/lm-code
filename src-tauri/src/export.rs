@@ -15,25 +15,47 @@ struct Snapshot {
     presentations: Vec<crate::presentation::Record>,
 }
 
-fn snapshot(store: &Store, id: &str) -> Result<Snapshot, String> {
-    let conversation = store
-        .list_conversations()?
-        .into_iter()
-        .find(|item| item.id == id)
-        .ok_or("Thread no longer exists.")?;
-    snapshot_for(store, conversation)
+fn snapshot(store: &Store, id: &str, only: Option<Vec<String>>) -> Result<Snapshot, String> {
+    let conversation = store.conversation(id)?.ok_or("Thread no longer exists.")?;
+    match only {
+        Some(ids) => selected_snapshot(store, conversation, ids),
+        None => snapshot_for(store, conversation),
+    }
 }
 
 fn snapshot_for(store: &Store, conversation: Conversation) -> Result<Snapshot, String> {
-    let id = &conversation.id;
-    let tool_selection = store.conversation_tools(id)?;
-    let messages = store.messages(id)?;
-    let presentations = store.presentations(id)?;
+    let messages = store.messages(&conversation.id)?;
+    let presentations = store.presentations(&conversation.id)?;
+    assemble(store, conversation, messages, presentations)
+}
+
+/// Bookmarked messages only. The rest of the thread is never read.
+fn selected_snapshot(
+    store: &Store,
+    conversation: Conversation,
+    mut ids: Vec<String>,
+) -> Result<Snapshot, String> {
+    ids.sort_unstable();
+    ids.dedup();
+    let messages = store.selected_messages(&conversation.id, &ids)?;
+    if ids.is_empty() || messages.len() != ids.len() {
+        return Err("Some bookmarked messages are no longer available.".into());
+    }
+    let presentations = store.selected_presentations(&conversation.id, &ids)?;
+    assemble(store, conversation, messages, presentations)
+}
+
+fn assemble(
+    store: &Store,
+    conversation: Conversation,
+    messages: Vec<Message>,
+    presentations: Vec<crate::presentation::Record>,
+) -> Result<Snapshot, String> {
     Ok(Snapshot {
         schema_version: 2,
         exported_at: crate::store::now(),
+        tool_selection: store.conversation_tools(&conversation.id)?,
         conversation,
-        tool_selection,
         messages,
         presentations,
     })
@@ -131,18 +153,6 @@ fn save_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn select_messages(snapshot: &mut Snapshot, selected: Vec<String>) -> Result<(), String> {
-    let keep: std::collections::HashSet<_> = selected.into_iter().collect();
-    snapshot.messages.retain(|m| keep.contains(&m.id));
-    snapshot
-        .presentations
-        .retain(|record| keep.contains(&record.message_id));
-    if keep.is_empty() || snapshot.messages.len() != keep.len() {
-        return Err("Some bookmarked messages are no longer available.".into());
-    }
-    Ok(())
-}
-
 #[tauri::command]
 pub async fn export_conversation(
     state: tauri::State<'_, crate::AppState>,
@@ -156,10 +166,7 @@ pub async fn export_conversation(
         .map_err(|_| "Wait for the active operation before exporting.")?;
     let db_path = state.db_path.clone();
     tokio::task::spawn_blocking(move || {
-        let mut snapshot = snapshot(&Store::open_secondary(&db_path)?, &id)?;
-        if let Some(ids) = message_ids {
-            select_messages(&mut snapshot, ids)?;
-        }
+        let snapshot = snapshot(&Store::open_secondary(&db_path)?, &id, message_ids)?;
         write_snapshot(&snapshot, Path::new(&path))
     })
     .await
@@ -278,11 +285,7 @@ mod tests {
         }
     }
     #[test]
-    fn selected_export_and_project_export_exclude_unselected_rows() {
-        let mut selected = fixture();
-        select_messages(&mut selected, vec!["assistant".into()]).unwrap();
-        assert_eq!(selected.messages.len(), 1);
-        assert!(select_messages(&mut selected, vec!["missing".into()]).is_err());
+    fn project_export_excludes_other_projects_and_trash() {
         let store = Store::open_memory().unwrap();
         let mut index = crate::workspace_ui::WorkspaceIndex::default();
         index.projects.push(crate::workspace_ui::Project {
@@ -304,6 +307,45 @@ mod tests {
         let chats: Vec<serde_json::Value> =
             serde_json::from_slice(&project_bytes(&store, "a", "json").unwrap()).unwrap();
         assert_eq!(chats.len(), 2);
+    }
+
+    #[test]
+    fn bookmark_export_reads_only_the_named_messages_of_the_thread() {
+        let store = Store::open_memory().unwrap();
+        let chat = store.create_conversation().unwrap().id;
+        let other = store.create_conversation().unwrap().id;
+        let add = |chat: &str, text: &str| {
+            store
+                .append_message(chat, "assistant", text, "complete")
+                .unwrap()
+                .id
+        };
+        let first = add(&chat, "first");
+        // A row the reader cannot decode fails any read that touches it.
+        let unread = add(&chat, "not bookmarked");
+        store
+            .connection
+            .execute("UPDATE messages SET content=x'ff' WHERE id=?1", [&unread])
+            .unwrap();
+        let last = add(&chat, "last");
+        let foreign = add(&other, "elsewhere");
+        assert!(snapshot(&store, &chat, None).is_err());
+
+        let named = |ids: &[&String]| {
+            snapshot(
+                &store,
+                &chat,
+                Some(ids.iter().map(|id| id.to_string()).collect()),
+            )
+        };
+        // Reading order, whatever order the bookmarks were made in.
+        let chosen = named(&[&last, &first, &last]).unwrap();
+        let text: Vec<_> = chosen.messages.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(text, ["first", "last"]);
+        assert_eq!(chosen.conversation.id, chat);
+        assert!(named(&[&first, &foreign]).is_err());
+        assert!(named(&[]).is_err());
+        assert!(snapshot(&store, "gone", Some(vec![first])).is_err());
     }
 
     #[test]

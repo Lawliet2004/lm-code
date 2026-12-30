@@ -42,7 +42,7 @@ Final bounded visual evidence: `.impeccable/review/review-round-2/CONFIRMATION.m
 
 ## Conversation rendering system
 
-The conversation palette now separates two axes: **activity category** colors (`--cat-*` in tokens.css — violet reasoning, blue commands, cyan web, muted teal reads, amber edits, slate tools) and **execution status** (`--accent` success, `--warn` awaiting approval, `--error` failed/denied, neutral labelled interruptions). Category appears in trace icons, labels, subtle tints and left borders; status only affects badges. All category foregrounds meet AA contrast on their tinted surfaces in both themes.
+The conversation palette now separates two axes: **activity category** colors (`--cat-*` in tokens.css — violet reasoning, blue commands, cyan web, muted teal reads, amber edits, slate tools) and **execution status** (`--accent` success, `--warn` awaiting approval, `--error` failed/denied, neutral labelled interruptions). In the work log the category is the shape of a neutral icon (see the 30 December entry); elsewhere it also appears in labels and subtle tints. All category foregrounds meet AA contrast on their tinted surfaces in both themes.
 
 Shared primitives carry the visuals: `MarkdownView` is the single renderer for assistant prose and exposed reasoning; `CodeBlock` is the one frame/toolbar for fences, command input, code execution, file reads, JSON results and artifacts, with real highlight.js highlighting resolved through `src/lib/highlight.ts` (fixed grammar subset, aliases, path inference, LRU cache, escaped fallback, size caps); `DiffView` renders all diffs with `--diff-*` tokens. Terminal output uses the stateful parser in `src/lib/ansi.ts` with `--terminal-*` theme colors — SGR survives across lines and split chunks, unsupported sequences are stripped, carriage-return rewrites collapse, stdout and stderr stay separate channels, and the bounded viewport follows output only while the user is at the bottom.
 
@@ -124,3 +124,19 @@ optional committed-journal notifications support the same chronological rows;
 polling remains available for recovery. These changes add no dependencies.
 The reviewer accepted the final fixes at CODE-ONLY scope, with detector `[]`;
 screenshots and native interaction approval remain unavailable.
+
+## Live work log — 30 December 2026
+
+A step is one row from the moment it is announced until it is history: icon,
+plain words, result, arrow. Results follow the words, so a row reads as a
+sentence ("Edited src/components/NoteList.tsx +1 −1"). Paths are relative to the
+project, and tool identifiers never appear in a row.
+
+Icons are neutral. A failed step turns red and one waiting for approval turns
+amber, so color always means that something needs attention. One light passes
+over whatever is happening now; nothing else moves by itself. Rows are only
+added below, and height animates when a person opens or folds something, when
+finished work folds, and when an answer is taken back.
+
+A permission request is worded as the action and shows the change, file or
+command itself. Raw arguments stay one click away.

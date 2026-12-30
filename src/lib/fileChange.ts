@@ -12,10 +12,11 @@ const WORDS = {
 export type ChangeKind = keyof typeof WORDS;
 export const changeWords = (kind: ChangeKind) => WORDS[kind];
 
-/** One vocabulary for the names LM Code and connected agents record. */
-export function changeKind(change: Pick<ChangedFile, 'kind' | 'destination'>): ChangeKind {
+/** One vocabulary for the names LM Code and connected agents record. Codex
+ * wraps the name in an object while a change is still being made. */
+export function changeKind(change: Pick<ChangedFile, 'destination'> & { kind: ChangedFile['kind'] | { type?: string } }): ChangeKind {
   if (change.destination) return 'move';
-  switch (change.kind) {
+  switch (typeof change.kind === 'object' ? change.kind?.type : change.kind) {
     case 'create': case 'add': case 'added': return 'create';
     case 'delete': case 'deleted': case 'remove': case 'removed': return 'delete';
     case 'move': case 'rename': case 'renamed': return 'move';

@@ -395,8 +395,8 @@ fn dense(db: &Connection, query: &[f32], within: &str, floor: f32) -> Result<Vec
         }
         let score = query
             .iter()
-            .zip(v.chunks_exact(4))
-            .map(|(q, b)| q * f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .zip(v.as_chunks::<4>().0)
+            .map(|(q, b)| q * f32::from_le_bytes(*b))
             .sum::<f32>();
         if score.is_finite() && score > floor {
             let i = top.partition_point(|&(_, s)| s >= score);

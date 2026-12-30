@@ -1,4 +1,5 @@
 import { chromium, expect } from '@playwright/test';
+import { chooseTools, startThread, waitForApproval } from './smoke-tools.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -17,16 +18,12 @@ const previousWorkspace = await invoke('get_workspace');
 try {
   await invoke('set_workspace', { path: folder });
   await page.reload();
-  await page.getByRole('button', { name: 'New thread', exact: true }).click();
-  const picker = page.locator('.tool-picker');
-  if (await picker.getAttribute('open') === null) await picker.locator('summary').first().click();
-  await page.getByRole('checkbox', { name: 'Workspace files', exact: true }).check();
+  await startThread(page, { sources: ['Workspace files'] });
   await page.getByRole('textbox', { name: 'Message', exact: true }).fill('History check ' + randomUUID().slice(0, 8) + '. Use read_file once to read code.txt. After reading it, reply only "Done." Do not repeat the file contents or the verification code in your response.');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog).toBeVisible({ timeout: 180000 });
+  const { dialog, args } = await waitForApproval(page);
   await expect(dialog.getByText('read_file', { exact: true })).toBeVisible();
-  expect(JSON.parse(await dialog.locator('pre').innerText()).path).toBe('code.txt');
+  expect(args.path).toBe('code.txt');
   await dialog.getByRole('button', { name: 'Allow once', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Stop response' })).toHaveCount(0, { timeout: 180000 });
   await expect(page.getByRole('alert')).toHaveCount(0);
@@ -34,8 +31,7 @@ try {
   expect(firstAnswer).not.toContain(marker);
   const state = await invoke('bootstrap');
   const id = state.conversations[0].id;
-  await page.getByRole('checkbox', { name: 'Workspace files', exact: true }).click();
-  await expect(picker.locator('summary').first()).toHaveText('Tools · Off');
+  await chooseTools(page);
   // Force restoration from SQLite rather than relying on any live turn state.
   await page.reload();
   await page.getByRole('button', { name: state.conversations[0].title, exact: true }).click();

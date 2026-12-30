@@ -12,7 +12,7 @@ type DiffRow = {
   beforePath?: string;
   afterPath?: string;
   text: string;
-  kind: 'add' | 'del' | 'hdr' | '';
+  kind: 'add' | 'del' | 'hdr' | 'gap' | 'file' | '';
   oldLine: number | '';
   newLine: number | '';
 };
@@ -61,6 +61,32 @@ function diffRows(diff: string, excerpt: boolean): DiffRow[] {
     if (excerpt && rows.length >= 12) break;
   }
   return rows;
+}
+
+/** The same change for a reader who already knows which file it is: no file
+ * headers, and a count of what lies between two parts instead of `@@` lines. */
+function compactRows(rows: DiffRow[]): DiffRow[] {
+  const files = new Set(rows.flatMap(row => row.oldLine !== '' || row.newLine !== '' ? [row.afterPath ?? row.beforePath] : []));
+  const plain = { oldLine: '', newLine: '' } as const;
+  const compact: DiffRow[] = [];
+  let file: string | undefined, next = 1, started = false;
+  for (const row of rows) {
+    if (row.kind === 'hdr') { started = true; continue; }
+    if (row.oldLine === '' && row.newLine === '') continue;
+    const path = row.afterPath ?? row.beforePath;
+    if (files.size > 1 && path !== file) {
+      compact.push({ ...plain, kind: 'file', text: path ?? '' });
+      next = 1;
+    } else if (started && compact.length) {
+      const hidden = Number(row.newLine || row.oldLine) - next;
+      compact.push({ ...plain, kind: 'gap', text: hidden > 0 ? `${hidden} unchanged ${hidden === 1 ? 'line' : 'lines'}` : '' });
+    }
+    file = path;
+    started = false;
+    compact.push(row);
+    if (row.newLine !== '') next = row.newLine + 1;
+  }
+  return compact;
 }
 
 /** Align each deletion run with its following additions within the same hunk. */
@@ -123,8 +149,10 @@ function emphasize(html: string, change?: Change) {
 
 /** One diff surface, with real source coordinates and safe syntax highlighting.
  * The source +/- markers remain visible so meaning never depends on color. */
-export const DiffLines = memo(function DiffLines({ diff: latest, path, excerpt = false, defaultSplit = false, onAttachContext, commit }: {
+export const DiffLines = memo(function DiffLines({ diff: latest, path, excerpt = false, compact = false, defaultSplit = false, onAttachContext, commit }: {
   diff: string; path?: string; excerpt?: boolean; defaultSplit?: boolean; onAttachContext?: AttachContext; commit?: string;
+  /** Inside a step that names the file. The caller owns the layout switch. */
+  compact?: boolean;
 }) {
   // Keep a review anchored to the exact source the user saw during a background Git refresh.
   const [comment, setComment] = useState<{ index: number; source: string; snapshot: string; button: HTMLButtonElement }>();
@@ -135,7 +163,7 @@ export const DiffLines = memo(function DiffLines({ diff: latest, path, excerpt =
     return () => clearTimeout(timeout);
   }, [added]);
   const diff = comment?.snapshot ?? latest;
-  const rows = useMemo(() => diffRows(diff, excerpt), [diff, excerpt]);
+  const rows = useMemo(() => compact ? compactRows(diffRows(diff, excerpt)) : diffRows(diff, excerpt), [diff, excerpt, compact]);
   const [limit, setLimit] = useState(PAGE_ROWS);
   useEffect(() => { setLimit(PAGE_ROWS); }, [diff]);
   const changes = useMemo(() => diff.length <= HIGHLIGHT_MAX_CHARS ? inlineChanges(rows) : new Map<DiffRow, Change>(), [rows, diff.length]);
@@ -219,18 +247,22 @@ export const DiffLines = memo(function DiffLines({ diff: latest, path, excerpt =
   }
   function renderLine(index: number, row?: DiffRow, side?: 'before' | 'after') {
     if (!row) return <div className="diff-spacer" aria-hidden="true" />;
+    if (row.kind === 'gap' || row.kind === 'file') return <div className={`diff-${row.kind}`}>{row.text}</div>;
     const html = highlightedLines.get(row);
     return <div className={`diff-line${row.kind ? ` ${row.kind}` : ''}`}>
-      {side !== 'after' && gutter(row, index, 'before')}
-      {side !== 'before' && gutter(row, index, 'after')}
-      <span className="diff-content">{html !== undefined
-        ? <><span>{row.text[0]}</span><span dangerouslySetInnerHTML={{ __html: html }} /></>
-        : row.text}</span>
+      {compact && !side ? gutter(row, index, row.newLine === '' ? 'before' : 'after') : <>
+        {side !== 'after' && gutter(row, index, 'before')}
+        {side !== 'before' && gutter(row, index, 'after')}
+      </>}
+      <span className="diff-content">{row.oldLine === '' && row.newLine === '' ? row.text : <>
+        <span className="diff-sign">{row.text[0]}</span>
+        {html !== undefined ? <span dangerouslySetInnerHTML={{ __html: html }} /> : <span>{row.text.slice(1)}</span>}
+      </>}</span>
     </div>;
   }
-  const canSplit = !excerpt && rows.some(row => row.kind === 'add' || row.kind === 'del');
+  const canSplit = !excerpt && !compact && rows.some(row => row.kind === 'add' || row.kind === 'del');
 
-  return <pre className="tool-diff diff-lines" tabIndex={excerpt ? undefined : 0} aria-label={excerpt ? 'File changes excerpt' : 'File changes'}>
+  return <pre className="tool-diff diff-lines" data-compact={compact || undefined} tabIndex={excerpt ? undefined : 0} aria-label={excerpt ? 'File changes excerpt' : 'File changes'}>
     {canSplit && <div className="diff-layout">
       {onAttachContext && (added ? <span role="status">Added to chat draft</span>
         : <span>Click a line number to comment</span>)}
@@ -270,7 +302,7 @@ export { diffCounts } from '../lib/diffCounts';
 
 export function DiffCounts({ added, removed }: { added: number; removed: number }) {
   return <span className="trace-diff-counts">
-    <span className="diff-added">+{added}</span>{' '}
-    <span className="diff-removed">−{removed}</span>
+    {added > 0 && <span className="diff-added">+{added}</span>}
+    {removed > 0 && <span className="diff-removed">−{removed}</span>}
   </span>;
 }

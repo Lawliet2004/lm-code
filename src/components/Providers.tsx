@@ -4,6 +4,7 @@ import { api, errorMessage, nativeAvailable } from '../lib/api';
 import { resolveApiProviderBrand } from '../lib/providerHub';
 import { ProviderIcon } from '../settings/providers/ProviderIcon';
 import { isSubscriptionFormat, LOCAL_PROVIDER_PRESETS, MAX_PROVIDER_MODELS, parseProviderBaseUrl, PROVIDER_PRESETS, providerRequiresApiKey, remoteModelReady } from '../lib/providers';
+import { withLimit } from '../lib/withLimit';
 import type { ApiFormat, ModelControls, ModelSelection, ProviderConnection, ProviderDraft, RemoteModel, ToolSupport } from '../lib/types';
 import './Providers.css';
 
@@ -20,6 +21,10 @@ const FORMAT_LABELS: Record<string, string> = {
   'chatgpt-subscription': 'ChatGPT subscription',
   'grok-subscription': 'Grok subscription',
 };
+/** Rows shown before a search is needed. */
+const VISIBLE_MODELS = 20;
+/** Tool checks sent to one endpoint at a time. */
+const PROBE_LIMIT = 3;
 const TOOL_LABELS: Record<ToolSupport, string> = { unknown: 'tools unknown', supported: 'tools', unsupported: 'no tools' };
 
 /** The backend records seconds; older rows may hold milliseconds. */
@@ -40,7 +45,8 @@ function parseCapacity(raw: string, min: number, max: number, label: string): nu
   return value;
 }
 
-interface ModelRow { key: string; id: string; context: string; maxOutput: string; toolSupport: ToolSupport; supportsImages: boolean; newlyAdded: boolean; controls?: ModelControls | null }
+interface Probe { pending: boolean; result?: { verified: boolean; supported: boolean; detail: string } }
+interface ModelRow { key: string; id: string; context: string; maxOutput: string; toolSupport: ToolSupport; supportsImages: boolean; newlyAdded: boolean; edited?: boolean; controls?: ModelControls | null }
 const UNKNOWN_CONTROLS: ModelControls = { source: 'configured', temperature: 'unknown', topP: 'unknown', reasoningEffort: 'unknown', toolChoice: 'unknown', parallelToolCalls: 'unknown', structuredOutput: 'unknown', tokenLimitField: 'protocol-default' };
 const CONTROL_FIELDS = [['temperature', 'Temperature'], ['topP', 'Top p'], ['reasoningEffort', 'Reasoning effort'], ['toolChoice', 'Tool choice'], ['parallelToolCalls', 'Parallel tool control'], ['structuredOutput', 'Structured output']] as const;
 
@@ -72,7 +78,7 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
   const [hasApiKey, setHasApiKey] = useState(provider?.hasApiKey ?? false);
   const [revealKey, setRevealKey] = useState(false);
   const [rows, setRows] = useState<ModelRow[]>(() => (provider?.models ?? []).map(newRow));
-  const [probes, setProbes] = useState<Record<string, { pending: boolean; result?: { verified: boolean; supported: boolean; detail: string } }>>({});
+  const [probes, setProbes] = useState<Record<string, Probe>>({});
   const [modelQuery, setModelQuery] = useState('');
   const [pending, setPending] = useState<'' | 'save' | 'test' | 'fetch'>('');
   const [formError, setFormError] = useState('');
@@ -92,34 +98,43 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
       ? 'A key is saved — leave blank to keep it, or paste a new key to replace it.'
       : 'Optional for OpenAI-compatible providers — only Claude endpoints require one. Stored encrypted on this device and sent only to this endpoint.';
 
+  /** A tool check describes one endpoint, key and model. Editing any of them
+   * drops the answer, and a check still running no longer has a place to report. */
+  const forgetProbes = () => setProbes({});
   function updateRow(key: string, patch: Partial<ModelRow>) {
-    setRows(current => current.map(row => row.key === key ? { ...row, ...(patch.id !== undefined && patch.id !== row.id && row.controls?.source === 'provider-reported' ? { controls: undefined } : {}), ...patch } : row));
+    if ('id' in patch || 'controls' in patch) setProbes(current => Object.fromEntries(Object.entries(current).filter(([item]) => item !== key)));
+    setRows(current => current.map(row => row.key === key ? { ...row, ...(patch.id !== undefined && patch.id !== row.id && row.controls?.source === 'provider-reported' ? { controls: undefined } : {}), ...patch, edited: true } : row));
   }
-  function clearReportedControls() {
+  function endpointEdited() {
+    forgetProbes();
     setRows(current => current.map(row => row.controls?.source === 'provider-reported' ? { ...row, controls: undefined } : row));
+  }
+  function buildModel(row: ModelRow, index: number): RemoteModel {
+    const modelId = row.id.trim();
+    const label = `Model ${index + 1}${modelId ? ` “${modelId}”` : ''}`;
+    if (!modelId) throw new Error(`Model ${index + 1} needs an ID — remove the row or fill it in.`);
+    if (modelId.length > 512 || /[\u0000-\u001f\u007f]/.test(modelId)) throw new Error(`${label} has an invalid ID.`);
+    if (row.controls && ((apiFormat === 'openai-responses' && !['protocol-default', 'max-output-tokens'].includes(row.controls.tokenLimitField)) || (apiFormat === 'claude-messages' && !['protocol-default', 'max-tokens'].includes(row.controls.tokenLimitField)) || (apiFormat !== 'openai-responses' && row.controls.tokenLimitField === 'max-output-tokens'))) throw new Error(`${label} output-token field does not match this API format. Choose Protocol default or a supported field in Inference controls.`);
+    return {
+      id: modelId,
+      contextLength: parseCapacity(row.context, 128, 2_000_000, `${label} context`),
+      maxOutputTokens: parseCapacity(row.maxOutput, 1, 1_000_000, `${label} maximum output`),
+      toolSupport: row.toolSupport,
+      supportsImages: row.supportsImages,
+      ...(row.controls ? { controls: row.controls } : {}),
+    };
   }
   function buildModels(): RemoteModel[] {
     if (rows.length > MAX_PROVIDER_MODELS) throw new Error(`A provider can store at most ${MAX_PROVIDER_MODELS} model IDs.`);
     const seen = new Set<string>();
     return rows.map((row, index) => {
-      const modelId = row.id.trim();
-      const label = `Model ${index + 1}${modelId ? ` “${modelId}”` : ''}`;
-      if (!modelId) throw new Error(`Model ${index + 1} needs an ID — remove the row or fill it in.`);
-      if (modelId.length > 512 || /[\u0000-\u001f\u007f]/.test(modelId)) throw new Error(`${label} has an invalid ID.`);
-      if (seen.has(modelId)) throw new Error(`Duplicate model ID “${modelId}”.`);
-      if (row.controls && ((apiFormat === 'openai-responses' && !['protocol-default', 'max-output-tokens'].includes(row.controls.tokenLimitField)) || (apiFormat === 'claude-messages' && !['protocol-default', 'max-tokens'].includes(row.controls.tokenLimitField)) || (apiFormat !== 'openai-responses' && row.controls.tokenLimitField === 'max-output-tokens'))) throw new Error(`${label} output-token field does not match this API format. Choose Protocol default or a supported field in Inference controls.`);
-      seen.add(modelId);
-      return {
-        id: modelId,
-        contextLength: parseCapacity(row.context, 128, 2_000_000, `${label} context`),
-        maxOutputTokens: parseCapacity(row.maxOutput, 1, 1_000_000, `${label} maximum output`),
-        toolSupport: row.toolSupport,
-        supportsImages: row.supportsImages,
-        ...(row.controls ? { controls: row.controls } : {}),
-      };
+      const model = buildModel(row, index);
+      if (seen.has(model.id)) throw new Error(`Duplicate model ID “${model.id}”.`);
+      seen.add(model.id);
+      return model;
     });
   }
-  function validate(): ProviderDraft {
+  function validate(models: () => RemoteModel[] = buildModels): ProviderDraft {
     if ('error' in parsed) throw new Error(parsed.error);
     const trimmedName = name.trim();
     if (!trimmedName) throw new Error('Enter a provider name.');
@@ -131,7 +146,7 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
     if (!key && !hasApiKey && providerRequiresApiKey(apiFormat, parsed.normalized)) {
       throw new Error('Claude endpoints always need an API key.');
     }
-    return { id: savedId, name: trimmedName, apiFormat, baseUrl: parsed.normalized, apiKey: key || null, models: buildModels() };
+    return { id: savedId, name: trimmedName, apiFormat, baseUrl: parsed.normalized, apiKey: key || null, models: models() };
   }
   /** Merge endpoint-reported models into the editable rows so a later Save
    * keeps them instead of overwriting the discovery with stale rows. */
@@ -147,7 +162,8 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
             context: existing.context || (model.contextLength ? String(model.contextLength) : ''),
             maxOutput: existing.maxOutput || (model.maxOutputTokens ? String(model.maxOutputTokens) : ''),
             toolSupport: existing.toolSupport === 'unknown' ? model.toolSupport : existing.toolSupport,
-            supportsImages: existing.context ? existing.supportsImages : model.supportsImages ?? existing.supportsImages,
+            // A report can add image support, never remove what was chosen here.
+            supportsImages: existing.supportsImages || (!existing.context && Boolean(model.supportsImages)),
             controls: existing.controls?.source === 'configured' ? existing.controls : model.controls ?? existing.controls,
           };
         } else {
@@ -158,14 +174,18 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
     });
   }
 
-  async function runProbe(row: ModelRow, providerId: string) {
-    setProbes(current => ({ ...current, [row.key]: { pending: true } }));
-    try {
-      const result = await api.probeModelTools(providerId, row.id);
-      setProbes(current => ({ ...current, [row.key]: { pending: false, result } }));
-    } catch (error) {
-      setProbes(current => ({ ...current, [row.key]: { pending: false, result: { verified: false, supported: false, detail: errorMessage(error) } } }));
-    }
+  async function runProbe(row: ModelRow, check: () => Promise<NonNullable<Probe['result']>>) {
+    const started: Probe = { pending: true };
+    setProbes(current => ({ ...current, [row.key]: started }));
+    const result = await check().catch(error => ({ verified: false, supported: false, detail: errorMessage(error) }));
+    setProbes(current => current[row.key] === started ? { ...current, [row.key]: { pending: false, result } } : current);
+  }
+  /** Checks the endpoint, key and model as they are in the form right now. */
+  function testTools(row: ModelRow, index: number) {
+    return runProbe(row, async () => {
+      const model = buildModel(row, index);
+      return api.probeModelToolsDraft(validate(() => [model]), model.id);
+    });
   }
 
   /** Test and fetch run against the unsaved draft — nothing persists until
@@ -186,7 +206,7 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
           setTestResult({ ok: result.verified, message: `${draft.name}: ${result.message}` });
           // The test reports discovered model IDs — merge them so a later
           // Save doesn't discard the discovery.
-          if (result.models.length) mergeListed(result.models.map(id => ({ id, contextLength: null, maxOutputTokens: null, toolSupport: 'unknown' as ToolSupport, supportsImages: false })));
+          if (result.models.length) mergeListed(result.models.map(id => ({ id, contextLength: null, maxOutputTokens: null, toolSupport: 'unknown' as ToolSupport })));
         } else {
           const listed = await api.listProviderModelsDraft(draft);
           mergeListed(listed);
@@ -209,9 +229,7 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
       // Freshly added models have no probe result — verify tool calling before
       // refreshing settings so the saved provider picks up probe status cleanly.
       const toProbe = rows.filter(r => r.newlyAdded && r.id.trim());
-      if (toProbe.length > 0) {
-        await Promise.allSettled(toProbe.map(row => runProbe(row, saved.id)));
-      }
+      await withLimit(toProbe, PROBE_LIMIT, row => runProbe(row, () => api.probeModelTools(saved.id, row.id.trim())));
       setHasApiKey(saved.hasApiKey);
       setSavedEndpoint({ baseUrl: saved.baseUrl, apiFormat: saved.apiFormat });
     } catch (e) {
@@ -234,9 +252,14 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
     onClose();
     onSaved(saved.verified ? `${saved.name} saved.` : `${saved.name} saved. Test the connection before selecting one of its models.`);
   }
-  const visibleRows = rows.map((row, index) => ({ row, index }))
-    .filter(({ row }) => row.newlyAdded || row.id.toLowerCase().includes(modelQuery.trim().toLowerCase()))
+  // Rows added or edited here can block saving, so neither the search nor the
+  // limit may hide them. They keep their place, or typing would lose focus.
+  const query = modelQuery.trim().toLowerCase();
+  const matching = rows.map((row, index) => ({ row, index }))
+    .filter(({ row }) => row.newlyAdded || row.edited || row.id.toLowerCase().includes(query))
     .sort((a, b) => Number(b.row.newlyAdded) - Number(a.row.newlyAdded));
+  let untouched = 0;
+  const visibleRows = matching.filter(({ row }) => row.newlyAdded || row.edited || ++untouched <= VISIBLE_MODELS);
 
   return <section className="provider-editor" aria-label={provider ? `Edit ${provider.name}` : 'Add API provider'}>
     <h2>{provider || savedId ? `Edit ${provider?.name ?? (name || 'provider')}` : 'Add API provider'}</h2>
@@ -246,7 +269,7 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
         {!savedId && <label>Quick setup
           <select aria-label="Quick setup" value={preset} onChange={event => {
             setPreset(event.target.value);
-            clearReportedControls();
+            endpointEdited();
             const chosen = [...PROVIDER_PRESETS, ...LOCAL_PROVIDER_PRESETS].find(item => item.id === event.target.value);
             setName(chosen?.name ?? '');
             setBaseUrl(chosen?.baseUrl ?? '');
@@ -263,19 +286,19 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
         <div className="field-pair">
           <label>Name<input aria-label="Provider name" required maxLength={120} autoFocus value={name} onChange={event => setName(event.target.value)} placeholder="My provider" /></label>
           <label>API format
-            <select aria-label="API format" value={apiFormat} onChange={event => { clearReportedControls(); setApiFormat(event.target.value as ApiFormat); }}>
+            <select aria-label="API format" value={apiFormat} onChange={event => { endpointEdited(); setApiFormat(event.target.value as ApiFormat); }}>
               {EDITABLE_FORMATS.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
               {!format && <option value={apiFormat}>{FORMAT_LABELS[apiFormat] ?? apiFormat}</option>}
             </select>
             <small>{format?.hint ?? 'This provider uses a format managed elsewhere.'}</small>
           </label>
         </div>
-        <label>API base URL<input aria-label="API base URL" required spellCheck={false} autoComplete="off" value={baseUrl} onChange={event => { clearReportedControls(); setBaseUrl(event.target.value); }} placeholder="https://api.example.com/v1" />
+        <label>API base URL<input aria-label="API base URL" required spellCheck={false} autoComplete="off" value={baseUrl} onChange={event => { endpointEdited(); setBaseUrl(event.target.value); }} placeholder="https://api.example.com/v1" />
           <small>Use the API root, including its prefix (such as /api/v1), without /chat/completions, /responses or /messages. An empty path uses /v1. Hosted APIs require HTTPS; localhost may use HTTP.</small>
         </label>
         <label>API key
           <div className="provider-key-row">
-            <input aria-label="API key" type={revealKey ? 'text' : 'password'} spellCheck={false} autoComplete="off" value={apiKey} onChange={event => setApiKey(event.target.value)} placeholder={hasApiKey && !endpointChanged ? 'Saved key · enter to replace' : 'Paste your API key'} />
+            <input aria-label="API key" type={revealKey ? 'text' : 'password'} spellCheck={false} autoComplete="off" value={apiKey} onChange={event => { forgetProbes(); setApiKey(event.target.value); }} placeholder={hasApiKey && !endpointChanged ? 'Saved key · enter to replace' : 'Paste your API key'} />
             <button type="button" className="secondary" aria-label={revealKey ? 'Hide API key' : 'Show API key'} aria-pressed={revealKey} onClick={() => setRevealKey(value => !value)}>{revealKey ? <EyeOff size={14} /> : <Eye size={14} />}{revealKey ? 'Hide' : 'Show'}</button>
           </div>
           <small>{keyHelper}</small>
@@ -283,9 +306,9 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
         <fieldset className="provider-models-edit"><legend>Models</legend>
           <p className="section-description">Fetch models asks the endpoint for its model IDs and limits — Test connection does the same. Add a model manually if needed; set its context tokens if the provider does not report them.</p>
           {rows.length > 10 && <label>Find a model<input type="search" aria-label="Find model to edit" value={modelQuery} onChange={event => setModelQuery(event.target.value)} placeholder="Search model IDs" /></label>}
-          {visibleRows.slice(0, 20).map(({ row, index }) => <div className="provider-model-edit" key={row.key}>
+          {visibleRows.map(({ row, index }) => <div className="provider-model-edit" key={row.key}>
             <div className="provider-model-head">
-              <input aria-label={`Model ${index + 1} ID`} spellCheck={false} autoComplete="off" value={row.id} placeholder="model-id, for example gpt-4o-mini" onChange={event => updateRow(row.key, { id: event.target.value })} />
+              <input aria-label={`Model ${index + 1} ID`} autoFocus={row.newlyAdded} spellCheck={false} autoComplete="off" value={row.id} placeholder="model-id, for example gpt-4o-mini" onChange={event => updateRow(row.key, { id: event.target.value })} />
               <button type="button" className="secondary" aria-label={`Remove model ${index + 1}`} onClick={() => setRows(current => current.filter(item => item.key !== row.key))}>Remove</button>
             </div>
             <div className="provider-model-grid">
@@ -298,7 +321,7 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
               </select></label>
               <label className="check-row"><input className="switch" aria-label={`Model ${index + 1} image support`} type="checkbox" checked={row.supportsImages} onChange={event => updateRow(row.key, { supportsImages: event.target.checked })} />Images</label>
               <div>
-                <button type="button" className="secondary" aria-label={`Test model ${index + 1} tool calling`} disabled={!savedId || !row.id || probes[row.key]?.pending} onClick={() => void runProbe(row, savedId ?? '')}>Test tool calling</button>
+                <button type="button" className="secondary" aria-label={`Test model ${index + 1} tool calling`} title="Ask this model for one tool call with the details above. Nothing is saved." disabled={!nativeAvailable || !row.id.trim() || probes[row.key]?.pending} onClick={() => void testTools(row, index)}>{probes[row.key]?.pending ? 'Testing…' : 'Test tool calling'}</button>
                 {probes[row.key]?.result && <p className="provider-hint">{probes[row.key]?.result?.supported ? 'Tool calls verified' : probes[row.key]?.result?.verified ? 'Tool calls not supported' : 'Probe failed'} — {probes[row.key]?.result?.detail}</p>}
               </div>
             </div>
@@ -321,10 +344,10 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
               </>}
             </details>
           </div>)}
-          {visibleRows.length > 20 && <p className="provider-hint">Showing 20 of {visibleRows.length} models. Search to find another model.</p>}
+          {matching.length > visibleRows.length && <p className="provider-hint">Showing {visibleRows.length} of {matching.length} models. Search to find another model.</p>}
           {rows.length > 0 && visibleRows.length === 0 && <p className="provider-hint" role="status">No models match “{modelQuery}”.</p>}
           <div className="provider-model-toolbar">
-            <button type="button" className="secondary" disabled={!nativeAvailable || pending !== ''} title="Save this provider and list the models its endpoint reports" onClick={() => void submit('fetch')}>{pending === 'fetch' ? 'Fetching…' : 'Fetch models'}</button>
+            <button type="button" className="secondary" disabled={!nativeAvailable || pending !== ''} title="List the models this endpoint reports. Nothing is saved until you choose Save provider." onClick={() => void submit('fetch')}>{pending === 'fetch' ? 'Fetching…' : 'Fetch models'}</button>
             <button type="button" className="secondary" disabled={rows.length >= MAX_PROVIDER_MODELS} onClick={() => { setModelQuery(''); setRows(current => [...current, newRow()]); }}>Add model ID</button>
           </div>
         </fieldset>
@@ -335,7 +358,7 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
           <small>{savedId ? 'Changing the endpoint or key requires a new connection test.' : 'Keys are stored encrypted on this device.'}</small>
           <div className="provider-editor-actions">
             <button type="button" className="secondary" disabled={pending !== ''} onClick={onClose}>Cancel</button>
-            <button type="button" className="secondary" disabled={!nativeAvailable || pending !== ''} title="Save this provider and verify its endpoint answers" onClick={() => void submit('test')}>{pending === 'test' ? 'Testing…' : 'Test connection'}</button>
+            <button type="button" className="secondary" disabled={!nativeAvailable || pending !== ''} title="Check that this endpoint answers. Nothing is saved until you choose Save provider." onClick={() => void submit('test')}>{pending === 'test' ? 'Testing…' : 'Test connection'}</button>
             <button type="submit" className="primary" disabled={!nativeAvailable || pending !== ''}>{pending === 'save' ? 'Saving…' : 'Save provider'}</button>
           </div>
         </div>
@@ -442,7 +465,7 @@ export function Providers({ providers, selection, busy = false, onSaveSelection,
     return <>
       {provider.models.length > 10 && <label className="provider-model-search">Find a model<input type="search" aria-label={`Find models in ${provider.name}`} value={query} onChange={event => setModelQueries(current => ({ ...current, [provider.id]: event.target.value }))} placeholder="Search model IDs" /></label>}
       <ul className="provider-models" aria-label={`${provider.name} models`}>
-        {listed.slice(0, 20).map(model => {
+        {listed.slice(0, VISIBLE_MODELS).map(model => {
           const ready = remoteModelReady(provider, model);
           const inUse = selection.providerId === provider.id && selection.modelId === model.id;
           const meta = [
@@ -461,7 +484,7 @@ export function Providers({ providers, selection, busy = false, onSaveSelection,
         })}
       </ul>
       {collapsed && <button type="button" className="provider-more" onClick={() => setExpanded(current => ({ ...current, [provider.id]: true }))}>Show {matches.length - usable.length} models that need setup</button>}
-      {listed.length > 20 && <p className="provider-hint">Showing 20 of {listed.length} models. Search to find another model.</p>}
+      {listed.length > VISIBLE_MODELS && <p className="provider-hint">Showing {VISIBLE_MODELS} of {listed.length} models. Search to find another model.</p>}
       {matches.length === 0 && <p className="provider-hint" role="status">No models match “{query}”.</p>}
       {manageable && provider.verified && unconfigured > 0 && !collapsed &&
         <p className="provider-hint">Set a context capacity under Edit for {unconfigured === 1 ? 'the unconfigured model' : `${unconfigured} unconfigured models`} before {unconfigured === 1 ? 'it' : 'they'} can be selected.</p>}

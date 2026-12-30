@@ -1,16 +1,18 @@
-/* The transcript's work log: reasoning, tools, commands, file reads and edits.
+/* The transcript's work log: thoughts, tools, commands, file reads and edits.
  *
- * Every row shares one grid so icons, labels, results and arrows line up:
+ * Every step is one `.activity-row`, whatever component draws it:
  *
- *   | icon | label ............................ | result | arrow |
+ *   | icon | words, then a quieter detail | results, arrow | empty |
  *
- * This file is the only owner of row geometry. The contents of an opened row
- * (terminal, code, tabs) are styled in workspace.css and responses.css.
+ * Results follow the words, so a row reads as one sentence. This file is the only
+ * owner of row geometry. The contents of an opened row (terminal, code, tabs) are
+ * styled in workspace.css and responses.css.
  */
 .chat-transcript {
   --step-size: clamp(13px, calc(var(--chat-font-size, 16px) * .875), 17px);
+  --activity-row-height: calc(var(--step-size) + 16px);
   --activity-icon-size: 18px;
-  --activity-gap: 10px;
+  --activity-gap: 8px;
   --activity-indent: calc(var(--activity-icon-size) + var(--activity-gap));
   --activity-row-pad: 8px;
   --activity-ease: cubic-bezier(.22, .8, .24, 1);
@@ -20,31 +22,22 @@
 .activity-feed {
   display: flex;
   flex-direction: column;
-  gap: 2px;
   min-width: 0;
   margin: 0;
   font-size: var(--chat-font-size, 16px);
 }
-.activity-live-steps { display: contents; }
 
 /* Rows */
-.chat-transcript :is(
-  .command-run-card > summary,
-  .file-result > summary,
-  .trace-thought-details > summary,
-  .live-tool-details > summary,
-  .live-tool-row,
-  .activity-batch-toggle,
-  .turn-work-toggle
-) {
+.chat-transcript .activity-row {
   display: grid;
-  grid-template-columns: var(--activity-icon-size) minmax(0, 1fr) auto 14px;
+  grid-template-columns: var(--activity-icon-size) minmax(0, max-content) auto minmax(0, 1fr);
   align-items: center;
   column-gap: var(--activity-gap);
+  box-sizing: border-box;
   width: auto;
-  min-height: 32px;
+  min-height: var(--activity-row-height);
   margin: 0 calc(-1 * var(--activity-row-pad));
-  padding: 4px var(--activity-row-pad);
+  padding: 3px var(--activity-row-pad);
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -52,27 +45,15 @@
   font: 400 var(--step-size)/1.45 var(--chat-font);
   text-align: start;
   list-style: none;
-  cursor: pointer;
   user-select: none;
-  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+  transition: background-color var(--dur) var(--ease);
 }
-.chat-transcript :is(.command-run-card, .file-result, .trace-thought-details, .live-tool-details) > summary::-webkit-details-marker { display: none; }
-/* Nothing to open yet, so nothing that looks clickable. */
-.chat-transcript .live-tool-row { cursor: default; user-select: text; }
-/* `button` matches the shared row rule's specificity, which :is() raises. */
-.chat-transcript button:is(.activity-batch-toggle, .turn-work-toggle) { width: calc(100% + 2 * var(--activity-row-pad)); }
-.chat-transcript :is(
-  .command-run-card > summary,
-  .file-result > summary,
-  .trace-thought-details > summary,
-  .activity-batch-toggle,
-  .turn-work-toggle
-):hover { background: var(--hover); color: var(--text); }
-.chat-transcript :is(.activity-batch-toggle, .turn-work-toggle):focus-visible {
-  outline: 2px solid var(--focus-border);
-  outline-offset: -2px;
-}
-.chat-transcript :is(.command-run-card, .file-result, .trace-thought-details, .live-tool-details) {
+.chat-transcript button.activity-row { width: calc(100% + 2 * var(--activity-row-pad)); }
+.chat-transcript .activity-row::-webkit-details-marker { display: none; }
+.chat-transcript :is(button, summary[data-opens]).activity-row { cursor: pointer; }
+.chat-transcript :is(button, summary[data-opens]).activity-row:hover { background: var(--hover); }
+.chat-transcript .activity-row:focus-visible { outline: 2px solid var(--focus-border); outline-offset: -2px; }
+.chat-transcript :is(.command-run-card, .file-result, .trace-thought-details) {
   min-width: 0;
   margin: 0;
   padding: 0;
@@ -80,134 +61,111 @@
   background: transparent;
 }
 
-/* Column 1: icon */
-.chat-transcript .command-run-card .header-left { display: contents; }
-.chat-transcript :is(.activity-feed, .activity-live) :is(.trace-icon, .thinking-indicator) {
+/* Icon. One quiet colour: the words say what a step did, and only a step that
+ * needs attention changes hue. */
+.chat-transcript .activity-row > :is(.trace-icon, .thinking-indicator) {
   grid-column: 1;
   width: var(--activity-icon-size);
   height: var(--activity-icon-size);
   justify-self: center;
   color: var(--muted);
 }
-.chat-transcript .activity-feed .trace-icon svg { width: 16px; height: 16px; stroke-width: 1.75; }
-.chat-transcript .activity-feed .trace-icon-edit { color: var(--cat-edit); }
-.chat-transcript .activity-feed .trace-icon-command { color: var(--cat-command); }
-.chat-transcript .command-run-card.failed .trace-icon { color: var(--error); }
-.chat-transcript :is(.activity-feed, .activity-live) .thinking-indicator { color: var(--accent); }
+.chat-transcript .activity-row > .trace-icon svg { width: 16px; height: 16px; stroke-width: 1.6; }
+.chat-transcript .activity-row > .thinking-indicator { color: var(--accent); }
+.chat-transcript .command-run-card.failed > summary > .trace-icon { color: var(--error); }
+.chat-transcript .command-run-card.awaiting_approval > summary > .trace-icon { color: var(--warn); }
 
-/* Column 2: label. One line, clipped rather than wrapped. */
-.chat-transcript :is(
-  .activity-entry-label,
-  .file-result-label,
-  .trace-thought-label,
-  .activity-row-label,
-  .live-tool-details > summary > span,
-  .live-tool-row > span
-) {
+/* Words. One line, clipped rather than wrapped, the detail first. */
+.chat-transcript .activity-text {
   grid-column: 2;
-  display: block;
+  display: flex;
+  align-items: baseline;
+  gap: var(--activity-gap);
+  min-width: 0;
+  white-space: nowrap;
+}
+.chat-transcript .activity-text > span {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
-  color: inherit;
-  font: inherit;
-  white-space: nowrap;
   text-overflow: ellipsis;
 }
-.chat-transcript :is(.activity-kind, .file-result-label strong, .activity-row-label strong) {
-  color: var(--text);
-  font-weight: 500;
-}
-.chat-transcript :is(.tool-target code, .file-result-path) {
+.chat-transcript .activity-text > .activity-detail { flex-shrink: 9999; color: var(--muted); }
+.chat-transcript .activity-target { color: var(--text); font: inherit; }
+.chat-transcript .activity-folder { color: var(--muted); }
+.chat-transcript code.activity-target {
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--secondary);
-  font: inherit;
+  font: .93em/inherit var(--font-mono);
 }
-.chat-transcript .tool-target code.command-preview {
-  color: var(--code-fg);
-  font-family: var(--font-mono);
-  font-size: .93em;
-}
-.chat-transcript .command-run-card[data-kind=edit] .cmd-title { color: var(--text); }
-.chat-transcript .live-tool-details[open] > summary > span {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  user-select: text;
-}
+.chat-transcript .reasoning-activity .activity-row { color: var(--muted); }
 
-/* Column 3: results. Column 4: arrow, always in the same place. */
-.chat-transcript .live-tool-detail {
-  grid-column: 3;
-  color: var(--muted);
-  font: 400 12px/1.4 var(--font-sans);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.chat-transcript .header-right {
+/* Results and arrow */
+.chat-transcript .activity-end {
   grid-column: 3;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  min-width: 0;
+  gap: var(--activity-gap);
+}
+.chat-transcript .activity-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--activity-gap);
   color: var(--muted);
-  font: 400 12px/1.4 var(--font-sans);
+  font: 400 calc(var(--step-size) - 1.5px)/1.4 var(--font-sans);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.chat-transcript :is(.trace-chevron, .activity-chevron, .live-tool-details > summary > svg) {
-  grid-column: 4;
-  justify-self: end;
+.chat-transcript .activity-meta:empty { display: none; }
+.chat-transcript .activity-chevron {
+  flex: none;
   color: var(--muted);
-  transition: transform var(--activity-dur) var(--activity-ease);
+  transition: transform var(--activity-dur) var(--activity-ease), opacity var(--dur) var(--ease);
 }
+.chat-transcript .activity-row .activity-chevron { opacity: 0; }
+.chat-transcript .activity-row:is(:hover, :focus-visible, [aria-expanded=true]) .activity-chevron,
+.chat-transcript details[open] > .activity-row .activity-chevron { opacity: 1; }
 .chat-transcript :is(
-  .command-run-card[open]:not([data-closing]) > summary > .trace-chevron,
-  .file-result[open]:not([data-closing]) > summary > .trace-chevron,
-  .trace-thought-details[open]:not([data-closing]) > summary > .trace-chevron,
+  details[open]:not([data-closing]) > .activity-row .activity-chevron,
   .patch-edits > details[open]:not([data-closing]) > summary > .trace-chevron,
   .file-change-review[open]:not([data-closing]) > summary .trace-chevron,
-  .live-tool-details[open] > summary > svg,
-  [aria-expanded=true] > .activity-chevron
+  [aria-expanded=true] > .activity-chevron,
+  [aria-expanded=true] > .activity-end > .activity-chevron
 ) { transform: rotate(90deg); }
 
-.trace-diff-counts { display: inline-flex; gap: 6px; font-weight: 500; }
+.trace-diff-counts { display: inline-flex; gap: 5px; font-weight: 500; }
 .trace-diff-counts .diff-added { color: var(--diff-add-fg); }
 .trace-diff-counts .diff-removed { color: var(--diff-del-fg); }
-.command-run-card .status-badge { display: inline-flex; align-items: center; gap: 4px; }
 .command-run-card .status-badge.success { display: none; }
 .command-run-card .status-badge.failure { color: var(--error); }
-.command-run-card .status-badge.awaiting { color: var(--warn); }
-.command-run-card .status-badge.interrupted { color: var(--muted); }
-/* Secondary details appear on demand and never move the visible results. */
-.chat-transcript .command-run-card :is(.command-copy, .duration-pill) { order: -1; opacity: 0; transition: opacity var(--dur) var(--ease); }
-.chat-transcript .command-run-card .command-copy { order: -2; padding: 3px; }
-.chat-transcript .command-run-card[open] > summary :is(.command-copy, .duration-pill),
-.chat-transcript .command-run-card > summary:is(:hover, :focus-within) :is(.command-copy, .duration-pill) { opacity: 1; }
-.chat-transcript .file-result-open-sidebar { opacity: 0; }
-.chat-transcript .file-result > summary:is(:hover, :focus-within) .file-result-open-sidebar { opacity: 1; }
+.command-run-card .status-badge.awaiting { color: var(--warn); font-weight: 500; }
+/* A step that took a while says so. Quick ones say it on demand, and nothing that
+ * appears on hover moves what was already there. */
+.chat-transcript .command-copy { padding: 2px 4px; }
+.chat-transcript :is(.command-copy, .duration-pill:not([data-slow]), .file-result-open-sidebar) { opacity: 0; transition: opacity var(--dur) var(--ease); }
+.chat-transcript details[open] > .activity-row :is(.command-copy, .duration-pill),
+.chat-transcript .activity-row:is(:hover, :focus-within) :is(.command-copy, .duration-pill, .file-result-open-sidebar) { opacity: 1; }
 @media (hover: none) {
-  .chat-transcript :is(.command-copy, .duration-pill, .file-result-open-sidebar) { opacity: 1; }
+  .chat-transcript :is(.command-copy, .duration-pill, .file-result-open-sidebar, .activity-row .activity-chevron) { opacity: 1; }
 }
 
 /* Why a step failed, without opening it. */
 .chat-transcript .activity-reason {
   grid-column: 2 / -1;
   overflow: hidden;
-  color: var(--secondary);
-  font-size: 12.5px;
+  color: var(--muted);
+  font-size: calc(var(--step-size) - 1px);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.chat-transcript .command-run-card[open] .activity-reason { display: none; }
 
 /* A row the user is opening or closing clips to its moving height. Clipping only
  * the block axis keeps the hover background, which extends past both sides. */
 details[data-moving] { overflow: hidden; }
 @supports (overflow: visible clip) { details[data-moving] { overflow: visible clip; } }
 
-/* Opened content starts under the label in every kind of row. */
+/* Opened content starts under the words in every kind of row. */
 .chat-transcript .command-run-card .card-body {
   min-width: 0;
   margin: 4px 0 12px var(--activity-indent);
@@ -218,41 +176,59 @@ details[data-moving] { overflow: hidden; }
   overflow: hidden;
 }
 .chat-transcript .command-run-card .card-body > p { margin: 0; padding: 9px 12px; overflow-wrap: anywhere; }
-.chat-transcript .command-run-card.awaiting_approval .card-body { border-color: var(--cat-edit-border); }
 .chat-transcript .file-result-content { min-width: 0; margin: 4px 0 12px var(--activity-indent); }
 .chat-transcript .file-result .file-read-code { margin: 0 0 6px; }
 .chat-transcript .trace-thought-content {
   max-height: 340px;
-  margin: 2px 0 12px var(--activity-indent);
+  margin: 2px 0 10px calc(var(--activity-icon-size) / 2);
+  padding: 2px 8px 2px calc(var(--activity-indent) - var(--activity-icon-size) / 2 - 1px);
   overflow-y: auto;
+  border-inline-start: 1px solid var(--border);
   color: var(--secondary);
 }
-.chat-transcript .trace-thought-content .markdown { font: 14px/1.65 var(--chat-font); }
-.chat-transcript p.reasoning-excerpt {
-  display: -webkit-box;
-  margin: 0 0 8px var(--activity-indent);
-  overflow: hidden;
-  color: var(--muted);
-  font: 13px/1.55 var(--chat-font);
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+.chat-transcript .trace-thought-content .markdown { font: var(--step-size)/1.65 var(--chat-font); }
+.chat-transcript .entry-list {
+  display: grid;
+  gap: 1px;
+  margin: 0;
+  padding: 6px;
+  color: var(--secondary);
+  font: 12.5px/1.5 var(--font-mono);
+  list-style: none;
 }
-.chat-transcript .thought-elapsed { grid-column: 3; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-.chat-transcript .activity-excerpt:not(.reasoning-excerpt) { padding: 9px 12px; color: var(--muted); }
-.chat-transcript .activity-excerpt > p { margin: 0; }
-.chat-transcript .search-excerpt { display: grid; gap: 3px; margin: 4px 0 0; padding: 0; color: var(--secondary); list-style: none; }
-.chat-transcript .search-excerpt li { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-transcript .entry-list li { display: flex; align-items: baseline; gap: 10px; min-width: 0; padding: 2px 7px; border-radius: var(--radius-xs); }
+.chat-transcript .entry-list :is(code, button) { flex: 0 1 auto; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; text-align: start; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-transcript .entry-list button { cursor: pointer; }
+.chat-transcript .entry-list button:hover { color: var(--file-link); text-decoration: underline; text-underline-offset: 2px; }
+.chat-transcript .entry-list span { flex: 1 1 40%; min-width: 0; overflow: hidden; color: var(--muted); white-space: nowrap; text-overflow: ellipsis; }
+.chat-transcript .entry-more { margin: 0 13px 8px; padding: 2px 0; border: 0; background: transparent; color: var(--secondary); font: 12px/1.5 var(--font-sans); cursor: pointer; }
+.chat-transcript .entry-more:hover { color: var(--text); }
+.chat-transcript .files-result .code-block-wrapper { margin: 0; border: 0; border-radius: 0; }
+.chat-transcript .files-result .code-block-wrapper + .code-block-wrapper { border-block-start: 1px solid var(--border); }
+
+/* What memory held, as sentences. */
+.chat-transcript .memory-facts { display: grid; gap: 6px; margin: 0; padding: 11px 14px 11px 28px; color: var(--text); font: var(--step-size)/1.5 var(--chat-font); }
+.chat-transcript .memory-facts li::marker { color: var(--muted); }
+.chat-transcript .memory-facts small { margin-inline-start: 8px; color: var(--muted); font-size: 11.5px; }
+.chat-transcript .command-run-card .card-body > .memory-saved { padding: 11px 14px; color: var(--text); font: var(--step-size)/1.5 var(--chat-font); }
+.chat-transcript .command-run-card .card-body > .memory-empty { padding: 11px 14px; color: var(--muted); font: var(--step-size)/1.5 var(--chat-font); }
 
 /* Edits: added lines green, removed lines red, at full width. */
-.chat-transcript .command-run-card .diff-viewport { max-height: 420px; }
+.chat-transcript .command-run-card .diff-viewport { max-height: 420px; padding: 0; background: var(--code-bg); }
+.diff-lines[data-compact] { padding-block: 6px; }
+.diff-lines[data-compact] .diff-gutter { min-width: 4.5ch; }
+.diff-lines .diff-gap { display: flex; align-items: center; gap: 10px; min-height: 22px; padding-inline: 14px; color: var(--muted); font: 11.5px/1.6 var(--font-sans); }
+.diff-lines .diff-gap::before, .diff-lines .diff-gap::after { content: ''; flex: 1; height: 1px; background: var(--code-border); }
+.diff-lines .diff-gap:empty { gap: 0; }
+.diff-lines .diff-file { padding: 7px 14px; color: var(--text); font: 500 12px/1.5 var(--font-sans); }
+.diff-lines .diff-file:not(:first-child) { margin-block-start: 6px; border-block-start: 1px solid var(--code-border); }
 .chat-transcript .patch-edits { padding: 4px 0; }
 .chat-transcript .patch-edits summary {
   display: grid;
   grid-template-columns: var(--activity-icon-size) minmax(0, 1fr) auto 14px;
   align-items: center;
   column-gap: var(--activity-gap);
-  min-height: 32px;
+  min-height: var(--activity-row-height);
   padding: 2px 12px;
   color: var(--secondary);
   font: 400 var(--step-size)/1.45 var(--chat-font);
@@ -260,17 +236,19 @@ details[data-moving] { overflow: hidden; }
   list-style: none;
 }
 .chat-transcript .patch-edits summary::-webkit-details-marker { display: none; }
-.chat-transcript .patch-edits summary:hover { background: var(--hover); color: var(--text); }
+.chat-transcript .patch-edits summary:hover { background: var(--hover); }
 .chat-transcript .patch-edits summary > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.chat-transcript .patch-edits summary > .trace-diff-counts { grid-column: 3; }
+.chat-transcript .patch-edits .patch-name { color: var(--text); }
+.chat-transcript .patch-edits summary > .trace-diff-counts { grid-column: 3; font-size: 12px; }
+.chat-transcript .trace-chevron { color: var(--muted); transition: transform var(--activity-dur) var(--activity-ease); }
 
-/* Groups: a rail under the parent icon, children under the parent label. */
+/* Groups: a rail under the parent icon, children under the parent words. */
 .chat-transcript :is(.activity-batch[data-grouped=true] .activity-steps, .activity-history-list) {
-  margin: 2px 0 8px calc(var(--activity-icon-size) / 2);
+  margin: 2px 0 6px calc(var(--activity-icon-size) / 2);
   padding-inline-start: calc(var(--activity-indent) - var(--activity-icon-size) / 2 - 1px);
   border-inline-start: 1px solid var(--border);
 }
-.chat-transcript .activity-steps { display: grid; gap: 2px; min-width: 0; }
+.chat-transcript .activity-steps { min-width: 0; }
 .chat-transcript .activity-history-list {
   max-height: min(48vh, 440px);
   padding-inline-end: var(--activity-row-pad);
@@ -283,17 +261,27 @@ details[data-moving] { overflow: hidden; }
 /* "Worked for 40s" has no icon, so its label starts at the row edge. The arrow
  * sits beside it and a hairline separates the work from the answer. */
 .chat-transcript button.turn-work-toggle {
+  display: grid;
   grid-template-columns: minmax(0, max-content) 14px minmax(0, 1fr);
+  align-items: center;
   column-gap: 6px;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
   color: var(--secondary);
+  font: 400 var(--step-size)/1.45 var(--chat-font);
   font-variant-numeric: tabular-nums;
+  text-align: start;
+  cursor: pointer;
 }
+.chat-transcript button.turn-work-toggle:hover { color: var(--text); }
 .chat-transcript button.turn-work-toggle::after { content: ''; height: 1px; margin-inline-start: 6px; background: var(--border); }
 .chat-transcript .turn-work-toggle > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.chat-transcript .turn-work-toggle > .activity-chevron { grid-column: 2; }
 .chat-transcript .activity-compaction > summary {
-  min-height: 32px;
-  padding: 4px 0 4px var(--activity-indent);
+  min-height: var(--activity-row-height);
+  padding: 3px 0 3px var(--activity-indent);
   color: var(--muted);
   font: 400 var(--step-size)/1.45 var(--chat-font);
 }
@@ -312,26 +300,28 @@ details[data-moving] { overflow: hidden; }
 }
 .chat-transcript .turn-work-line::after { content: ''; flex: 1; height: 1px; background: var(--border); }
 .turn-work { min-width: 0; margin-block-end: 0; }
-.turn-work-steps { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding-block: 4px 8px; }
+.turn-work-steps { display: flex; flex-direction: column; min-width: 0; }
+.turn-work[data-folds=true] .turn-work-steps { padding-block: 4px 8px; }
 
-/* Prose between steps gets room to read as prose. */
-.desktop-app .chat-transcript .activity-feed .message-commentary { padding-block: 10px; }
-
-/* The status line under the newest step sits on the same grid. */
-.activity-live {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  min-height: 32px;
-  color: var(--secondary);
-  font: 400 var(--step-size, 13px)/1.45 var(--chat-font);
+/* A sentence keeps its place and its size when it turns from the live answer into
+ * a note above the next step, so the hand-over cannot be seen. */
+.desktop-app .chat-transcript .activity-feed :is(.message-commentary, .turn-answer .message-assistant) {
+  margin-block-start: 0;
+  padding-block: 8px;
 }
-.activity-live > .live-tool-details { flex: 1; }
-.activity-live-text { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.activity-badge { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.turn-answer, .turn-answer > div { display: flex; flex-direction: column; min-width: 0; }
+.desktop-app .chat-transcript .turn-answer:last-child .message-assistant:last-child { padding-block-end: 0; }
+/* A drafted answer the run took back. */
+.turn-answer[data-withdrawn] { display: grid; grid-template-rows: 0fr; opacity: 0; }
+.turn-answer[data-withdrawn] > div { min-height: 0; overflow: hidden; }
+.desktop-app .chat-transcript .activity-feed .message-commentary .markdown { font-size: var(--chat-font-size, 16px); line-height: 1.7; }
 
-/* Folding animates height, so finishing a group never jumps the page. */
+/* The line under the newest step. Its height is always there, so it can speak
+ * and fall silent without moving anything. A live thought takes its place. */
+.activity-live { min-height: var(--activity-row-height, 30px); }
+.activity-live[data-covered=row] { min-height: 0; }
+
+/* Folding animates height, but only when a person asked for it. */
 .activity-fold { display: grid; grid-template-rows: 1fr; min-width: 0; contain: layout style; }
 .activity-fold > div {
   min-width: 0;
@@ -342,6 +332,8 @@ details[data-moving] { overflow: hidden; }
   overflow: hidden;
 }
 .activity-fold[data-open=false] { grid-template-rows: 0fr; visibility: hidden; opacity: 0; }
+/* A closed fold must not leave the gaps around its contents behind. */
+.chat-transcript .activity-batch .activity-fold[data-open=false] > div { margin-block: 0; }
 /* The edited-files panel already spans its own frame. */
 .file-changes-fold { --activity-row-pad: 0px; }
 .assistant-work .file-change-kind { padding-inline: 6px; border-radius: 4px; background: var(--hover); color: var(--secondary); font-size: 11px; line-height: 1.6; }
@@ -355,8 +347,9 @@ details[data-moving] { overflow: hidden; }
       opacity var(--activity-dur) var(--activity-ease),
       visibility var(--activity-dur);
   }
-  :root:not([data-motion=reduced]) .activity-batch[data-started-live=true] {
-    animation: activity-enter var(--activity-dur) var(--activity-ease) backwards;
+  :root:not([data-motion=reduced]) .activity-fold[data-still] { transition: none; }
+  :root:not([data-motion=reduced]) :is(.activity-batch, .reasoning-activity)[data-arriving] {
+    animation: activity-arrive var(--activity-dur) var(--activity-ease) backwards;
   }
   :root:not([data-motion=reduced]) .chat-transcript :is(
     .command-run-card[open] > .card-body,
@@ -367,17 +360,28 @@ details[data-moving] { overflow: hidden; }
     opacity: 0;
     transition: opacity calc(120ms * var(--motion-scale)) var(--ease);
   }
-  /* Only the current turn arrives. Older ones are remounted while scrolling. */
-  :root:not([data-motion=reduced]) .conversation-turn[data-latest=true] .activity-feed .message-assistant {
-    animation: message-in calc(180ms * var(--motion-scale)) ease;
+  :root:not([data-motion=reduced]) .turn-answer[data-withdrawn] { animation: activity-withdraw calc(220ms * var(--motion-scale)) var(--activity-ease); }
+  /* A short gap between two steps is not worth announcing. */
+  :root:not([data-motion=reduced]) .activity-live > .activity-row {
+    animation: activity-appear calc(180ms * var(--motion-scale)) var(--ease) 260ms backwards;
   }
-  :root:not([data-motion=reduced]) .activity-sweep { animation: activity-glaze calc(2.4s * var(--motion-scale)) ease-in-out infinite; }
+  /* A light passes over whatever is happening now. */
+  :root:not([data-motion=reduced]) .activity-sweep {
+    background: linear-gradient(100deg, var(--muted) 40%, var(--activity-sweep-light) 50%, var(--muted) 60%) 0 0 / 260% 100%;
+    background-clip: text;
+    -webkit-background-clip: text;
+    animation: activity-sweep calc(2.2s * var(--motion-scale)) linear infinite;
+  }
+  :root:not([data-motion=reduced]) .activity-sweep,
+  :root:not([data-motion=reduced]) .activity-sweep * { color: transparent; }
 }
-@keyframes message-in { from { opacity: .55; transform: translateY(2px); } }
+@keyframes activity-arrive { from { opacity: 0; transform: translateY(5px); } }
 @keyframes activity-enter { from { opacity: 0; transform: translateY(-3px); } }
+@keyframes activity-withdraw { from { grid-template-rows: 1fr; opacity: 1; } }
+@keyframes activity-appear { from { opacity: 0; } }
+@keyframes activity-sweep { from { background-position: 100% 0; } to { background-position: 0 0; } }
 
 @container (max-width: 520px) {
-  .chat-transcript { --activity-gap: 8px; }
-  .chat-transcript .command-run-card .duration-pill { display: none; }
+  .chat-transcript .command-run-card .duration-pill:not([data-slow]) { display: none; }
   .chat-transcript :is(.command-run-card .card-body, .file-result-content) { margin-inline-start: 0; }
 }

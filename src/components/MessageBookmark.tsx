@@ -1,38 +1,18 @@
 import { Bookmark } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { BROWSE_BOOKMARKS, saveBookmark, useBookmarkName } from '../lib/bookmarks';
 import type { Message } from '../lib/types';
-
-type Entry = { id: string; name: string };
-const key = (id: string) => 'lmcode:bookmarks:' + id;
-const cache = new Map<string, Entry[]>();
-
-export function bookmarks(id: string): Entry[] {
-  const existing = cache.get(id);
-  if (existing) return existing;
-  try {
-    const rows = JSON.parse(localStorage.getItem(key(id)) ?? '[]');
-    const valid = Array.isArray(rows) ? rows.filter(row => typeof row?.id === 'string' && typeof row?.name === 'string') : [];
-    if (cache.size >= 20) cache.delete(cache.keys().next().value!);
-    cache.set(id, valid);
-    return valid;
-  } catch { return []; }
-}
 
 export function MessageBookmark({ message }: { message: Message }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const { conversationId, id } = message;
-  const [name, setName] = useState(() => bookmarks(conversationId).find(item => item.id === id)?.name);
+  const name = useBookmarkName(conversationId, id);
   const [error, setError] = useState('');
   const [editing, setEditing] = useState(false);
   useEffect(() => { if (editing) dialog.current?.showModal(); }, [editing]);
   function update(label?: string) {
-    const rows = bookmarks(conversationId).filter(item => item.id !== id);
-    if (label) rows.push({ id, name: label });
     try {
-      if (rows.length) localStorage.setItem(key(conversationId), JSON.stringify(rows));
-      else localStorage.removeItem(key(conversationId));
-      cache.set(conversationId, rows);
-      setName(label);
+      saveBookmark(conversationId, id, label);
       setError('');
       dialog.current?.close();
     } catch { setError('Unable to save bookmarks on this device.'); }
@@ -40,7 +20,7 @@ export function MessageBookmark({ message }: { message: Message }) {
   const title = name ? 'Edit bookmark' : 'Bookmark message';
   return <>
     <button type="button" className={`icon-button ${message.role === 'user' ? 'message-user-action' : 'message-action-icon'}`}
-      aria-label={title} title={name ?? title} onClick={() => setEditing(true)}>
+      aria-label={title} title={name ? `Bookmarked: ${name}` : 'Bookmark message to come back to it'} onClick={() => setEditing(true)}>
       <Bookmark size={15} fill={name ? 'currentColor' : 'none'} />
     </button>
     {editing && <dialog onClose={() => { setEditing(false); setError(''); }} className="bookmark-dialog" aria-label="Message bookmark" ref={dialog}>
@@ -50,7 +30,7 @@ export function MessageBookmark({ message }: { message: Message }) {
         if (value) update(value); else setError('Enter a bookmark name.');
       }}>
         <label>Bookmark name<input key={name} required maxLength={100} name="name" defaultValue={name ?? ''} /></label>
-        <p>Find saved messages in the command palette.</p>
+        <p>Marks this place in the thread. <button type="button" className="bookmark-browse" onClick={() => { dialog.current?.close(); window.dispatchEvent(new Event(BROWSE_BOOKMARKS)); }}>Browse all bookmarks</button> to find it again.</p>
         {error && <p role="alert">{error}</p>}
         <div className="field-row">
           {name && <button type="button" className="secondary" onClick={() => update()}>Remove</button>}

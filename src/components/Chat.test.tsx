@@ -420,7 +420,7 @@ describe('chat action reporting and submission', () => {
   });
   it('shows preparation activity before the first message is saved', () => {
     render(<Chat {...props} messages={[]} generating liveActivity={{ activity: 'Preparing request…' }} />);
-    expect(screen.getByRole('status')).toHaveTextContent('Preparing request…');
+    expect(screen.getByRole('status')).toHaveTextContent('Thinking');
   });
   it('pastes images from clipboard via Ctrl+V', async () => {
     const onSend = vi.fn(async (_content: string) => {});
@@ -564,15 +564,15 @@ describe('chat action reporting and submission', () => {
   it('renders the recorded local server name with its stable identity', () => {
     const message: Message = { id:'tool', conversationId:'chat', role:'tool', reasoning:'', createdAt:0, status:'complete', content:JSON.stringify({request:{connector:'local-stable-id',localServerName:'Research server',name:'lookup',arguments:{query:'example'},authorization:'user approval decision'},result:{isError:false}}) };
     const { rerender } = render(<Chat {...props} messages={[message]} />);
-    const summary = screen.getByLabelText('Tool lookup Research server');
-    expect(summary).toHaveTextContent('lookup Research server');
+    const summary = screen.getByLabelText('Used Research server · lookup');
+    expect(summary).toHaveTextContent('Used Research server · lookup');
     fireEvent.click(summary);
     fireEvent.click(screen.getByText('Execution details'));
     expect(screen.getByText('local-stable-id')).toBeVisible();
     expect(screen.getByText('Authorization: user approval decision')).toBeVisible();
     // Older audit rows retain their existing label without needing live settings.
     rerender(<Chat {...props} messages={[{...message,content:JSON.stringify({request:{connector:'Legacy',name:'lookup'},result:{}})}]} />);
-    expect(screen.getByLabelText('Tool lookup Legacy')).toBeInTheDocument();
+    expect(screen.getByLabelText('Used Legacy · lookup')).toBeInTheDocument();
   });
   it('renders web search as a searched-the-web card with source chips', () => {
     const message: Message = {
@@ -597,7 +597,8 @@ describe('chat action reporting and submission', () => {
     expect(screen.getByText('Diff')).toBeVisible();
     expect(screen.getByTestId('diff-viewport')).toHaveTextContent('-old');
     expect(screen.getByTestId('diff-viewport')).toHaveTextContent('+new');
-    expect(screen.getAllByText(/--- a\/note\.txt/, { exact: false })[0]).toBeVisible();
+    // The row names the file, so the patch header does not repeat it.
+    expect(screen.queryByText(/--- a\/note\.txt/, { exact: false })).toBeNull();
   });
 
   it('uses recorded search matches and labels a partial page as results shown', () => {
@@ -716,27 +717,28 @@ it('renders live activity timeline during generation', () => {
   expect(screen.queryByText('Using tools')).toBeNull();
 });
 
-it('hands off the backend tool status to the matching live transcript row', () => {
+it('never shows a tool identifier, and keeps Stop and permissions in reach while a tool runs', () => {
   const message: Message = {
     id: 'command', conversationId: 'chat', role: 'tool', content: JSON.stringify({ request: { name: 'execute_command', arguments: { command: 'npm test' } } }),
     status: 'streaming', reasoning: '', createdAt: 1,
   };
-  const activity = { state: 'ExecutingTools', activity: 'Running execute_command' };
   const onCancel = vi.fn();
-  const view = render(<Chat {...props} messages={[]} generating liveActivity={activity} onCancel={onCancel} />);
-  expect(screen.getByRole('status')).toHaveTextContent(/^execute_command$/);
-  const shellActivity = { state: 'executing_tools', activity: 'PYTHONPATH=. python -c "print(1)"' };
-  view.rerender(<Chat {...props} messages={[]} generating liveActivity={shellActivity} onCancel={onCancel} />);
-  expect(view.container.querySelector('.activity-marker')).toBeNull();
-  expect(view.container.querySelector('.activity-sweep')).toHaveTextContent(shellActivity.activity);
-  expect(view.container.querySelector('.trace-icon-command')).toBeInTheDocument();
-  view.rerender(<Chat {...props} messages={[message]} generating liveActivity={shellActivity} onCancel={onCancel} composerPermissions={<button>Permissions</button>}
+  const view = render(<Chat {...props} messages={[]} generating liveActivity={{ state: 'ExecutingTools', activity: 'Running execute_command' }} onCancel={onCancel} />);
+  expect(screen.getByRole('status')).toHaveTextContent(/^Thinking$/);
+  const activity = { state: 'executing_tools', activity: 'Checking remaining work…' };
+  view.rerender(<Chat {...props} messages={[]} generating liveActivity={activity} onCancel={onCancel} />);
+  expect(screen.getByRole('status')).toHaveTextContent('Checking remaining work…');
+  for (const name of ['commandExecution', 'fileChange', 'Running tool…', 'Finished shell_run']) {
+    view.rerender(<Chat {...props} messages={[]} generating liveActivity={{ state: 'executing_tools', activity: name }} onCancel={onCancel} />);
+    expect(screen.getByRole('status')).toHaveTextContent(/^Thinking$/);
+  }
+  view.rerender(<Chat {...props} messages={[message]} generating liveActivity={activity} onCancel={onCancel} composerPermissions={<button>Permissions</button>}
     contextUsage={{ inputTokens: 512, responseReserve: 256, contextLength: 4096, outputTokens: 120 }} />);
-  expect(view.container.querySelector('.activity-live')).toBeNull();
+  // The running row says what is happening, so the status line is silent.
+  expect(screen.getAllByRole('status')).toEqual([screen.getByTestId('status-running')]);
   expect(screen.getByTestId('status-running')).toHaveTextContent(/^npm test$/);
-  expect(screen.queryByRole('button', { name: /Stop response|Permissions/ })).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Interrupt response' })).toBeNull();
-  expect(screen.queryByText('esc to interrupt')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Stop response' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Permissions' })).toBeInTheDocument();
   expect(screen.queryByLabelText('Transcript status')).toBeNull();
   fireEvent.keyDown(screen.getByRole('region', { name: 'Thread transcript' }), { key: 'Escape' });
   expect(onCancel).toHaveBeenCalledOnce();
@@ -800,19 +802,36 @@ it('shows no writing indicator once answer text is on screen, while keeping tool
   view.rerender(<Chat {...props} messages={messages} generating activeHarness="antigravity" liveActivity={{ state: 'running', activity: 'Running antigravity…' }} />);
   expect(screen.getByRole('button', { name: 'Stop response' })).toBeInTheDocument();
   expect(screen.queryByRole('status')).not.toBeInTheDocument();
-  expect(view.container.querySelector('.activity-live')).toBeNull();
-  view.rerender(<Chat {...props} messages={messages} generating liveActivity={{ state: 'ExecutingTools', activity: 'Reading src/App.tsx' }} />);
+  expect(view.container.querySelector('.activity-live')).toBeEmptyDOMElement();
+  view.rerender(<Chat {...props} messages={[messages[0], { ...messages[1], content: '' }]} generating liveActivity={{ state: 'ExecutingTools', activity: 'Reading src/App.tsx' }} />);
   expect(screen.getByText('Reading src/App.tsx').closest('[role="status"]')).toBeInTheDocument();
   expect(screen.queryByText('Using tools')).toBeNull();
 });
 
-it('names the answer while the model has not written yet', () => {
+it('says the run is still going when the answer stops arriving', () => {
+  vi.useFakeTimers();
+  try {
+    const messages: Message[] = [
+      { id: 'user-1', conversationId: 'chat', role: 'user', content: 'Hello', reasoning: '', status: 'complete', createdAt: 0 },
+      { id: 'assistant-1', conversationId: 'chat', role: 'assistant', content: 'Here is', reasoning: '', status: 'streaming', createdAt: 1 },
+    ];
+    const view = render(<Chat {...props} messages={messages} generating />);
+    act(() => { vi.advanceTimersByTime(3000); });
+    view.rerender(<Chat {...props} messages={[messages[0], { ...messages[1], content: 'Here is the answer' }]} generating />);
+    act(() => { vi.advanceTimersByTime(3000); });
+    expect(screen.queryByRole('status')).toBeNull();
+    act(() => { vi.advanceTimersByTime(1500); });
+    expect(screen.getByRole('status')).toHaveTextContent('Working');
+  } finally { vi.useRealTimers(); }
+});
+
+it('says the model is thinking while it has not written yet', () => {
   const messages: Message[] = [
     { id: 'user-1', conversationId: 'chat', role: 'user', content: 'Hello', reasoning: '', status: 'complete', createdAt: 0 },
     { id: 'assistant-1', conversationId: 'chat', role: 'assistant', content: '', reasoning: '', status: 'streaming', createdAt: 1 },
   ];
   render(<Chat {...props} messages={messages} generating />);
-  expect(screen.getByRole('status')).toHaveTextContent('Writing the answer');
+  expect(screen.getByRole('status')).toHaveTextContent('Thinking');
 });
 
 it('inspects bounded tool output artifact on demand', async () => {
@@ -985,9 +1004,8 @@ it('renders reasoning block with thinking indicator while streaming and thought 
 
   const { rerender } = render(<Chat {...props} messages={[streamingMsg]} generating={true} />);
 
-  expect(screen.getByText('Reasoning')).toBeInTheDocument();
-  expect(screen.getByText('Analyzing query parameters...')).toHaveClass('trace-thought-label', 'reasoning-excerpt');
-  fireEvent.click(screen.getByText('Reasoning'));
+  expect(screen.queryByText('Analyzing query parameters...')).toBeNull();
+  fireEvent.click(screen.getByText('Thought'));
   expect(screen.getByText('Analyzing query parameters...')).toBeInTheDocument();
 
   const completedMsg: Message = {
@@ -996,7 +1014,7 @@ it('renders reasoning block with thinking indicator while streaming and thought 
   };
 
   rerender(<Chat {...props} messages={[completedMsg]} generating={false} />);
-  expect(screen.getByText('Reasoning')).toBeInTheDocument();
+  expect(screen.getByText('Thought')).toBeInTheDocument();
 });
 
 it('renders copy button on markdown code blocks', async () => {
@@ -1088,19 +1106,20 @@ it('folds successful work when the answer arrives and retains the inspected tabs
   expect(view.container.querySelector('.terminal-cursor')).toBeNull();
   const answer: Message = { ...base, role: 'assistant', id: 'answer', status: 'streaming', content: 'All tests passed.' };
   view.rerender(<Chat {...props} messages={[base, read, run('complete'), { ...run('complete'), id: 'second-command', content: JSON.stringify({ request: { name: 'shell_run', arguments: { command: 'npm run build' } }, result: { exitCode: 0 } }) }, answer]} generating />);
-  const group = screen.getByRole('button', { name: 'Ran 2 commands' });
-  const steps = document.getElementById(group.getAttribute('aria-controls')!)!;
-  expect(group).toHaveAttribute('aria-expanded', 'false');
-  expect(steps).toHaveAttribute('inert');
+  // Finished commands keep their rows, so nothing moves when the answer starts.
+  expect(screen.getByLabelText('Ran npm run build')).toBeVisible();
   expect(screen.getByText('All tests passed.')).toBeVisible();
   expect(view.container.querySelector('.terminal-cursor')).toBeNull();
-  fireEvent.click(group);
-  expect(steps).not.toHaveAttribute('inert');
   fireEvent.click(screen.getByLabelText('Ran npm test'));
   fireEvent.click(screen.getByRole('button', { name: 'Command' }));
   const command = screen.getByLabelText('bash source');
-  fireEvent.click(group);
-  fireEvent.click(group);
+  view.rerender(<Chat {...props} messages={[base, read, run('complete'), { ...answer, status: 'complete' }]} />);
+  const work = screen.getByRole('button', { name: 'Worked · 2 steps' });
+  // Someone was reading a step, so finishing does not close it on them.
+  expect(work).toHaveAttribute('aria-expanded', 'true');
+  fireEvent.click(work);
+  expect(document.getElementById(work.getAttribute('aria-controls')!)).toHaveAttribute('inert');
+  fireEvent.click(work);
   expect(screen.getByLabelText('bash source')).toBe(command);
 });
 
@@ -1111,24 +1130,23 @@ it('keeps inspected command output open as temporary IDs are replaced by saved a
     result: { stdout: status === 'streaming' ? 'Working' : 'Done' },
   }) });
   const view = render(<Chat {...props} messages={[base, command('temp1', 'build', 'complete'), command('temp2', 'test', 'streaming')]} generating />);
-  expect(screen.queryByText('Writing the answer')).toBeNull();
   fireEvent.click(screen.getByLabelText('Running test'));
   const viewport = screen.getByTestId('terminal-viewport');
   view.rerender(<Chat {...props} messages={[base, command('saved1', 'build', 'complete'), command('saved2', 'test', 'complete')]} />);
-  expect(screen.getByRole('button', { name: 'Ran 2 commands' })).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.getByLabelText('Ran test').closest('details')).toHaveAttribute('open');
   expect(screen.getByTestId('terminal-viewport')).toBe(viewport);
   expect(viewport).toHaveTextContent('Done');
   expect(viewport.querySelector('.shell-prompt')).toHaveTextContent('$test');
-  expect(screen.getByRole('button', { name: 'Ran 2 commands' }).querySelector('.trace-icon-command')).toBeInTheDocument();
+  expect(screen.getByLabelText('Ran test').querySelector('.trace-icon-command')).toBeInTheDocument();
 });
 
 it('keeps a file open when a running read hands off to file contents', () => {
   const request = { name: 'read_file', arguments: { path: 'info.txt' } };
   const reading: Message = { id: 'file', conversationId: 'chat', role: 'tool', status: 'streaming', content: JSON.stringify({ request }), reasoning: '', createdAt: 0 };
   const view = render(<Chat {...props} generating messages={[reading]} />);
-  fireEvent.click(screen.getByLabelText('Reading file info.txt'));
+  fireEvent.click(screen.getByLabelText('Reading info.txt'));
   view.rerender(<Chat {...props} messages={[{ ...reading, status: 'complete', content: JSON.stringify({ request, result: { content: 'Ready' } }) }]} />);
-  expect(screen.getByLabelText('Read file info.txt').closest('details')).toHaveAttribute('open');
+  expect(screen.getByLabelText('Read info.txt').closest('details')).toHaveAttribute('open');
   expect(screen.getByLabelText('Contents of info.txt')).toHaveTextContent('Ready');
 });
 
@@ -1295,7 +1313,7 @@ it('shows one thinking indicator before and during reasoning, then clears it for
   expect(markers()[0].querySelector('svg')).toBeInTheDocument();
   view.rerender(<Chat {...props} messages={[user, answer]} generating liveActivity={{ activity: 'Thinking…' }} />);
   expect(markers()).toHaveLength(1);
-  expect(screen.getByLabelText('Reasoning in progress')).toContainElement(markers()[0]);
+  expect(screen.getByLabelText('Thinking')).toContainElement(markers()[0]);
   view.rerender(<Chat {...props} messages={[user, { ...answer, content: 'Hello!' }]} generating liveActivity={{ activity: 'Streaming response…' }} />);
   expect(markers()).toHaveLength(0);
   view.rerender(<Chat {...props} messages={[user, answer]} generating liveActivity={{ state: 'awaiting_approval' }} />);
@@ -1320,18 +1338,16 @@ it('keeps image previews and grouped edits in order when a completed turn is reo
   fireEvent.click(screen.getByRole('button', { name: 'Worked · 4 steps' }));
   expect(screen.getByRole('region', { name: 'File changes' })).toHaveTextContent('Edited 2 files');
   expect(screen.getByText('Checking the design')).toBeVisible();
-  expect(view.container.querySelector('.trace-icon-thought .lucide-brain')).toBeInTheDocument();
+  expect(view.container.querySelector('.trace-icon-thought svg')).toBeInTheDocument();
   const images = screen.getByRole('button', { name: 'Viewed 2 images' });
-  const edits = screen.getByRole('button', { name: /^Edited 2 files/, expanded: false });
-  expect(images.compareDocumentPosition(edits) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const edits = ['Edited src/one.ts', 'Edited src/two.ts'].map(name => screen.getByLabelText(name));
+  expect(images.compareDocumentPosition(edits[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(edits[0].compareDocumentPosition(edits[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(apiMocks.getArtifact).not.toHaveBeenCalled();
   fireEvent.click(images);
   expect(await screen.findByAltText('a.png')).toHaveAttribute('src', 'data:image/png;base64,abc');
   expect(await screen.findByAltText('b.png')).toBeVisible();
-  fireEvent.click(edits);
-  const steps = within(document.getElementById(edits.getAttribute('aria-controls')!)!);
-  expect(steps.getByTitle('src/one.ts')).toHaveTextContent('one.ts');
-  expect(steps.getByTitle('src/two.ts')).toHaveTextContent('two.ts');
+  for (const edit of edits) expect(edit).toHaveTextContent('+1−1');
 });
 
 it('renders user images above the bubble with centered turn timestamp and hover meta controls', () => {
@@ -1661,4 +1677,45 @@ describe('find in thread', () => {
     await waitFor(() => expect(screen.getByRole('search')).toHaveTextContent('Opens when the response finishes'));
     expect(open).not.toHaveBeenCalled();
   });
+});
+
+it('says once that a turn was stopped, and still marks an answer that breaks off', async () => {
+  const user: Message = { id: 'u', conversationId: 'chat', role: 'user', status: 'complete', content: 'Run it', reasoning: '', createdAt: 0 };
+  const step: Message = { ...user, id: 't', role: 'tool', createdAt: 2, content: JSON.stringify({ request: { name: 'shell_run', arguments: { command: 'npm test' } }, result: { data: { process: { id: 'p', state: 'stopped' } } } }) };
+  const answer: Message = { ...user, id: 'a', role: 'assistant', content: '', status: 'interrupted', createdAt: 1 };
+  const event = { conversationId: 'chat', runId: 'r', ignorable: false };
+  apiMocks.getSessionEvents.mockResolvedValue([
+    { ...event, id: 'e1', seq: 1, eventType: 'turn_start', payload: { messageId: 'u' }, createdAt: 0 },
+    { ...event, id: 'e2', seq: 2, eventType: 'turn_end', payload: { status: 'cancelled' }, createdAt: 3000 },
+  ]);
+  const view = render(<Chat {...props} conversationKey="chat" messages={[user, step, answer]} />);
+  expect(await screen.findByText('Stopped after 3s · 1 step')).toBeVisible();
+  expect(screen.queryByText('Response stopped before it finished.')).toBeNull();
+  view.rerender(<Chat {...props} conversationKey="chat" messages={[user, step, { ...answer, content: 'The tests are' }]} />);
+  expect(screen.getByText('Response stopped before it finished.')).toBeVisible();
+});
+
+it('names a single image instead of counting it', () => {
+  const user: Message = { id: 'u', conversationId: 'chat', role: 'user', status: 'complete', content: 'Look', reasoning: '', createdAt: 0 };
+  const image: Message = { ...user, id: 'i', role: 'tool', createdAt: 1, content: JSON.stringify({ request: { name: 'workspace_view_image', arguments: { path: 'docs/a.png' } }, result: { _screenshotArtifactIds: ['art_' + 'a'.repeat(32)] } }) };
+  render(<Chat {...props} messages={[user, image, { ...user, id: 'a', role: 'assistant', content: 'Fine.', createdAt: 2 }]} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Worked · 1 step' }));
+  expect(screen.getByRole('button', { name: 'Viewed docs/a.png' })).toBeVisible();
+});
+
+it('holds the end of a long thread in place, and lets go of it on the home page', () => {
+  const size = (name: 'scrollHeight' | 'clientHeight', value: number) => vi.spyOn(HTMLElement.prototype, name, 'get').mockReturnValue(value);
+  const spies = [size('scrollHeight', 900), size('clientHeight', 400)];
+  try {
+    const user: Message = { id: 'u', conversationId: 'chat', role: 'user', status: 'complete', content: 'Hello', reasoning: '', createdAt: 0 };
+    const view = render(<Chat {...props} messages={[user]} />);
+    const floor = view.container.querySelector<HTMLElement>('.transcript-floor')!;
+    expect(floor.style.height).toBe('900px');
+    view.rerender(<Chat {...props} messages={[]} />);
+    expect(floor.style.height).toBe('0px');
+    // A thread that fits needs no floor, or a smaller window would scroll for nothing.
+    spies[0].mockReturnValue(400);
+    view.rerender(<Chat {...props} messages={[user]} />);
+    expect(floor.style.height).toBe('0px');
+  } finally { spies.forEach(spy => spy.mockRestore()); }
 });

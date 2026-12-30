@@ -14,6 +14,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
+import { useChatSettings, type ChatSettingsState } from '../lib/chatSettings';
 import type { Bootstrap, SnapshotView, StagedRevertView } from '../lib/types';
 import type { ProviderHub } from '../hooks/useProviderHub';
 import type { Page } from './Sidebar';
@@ -208,6 +209,17 @@ export function SnapshotsSettings({
   );
 }
 
+/** What Enter does follows two chat settings, so its description does too. */
+function composerShortcuts({ sendShortcut, followUpBehavior }: ChatSettingsState) {
+  const steer = 'steer a running response';
+  const queue = 'queue a follow-up while a response runs';
+  const [plain, modified] = followUpBehavior === 'steer' ? [steer, queue] : [queue, steer];
+  return [
+    { keys: 'Enter', action: `${sendShortcut === 'enter' ? 'Send message' : 'Insert newline'}, or ${plain}`, scope: 'Composer' },
+    { keys: 'Ctrl / ⌘ + Enter', action: `Send message, or ${modified}`, scope: 'Composer' },
+  ];
+}
+
 const SHORTCUTS = [
   { keys: 'Ctrl / ⌘ + Shift + P', action: 'Open Command Palette', scope: 'Global' },
   { keys: 'Ctrl / ⌘ + K', action: 'Search all threads', scope: 'Global' },
@@ -226,16 +238,15 @@ const SHORTCUTS = [
   { keys: 'Ctrl / ⌘ + + / - / 0', action: 'Zoom in, zoom out, or reset zoom', scope: 'Global' },
   { keys: '/', action: 'Focus Settings search bar', scope: 'Settings' },
   { keys: 'Esc', action: 'Close Settings modal or active overlay', scope: 'Global' },
-  { keys: 'Enter', action: 'Send message (or queue follow-up while generating)', scope: 'Composer' },
-  { keys: 'Ctrl / ⌘ + Enter', action: 'Do the opposite of your follow-up setting, or send when Enter adds a line', scope: 'Composer' },
   { keys: 'Ctrl / ⌘ + S', action: 'Stash a prompt or restore it in an empty composer', scope: 'Composer' },
   { keys: 'Shift + Enter', action: 'Insert newline in message', scope: 'Composer' },
 ];
 
 export function KeybindingsSettings() {
   const [filter, setFilter] = useState('');
+  const chatSettings = useChatSettings();
   const q = filter.trim().toLowerCase();
-  const rows = SHORTCUTS.filter(
+  const rows = [...SHORTCUTS, ...composerShortcuts(chatSettings)].filter(
     item =>
       !q ||
       item.action.toLowerCase().includes(q) ||

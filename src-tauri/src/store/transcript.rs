@@ -17,6 +17,31 @@ fn read_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
     })
 }
 
+/// Which messages of a thread a read returns. `?2` carries the value.
+pub(crate) enum Rows {
+    All,
+    ChangedSince,
+    Named,
+}
+
+impl Rows {
+    pub(crate) fn changed(since: Option<i64>) -> Self {
+        if since.is_some() {
+            Self::ChangedSince
+        } else {
+            Self::All
+        }
+    }
+
+    pub(crate) fn filter(&self) -> &'static str {
+        match self {
+            Self::All => "?2 IS NULL",
+            Self::ChangedSince => "m.id IN (SELECT message_id FROM transcript_changes WHERE conversation_id=?1 AND revision>?2)",
+            Self::Named => "m.id IN (SELECT value FROM json_each(?2))",
+        }
+    }
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
@@ -33,15 +58,24 @@ impl Store {
     }
 
     pub(crate) fn changed_messages(&self, id: &str, since: Option<i64>) -> Result<Vec<Message>> {
-        let filter = if since.is_some() {
-            " AND m.id IN (SELECT message_id FROM transcript_changes WHERE conversation_id=?1 AND revision>?2)"
-        } else {
-            " AND ?2 IS NULL"
-        };
-        let sql = format!("SELECT m.id,m.conversation_id,m.role,m.content,m.reasoning,m.status,m.created_at,m.error,i.metrics_json FROM messages m LEFT JOIN message_inference i ON i.message_id=m.id WHERE m.conversation_id=?1{filter} ORDER BY m.created_at,m.rowid");
+        self.messages_where(id, Rows::changed(since), since)
+    }
+
+    /// Only the named messages of a thread, in reading order.
+    pub(crate) fn selected_messages(&self, id: &str, ids: &[String]) -> Result<Vec<Message>> {
+        self.messages_where(id, Rows::Named, serde_json::json!(ids).to_string())
+    }
+
+    fn messages_where(
+        &self,
+        id: &str,
+        rows: Rows,
+        value: impl rusqlite::ToSql,
+    ) -> Result<Vec<Message>> {
+        let sql = format!("SELECT m.id,m.conversation_id,m.role,m.content,m.reasoning,m.status,m.created_at,m.error,i.metrics_json FROM messages m LEFT JOIN message_inference i ON i.message_id=m.id WHERE m.conversation_id=?1 AND {} ORDER BY m.created_at,m.rowid", rows.filter());
         let mut statement = self.connection.prepare_cached(&sql).map_err(db_error)?;
         let rows = statement
-            .query_map(params![id, since], read_message)
+            .query_map(params![id, value], read_message)
             .map_err(db_error)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(db_error)

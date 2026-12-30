@@ -2,15 +2,17 @@ import { historyTitle } from '../lib/threadTitle';
 import { queueStatus } from '../lib/queueStatus';
 import { formatRelativeTime, formatSidebarTooltipDate, MRU_STORAGE_KEY, newProjectId, readCollapsedFolders, readProjectMru } from '../lib/sidebarState';
 import { useSidebarSearch } from '../hooks/useSidebarSearch';
-import { SavedSearches, SearchFilters, SearchHits } from './SidebarSearch';
+import { SavedSearches, SearchFilters, SearchHits, searchSummary } from './SidebarSearch';
 import { FolderReveal, LongList } from './SidebarLists';
 import { SidebarResizer } from './SidebarResizer';
 import { FolderHoverPreview, QueueBadge, ThreadHoverPreview } from './ThreadHoverPreview';
 import { useWorkLinks } from '../lib/linkedWork';
 import { useConversationSearch } from '../hooks/useConversationSearch';
+import { useProjectBranches, useProjectRepositories } from '../hooks/useProjectCheckouts';
+import { useRowPreview } from '../hooks/useRowPreview';
 import { useThreadAgents } from '../hooks/useThreadAgents';
+import { ThreadOptions } from './ThreadOptions';
 import { removeProject, type DeleteChats } from '../lib/removeProject';
-import { GIT_BRANCH_CHANGED_EVENT } from '../lib/gitEvents';
 import { ChatMark } from './ChatMark';
 import { ProjectViewMenu, useProjectView } from './ProjectViewMenu';
 import { memo, useState, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
@@ -18,11 +20,8 @@ import { createPortal } from 'react-dom';
 import { SessionRunIndicator } from './SessionRunIndicator';
 import './Sidebar.css';
 import {
-  AppWindow,
   Activity,
-  Archive,
   Check,
-  CheckCheck,
   ChevronDown,
   ChevronRight,
   Circle,
@@ -36,7 +35,6 @@ import {
   Layers,
   MessageCircle,
   MoreHorizontal,
-  Pencil,
   PenSquare,
   Pin,
   Plus,
@@ -53,7 +51,6 @@ import { allProjects, conversationProjectId, groupByProject } from '../lib/proje
 import { useProjectSettings } from '../lib/projectSettings';
 import { computeAccountBadges, formatDriverLabel, resolveApiProviderBrand } from '../lib/providerHub';
 import { ProviderIcon } from '../settings/providers/ProviderIcon';
-import { SnoozeOptions } from './SnoozeOptions';
 import { isSettled, isSnoozed, settleMeta } from '../lib/settledThreads';
 import { resolveThreadSettings, useThreadSettings } from '../lib/threadSettings';
 import type { Conversation, Project, ProviderConnection, ProviderHubSnapshot, WorkspaceIndex } from '../lib/types';
@@ -169,46 +166,7 @@ export const Sidebar = memo(function Sidebar(props: Props) {
   }, [workLinks]);
   const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
   const [now, setNow] = useState(Date.now);
-  const [hoverPreview, setHoverPreview] = useState<{ id: string; left: number; top: number; folder?: boolean } | null>(null);
-  const hoverTimerRef = useRef<number | null>(null);
-
-  useEffect(() => () => {
-    if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
-  }, []);
-
-  function hideConversationPreview() {
-    if (hoverTimerRef.current !== null) {
-      window.clearTimeout(hoverTimerRef.current);
-      hoverTimerRef.current = null;
-    }
-    setHoverPreview(null);
-  }
-
-  const lastListScroll = useRef(-Infinity);
-  function onListScroll() {
-    lastListScroll.current = performance.now();
-    hideConversationPreview();
-  }
-
-  function scheduleConversationPreview(id: string, row: HTMLButtonElement, folder = false) {
-    if (window.matchMedia?.('(hover: none)').matches) return;
-    // A stationary pointer crosses rows during wheel and touchpad scrolling.
-    if (performance.now() - lastListScroll.current < 160 && !row.matches(':focus-visible')) return;
-    if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
-    setHoverPreview(null);
-    hoverTimerRef.current = window.setTimeout(() => {
-      hoverTimerRef.current = null;
-      if (!row.isConnected) return;
-      const rect = (folder ? row.parentElement ?? row : row).getBoundingClientRect();
-      const width = Math.min(300, window.innerWidth - 24);
-      const right = rect.right + 6;
-      const left = right + width <= window.innerWidth - 12
-        ? right
-        : Math.max(12, rect.left - width - 6);
-      const top = Math.max(12, Math.min(rect.top, window.innerHeight - 148));
-      setHoverPreview({ id, left, top, folder });
-    }, 400);
-  }
+  const { hoverPreview, hideConversationPreview, scheduleConversationPreview, onListScroll } = useRowPreview();
   const [projectMru, setProjectMru] = useState<Record<string, number>>(readProjectMru);
   useEffect(() => {
     try {
@@ -392,45 +350,8 @@ export const Sidebar = memo(function Sidebar(props: Props) {
     [query],
   );
   const showBranchMetadata = grouping === 'None' || search.active;
-  const [branches, setBranches] = useState<Record<string, string>>({});
-  const checkoutIds = useMemo(() => {
-    if (!showBranchMetadata) return '[]';
-    const assigned = new Set(props.conversations.map(c => workspace.tasks[c.id]?.projectId));
-    return JSON.stringify(workspace.projects.filter(p => assigned.has(p.id)).map(p => p.id).sort());
-  }, [showBranchMetadata, props.conversations, workspace.tasks, workspace.projects]);
-  useEffect(() => {
-    if (!showBranchMetadata || !nativeAvailable || !api.projectBranches || checkoutIds === '[]') return;
-    const ids: string[] = JSON.parse(checkoutIds);
-    let revision = 0;
-    const refresh = async () => {
-      const request = ++revision;
-      const next = await api.projectBranches(ids).catch(() => ({}));
-      if (request === revision) setBranches(next);
-    };
-    void refresh();
-    window.addEventListener('focus', refresh);
-    window.addEventListener(GIT_BRANCH_CHANGED_EVENT, refresh);
-    return () => {
-      revision++;
-      window.removeEventListener('focus', refresh);
-      window.removeEventListener(GIT_BRANCH_CHANGED_EVENT, refresh);
-    };
-  }, [showBranchMetadata, checkoutIds]);
-  const [repos, setRepos] = useState<Record<string, string>>({});
-  const [repoLoading, setRepoLoading] = useState(false);
-  const projectPaths = useMemo(() => grouping === 'Repo'
-    ? JSON.stringify(workspace.projects.map(p => [p.id, p.path])) : '', [grouping, workspace.projects]);
-  useEffect(() => {
-    if (grouping !== 'Repo' || !nativeAvailable) return;
-    let stale = false;
-    setRepoLoading(true);
-    api.projectRepositories().then(result => {
-      if (!stale) setRepos(result);
-    }).catch(reason => {
-      if (!stale) { setRepos({}); setError(errorMessage(reason)); }
-    }).finally(() => { if (!stale) setRepoLoading(false); });
-    return () => { stale = true; };
-  }, [grouping, projectPaths]);
+  const branches = useProjectBranches(showBranchMetadata, props.conversations, workspace);
+  const { repos, repoLoading } = useProjectRepositories(grouping === 'Repo', workspace.projects, setError);
 
   const pendingIds = useMemo(() => new Set(props.pendingConversationIds), [props.pendingConversationIds]);
   function status(id: string) {
@@ -1004,113 +925,26 @@ export const Sidebar = memo(function Sidebar(props: Props) {
         </div>
         {menuOpenId === rowKey && createPortal(
           <div className="task-dropdown-menu" role="menu" aria-label={`Options for ${c.title}`} ref={menuRef}>
-            {groupDraft !== null ? (
-              <form className="thread-group-form" onSubmit={event => { event.preventDefault(); assignGroup(c.id, groupDraft); }}>
-                <input autoFocus aria-label="Thread group name" maxLength={64} value={groupDraft}
-                  placeholder="New or existing group" list="thread-group-names"
-                  onChange={e => setGroupDraft(e.target.value)} />
-                <datalist id="thread-group-names">
-                  {[...new Set(Object.values(threadGroups))].sort().map(name => <option key={name} value={name} />)}
-                </datalist>
-                <button type="submit" disabled={!groupDraft.trim()}>Save group</button>
-                {threadGroups[c.id] && <button type="button" onClick={() => assignGroup(c.id, '')}>Remove from group</button>}
-                <button type="button" onClick={() => setMenuOpenId(null)}>Cancel</button>
-              </form>
-            ) : snoozeMenu ? <SnoozeOptions onPick={snooze} onBack={() => setSnoozeMenu(false)} /> : <>
-            {!meta.archived && (
-              <button
-                role="menuitem"
-                aria-label={`${snoozed ? 'Wake' : 'Snooze'} ${c.title}`}
-                disabled={saving || navBusy || !nativeAvailable || (!snoozed && !canDefer)}
-                title={!snoozed && !canDefer ? 'Review this thread before snoozing it.' : undefined}
-                onClick={() => snoozed ? snooze(null, true) : setSnoozeMenu(true)}
-              >
-                <Clock3 size={14} />
-                <span>{snoozed ? 'Wake now' : 'Snooze…'}</span>
-              </button>
-            )}
-            {!meta.archived && (
-              <button
-                role="menuitem"
-                aria-label={`${options.settled ? 'Reopen' : 'Settle'} ${c.title}`}
-                disabled={saving || itemBusy || !nativeAvailable}
-                onClick={settle}
-              >
-                {options.settled ? <Undo2 size={14} /> : <CheckCheck size={14} />}
-                <span>{options.settled ? 'Reopen' : 'Settle'}</span>
-              </button>
-            )}
-            {props.onOpenWindow && !meta.archived && (
-              <button
-                role="menuitem"
-                aria-label={`Open ${c.title} in a new window`}
-                disabled={!nativeAvailable}
-                onClick={() => { setMenuOpenId(null); props.onOpenWindow?.(c.id); }}
-              >
-                <AppWindow size={14} />
-                <span>Open in new window</span>
-              </button>
-            )}
-            <button
-              role="menuitem"
-              onClick={() => setGroupDraft(threadGroups[c.id] ?? '')}
-            >
-              <Layers size={14} />
-              <span>Thread group…</span>
-            </button>
-            <button
-              role="menuitem"
-              aria-label={`Rename ${c.title}`}
-              disabled={saving || itemBusy || !nativeAvailable}
-              onClick={() => {
+            <ThreadOptions title={c.title} meta={meta} settled={!!options.settled} snoozed={snoozed} canDefer={canDefer}
+              saving={saving} busy={itemBusy} navigationBusy={navBusy}
+              group={threadGroups[c.id] ?? ''} groups={threadGroups} groupDraft={groupDraft} onGroupDraft={setGroupDraft}
+              onGroup={name => assignGroup(c.id, name)} snoozing={snoozeMenu} onSnoozing={setSnoozeMenu}
+              onSnooze={snooze} onSettle={settle} onClose={() => setMenuOpenId(null)}
+              onRename={() => {
                 setMenuOpenId(null);
                 setRenameDraft(c.title);
                 setRenamingRow(rowKey);
               }}
-            >
-              <Pencil size={13} />
-              <span>Rename</span>
-            </button>
-            <button
-              role="menuitem"
-              aria-label={`${meta.pinned ? 'Unpin' : 'Pin'} ${c.title}`}
-              disabled={saving || itemBusy || !nativeAvailable}
-              onClick={() => {
-                void change(() => api.saveTaskMeta(c.id, { ...meta, pinned: !meta.pinned }));
+              onMeta={patch => {
+                void change(() => api.saveTaskMeta(c.id, { ...meta, ...patch }));
                 setMenuOpenId(null);
               }}
-            >
-              <Pin size={13} />
-              <span>{meta.pinned ? 'Unpin' : 'Pin'}</span>
-            </button>
-            <button
-              role="menuitem"
-              aria-label={`${meta.archived ? 'Restore' : 'Archive'} ${c.title}`}
-              disabled={saving || itemBusy || !nativeAvailable}
-              onClick={() => {
-                void change(() => api.saveTaskMeta(c.id, { ...meta, archived: !meta.archived, ...(snoozed && { snoozedAt: null, snoozedUntil: null }) }));
+              onOpenWindow={props.onOpenWindow && (() => { setMenuOpenId(null); props.onOpenWindow?.(c.id); })}
+              trash={!!props.onTrash}
+              onDelete={props.onDeleteConversations && (() => {
                 setMenuOpenId(null);
-              }}
-            >
-              <Archive size={13} />
-              <span>{meta.archived ? 'Restore' : 'Archive'}</span>
-            </button>
-            {props.onDeleteConversations && (
-              <button
-                role="menuitem"
-                className="menu-item-danger"
-                aria-label={`${props.onTrash ? 'Move to trash' : 'Delete'} ${c.title}`}
-                disabled={saving || itemBusy}
-                onClick={() => {
-                  setMenuOpenId(null);
-                  void handleDeleteChat(c);
-                }}
-              >
-                <Trash2 size={13} />
-                <span>{props.onTrash ? 'Move to trash' : 'Delete'}</span>
-              </button>
-            )}
-            </>}
+                void handleDeleteChat(c);
+              })} />
           </div>, document.body,
         )}
       </div>
@@ -1331,8 +1165,7 @@ export const Sidebar = memo(function Sidebar(props: Props) {
         {search.active ? (
           <>
             <div className="history-heading" role="status" aria-live="polite" aria-atomic="true">
-              <span>{searching ? 'Searching threads…' : 'Search results'}</span>
-              <span>{matchingTitleConversations.length + visibleHits.length}</span>
+              <span>{searching ? 'Searching threads…' : searchSummary(matchingTitleConversations.length, visibleHits.length, more) || 'Search results'}</span>
             </div>
             {!query && searchFilters.role && <p className="history-empty">Enter text to look inside messages.</p>}
             <LongList key={JSON.stringify([query, searchFilters])} chats={matchingTitleConversations} activeId={props.activeId} render={c => {

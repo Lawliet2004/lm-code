@@ -23,12 +23,6 @@ export function pauseHiddenMotion(node: HTMLElement | null) {
   };
 }
 
-export function ActivityMarker({ active = true }: { active?: boolean }) {
-  return <span className="activity-marker" aria-hidden="true">
-    <span ref={active ? pauseHiddenMotion : undefined} data-active={active} />
-  </span>;
-}
-
 /** Decorative only. The adjacent status or disclosure owns the accessible label. */
 export function ThinkingIndicator() {
   return <span className="thinking-indicator" aria-hidden="true" ref={pauseHiddenMotion}>

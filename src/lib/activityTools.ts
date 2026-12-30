@@ -1,7 +1,8 @@
 import { toolRecord, toolOperationId } from './toolActivity';
+import { resolvedCall } from './toolWords';
 import type { Message, SessionEvent } from './types';
 import { isPlanStateTool } from '../components/PlanChecklist';
-import { reduceTurnItems } from './turnItems';
+import { reduceTurnItems, type TurnItem } from './turnItems';
 
 function toolCalls(events: SessionEvent[]) {
   const seen = new Set<string>();
@@ -76,30 +77,74 @@ export function activityTools(events: SessionEvent[], messages: Message[], items
     const interruptedApproval = !resultEvent && (interruptedApprovals.has(approvalKey) || hasPendingApproval && (finished || !active));
     const processId = !resultEvent && !finished && active ? processes.get(approvalKey) : undefined;
     const runningProcess = processId ? { data: { processId, processState: 'running' }, metadata: { family: 'harness' } } : undefined;
-    // Connected agents stream a temporary log-only row. Their journal owns
-    // the settled decision, source metadata, and file changes.
-    const hasAgentResult = event.stepId === 'external_tool' && resultEvent;
-    if (persisted && !hasAgentResult && (persisted.status !== 'streaming' || !resultEvent)) {
-      if (persisted.status !== 'streaming') return persisted;
-      if (finished) return { ...persisted, status: 'interrupted' };
-      if (!awaiting && !interruptedApproval && !runningProcess) return persisted;
-      const record = toolRecord(persisted);
-      return { ...persisted, status: interruptedApproval ? 'interrupted' : persisted.status,
-        content: JSON.stringify({ ...record, request: { ...(record.request ?? {}), decision: awaiting ? 'pending' : record.request?.decision },
-          result: runningProcess ?? record.result }) };
+    // A live row only carries output. The journal owns the request, and once
+    // the call has settled its result, decision and file changes as well.
+    // Connected agents never save rows of their own, whatever ID theirs has.
+    const transient = persisted && (event.stepId === 'external_tool' || isTransient(persisted));
+    if (persisted && !(transient && resultEvent) && (persisted.status !== 'streaming' || !resultEvent)) {
+      if (!transient && persisted.status !== 'streaming') return persisted;
+      return recordedCall(persisted, event, awaiting ? 'awaiting' : finished || interruptedApproval ? 'ended' : '', runningProcess);
     }
     const cached = replay.get(event);
     if (cached && cached.result === resultEvent && cached.processId === processId && cached.ended === finished && cached.awaiting === awaiting && cached.interruptedApproval === interruptedApproval) return cached.message;
     const result = resultEvent?.payload as Record<string, any> | undefined;
+    const asked = resolvedCall(call.name, call.arguments);
     const message: Message = {
       id: toolOperationId(event.toolCallId ?? event.id, event.runId, event.stepId), conversationId: event.conversationId, role: 'tool', reasoning: '', createdAt: event.createdAt,
       status: result ? 'complete' : finished || interruptedApproval ? 'interrupted' : 'streaming',
-      content: JSON.stringify({ request: { ...call, callId: event.toolCallId, runId: event.runId, stepId: event.stepId, name: result?.name ?? call.name, arguments: call.arguments, decision: result?.decision ?? (awaiting ? 'pending' : finished ? undefined : call.decision) }, result: result ? result.result ?? result : runningProcess ?? {} }),
+      content: JSON.stringify({ request: { ...call, callId: event.toolCallId, runId: event.runId, stepId: event.stepId, name: result?.name ?? asked.name, arguments: asked.args, decision: result?.decision ?? (awaiting ? 'pending' : finished ? undefined : call.decision) }, result: result ? result.result ?? result : runningProcess ?? {} }),
     };
     replay.set(event, { result: resultEvent, processId, ended: finished, awaiting, interruptedApproval, message });
     return message;
   });
   return [...projected, ...messages.filter(message => message.role === 'tool' && !matched.has(message) && !isPlanMessage(message))];
+}
+
+/** The row a live tool stream creates. Saved rows have database IDs. */
+function isTransient(message: Message) {
+  const request = toolRecord(message).request;
+  return Boolean(request?.callId) && message.id === toolOperationId(request.callId, request.runId, request.stepId);
+}
+
+const merged = new WeakMap<Message, { event: SessionEvent; state: string; process?: string; message: Message }>();
+
+/** Completes a live row with what the journal knows about its call. The same
+ * inputs return the same object, so an unchanged row does not render again. */
+function recordedCall(live: Message, event: SessionEvent, state: '' | 'awaiting' | 'ended', process?: { data: { processId: string } }): Message {
+  const cached = merged.get(live);
+  if (cached && cached.event === event && cached.state === state && cached.process === process?.data.processId) return cached.message;
+  const record = toolRecord(live), request = record.request ?? {};
+  const payload = event.payload as Record<string, any>;
+  const call = resolvedCall(payload.name ?? request.name, payload.arguments);
+  const message: Message = {
+    ...live, status: state === 'ended' && live.status === 'streaming' ? 'interrupted' : live.status,
+    content: JSON.stringify({ ...record, result: process ?? record.result, request: {
+      ...payload, ...request, name: request.name ?? call.name, arguments: { ...withoutNulls(request.arguments), ...call.args },
+      ...(state === 'awaiting' && { decision: 'pending' }),
+    } }),
+  };
+  merged.set(live, { event, state, process: process?.data.processId, message });
+  return message;
+}
+
+const withoutNulls = (value: unknown) => Object.fromEntries(Object.entries(value ?? {}).filter(([, entry]) => entry != null));
+
+const drafts = new Map<string, { payload: string; message: Message }>();
+const MAX_DRAFTS = 64;
+
+/** A call the model is still writing, as the row it is about to become. Its ID
+ * and key match the live call, so the row stays in place when the call starts. */
+export function draftTool(item: TurnItem, conversationId: string, interrupted: boolean): Message {
+  const { callId, name, arguments: args, lines } = item.payload;
+  const payload = JSON.stringify([callId, name, args, lines, interrupted]);
+  const cached = drafts.get(item.id);
+  if (cached?.payload === payload) return cached.message;
+  const id = typeof callId === 'string' && callId ? toolOperationId(callId, item.runId, item.stepId) : item.id;
+  const message: Message = { id, conversationId, role: 'tool', reasoning: '', createdAt: item.startedAt, status: interrupted ? 'interrupted' : 'streaming',
+    content: JSON.stringify({ request: { ...(typeof callId === 'string' && { callId }), runId: item.runId, stepId: item.stepId, name, arguments: args, draft: true, lines }, result: {} }) };
+  drafts.set(item.id, { payload, message });
+  if (drafts.size > MAX_DRAFTS) drafts.delete(drafts.keys().next().value!);
+  return message;
 }
 
 /** Unjournaled settlements retain a place in the same chronological feed. */

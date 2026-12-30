@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { api, errorMessage } from '../lib/api';
-import { messageRanges, paintMatches } from '../lib/findRanges';
+import { indexMessages, messageRanges, paintMatches } from '../lib/findRanges';
 import type { Message } from '../lib/types';
 
 interface Match { messageId: string; count: number }
@@ -132,14 +132,17 @@ export function useFindInThread({ conversationKey, turns, busy, paging, viewport
   const paint = useCallback(() => {
     const root = content.current;
     if (!root || !matches) { paintMatches([]); return undefined; }
-    let current: Range | undefined;
+    // A thread can hold hundreds of matches, but only a few rows are rendered.
+    const rendered = indexMessages(root);
+    let range: Range | undefined;
     const all = matches.flatMap(match => {
-      const ranges = messageRanges(root, match.messageId, text);
-      if (match.messageId === messageId) current = ranges[Math.min(nth, ranges.length - 1)];
+      const ranges = messageRanges(rendered, match.messageId, text);
+      if (match.messageId === messageId) range = ranges[Math.min(nth, ranges.length - 1)];
       return ranges;
     });
-    paintMatches(all, current);
-    return current;
+    paintMatches(all, range);
+    const own = messageId ? rendered.get(messageId) : undefined;
+    return { range, article: own?.find(node => node.dataset.messageId === messageId) };
   }, [content, matches, text, messageId, nth]);
 
   useEffect(() => {
@@ -153,9 +156,7 @@ export function useFindInThread({ conversationKey, turns, busy, paging, viewport
     const bringIntoView = () => {
       const scroller = viewport.current;
       if (!scroller) return;
-      const range = paint();
-      const article = Array.from(content.current?.querySelectorAll<HTMLElement>('[data-message-id]') ?? [])
-        .find(node => node.dataset.messageId === messageId);
+      const { range, article } = paint() ?? {};
       // Rows, code and collapsed work can take a few frames to render.
       if (!range && ++tries < FRAMES) { frame = requestAnimationFrame(bringIntoView); return; }
       const place = range?.getBoundingClientRect?.() ?? article?.getBoundingClientRect();

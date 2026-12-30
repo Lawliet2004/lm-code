@@ -22,7 +22,28 @@ const TOOL_ERRORS: [RegExp, string][] = [
   [/^The report contains test or runner failures/, 'Some checks failed.'],
   [/^The command exited unsuccessfully\. Inspect the report/, 'The command failed before it produced a passing report.'],
   [/^Process is unknown or its completed record expired\.$/, 'This process is no longer available.'],
+  [/^Tool schema is deferred or unavailable\./, 'The model asked for a tool it had not loaded yet.'],
+  [/^(?:That tool is not authorized in this turn|This tool is unavailable for this turn)/, 'This tool is not available in this thread.'],
+  [/^The text to replace was not found\./, 'The text to replace was not found in the file.'],
+  [/^The user denied this (?:tool request|action)\./, 'You denied this request.'],
+  [/^Read '.+' first \(or supply expected_sha256/, 'The file has to be read before it can be changed.'],
+  [/^File hash changed\./, 'The file changed after it was read, so nothing was edited.'],
+  [/^Directory tree changed since list_tree\./, 'The folder changed after it was listed, so nothing was done.'],
+  [/^Each old_text must occur exactly once/, 'The text to replace appears more than once in the file.'],
+  [/^Use a relative workspace path/, 'This path cannot be used in the project.'],
+  [/^Workspace has pending transaction\(s\)/, 'An earlier change was interrupted and has to be recovered first.'],
+  [/^(?:Tool arguments (?:are|must)|Malformed tool call|Tool call (?:has|exceeds|identity)|Unsupported tool call type|Model tool arguments)/,
+    'The model’s request arrived incomplete, so nothing ran.'],
+  [/^(?:end_line must be|start_line is|max_depth must|max_symbols_per_file must|transaction_id must|Use the 64-character SHA-256)/,
+    'The model asked for something this tool does not accept.'],
 ];
+
+/** A row has room for one sentence. Advice for the model stays in the details. */
+export function shortToolError(error: string): string {
+  const line = friendlyToolError(error).split('\n', 1)[0].trim();
+  const sentence = /^.{12,}?[.!?](?=\s+[A-Z])/.exec(line)?.[0];
+  return sentence ?? line;
+}
 
 /** Older transcripts stored raw operating system errors. */
 export function friendlyToolError(error: string): string {

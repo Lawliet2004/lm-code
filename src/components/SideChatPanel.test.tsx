@@ -117,7 +117,7 @@ describe('SideChatPanel', () => {
     act(() => {
       emit!({ messageId: 'a1', content: '', reasoning: 'Recall JS lexical scope', activity: 'Thinking…' });
     });
-    expect((await screen.findByLabelText('Reasoning in progress')).querySelector('.thinking-indicator')).toBeInTheDocument();
+    expect((await screen.findByLabelText('Thinking')).querySelector('.thinking-indicator')).toBeInTheDocument();
     expect(document.querySelectorAll('.thinking-indicator')).toHaveLength(1);
     act(() => {
       emit!({ messageId: 'a1', content: 'A closure captures ', reasoning: '', activity: 'Streaming response…' });
@@ -187,11 +187,50 @@ describe('SideChatPanel', () => {
     const { container } = render(<SideChatPanel tabKey="t" active context={{ ready: true, modelLabel: 'Test' }} />);
     await user.type(screen.getByRole('textbox', { name: 'Side chat message' }), 'Fix it{Enter}');
     expect(await screen.findByText('Fixed.')).toBeVisible();
+    // Finished work folds behind one line, as it does in the main thread.
+    await user.click(screen.getByRole('button', { name: /^Worked · 1 step/ }));
     const row = container.querySelector('.chat-transcript .activity-feed .command-run-card > summary')!;
     expect(row).toHaveTextContent('a.ts');
     expect(row).not.toHaveTextContent('workspace_edit_file');
     await user.click(row);
     expect(container.querySelector('.diff-line.add')).toHaveTextContent('new');
+  });
+
+  it('keeps the answer below the steps that led to it, live and once saved', async () => {
+    const user = userEvent.setup();
+    let emit: ((event: ChatEvent) => void) | null = null;
+    let resolveSend!: () => void;
+    mocks.sendMessage.mockImplementation((_id: string, _content: string, onEvent: (event: ChatEvent) => void) => {
+      emit = onEvent;
+      return new Promise<void>(resolve => { resolveSend = resolve; });
+    });
+    const context = { ready: true, modelLabel: 'Test', onBringBack: vi.fn() };
+    const { container } = render(<SideChatPanel tabKey="t" active context={context} />);
+    await user.type(screen.getByRole('textbox', { name: 'Side chat message' }), 'Why?{Enter}');
+    await waitFor(() => expect(emit).not.toBeNull());
+    const reply = { messageId: 'a1', reasoning: '', runId: 'run', stepId: 'one' };
+    const stream = (toolStream: Partial<NonNullable<ChatEvent['toolStream']>>) => emit!({ ...reply, content: '',
+      toolStream: { toolCallId: 'c1', toolName: 'read_file', ...toolStream } as NonNullable<ChatEvent['toolStream']> });
+    act(() => { emit!({ ...reply, content: 'I will read it first.' }); });
+    act(() => { stream({ type: 'started', arguments: { path: 'src/a.ts' } } as never); });
+    act(() => { stream({ type: 'finished', exitCode: null, durationMs: 1 } as never); });
+    act(() => { emit!({ ...reply, stepId: 'two', content: '\n\nIt is a constant.' }); });
+    const order = () => [...container.querySelectorAll('.sidechat-messages .message-assistant, .sidechat-messages .activity-row')]
+      .map(element => element.textContent).filter(Boolean);
+    await waitFor(() => expect(order()).toEqual(['I will read it first.', expect.stringContaining('src/a.ts'), 'It is a constant.']));
+
+    const base = { conversationId: 'side-conv-1', reasoning: '', status: 'complete' as const };
+    // The backend saves the steps after the answer they belong to.
+    mocks.messages.mockResolvedValue([
+      { ...base, id: 'u1', role: 'user', content: 'Why?', createdAt: 1 },
+      { ...base, id: 'a1', role: 'assistant', content: 'I will read it first.\n\nIt is a constant.', createdAt: 2 },
+      { ...base, id: 't1', role: 'tool', createdAt: 3, content: JSON.stringify({ request: { name: 'read_file', connector: 'Workspace', callId: 'c1', runId: 'run', arguments: { path: 'src/a.ts' } }, result: { content: 'a', path: 'src/a.ts' } }) },
+    ]);
+    await act(async () => { resolveSend(); });
+    const work = await screen.findByRole('button', { name: /^Worked/ });
+    expect(work.compareDocumentPosition(screen.getByText('It is a constant.')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Add last answer to main draft' }));
+    expect(context.onBringBack).toHaveBeenCalledWith('I will read it first.\n\nIt is a constant.');
   });
 
   it('shows a model notice when not ready and disables sending', () => {

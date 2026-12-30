@@ -114,7 +114,7 @@ impl Encoder for Cpu {
                 let offset = i * width * DIM;
                 let mut v = vec![0f32; DIM];
                 // Right padding is masked out. L2 normalization cancels the mean divisor.
-                for token in values[offset..offset + e.len() * DIM].chunks_exact(DIM) {
+                for token in values[offset..offset + e.len() * DIM].as_chunks::<DIM>().0 {
                     for (a, b) in v.iter_mut().zip(token) {
                         *a += b;
                     }

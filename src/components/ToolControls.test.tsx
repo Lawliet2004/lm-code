@@ -559,12 +559,14 @@ it('shows the requested command, working directory and additional details before
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.assign(navigator, { clipboard: { writeText } });
   const command = 'echo "$HOME"\ngit status';
-  render(<ApprovalDialog request={{ id: 'native', connector: 'Codex', name: 'commandExecution', arguments: {
-    command, cwd: '/workspace', reason: 'Check the working tree',
+  render(<ApprovalDialog fromAgent request={{ id: 'native', connector: 'Codex', name: 'commandExecution', arguments: {
+    command, cwd: '/workspace', networkApprovalContext: { host: 'example.com' },
   } }} onResolve={onResolve} />);
+  expect(screen.getByRole('heading', { name: 'Run this command?' })).toBeVisible();
   expect(screen.getByLabelText('bash source').textContent).toBe(command);
   expect(screen.getByText('/workspace')).toBeVisible();
-  expect(screen.getByText(/Check the working tree/)).toBeVisible();
+  // What the dialog has no words for is listed, not left in a closed record.
+  expect(screen.getByText('networkApprovalContext').closest('dl')).toHaveTextContent('example.com');
   await userEvent.click(screen.getByRole('button', { name: 'Copy code block' }));
   expect(writeText).toHaveBeenCalledWith(command);
   expect(onResolve).not.toHaveBeenCalled();
@@ -572,10 +574,42 @@ it('shows the requested command, working directory and additional details before
   expect(onResolve).toHaveBeenCalledExactlyOnceWith(false);
 });
 
-it('previews a proposed patch and keeps the original request inspectable', () => {
-  render(<ApprovalDialog request={{ id: 'edit', connector: 'Codex', name: 'fileChange', arguments: {
-    changes: [{ path: 'src/review.ts', diff: '@@ -1 +1 @@\n-old()\n+new()' }],
-  } }} onResolve={vi.fn()} />);
+it('previews a proposed patch and lists what the patch does not show', () => {
+  const changes = [{ path: 'src/review.ts', diff: '@@ -1 +1 @@\n-old()\n+new()' }];
+  render(<ApprovalDialog fromAgent request={{ id: 'edit', connector: 'Codex', name: 'fileChange', arguments: { threadId: 't', changes, itemId: 'i', grantRoot: '/home/me' } }} onResolve={vi.fn()} />);
+  expect(screen.getByRole('heading', { name: 'Edit src/review.ts?' })).toBeVisible();
   expect(screen.getByLabelText('File changes')).toHaveTextContent('+new()');
-  expect(screen.getByText('Full request').closest('details')).toHaveAttribute('open');
+  // Write access to a whole folder is not visible in the patch.
+  expect(screen.getByText('grantRoot').closest('dl')).toHaveTextContent('/home/me');
+  expect(screen.queryByText('itemId')).toBeNull();
+  expect(screen.getByText('Full request').closest('details')).toHaveTextContent('itemId');
+});
+
+it('shows a file request as the change it makes', () => {
+  const edit = { path: '/home/me/app/src/a.ts', old_text: 'const a = 1;\nconst b = 2;', new_text: 'const a = 3;' };
+  const view = render(<ApprovalDialog root="/home/me/app" request={{ id: 'edit', connector: 'Workspace', name: 'edit_file', arguments: edit }} onResolve={vi.fn()} />);
+  expect(screen.getByRole('heading', { name: 'Edit src/a.ts?' })).toBeVisible();
+  const change = screen.getByLabelText('Proposed change');
+  expect([...change.querySelectorAll('.diff-line')].map(line => line.querySelector('.diff-content')!.textContent)).toEqual(['-const a = 1;', '-const b = 2;', '+const a = 3;']);
+  // The original arguments stay available, exactly as they will be sent.
+  expect(JSON.parse(document.querySelector('.approval-arguments')!.textContent!)).toEqual(edit);
+  view.unmount();
+  render(<ApprovalDialog request={{ id: 'new', connector: 'Workspace', name: 'create_file', arguments: { path: 'notes.md', content: '# Notes' } }} onResolve={vi.fn()} />);
+  expect(screen.getByRole('heading', { name: 'Create notes.md?' })).toBeVisible();
+  expect(screen.getByLabelText('Proposed file')).toHaveTextContent('# Notes');
+});
+
+it('takes the focus itself, so a key meant for the composer decides nothing', async () => {
+  const original = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal');
+  Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: function (this: HTMLDialogElement) { this.open = true; } });
+  try {
+    const onResolve = vi.fn().mockResolvedValue(undefined);
+    render(<ApprovalDialog request={{ id: 'edit', connector: 'Workspace', name: 'edit_file', arguments: { path: 'a.ts', old_text: 'a', new_text: 'b' } }} onResolve={onResolve} />);
+    expect(screen.getByRole('dialog')).toHaveFocus();
+    await userEvent.keyboard(' {Enter}');
+    expect(onResolve).not.toHaveBeenCalled();
+  } finally {
+    if (original) Object.defineProperty(HTMLDialogElement.prototype, 'showModal', original);
+    else Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
+  }
 });

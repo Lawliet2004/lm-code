@@ -79,12 +79,14 @@ export function useSessionActivity(conversationId: string, generating: boolean) 
         if (!disposed) setLoadingEarlier(false);
       }
     };
+    let lastRead = -Infinity;
     let hasPushListener = false;
     const pollDelay = () => hasPushListener ? 5000 : 750;
     async function load() {
       if (disposed) return;
       if (loading) { queued = true; return; }
       loading = true; clearTimeout(timer);
+      lastRead = performance.now();
       let full = false, failed = false;
       try {
         let batch = initial ? await api.getSessionEvents(conversationId, null, pageSize, { latest: true })
@@ -136,10 +138,12 @@ export function useSessionActivity(conversationId: string, generating: boolean) 
     if (api.onSessionActivity) void api.onSessionActivity(conversationId, seq => {
       if (disposed || seq < cursor) return;
       if (!generatingRef.current) void load();
+      // Read the first change at once, so a call keeps its row when it starts.
+      // Then at most ten reads a second.
       else notificationTimer ??= setTimeout(() => {
         notificationTimer = undefined;
         void load();
-      }, 100);
+      }, Math.max(0, 100 - (performance.now() - lastRead)));
     }).then(stop => {
       if (disposed) stop();
       else { unlisten = stop; hasPushListener = true; }

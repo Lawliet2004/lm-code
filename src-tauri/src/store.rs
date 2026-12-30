@@ -1070,25 +1070,9 @@ impl Store {
         source_id: &str,
         through_message_id: &str,
     ) -> Result<Conversation> {
-        let source: Conversation = self
-            .connection
-            .query_row(
-                "SELECT id, title, updated_at, provider_id, model_id, provider_selection_required FROM conversations WHERE id=?1",
-                [source_id],
-                |row| {
-                    Ok(Conversation {
-                        id: row.get(0)?,
-                        title: row.get(1)?,
-                        updated_at: row.get(2)?,
-                        provider_id: row.get(3)?,
-                        model_id: row.get(4)?,
-                        provider_selection_required: row.get(5)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(db_error)?
-            .ok_or_else(|| "Source thread no longer exists.".to_string())?;
+        let source = self
+            .conversation(source_id)?
+            .ok_or("Source thread no longer exists.")?;
         let prefix = self.messages(source_id)?;
         if !prefix
             .iter()
@@ -1606,6 +1590,25 @@ impl Store {
             )
             .map_err(db_error)?;
         Ok(conversation)
+    }
+    pub fn conversation(&self, id: &str) -> Result<Option<Conversation>> {
+        self.connection
+            .prepare_cached(
+                "SELECT id,title,updated_at,provider_id,model_id,provider_selection_required FROM conversations WHERE id=?1",
+            )
+            .map_err(db_error)?
+            .query_row([id], |row| {
+                Ok(Conversation {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    updated_at: row.get(2)?,
+                    provider_id: row.get(3)?,
+                    model_id: row.get(4)?,
+                    provider_selection_required: row.get(5)?,
+                })
+            })
+            .optional()
+            .map_err(db_error)
     }
     pub fn list_conversations(&self) -> Result<Vec<Conversation>> {
         let mut statement = self

@@ -1,7 +1,9 @@
 import { changedFiles } from '../lib/toolActivity';
 import { changeKind, changeSummary, type ChangeKind } from '../lib/fileChange';
 import { computeWorkMeta } from '../lib/workSummary';
-import { memo, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
+import { memo, useContext, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
+import { ActivityRoot } from '../lib/activityRoot';
+import { relativePath } from '../lib/toolWords';
 import { Check, ChevronRight, CirclePause, FileDiff, Play } from 'lucide-react';
 import { friendlyToolError, isModelInstruction } from '../lib/friendlyError';
 import { DiffLines, diffCounts } from './DiffView';
@@ -35,6 +37,7 @@ export const WorkSummary = memo(function WorkSummary({
   onOpenReview?: (turn: import('./TurnReview').TurnReviewData) => void;
   undoRoot?: string;
 }) {
+  const root = useContext(ActivityRoot);
   const [filesOpen, setFilesOpen] = useState(true);
   const [pendingOpen, setPendingOpen] = useState(false);
   const pendingId = useId();
@@ -105,7 +108,7 @@ export const WorkSummary = memo(function WorkSummary({
           <span className="file-changes-title">
             <span>{changeSummary(files.map(file => file.kind))}</span>
             {hasDiffs && <span className="file-change-counts" title="Recorded additions and deletions across these edits">
-              <span className="diff-added">+{totals.added}</span> <span className="diff-removed">−{totals.removed}</span>
+              <Counts {...totals} />
             </span>}
           </span>
           <ChevronRight size={14} className={`file-changes-chevron${filesOpen ? ' is-open' : ''}`} aria-hidden="true" />
@@ -129,7 +132,8 @@ export const WorkSummary = memo(function WorkSummary({
         </button>}
       </div>
       <div className="activity-fold file-changes-fold" data-open={filesOpen} inert={!filesOpen}><div className="file-changes-body">{visibleFiles.map(edit => {
-        const split = Math.max(edit.path.lastIndexOf('/'), edit.path.lastIndexOf('\\')) + 1;
+        const shown = edit.path.split(' → ').map(path => relativePath(path, root)).join(' → ');
+        const split = Math.max(shown.lastIndexOf('/'), shown.lastIndexOf('\\')) + 1;
         return <div className="file-change-card" key={edit.path}>
           <FileReview open={reviewOpen} path={edit.path} diffs={edit.diffs}>
             <summary className="file-change-heading">
@@ -145,15 +149,15 @@ export const WorkSummary = memo(function WorkSummary({
                       onOpenFile(edit.openPath);
                     }}
                   >
-                    <span>{edit.path.slice(0, split)}</span><strong>{edit.path.slice(split)}</strong>
+                    <span>{shown.slice(0, split)}</span><strong>{shown.slice(split)}</strong>
                   </button>
                 ) : (
-                  <span className="file-change-path" title={edit.path}><span>{edit.path.slice(0, split)}</span><strong>{edit.path.slice(split)}</strong></span>
+                  <span className="file-change-path" title={edit.path}><span>{shown.slice(0, split)}</span><strong>{shown.slice(split)}</strong></span>
                 )}
               </span>
               <span className="file-change-counts">
                 {BADGES[edit.kind] && <span className="file-change-kind" data-change={edit.kind}>{BADGES[edit.kind]}</span>}
-                {edit.diffs.length > 0 && <><span className="diff-added">+{edit.added}</span> <span className="diff-removed">−{edit.removed}</span></>}
+                {edit.diffs.length > 0 && <Counts added={edit.added} removed={edit.removed} />}
                 <ChevronRight size={14} className="trace-chevron" aria-hidden="true" />
               </span>
             </summary>
@@ -171,7 +175,7 @@ export const WorkSummary = memo(function WorkSummary({
     {showActivity && !hideWorkLine && (tools.length > 0 || duration || label !== 'Work details') && <div className="work-summary" aria-label="Recorded work summary">
       <span>{label}</span>
       {tools.length > 0 && <span> · {tools.length} {tools.length === 1 ? 'action' : 'actions'}</span>}
-      {files.length > 0 && <span> · {files.length} {files.length === 1 ? 'file' : 'files'} changed{hasDiffs && <> <span className="diff-added">+{totals.added}</span> <span className="diff-removed">−{totals.removed}</span></>}</span>}
+      {files.length > 0 && <span> · {files.length} {files.length === 1 ? 'file' : 'files'} changed{hasDiffs && <> <Counts {...totals} /></>}</span>}
     </div>}
     {unfinished && <section className="task-outcome" aria-label="Task outcome">
       <div className="task-outcome-row">
@@ -195,6 +199,14 @@ export const WorkSummary = memo(function WorkSummary({
     {typeof children !== 'function' && fileDetails}
   </div>;
 });
+
+/** A side without changes is left out, unless there were none at all. */
+function Counts({ added, removed }: { added: number; removed: number }) {
+  return <>
+    {(added > 0 || !removed) && <span className="diff-added">+{added}</span>}{added > 0 && removed > 0 && ' '}
+    {removed > 0 && <span className="diff-removed">−{removed}</span>}
+  </>;
+}
 
 /** Plain edits need no badge: the panel title already says so. */
 const BADGES: Partial<Record<ChangeKind, string>> = { create: 'New', write: 'Written', delete: 'Deleted', move: 'Moved', copy: 'Copied' };

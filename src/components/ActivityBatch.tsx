@@ -1,123 +1,88 @@
 import { Fragment, memo, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
-import { ChevronRight } from 'lucide-react';
-import { TraceIcon } from './TraceIcon';
-import { ScreenshotPreview } from './ScreenshotPreview';
-import { changedFiles, imageArtifactIds, toolFailed, toolKindOf, toolRecord, toolRowKey } from '../lib/toolActivity';
-import type { Message } from '../lib/types';
-import { changeKind, changeSummary, editKind } from '../lib/fileChange';
-import { sameList } from '../hooks/useStableList';
+import { ActivityRow } from './ActivityRow';
 import { DiffCounts, diffCounts } from './DiffView';
+import { ReasoningDisclosure } from './ReasoningDisclosure';
+import { ScreenshotPreview } from './ScreenshotPreview';
+import { sameList } from '../hooks/useStableList';
+import type { GroupKind, Step, Thought } from '../lib/activityFeed';
+import { changedFiles, imageArtifactIds, toolRecord } from '../lib/toolActivity';
+import { lookSummary, lookTargets } from '../lib/toolWords';
+import type { Message } from '../lib/types';
 
-const actions = {
-  read: ['read', 'file'],
-  image: ['viewed', 'image'],
-  folder: ['listed', 'directory', 'directories'],
-  search: ['ran', 'search', 'searches'],
-  command: ['ran', 'command'],
-  edit: ['edited', 'file'],
-  web: ['used', 'web tool'],
-};
-type Action = keyof typeof actions;
-
-/** Leave decisions, partial results, independent processes and deliverables in
- * the transcript. A streaming row can join its neighbors but can never fold. */
-export function batchAction(message: Message): Action | undefined {
-  const record = toolRecord(message);
-  const request = record.request ?? record;
-  const result = record.result ?? {};
-  const data = result.data ?? result;
-  const process = data.process ?? data;
-  const state = process.state ?? data.processState ?? data.processStatus ?? data.status;
-  const exit = process.exitCode ?? data.exitCode ?? result.exitCode;
-  const processId = process.id ?? data.processId ?? result.processId;
-  const kind = toolKindOf(request.name, request.arguments, data);
-  if (!['streaming', 'complete'].includes(message.status) || !request.name ||
-    toolFailed(record) || request.decision === 'pending' || request.decision === 'denied' ||
-    (exit != null && exit !== 0) || process.error || result.status === 'partial' ||
-    (message.status === 'complete' && processId && !state && exit == null) ||
-    (message.status === 'complete' && state && !['success', 'completed', 'exited', 'committed', 'ok'].includes(state)) ||
-    result._truncated || result._artifactId || (kind !== 'image' && result._screenshotArtifactIds?.length) || result.artifacts?.length ||
-    result.artifactErrors?.length || ['get_weather', 'weather'].includes(request.name)) return;
-  if (kind in actions) return kind as Action;
-}
-
-function describe(kind: Action, count: number, tools: Message[]) {
-  if (kind === 'command') {
-    const labels = tools.map(tool => {
-      const args = toolRecord(tool).request?.arguments;
-      return args?.toolSummary ?? args?.description ?? args?.Description;
-    });
-    const title = labels[0];
-    if (typeof title === 'string' && title.trim() && title.length <= 100 && labels.every(label => label === title)) return title;
-  }
-  const [verb, noun, plural] = actions[kind];
-  return `${verb.charAt(0).toUpperCase() + verb.slice(1)} ${count} ${count === 1 ? noun : plural ?? noun + 's'}`;
-}
-
-/** Several edits to one file count once, so the label states what changed. */
-function describeEdits(tools: Message[]) {
-  const files = new Map<string, ReturnType<typeof changeKind>>();
+/** What several edits to one file add up to. */
+function editTotals(steps: Step[]) {
   const totals = { added: 0, removed: 0 };
-  for (const tool of tools) {
-    const request = toolRecord(tool).request ?? {};
-    const changes = changedFiles(tool);
-    const requested = editKind(request.name ?? '', request.arguments, changes);
-    const moved = requested === 'move' || requested === 'copy';
-    for (const change of moved ? changes.slice(0, 1) : changes) {
-      const path = change.destination || change.path;
-      const kind = moved ? requested : changeKind(change);
-      // Editing a file it just created still leaves a created file.
-      files.set(path, files.get(path) === 'create' && kind === 'edit' ? 'create' : kind);
-      if (!change.diff || moved) continue;
-      const counts = diffCounts(change.diff);
-      totals.added += counts.added;
-      totals.removed += counts.removed;
-    }
+  for (const step of steps) for (const change of changedFiles(step.message)) {
+    if (!change.diff) continue;
+    const counts = diffCounts(change.diff);
+    totals.added += counts.added;
+    totals.removed += counts.removed;
   }
-  return { label: changeSummary([...files.values()], files.size || tools.length), totals };
+  return totals;
 }
 
-/** Keep the same children mounted from execution through inspection. A user
- * examining a live log keeps their place when the answer arrives. */
-export const ActivityBatch = memo(function ActivityBatch({ searchHit, tools, kind, settled, renderTool, onInspect }: {
+const isStep = (item: Step | Thought): item is Step => 'message' in item;
+
+/** One step, or neighbours that did the same thing, on one row.
+ *
+ * The first step's row is replaced in place when a second one joins, so a group
+ * that is still growing never changes the height of the thread. The steps stay
+ * mounted from execution through inspection, and opening one keeps it open. */
+export const ActivityBatch = memo(function ActivityBatch({ searchHit, items, steps, kind, arriving = false, renderTool, onInspect, onInspectThought }: {
   searchHit?: string;
-  onInspect?: (tools: Message[]) => void;
-  tools: Message[]; kind?: Action; settled: boolean; renderTool: (message: Message) => ReactNode;
+  onInspect?: (steps: Step[]) => void;
+  onInspectThought?: (seq: number) => void;
+  items: (Step | Thought)[];
+  steps: Step[];
+  kind: GroupKind;
+  /** Newly added while the run is live. Anything else is simply there. */
+  arriving?: boolean;
+  renderTool: (message: Message) => ReactNode;
 }) {
   const id = useId();
   const [pinned, setPinned] = useState(false);
-  const [startedLive] = useState(() => !settled && Boolean(kind));
-  const images = kind === 'image' ? tools.flatMap(tool => {
-    const path = toolRecord(tool).request?.arguments?.path;
-    return imageArtifactIds(tool).map(id => ({ id, conversationId: tool.conversationId, name: typeof path === 'string' ? path : undefined }));
-  }) : [];
-  const gallery = images.length > 0 && tools.every(tool => imageArtifactIds(tool).length > 0);
-  const canFold = settled && kind !== undefined && (tools.length > 1 || gallery);
-  const edits = useMemo(() => canFold && kind === 'edit' ? describeEdits(tools) : undefined, [canFold, kind, tools]);
-  const reveal = !!searchHit && tools.some(tool => tool.id === searchHit);
-  const open = !canFold || pinned || reveal;
+  // Only a click animates. A group that forms by itself must not slide around.
+  const [touched, setTouched] = useState(false);
+  const live = steps.some(step => step.live);
+  const images = kind === 'image' ? steps.flatMap(step => imageArtifactIds(step.message).map(artifact => {
+    const path = toolRecord(step.message).request?.arguments?.path;
+    return { id: artifact, conversationId: step.message.conversationId, name: typeof path === 'string' ? path : undefined };
+  })) : [];
+  const gallery = images.length > 0 && steps.every(step => imageArtifactIds(step.message).length > 0);
+  const grouped = kind !== undefined && (steps.length > 1 || gallery);
+  const reveal = !!searchHit && steps.some(step => step.message.id === searchHit);
+  const open = !grouped || pinned || reveal;
   const [inspected, setInspected] = useState(open);
   useEffect(() => {
     if (reveal) { setPinned(true); setInspected(true); }
   }, [reveal, searchHit]);
-  const rows = (open || inspected) && tools.map(tool => <Fragment key={toolRowKey(tool)}>{renderTool(tool)}</Fragment>);
-  return <div className="activity-batch" data-grouped={canFold} data-settled={settled} data-started-live={startedLive}>
-    <div className="activity-fold activity-heading" data-open={canFold}>
-      <div>{canFold && <button type="button" className="activity-batch-toggle"
-        aria-controls={id} aria-expanded={open} onClick={() => { onInspect?.(tools); setInspected(true); setPinned(!open); }}>
-        <TraceIcon kind={kind} size={16} />
-        <span className="activity-row-label">{edits?.label ?? describe(kind, gallery ? images.length : tools.length, tools)}</span>
-        {edits && (edits.totals.added > 0 || edits.totals.removed > 0) && <span className="header-right"><DiffCounts {...edits.totals} /></span>}
-        <ChevronRight size={14} className="activity-chevron" aria-hidden="true" />
-      </button>}</div>
-    </div>
-    <div className="activity-fold" data-open={open} inert={!open} id={id}
-      onFocusCapture={() => { onInspect?.(tools); setPinned(true); }}
+
+  const looks = useMemo(() => grouped && kind !== 'edit' ? steps.flatMap(step => step.words.looks ?? []) : [], [grouped, kind, steps]);
+  const totals = useMemo(() => grouped && kind === 'edit' ? editTotals(steps) : undefined, [grouped, kind, steps]);
+  const last = steps[steps.length - 1].words;
+  // A file made and then edited in one go is still a new file.
+  const words = kind === 'edit' && !live && steps[0].words.done === 'Created' ? steps[0].words : last;
+  const rows = (open || inspected) && items.map(item => isStep(item)
+    ? <Fragment key={item.key}>{renderTool(item.message)}</Fragment>
+    : <ReasoningDisclosure key={`thought-${item.index}`} seq={item.seq} onInspect={onInspectThought} text={item.text} durationMs={item.durationMs} active={false} />);
+  return <div className="activity-batch" data-grouped={grouped} data-arriving={arriving || undefined}>
+    {grouped && <button type="button" className="activity-row activity-batch-toggle"
+      aria-controls={id} aria-expanded={open} onClick={() => { onInspect?.(steps); setTouched(true); setInspected(true); setPinned(!open); }}>
+      {kind === 'edit'
+        ? <ActivityRow kind="edit" live={live} verb={live ? words.live : words.done} target={words.target} opens meta={<span className="activity-meta">
+          {(totals!.added > 0 || totals!.removed > 0) && <DiffCounts {...totals!} />}<span>{steps.length} edits</span></span>} />
+        : <ActivityRow kind={new Set(looks.map(look => look.kind)).size > 1 ? 'explore' : last.kind} live={live}
+          verb={!gallery ? lookSummary(looks, live) : images.length > 1 ? `Viewed ${images.length} images` : last.done}
+          target={gallery && images.length === 1 ? last.target : undefined}
+          detail={gallery ? undefined : lookTargets(looks)} opens />}
+    </button>}
+    <div className="activity-fold" data-open={open} data-still={!touched || undefined} inert={!open} id={id}
+      onFocusCapture={() => { onInspect?.(steps); setPinned(true); }}
       onClickCapture={event => {
-        if ((event.target as Element).closest('summary')) { onInspect?.(tools); setPinned(true); }
+        if ((event.target as Element).closest('summary')) { onInspect?.(steps); setPinned(true); }
       }}>
       <div className="activity-steps">
-        {canFold && gallery ? <>
+        {grouped && gallery ? <>
           {open && <div className="activity-image-strip">
             {images.map((image, index) => <ScreenshotPreview key={index} {...image} thumbnail name={image.name || `Image ${index + 1}`} />)}
           </div>}
@@ -126,5 +91,5 @@ export const ActivityBatch = memo(function ActivityBatch({ searchHit, tools, kin
       </div>
     </div>
   </div>;
-}, (before, after) => sameList(before.tools, after.tools) && before.kind === after.kind && before.settled === after.settled &&
+}, (before, after) => sameList(before.items, after.items) && before.kind === after.kind && before.arriving === after.arriving &&
   before.searchHit === after.searchHit && before.renderTool === after.renderTool && before.onInspect === after.onInspect);

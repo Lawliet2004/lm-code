@@ -1,4 +1,5 @@
 import type { SettingsNavItem } from '../settings/registry';
+import type { SavedBookmark } from './bookmarks';
 import type { Conversation, Project, TaskMeta, WorkspaceIndex } from './types';
 import { conversationProjectId } from './projects';
 import { historyTitle } from './threadTitle';
@@ -46,7 +47,8 @@ export interface PaletteState {
   workspace: WorkspaceIndex;
   projects: Project[];
   settings: SettingsNavItem[];
-  bookmarks: { id: string; name: string }[];
+  /** Of every thread. */
+  bookmarks: SavedBookmark[];
   activeId: string | null;
   scope: string | null;
   hasPrompt: boolean;
@@ -87,7 +89,8 @@ export interface PaletteActions {
   saveProjectTools(): void;
   resetProjectTools(): void;
   duplicateThread(): void;
-  openBookmark(messageId: string): void;
+  openBookmark(conversationId: string, messageId: string): void;
+  browseBookmarks(): void;
   exportThread(kind?: 'bookmarks' | 'project'): void;
   renameThread(): void;
   trashThread(): void;
@@ -124,6 +127,9 @@ export function paletteCommands(state: PaletteState, act: PaletteActions): Palet
     : state.loading ? 'Wait for the thread to open' : saving];
   const navigation: Check = [state.navigationBusy, saving];
   const threads = openThreads(state.threads, workspace.tasks);
+  const threadTitles = new Map(threads.map(thread => [thread.id, historyTitle(thread.title)]));
+  const ownBookmarks = state.bookmarks.filter(item => item.conversationId === activeId);
+  const otherBookmarks = state.bookmarks.filter(item => item.conversationId !== activeId && threadTitles.has(item.conversationId));
   const projectName = (id: string) => {
     const project = conversationProjectId(workspace, id);
     return project ? workspace.projects.find(item => item.id === project)?.name : undefined;
@@ -147,11 +153,16 @@ export function paletteCommands(state: PaletteState, act: PaletteActions): Palet
       disabled: reason([!scope, NO_PROJECT], [!state.projectHasTools, 'This project already uses them']), run: act.resetProjectTools },
     { id: 'duplicate-chat', label: 'Duplicate thread through latest reply', category: 'Action', keywords: 'copy fork conversation chat',
       disabled: reason(noThread, busy, [!state.hasReply, 'This thread has no finished reply yet']), run: act.duplicateThread },
-    ...state.bookmarks.map(item => ({
-      id: 'bookmark-' + item.id, category: 'Bookmark', label: item.name, disabled: reason(busy), run: () => act.openBookmark(item.id),
+    { id: 'browse-bookmarks', label: 'Browse bookmarks…', category: 'View', keywords: 'saved messages manager search all threads projects', run: act.browseBookmarks },
+    ...ownBookmarks.map(item => ({
+      id: 'bookmark-' + item.id, category: 'Bookmark', label: item.name, disabled: reason(busy), run: () => act.openBookmark(item.conversationId, item.id),
+    })),
+    ...otherBookmarks.map(item => ({
+      id: 'bookmark-' + item.id, category: 'Bookmark', label: item.name, detail: threadTitles.get(item.conversationId), searchOnly: true,
+      disabled: reason(navigation), run: () => act.openBookmark(item.conversationId, item.id),
     })),
     { id: 'export-bookmarks', label: 'Export bookmarked messages…', category: 'Action',
-      disabled: reason(noThread, [!state.bookmarks.length, 'This thread has no bookmarks'], busy), run: () => act.exportThread('bookmarks') },
+      disabled: reason(noThread, [!ownBookmarks.length, 'This thread has no bookmarks'], busy), run: () => act.exportThread('bookmarks') },
     { id: 'export-project', label: 'Export project threads and tool history…', category: 'Project',
       disabled: reason([!scope, NO_PROJECT], [state.globalBusy, state.anyGenerating ? 'Wait for running responses to finish' : busy[1]]), run: () => act.exportThread('project') },
     { id: 'export-chat', label: 'Save a copy…', category: 'Action', keywords: 'export save thread conversation chat download', disabled: reason(noThread, busy), run: () => act.exportThread() },

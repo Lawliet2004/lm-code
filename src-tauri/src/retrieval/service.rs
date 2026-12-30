@@ -984,7 +984,7 @@ pub(super) mod tests {
         drop(index::open(&path).unwrap());
         let original = tmp.path().join("keep.rs");
         std::fs::write(&original, "fn keep() {}").unwrap();
-        forget_project(&*state.database().unwrap(), root).unwrap();
+        forget_project(&state.database().unwrap(), root).unwrap();
         assert!(!path.exists() && original.exists());
         assert!(authorize(&state, root, &Source::Code(g), &rules).is_err());
     }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
+import { turnKey } from '../lib/turnKeys';
 import type { Message } from '../lib/types';
 
 const ESTIMATE = 280;
@@ -179,7 +180,7 @@ export function VirtualTurns({ ref, viewport, turns, ids, first, hit, targetId =
     if (index < first || index >= count) continue;
     if (index > cursor) rows.push(<div aria-hidden="true" key={'gap-' + cursor} style={{ height: edges[index - first] - edges[cursor - first] }} />);
     const turn = turns[index];
-    rows.push(<div key={'turn-' + turn[0].id} ref={attachRow} data-turn-index={index}>{children(turn, index)}</div>);
+    rows.push(<div key={'turn-' + turnKey(turn[0].id)} ref={attachRow} data-turn-index={index}>{children(turn, index)}</div>);
     cursor = index + 1;
   }
   return <div className="virtual-turns">{rows}</div>;

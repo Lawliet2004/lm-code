@@ -222,12 +222,7 @@ fn probe_tools_schema() -> Value {
         "parameters":{"type":"object","properties":{"value":{"type":"string","enum":["ok"]}},"required":["value"],"additionalProperties":false}}}])
 }
 
-/// One bounded inference round-trip asking the model to call report_probe
-/// with value "ok". Uses the same backend/payload/stream path as live turns
-/// so OpenAI-compatible, Responses and Claude formats all exercise their
-/// real tool plumbing. A supported=true records a parsed call; text-parsed
-/// calls count and are flagged in the detail. Failures record verified=false
-/// and change nothing else.
+/// Probe a saved provider and record the answer next to it.
 pub async fn probe_model_tools(
     state: &crate::AppState,
     provider_id: &str,
@@ -276,6 +271,23 @@ pub async fn probe_model_tools(
         let key = crate::providers::resolve_api_key(&provider, credential).unwrap_or_default();
         crate::inference::Backend::openai(&provider, key, &model)?
     };
+    let probe = probe_backend(&backend, &provider, &model).await;
+    state
+        .database()?
+        .save_setting(&probe_key(&provider.id, &model.id), &probe)?;
+    Ok(probe)
+}
+
+/// One bounded inference round-trip asking the model to call report_probe
+/// with value "ok". Uses the same backend/payload/stream path as live turns
+/// so OpenAI-compatible, Responses and Claude formats all exercise their
+/// real tool plumbing. A supported=true records a parsed call; text-parsed
+/// calls count and are flagged in the detail. Failures report verified=false.
+pub async fn probe_backend(
+    backend: &crate::inference::Backend,
+    provider: &crate::providers::ProviderConnection,
+    model: &RemoteModel,
+) -> ToolProbe {
     let request = json!({
         "messages":[{"role":"user","content":"Call the function report_probe exactly once with argument \"value\" set to \"ok\". Do not answer in plain text."}],
         "tools":probe_tools_schema(),"stream":true,
@@ -290,7 +302,7 @@ pub async fn probe_model_tools(
     let mut supported = false;
     let parse = |body: String| -> Result<(bool, String), String> {
         let mut decoder = crate::sse::SseDecoder::default();
-        let mut protocol = crate::sse::ModelStream::for_backend(&backend);
+        let mut protocol = crate::sse::ModelStream::for_backend(backend);
         let mut calls = crate::tool_calls::ToolCalls::default();
         let mut answer = String::new();
         for event in decoder.push(&body.into_bytes())? {
@@ -356,7 +368,7 @@ pub async fn probe_model_tools(
             detail = "Probe timed out after 60 seconds.".to_string();
         }
     }
-    let probe = ToolProbe {
+    ToolProbe {
         verified: supported
             || detail.contains("value=ok")
             || detail.starts_with("Model produced")
@@ -367,11 +379,7 @@ pub async fn probe_model_tools(
         base_url: provider.base_url.clone(),
         model_id: model.id.clone(),
         tool_support: model.tool_support.clone(),
-    };
-    state
-        .database()?
-        .save_setting(&probe_key(&provider.id, &model.id), &probe)?;
-    Ok(probe)
+    }
 }
 
 #[tauri::command]

@@ -1,4 +1,5 @@
 import { chromium, expect } from '@playwright/test';
+import { startThread, waitForApproval } from './smoke-tools.mjs';
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -15,17 +16,12 @@ try {
   await page.reload();
   const results = [];
   for (const mode of ['read', 'deny-write', 'write']) {
-    await page.getByRole('button', { name: 'New thread', exact: true }).click();
-    const picker=page.locator('.tool-picker');
-    if (await picker.getAttribute('open') === null) await picker.locator('summary').first().click();
-    await page.getByRole('checkbox', { name: 'Workspace files', exact: true }).check();
+    await startThread(page, { sources: ['Workspace files'] });
     const prompt = mode === 'read' ? 'Use read_file to read fixture.txt in the workspace. Quote the ENTIRE verification code verbatim, including its prefix. Do not shorten or reformat it.' : 'Use create_file to create output.txt in the workspace. Its entire content must be the JSON string value "workspace write verified" (without the quotes, with no added punctuation). If permission is denied, stop.';
     await page.getByRole('textbox', { name: 'Message', exact: true }).fill(prompt);
     await page.getByRole('button', { name: 'Send message', exact: true }).click();
-    const dialog=page.getByRole('dialog');
-    await expect(dialog).toBeVisible({ timeout: 180000 });
+    const { dialog, args }=await waitForApproval(page);
     await expect(dialog.getByText(mode === 'read' ? 'read_file' : 'create_file', { exact: true })).toBeVisible();
-    const args=JSON.parse(await dialog.locator('pre').innerText());
     expect(args.path).toBe(mode === 'read' ? 'fixture.txt' : 'output.txt');
     if (mode !== 'read') expect(args.content).toBe('workspace write verified');
     await dialog.getByRole('button', { name: mode === 'deny-write' ? 'Deny' : 'Allow once', exact: true }).click();

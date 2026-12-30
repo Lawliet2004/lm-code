@@ -1,5 +1,5 @@
-import { expect, it } from 'vitest';
-import { messageRanges, textRanges } from './findRanges';
+import { expect, it, vi } from 'vitest';
+import { indexMessages, messageRanges, textRanges } from './findRanges';
 
 function dom(html: string) {
   const root = document.createElement('div');
@@ -27,5 +27,10 @@ it('keeps offsets right when lower case is longer than the original', () => {
 
 it('covers the progress notes of a reply in reading order', () => {
   const root = dom('<article data-message-id="m-round-3">fix one</article><article data-message-id="other">fix</article><article data-message-id="m">fix two</article>');
-  expect(messageRanges(root, 'm', 'fix').map(range => range.startContainer.textContent)).toEqual(['fix one', 'fix two']);
+  const read = vi.spyOn(root, 'querySelectorAll');
+  const index = indexMessages(root);
+  expect(messageRanges(index, 'm', 'fix').map(range => range.startContainer.textContent)).toEqual(['fix one', 'fix two']);
+  expect(messageRanges(index, 'other', 'fix')).toHaveLength(1);
+  expect(messageRanges(index, 'not rendered', 'fix')).toEqual([]);
+  expect(read).toHaveBeenCalledOnce();
 });

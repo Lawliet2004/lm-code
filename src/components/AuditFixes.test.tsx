@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SETTINGS_REGISTRY } from '../settings/registry';
+import { updateChatSettings } from '../lib/chatSettings';
 
 const apiMocks = vi.hoisted(() => ({
   getPresentationDefault: vi.fn(),
@@ -175,6 +176,17 @@ describe('audit remediation regressions', () => {
     expect(screen.getByText('Alt + Shift + V')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Clear cache' }));
     expect(window.localStorage.getItem('lmcode-git-settings')).toBeNull();
+  });
+
+  it('describes Enter by the send and follow-up settings in use', async () => {
+    render(<KeybindingsSettings />);
+    const enter = () => screen.getByText('Enter', { selector: 'kbd' }).closest('.preference-row')!;
+    const modified = () => screen.getByText('Ctrl / ⌘ + Enter', { selector: 'kbd' }).closest('.preference-row')!;
+    expect(enter()).toHaveTextContent('Send message, or steer a running response');
+    expect(modified()).toHaveTextContent('Send message, or queue a follow-up while a response runs');
+    act(() => { updateChatSettings({ sendShortcut: 'modEnter', followUpBehavior: 'queue' }); });
+    expect(enter()).toHaveTextContent('Insert newline, or queue a follow-up while a response runs');
+    expect(modified()).toHaveTextContent('Send message, or steer a running response');
   });
 
   it('allows deleting broken plugins and preserves quoted command arguments with spaces', async () => {

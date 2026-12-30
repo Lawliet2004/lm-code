@@ -45,10 +45,10 @@ it('shows one running title with the command and real output', () => {
     />
   );
   expect(screen.getByTestId('status-running')).toHaveTextContent(/^cargo test$/);
-  expect(screen.getByTestId('status-running')).toHaveClass('activity-sweep');
+  expect(screen.getByTestId('status-running').firstElementChild).toHaveClass('activity-sweep');
   expect(screen.getByText('cargo test')).toBeInTheDocument();
   expect(screen.queryByText('Compiling test...')).toBeNull();
-  expect(screen.getByLabelText('Running cargo test').querySelector('.trace-chevron')).toBeInTheDocument();
+  expect(screen.getByLabelText('Running cargo test').querySelector('.activity-chevron')).toBeInTheDocument();
   openInspector();
   expect(screen.getByText('Compiling test...')).toBeInTheDocument();
 });
@@ -594,8 +594,8 @@ it('pauses only the live motion offscreen and detaches observers at completion',
   });
   try {
     const view = render(<CommandRunCard status="running" toolName="Edit" arguments={{ file_path: 'src/main.ts' }} />);
-    const label = screen.getByTestId('status-running');
-    expect(screen.getByText('src/main.ts')).toBeVisible();
+    const label = screen.getByTestId('status-running').firstElementChild as HTMLElement;
+    expect(label).toHaveTextContent('Editing src/main.ts');
     callbacks[0]([{ isIntersecting: false }]);
     expect(label.style.animationPlayState).toBe('paused');
     callbacks[0]([{ isIntersecting: true }]);
@@ -616,4 +616,16 @@ it('uses a live terminal glyph and distinguishes a successful silent shell from 
   expect(screen.getByTestId('terminal-viewport')).toHaveTextContent('$npm test');
   expect(screen.getByText('No output')).toBeVisible();
   expect(screen.getByText('Success')).toBeVisible();
+});
+
+it('stops a running process from the bar of its own output', () => {
+  const onStopProcess = vi.fn();
+  const view = render(<CommandRunCard toolName="shell_run" status="running" command="npm run dev" stdout="ready" arguments={{ command: 'npm run dev' }} onStopProcess={onStopProcess} />);
+  fireEvent.click(view.container.querySelector('summary')!);
+  const stop = screen.getByRole('button', { name: 'Stop process' });
+  expect(stop.closest('.terminal-actions-bar')).not.toBeNull();
+  fireEvent.click(stop);
+  expect(onStopProcess).toHaveBeenCalledTimes(1);
+  view.rerender(<CommandRunCard toolName="shell_run" status="completed" command="npm run dev" stdout="ready" exitCode={0} arguments={{ command: 'npm run dev' }} onStopProcess={onStopProcess} />);
+  expect(screen.queryByRole('button', { name: 'Stop process' })).toBeNull();
 });

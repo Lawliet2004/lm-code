@@ -92,7 +92,8 @@ describe('mixed conversation fixture', () => {
     render(<Chat {...props} messages={[report]} />);
     await waitFor(() => expect(document.querySelector('.conversation-turn')).toBeInTheDocument());
     openFailed();
-    expect(screen.getByText('Check report')).toBeVisible();
+    expect(screen.getByText('Check results')).toBeVisible();
+    expect(screen.getByTestId('status-failed')).toHaveTextContent('Failed');
     expect(screen.getByText('The command exited unsuccessfully.')).toBeVisible();
     expect(screen.getByTestId('result-viewport')).toHaveTextContent('test_parse');
     expect(screen.queryByRole('button', { name: 'Output' })).not.toBeInTheDocument();
@@ -117,15 +118,17 @@ describe('mixed conversation fixture', () => {
     // One stable reasoning disclosure for the turn inside the expanded work log.
     const reasoning = screen.getAllByTestId('turn-reasoning');
     expect(reasoning).toHaveLength(1);
-    expect(reasoning[0].querySelector('summary .trace-thought-label')).toHaveTextContent('constant');
+    expect(reasoning[0].querySelector('summary')).toHaveTextContent('Thought');
     expect(reasoning[0].querySelector('.trace-thought-content')).toBeNull();
     fireEvent.click(reasoning[0].querySelector('summary')!);
     expect(reasoning[0]).toHaveTextContent('constant');
 
-    // Only the three successful steps are grouped. Failure details stay in view.
+    // Looking around shares a row. Commands, edits and failures stay in view.
     expect(screen.getByTestId('status-exit-101')).toBeVisible();
+    expect(screen.getByLabelText('Ran npm test')).toBeVisible();
+    expect(screen.getByLabelText('Edited src/timer.ts')).toBeVisible();
     expect(screen.queryByText('Searched the web')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /^3 steps/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Explored 1 web search, 1 file/ }));
     expect(screen.getByText('Searched the web')).toBeInTheDocument();
     const links = screen.getAllByRole('link', { name: 'Vitest docs' });
     expect(links[0]).toHaveAttribute('href', 'https://vitest.dev/guide/');
@@ -139,9 +142,6 @@ describe('mixed conversation fixture', () => {
     expect(screen.getByTestId('status-exit-101')).toBeInTheDocument();
     expect(screen.getByText('error[E0308]: mismatched types')).toBeInTheDocument();
 
-    // Consequential commands and edits remain individually inspectable.
-    expect(document.querySelector('.command-run-card[data-kind=command]')?.closest('.activity-summary')).toBeNull();
-    expect(document.querySelector('.command-run-card[data-kind=edit]')?.closest('.activity-summary')).toBeNull();
   });
 
   it('surfaces file reads, diffs, artifacts and unknown tools deterministically', async () => {
@@ -149,11 +149,11 @@ describe('mixed conversation fixture', () => {
     await waitFor(() => expect(document.querySelector('.conversation-turn')).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole('button', { name: 'Worked · 7 steps' }));
-    fireEvent.click(screen.getByRole('button', { name: /^3 steps/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Explored/ }));
     // File read renders through the dedicated path card.
-    expect(document.querySelector('.file-result > summary')).toHaveAccessibleName('Read file src/timer.ts (lines 1–3)');
+    expect(document.querySelector('.file-result > summary')).toHaveAccessibleName('Read src/timer.ts (lines 1–3)');
     expect(screen.getByText('lines 1–3')).toBeInTheDocument();
-    expect(screen.getAllByText('src/timer.ts').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByTitle('src/timer.ts').length).toBeGreaterThanOrEqual(1);
 
     // Diff counts appear on the work summary and the edit card header.
     expect(screen.getAllByText('+1').length).toBeGreaterThanOrEqual(1);
@@ -166,7 +166,7 @@ describe('mixed conversation fixture', () => {
     expect(screen.getByText('(50.0 KB)')).toBeInTheDocument();
 
     // Unknown tool falls back to a labelled generic card, not raw JSON.
-    expect(screen.getByText(/acme_telemetry_probe/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Used MCP · Research · acme telemetry probe')).toBeInTheDocument();
   });
 
   it('renders an interrupted tool with a neutral label', async () => {

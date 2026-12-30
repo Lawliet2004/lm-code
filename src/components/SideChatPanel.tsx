@@ -1,5 +1,5 @@
 import { protectPaste, maskSecrets } from '../lib/contextTransfer';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -59,6 +59,7 @@ import type {
   ModelSelection,
   Preferences,
   ProviderConnection,
+  SessionEvent,
   ToolApproval,
   ToolSelection,
   WorkspaceIndex,
@@ -67,12 +68,19 @@ import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { usePopoverFit } from '../hooks/usePopoverFit';
 import { MessageRenderer } from '../genui/MessageRenderer';
 import { ProviderIcon } from '../settings/providers/ProviderIcon';
-import { ActivityMarker, isModelActivity, ThinkingIndicator } from './ActivityIndicator';
+import { isModelActivity } from './ActivityIndicator';
+import { ActivityTimeline, type LiveWords } from './ActivityTimeline';
+import { ActivityRoot } from '../lib/activityRoot';
+import { activityTools } from '../lib/activityTools';
+import { reduceTurnItems } from '../lib/turnItems';
+import { statusWords } from '../lib/toolWords';
+import { computeWorkMeta } from '../lib/workSummary';
+import { useSessionActivity } from '../hooks/useSessionActivity';
+import { useStableList } from '../hooks/useStableList';
+import { groupTranscript } from '../hooks/useTranscript';
 import { ChatMark } from './ChatMark';
-import { ToolMessage } from './ConversationTurn';
+import { MessageState, ToolMessage } from './ConversationTurn';
 import { HarnessModelPicker } from './HarnessModelPicker';
-import { ReasoningDisclosure } from './ReasoningDisclosure';
-import { ResponseMetrics } from './ResponseMetrics';
 import { ApprovalDialog } from './ToolControls';
 import { MessageCopyIcon } from './MessageCopyIcon';
 import { appendQuote, prependQuotesToDraft, quotePreviewText, type QuotedSelection } from '../lib/quotes';
@@ -144,34 +152,68 @@ function summarizeTitle(prompt: string): string {
   return firstLine.length > 28 ? `${firstLine.slice(0, 27)}…` : firstLine;
 }
 
-/** Tool rows look and open exactly like those of the main transcript, whose
- * class names carry the row design. */
-const SideChatTool = memo(function SideChatTool({ message }: { message: Message }) {
-  return <div className="chat-transcript sidechat-tool"><div className="activity-feed"><ToolMessage message={message} /></div></div>;
+/** What the model wrote, as a note between its steps or as the answer after them. */
+const SideChatText = memo(function SideChatText({ message, commentary }: { message: Message; commentary: boolean }) {
+  const sidebar = useSidebarRouter();
+  const stopped = !commentary && (message.status === 'interrupted' || message.status === 'error');
+  if (!message.content.trim() && !message.presentation && !stopped) return null;
+  return <div className={`message message-assistant${commentary ? ' message-commentary' : ''}`}>
+    <MessageRenderer
+      message={message}
+      assistant
+      streaming={message.status === 'streaming'}
+      onOpenFile={sidebar?.openFile}
+      onOpenLink={sidebar?.openLink}
+      workspacePath={sidebar?.workspacePath}
+    />
+    {stopped && <MessageState message={message} />}
+  </div>;
+});
+const renderText = (message: Message, variant?: 'commentary') => <SideChatText message={message} commentary={variant === 'commentary'} />;
+const renderStep = (message: Message) => <ToolMessage message={message} />;
+
+/** A question and what came of it. Notes, thoughts and steps are the main
+ * thread's own log, so they read, fold and open the same way here. */
+const SideChatTurn = memo(function SideChatTurn({ messages, events, generating, waiting, status, isFollowing }: {
+  messages: Message[]; events: SessionEvent[]; generating: boolean; waiting: boolean; status?: LiveWords; isFollowing: () => boolean;
+}) {
+  const { copied, copyText } = useCopyFeedback();
+  const user = messages.find(message => message.role === 'user');
+  const answer = messages.filter(message => message.role === 'assistant').map(message => message.content.trim()).filter(Boolean).join('\n\n');
+  const toolMessages = useStableList(messages.filter(message => message.role === 'tool'));
+  const items = useMemo(() => reduceTurnItems(events), [events]);
+  const tools = useMemo(() => activityTools(events, toolMessages, items, generating), [events, toolMessages, items, generating]);
+  const work = useMemo(() => computeWorkMeta(tools.length, events), [tools.length, events]);
+  return <>
+    {user && <SideChatMessage message={user} />}
+    {(generating || messages.some(message => message !== user)) && <article className="sidechat-message sidechat-message-assistant" aria-label="assistant message">
+      <div className="sidechat-message-header">
+        <span className="sidechat-message-byline"><ChatMark />LM Code</span>
+        {answer && !generating && <button type="button" className="icon-button sidechat-copy" aria-label="Copy message" title="Copy message"
+          onClick={() => void copyText('message', answer)}><MessageCopyIcon copied={Boolean(copied)} size={16} /></button>}
+      </div>
+      <div className="chat-transcript sidechat-work">
+        <ActivityTimeline turnItems={items} turnTools={tools} events={events} messages={messages} generating={generating} waiting={waiting}
+          status={status} isFollowing={isFollowing} completed={work.outcome?.status === 'complete'} workLabel={work.toggleLabel}
+          renderMessage={renderText} renderTool={renderStep} collapseWork />
+      </div>
+    </article>}
+  </>;
 });
 
-const SideChatMessage = memo(function SideChatMessage({ message, active }: { message: Message; active: boolean }) {
+const SideChatMessage = memo(function SideChatMessage({ message }: { message: Message }) {
   const { copied, copyText } = useCopyFeedback();
   const sidebar = useSidebarRouter();
 
-  const { text: displayContent, attachments: attached } = useMemo(
-    () => (message.role === 'user' ? userMessageParts(message.content) : { text: message.content, attachments: [] }),
-    [message.role, message.content],
-  );
+  const { text: displayContent, attachments: attached } = useMemo(() => userMessageParts(message.content), [message.content]);
   const attachedImages = useMemo(() => attached.filter(file => Boolean(file.imageUrl)), [attached]);
   const attachedFiles = useMemo(() => attached.filter(file => !file.imageUrl), [attached]);
-  const streaming = message.status === 'streaming';
-  if (streaming && !displayContent.trim() && !attachedImages.length && !attachedFiles.length && !message.reasoning && !message.presentation && !message.metrics) {
-    return null;
-  }
 
   return (
-    <article className={`sidechat-message sidechat-message-${message.role}`} aria-label={`${message.role} message`}>
+    <article className="sidechat-message sidechat-message-user" aria-label="user message">
       <div className="sidechat-message-header">
-        <span className="sidechat-message-byline">
-          {message.role === 'user' ? 'You' : <><ChatMark />LM Code</>}
-        </span>
-        {displayContent && !streaming && (
+        <span className="sidechat-message-byline">You</span>
+        {displayContent && (
           <button
             type="button"
             className="icon-button sidechat-copy"
@@ -183,13 +225,8 @@ const SideChatMessage = memo(function SideChatMessage({ message, active }: { mes
           </button>
         )}
       </div>
-      {message.reasoning && (
-        <ReasoningDisclosure text={message.reasoning} active={active && streaming && !displayContent.trim()} />
-      )}
       <MessageRenderer
         message={{ ...message, content: displayContent }}
-        assistant={message.role === 'assistant'}
-        streaming={streaming}
         onOpenFile={sidebar?.openFile}
         onOpenLink={sidebar?.openLink}
         workspacePath={sidebar?.workspacePath}
@@ -244,12 +281,7 @@ const SideChatMessage = memo(function SideChatMessage({ message, active }: { mes
           })}
         </div>
       )}
-      {message.metrics && <ResponseMetrics message={message} />}
-      {(message.status === 'interrupted' || message.status === 'error') && (
-        <p className={`message-state message-state-${message.status}`} role="status">
-          {message.error || (message.status === 'interrupted' ? 'Response stopped before it finished.' : 'The response stopped because of an error.')}
-        </p>
-      )}
+      {(message.status === 'interrupted' || message.status === 'error') && <MessageState message={message} />}
     </article>
   );
 });
@@ -312,6 +344,9 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
   const requestRef = useRef<{ cancelled: boolean; backendStarted: boolean } | null>(null);
   const followRef = useRef(true);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  /** Where this panel itself last scrolled to. Its own moves say nothing about the reader. */
+  const alignedRef = useRef(NaN);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const modelTriggerRef = useRef<HTMLButtonElement>(null);
@@ -414,11 +449,23 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
     setShowJumpToLatest(false);
   }, []);
 
-  useEffect(() => {
-    if (followRef.current && scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [messages, liveActivity]);
+  // Follow whatever changes the height: text, a new step, or work folding away.
+  const hasMessages = messages.length > 0 || generating;
+  useLayoutEffect(() => {
+    const viewport = scrollRef.current, content = contentRef.current;
+    if (!viewport || !content) return;
+    const align = () => {
+      if (!followRef.current) return;
+      viewport.scrollTop = viewport.scrollHeight;
+      alignedRef.current = viewport.scrollTop;
+    };
+    align();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(align);
+    observer.observe(content);
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [hasMessages]);
 
   const externalHarnesses = context?.externalHarnesses;
   const providers = context?.providers;
@@ -776,6 +823,7 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
             void api.cancelGeneration?.(activeId).catch(() => {});
           }
           if (event.item) {
+            accept(event);
             publishTurnItem(event.item);
             return;
           }
@@ -856,9 +904,15 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
 
   const waiting = approvals.length > 0 || liveActivity?.state === 'awaiting_approval' || liveActivity?.state === 'queued';
   const modelActivity = !waiting && isModelActivity(liveActivity?.activity, usingExternal ? activeAccount?.name || effectiveHarness : undefined);
-  const last = messages[messages.length - 1];
-  // A streaming reply already shows its own reasoning or writing cue.
-  const hasReplyCue = last?.role === 'assistant' && last.status === 'streaming' && Boolean(last.content.trim() || last.reasoning);
+  const liveStatus = useMemo((): LiveWords => waiting && liveActivity?.state !== 'queued' ? { label: 'Waiting for your approval', waiting: true }
+    : modelActivity ? {} : statusWords(liveActivity?.activity), [waiting, modelActivity, liveActivity?.state, liveActivity?.activity]);
+  const { events } = useSessionActivity(conversationId ?? 'new', generating);
+  const prior = useRef<ReturnType<typeof groupTranscript> | undefined>(undefined);
+  const grouped = useMemo(() => groupTranscript(messages, events, prior.current), [messages, events]);
+  useLayoutEffect(() => { prior.current = grouped; }, [grouped]);
+  const isFollowing = useCallback(() => followRef.current, []);
+  // The steps of a run are saved after its answer, so it is not always last.
+  const lastAnswer = grouped.turns[grouped.turns.length - 1]?.filter(message => message.role === 'assistant').pop()?.content.trim();
 
   return (
     <div
@@ -924,9 +978,9 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
                 ? 'Auto'
                 : 'Ask'}
           </span>
-          {context?.onBringBack && !generating && last?.role === 'assistant' && last.content && (
+          {context?.onBringBack && !generating && lastAnswer && (
             <button type="button" className="icon-button" title="Add last answer to main draft" aria-label="Add last answer to main draft"
-              onClick={() => context.onBringBack?.(maskSecrets(last.content))}><MessagesSquare size={14} /></button>
+              onClick={() => context.onBringBack?.(maskSecrets(lastAnswer))}><MessagesSquare size={14} /></button>
           )}
           {context?.onPromoteConversation && (
             <button
@@ -959,6 +1013,7 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
         onScroll={() => {
           const el = scrollRef.current;
           if (!el) return;
+          if (followRef.current && Math.abs(el.scrollTop - alignedRef.current) <= 1) return;
           const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 96;
           if (followRef.current !== nearBottom) {
             followRef.current = nearBottom;
@@ -973,18 +1028,18 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
             <p>Ask a quick question or try another model alongside your main thread.</p>
           </div>
         ) : (
-          <div className="sidechat-messages">
+          <div className="sidechat-messages" ref={contentRef}>
+            <ActivityRoot.Provider value={sidebar?.workspacePath}>
             <ImageLightboxAttachContext.Provider value={attachEditedImage}>
-            {messages.map(message => message.role === 'tool'
-              ? <SideChatTool key={message.id} message={message} />
-              : <SideChatMessage key={message.id} message={message} active={generating && !waiting && message === last} />)}
+              {/* Turns are only ever added at the end. Their first message gets
+                  another ID once it is saved, so it cannot name them. */}
+              {grouped.turns.map((turn, index) => {
+                const live = generating && index === grouped.turns.length - 1;
+                return <SideChatTurn key={index} messages={turn} events={grouped.activity[index]} generating={live}
+                  waiting={live && waiting} status={live ? liveStatus : undefined} isFollowing={isFollowing} />;
+              })}
             </ImageLightboxAttachContext.Provider>
-            {generating && !(modelActivity && (hasReplyCue || (last?.role === 'tool' && last.status === 'streaming'))) && (
-              <div className="activity-live" role="status">
-                {modelActivity ? <ThinkingIndicator /> : <ActivityMarker active={!waiting} />}
-                <span className="activity-live-text">{liveActivity?.activity || (waiting ? 'Waiting…' : 'Thinking…')}</span>
-              </div>
-            )}
+            </ActivityRoot.Provider>
           </div>
         )}
       </div>
@@ -1020,6 +1075,8 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
         <ApprovalDialog
           key={approval.id}
           sessionLabel="Side chat"
+          root={sidebar?.workspacePath}
+          fromAgent={usingExternal}
           request={approval}
           onResolve={allow => api.resolveToolApproval(approval.id, allow)}
           onResolveAskUser={choice => api.resolveAskUser(approval.id, choice)}

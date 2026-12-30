@@ -96,7 +96,7 @@ it('preserves a comment through a Git refresh and leaves the input open when the
   expect(screen.getByLabelText('Review comment')).toHaveValue('Explain this');
   fireEvent.click(screen.getByText('Add to chat'));
   expect(add).toHaveBeenLastCalledWith('file:1 (after)\n+first', 'Explain this');
-  expect(screen.getByText('+second')).toBeInTheDocument();
+  expect(screen.getByText('second').closest('.diff-content')).toHaveTextContent('+second');
   fireEvent.click(screen.getByLabelText('Comment on file:1 (before)'));
   fireEvent.keyDown(screen.getByLabelText('Review comment'), { key: 'Escape' });
   expect(add).toHaveBeenCalledTimes(2);
@@ -111,7 +111,28 @@ it('bounds the initial DOM for long patches and preserves the final source locat
   for (let n = 0; n < 3; n++) fireEvent.click(screen.getByText('Show more changes'));
   expect(screen.queryByText('Show more changes')).toBeNull();
   expect(container.querySelector('.diff-line:last-child .diff-gutter:nth-child(2)')).toHaveTextContent('1500');
-  expect(screen.getByText('+line 1499')).toBeInTheDocument();
+  expect(screen.getByText('line 1499').closest('.diff-content')).toHaveTextContent('+line 1499');
   rerender(<DiffLines diff={diff} excerpt />);
   expect(container.querySelectorAll('.diff-line')).toHaveLength(12);
+});
+
+it('leaves out what a step already says, and says how much lies between two parts', () => {
+  const diff = ['--- a/src/a.ts', '+++ b/src/a.ts', '@@ -3,2 +3,2 @@', ' keep', '-old', '+new', '@@ -20 +20 @@ function later() {', '-before', '+after'].join('\n');
+  const view = render(<DiffLines compact diff={diff} path="src/a.ts" />);
+  const region = screen.getByLabelText('File changes');
+  expect(region).not.toHaveTextContent(/@@|--- a|\+\+\+ b/);
+  expect(region.querySelector('.diff-gap')).toHaveTextContent('15 unchanged lines');
+  expect(screen.queryByRole('button', { name: 'Side by side' })).toBeNull();
+  // One number per line: where it is now, or where it was.
+  expect([...region.querySelectorAll('.diff-line')].map(line => [...line.querySelectorAll('.diff-gutter')].map(gutter => gutter.textContent)))
+    .toEqual([['3'], ['4'], ['4'], ['20'], ['20']]);
+  view.rerender(<DiffLines compact defaultSplit diff={diff} path="src/a.ts" />);
+  expect(region.querySelectorAll('.diff-pair')).toHaveLength(3);
+});
+
+it('names each file once when a compact patch covers several', () => {
+  const file = (name: string) => `diff --git a/${name} b/${name}\nindex 1..2 100644\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-x\n+y\n`;
+  render(<DiffLines compact diff={file('one.ts') + file('two.ts')} />);
+  expect([...document.querySelectorAll('.diff-file')].map(row => row.textContent)).toEqual(['one.ts', 'two.ts']);
+  expect(screen.getByLabelText('File changes')).not.toHaveTextContent('index 1..2');
 });

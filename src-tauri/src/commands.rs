@@ -144,11 +144,12 @@ pub async fn save_provider(
             .await
             .map_err(|e| e.to_string())??
     };
-    let same_endpoint = existing.as_ref().is_some_and(|provider| {
-        provider.base_url == base_url && provider.api_format == draft.api_format
-    });
+    let same_endpoint = match &existing {
+        Some(provider) => providers::same_endpoint(provider, &base_url, &draft.api_format)?,
+        None => false,
+    };
     if saved_key && !same_endpoint && draft.api_key.is_none() {
-        return Err("Enter an API key for the new endpoint. A saved key cannot be reused after changing the base URL or API format.".into());
+        return Err(providers::NEW_ENDPOINT_KEY.into());
     }
     let has_api_key = draft.api_key.is_some() || saved_key;
     if providers::requires_api_key(&draft.api_format, &base_url) && !has_api_key {
@@ -311,8 +312,44 @@ pub async fn test_provider(
     Ok(result)
 }
 
-/// Test an unsaved provider draft — same code path as `test_provider` but the
-/// draft's key is used directly and nothing is written to the store or vault.
+/// The connection an unsaved draft describes, with the key it would use after
+/// Save. Nothing is written to the store or vault.
+async fn draft_connection(
+    state: &AppState,
+    draft: ProviderDraft,
+) -> Result<(ProviderConnection, String), String> {
+    let key = match draft.id.as_deref() {
+        Some(id) => {
+            providers::validate_provider_id(id)?;
+            let saved = state
+                .database()?
+                .provider(id)?
+                .ok_or("Provider no longer exists. Add a new provider instead.")?;
+            if providers::is_subscription_format(&saved.api_format) {
+                return Err(
+                    "Account subscriptions are managed separately from API providers.".into(),
+                );
+            }
+            // A new key replaces the saved one, so the vault stays closed.
+            let saved_key = if draft.api_key.is_none() {
+                state
+                    .vault
+                    .load_blocking(&providers::credential_id(id))
+                    .await?
+            } else {
+                None
+            };
+            providers::draft_api_key(&draft, &saved, saved_key)?
+        }
+        None => draft.api_key.clone().unwrap_or_default(),
+    };
+    let mut provider = providers::connection_from_draft(draft)?;
+    provider.has_api_key = !key.is_empty();
+    Ok((provider, key))
+}
+
+/// Test an unsaved provider draft — same code path as `test_provider`, but
+/// nothing is written to the store or vault.
 #[tauri::command]
 pub async fn test_provider_draft(
     state: State<'_, AppState>,
@@ -322,8 +359,7 @@ pub async fn test_provider_draft(
         .operation
         .try_shared()
         .map_err(|_| "Wait for the active operation before testing a provider.")?;
-    let key = draft.api_key.clone().unwrap_or_default();
-    let provider = providers::connection_from_draft(draft)?;
+    let (provider, key) = draft_connection(&state, draft).await?;
     providers::test_connection(&provider, &key).await
 }
 
@@ -337,8 +373,7 @@ pub async fn list_provider_models_draft(
         .operation
         .try_shared()
         .map_err(|_| "Wait for the active operation before listing provider models.")?;
-    let key = draft.api_key.clone().unwrap_or_default();
-    let provider = providers::connection_from_draft(draft)?;
+    let (provider, key) = draft_connection(&state, draft).await?;
     let result = providers::list_models(&provider, &key).await?;
     if !result.supported {
         return Err(
@@ -349,6 +384,28 @@ pub async fn list_provider_models_draft(
         &provider.models,
         &result.details,
     ))
+}
+
+/// Ask a model for one tool call through the draft's own endpoint and key, so
+/// the answer describes what the editor shows and not what was saved before.
+#[tauri::command]
+pub async fn probe_model_tools_draft(
+    state: State<'_, AppState>,
+    draft: ProviderDraft,
+    model_id: String,
+) -> Result<crate::provider_capabilities::ToolProbe, String> {
+    let _operation = state
+        .operation
+        .try_shared()
+        .map_err(|_| "Wait for the active operation before testing a provider.")?;
+    let (provider, key) = draft_connection(&state, draft).await?;
+    let model = provider
+        .models
+        .iter()
+        .find(|model| model.id == model_id)
+        .ok_or("Add this model ID to the provider before testing it.")?;
+    let backend = crate::inference::Backend::openai(&provider, key, model)?;
+    Ok(crate::provider_capabilities::probe_backend(&backend, &provider, model).await)
 }
 
 #[tauri::command]
@@ -998,4 +1055,68 @@ pub fn get_artifact(
     id: String,
 ) -> Result<Option<crate::artifacts::ArtifactRecord>, String> {
     state.database()?.artifact(&id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_draft_is_tested_as_edited_with_the_key_already_saved_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::app_state(dir.path());
+        let model = |id: &str| providers::RemoteModel {
+            id: id.into(),
+            context_length: Some(8192),
+            max_output_tokens: None,
+            tool_support: Default::default(),
+            supports_images: true,
+            controls: None,
+        };
+        let saved = ProviderConnection {
+            id: "acme".into(),
+            name: "Acme".into(),
+            api_format: providers::OPENAI_CHAT_COMPLETIONS.into(),
+            base_url: "https://api.example.com/v1".into(),
+            verified: true,
+            last_tested_at: Some(5),
+            models: vec![model("old")],
+            has_api_key: true,
+        };
+        state.database().unwrap().save_provider(&saved).unwrap();
+        state
+            .vault
+            .save(&providers::credential_id("acme"), b"saved-key")
+            .unwrap();
+        let draft = |id: Option<&str>, url: &str, key: Option<&str>| ProviderDraft {
+            id: id.map(str::to_owned),
+            name: "Acme".into(),
+            api_format: providers::OPENAI_CHAT_COMPLETIONS.into(),
+            base_url: url.into(),
+            api_key: key.map(str::to_owned),
+            models: vec![model("new")],
+        };
+        let same = "https://api.example.com/v1";
+        let moved = "https://other.example.com/v1";
+
+        let (provider, key) = draft_connection(&state, draft(Some("acme"), same, None))
+            .await
+            .unwrap();
+        assert_eq!((key.as_str(), provider.has_api_key), ("saved-key", true));
+        assert_eq!(provider.models[0].id, "new");
+
+        let (provider, key) = draft_connection(&state, draft(Some("acme"), moved, Some("typed")))
+            .await
+            .unwrap();
+        assert_eq!((provider.base_url.as_str(), key.as_str()), (moved, "typed"));
+
+        let refused = draft_connection(&state, draft(Some("acme"), moved, None)).await;
+        assert_eq!(refused.unwrap_err(), providers::NEW_ENDPOINT_KEY);
+        assert!(draft_connection(&state, draft(Some("gone"), same, None)).await.is_err());
+        let (_, key) = draft_connection(&state, draft(None, same, None)).await.unwrap();
+        assert_eq!(key, "");
+        // Testing never changes what is saved.
+        let kept = state.database().unwrap().provider("acme").unwrap().unwrap();
+        assert_eq!((kept.models[0].id.as_str(), kept.verified), ("old", true));
+    }
 }

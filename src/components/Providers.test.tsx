@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { Providers } from './Providers';
@@ -15,6 +15,7 @@ const apiMocks = vi.hoisted(() => ({
   listProviderModels: vi.fn(),
   testProviderInference: vi.fn(),
   probeModelTools: vi.fn(),
+  probeModelToolsDraft: vi.fn(),
 }));
 vi.mock('../lib/api', () => ({
   api: apiMocks,
@@ -492,13 +493,100 @@ it('keeps configured controls, capacities and tool choices when refreshing model
   await vi.waitFor(() => expect(apiMocks.saveProvider).toHaveBeenCalledWith(expect.objectContaining({ models: [expect.objectContaining({ contextLength: 8192, maxOutputTokens: 1024, toolSupport: 'unsupported', supportsImages: false, controls })] })));
 });
 
-it('runs a tool-calling probe from the model row and shows the result', async () => {
-  apiMocks.probeModelTools.mockResolvedValue({ verified: true, supported: true, detail: 'Model emitted report_probe(value=ok) as a tool call.', probedAt: '1' });
+it('tests tool calling against the endpoint and key in the form, not the saved ones', async () => {
+  apiMocks.probeModelToolsDraft.mockResolvedValue({ verified: true, supported: true, detail: 'Model emitted report_probe(value=ok) as a tool call.', probedAt: '1' });
   renderProviders([verified]);
   await userEvent.click(screen.getByRole('button', { name: 'Edit' }));
-  await userEvent.click(await screen.findByRole('button', { name: 'Test model 1 tool calling' }));
-  expect(apiMocks.probeModelTools).toHaveBeenCalledWith('prov-1', 'acme-1');
+  const probe = () => userEvent.click(screen.getByRole('button', { name: 'Test model 1 tool calling' }));
+  await probe();
+  expect(apiMocks.probeModelToolsDraft).toHaveBeenLastCalledWith(expect.objectContaining({
+    id: 'prov-1', baseUrl: 'https://api.example.com/v1', apiKey: null, models: [expect.objectContaining({ id: 'acme-1', contextLength: 8192 })],
+  }), 'acme-1');
   expect(await screen.findByText(/Tool calls verified/)).toBeVisible();
+
+  // An answer from the previous endpoint says nothing about the new one.
+  await userEvent.type(screen.getByLabelText('API base URL'), '/next');
+  expect(screen.queryByText(/Tool calls verified/)).toBeNull();
+  await probe();
+  expect(await screen.findByText(/saved key will not be sent/)).toBeVisible();
+  expect(apiMocks.probeModelToolsDraft).toHaveBeenCalledTimes(1);
+  await userEvent.type(screen.getByLabelText('API key'), 'sk-next');
+  await probe();
+  expect(apiMocks.probeModelToolsDraft).toHaveBeenLastCalledWith(expect.objectContaining({ baseUrl: 'https://api.example.com/v1/next', apiKey: 'sk-next' }), 'acme-1');
+  expect(apiMocks.probeModelTools).not.toHaveBeenCalled();
+  expect(apiMocks.saveProvider).not.toHaveBeenCalled();
+});
+
+it('ignores a tool check that finishes after the endpoint was edited', async () => {
+  let finish!: (value: unknown) => void;
+  apiMocks.probeModelToolsDraft.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  renderProviders([verified]);
+  await userEvent.click(screen.getByRole('button', { name: 'Edit' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Test model 1 tool calling' }));
+  expect(screen.getByRole('button', { name: 'Test model 1 tool calling' })).toBeDisabled();
+  await userEvent.type(screen.getByLabelText('API base URL'), 'x');
+  await act(async () => finish({ verified: true, supported: true, detail: 'late', probedAt: '1' }));
+  expect(screen.queryByText(/Tool calls verified/)).toBeNull();
+  expect(screen.getByRole('button', { name: 'Test model 1 tool calling' })).toBeEnabled();
+});
+
+it('never hides a model that was added or edited, whatever the limit and search say', async () => {
+  renderProviders([{ ...verified, models: Array.from({ length: 25 }, (_, index) => ({ ...verified.models[0], id: `model-${index}` })) }]);
+  await userEvent.click(screen.getByRole('button', { name: 'Edit' }));
+  const add = screen.getByRole('button', { name: 'Add model ID' });
+  for (let count = 0; count < 21; count++) fireEvent.click(add);
+  expect(screen.getByLabelText('Model 26 ID')).toBeInTheDocument();
+  expect(screen.getByLabelText('Model 46 ID')).toHaveFocus();
+  expect(screen.queryByLabelText('Model 21 ID')).toBeNull();
+  expect(screen.getByText('Showing 41 of 46 models. Search to find another model.')).toBeInTheDocument();
+
+  fireEvent.change(screen.getByLabelText('Find model to edit'), { target: { value: 'model-24' } });
+  const row = screen.getByLabelText('Model 25 ID');
+  row.focus();
+  fireEvent.change(row, { target: { value: '' } });
+  fireEvent.change(row, { target: { value: 'renamed' } });
+  expect(screen.getByLabelText('Model 25 ID')).toHaveFocus();
+  fireEvent.change(screen.getByLabelText('Find model to edit'), { target: { value: 'model-3' } });
+  expect(screen.getByLabelText('Model 25 ID')).toHaveValue('renamed');
+  expect(screen.getByLabelText('Model 4 ID')).toHaveValue('model-3');
+});
+
+it('keeps image support when a test reports a model without a context length', async () => {
+  apiMocks.testProviderDraft.mockResolvedValue({ verified: true, modelListSupported: true, models: ['acme-1'], message: 'Connection verified.' });
+  apiMocks.listProviderModelsDraft.mockResolvedValue([{ ...verified.models[0], contextLength: null, supportsImages: false }]);
+  renderProviders([{ ...verified, models: [{ ...verified.models[0], contextLength: null, supportsImages: true }] }]);
+  await userEvent.click(screen.getByRole('button', { name: 'Edit' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Test connection' }));
+  expect(await screen.findByRole('status')).toHaveTextContent('Connection verified');
+  expect(screen.getByLabelText('Model 1 image support')).toBeChecked();
+  await userEvent.click(screen.getByRole('button', { name: 'Fetch models' }));
+  expect(await screen.findByText(/found 1 model/)).toBeInTheDocument();
+  expect(screen.getByLabelText('Model 1 image support')).toBeChecked();
+});
+
+it('checks new models a few at a time after saving, and says what is not saved', async () => {
+  let running = 0;
+  let most = 0;
+  apiMocks.saveProvider.mockResolvedValue(verified);
+  apiMocks.probeModelTools.mockImplementation(async () => {
+    most = Math.max(most, ++running);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    running--;
+    throw new Error('offline');
+  });
+  renderProviders([verified]);
+  await userEvent.click(screen.getByRole('button', { name: 'Edit' }));
+  expect(screen.getByRole('button', { name: 'Test connection' }).title).toMatch(/Nothing is saved/);
+  expect(screen.getByRole('button', { name: 'Fetch models' }).title).toMatch(/Nothing is saved/);
+  for (let index = 2; index < 10; index++) {
+    fireEvent.click(screen.getByRole('button', { name: 'Add model ID' }));
+    fireEvent.change(screen.getByLabelText(`Model ${index} ID`), { target: { value: ` new-${index} ` } });
+  }
+  await userEvent.click(screen.getByRole('button', { name: 'Save provider' }));
+  await vi.waitFor(() => expect(screen.queryByLabelText('Provider name')).toBeNull());
+  expect(apiMocks.probeModelTools).toHaveBeenCalledTimes(8);
+  expect(apiMocks.probeModelTools).toHaveBeenCalledWith('prov-1', 'new-2');
+  expect(most).toBe(3);
 });
 
 it('lists usable models first and keeps unconfigured ones behind one button', async () => {

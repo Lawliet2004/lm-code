@@ -16,7 +16,11 @@ Opening a long thread loads its latest 60 turns. Load earlier turns to read furt
 
 ## Save or branch from a reply
 
-Use the bookmark icon on a prompt or reply and enter a name. The command palette lists bookmarks for the open thread. Bookmark labels and message IDs stay on this device.
+Use the bookmark icon on a prompt or reply and enter a name. The command palette lists bookmarks for the open thread and finds the ones of other threads when you type. Bookmark labels and message IDs stay on this device.
+
+**Browse bookmarks** in the command palette lists the bookmarks of every thread. It searches their names, the message text, and thread and project names. Open, rename or remove a bookmark there. Threads in the Trash and side chats are left out. A bookmark whose message was deleted can only be removed.
+
+The notebook icon beside it is different: it saves a summary you edit to [project memory](LOCAL_CODE_SEARCH.md).
 
 - **Export bookmarked messages** saves the selected messages from the current thread.
 - **Export project threads and tool history** excludes side chats and Trash. Review tool output before sharing a file.

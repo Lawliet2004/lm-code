@@ -222,20 +222,19 @@ describe('recovering active responses', () => {
     Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: function(this: HTMLDialogElement) { this.open = true; } });
     try {
     let snapshots: ActiveRunSnapshot[] = [{ conversationId: 'chat', instanceId: 'run-1', phase: 'running', cancellationRequested: false,
-      state: 'awaiting_approval', activity: 'Waiting for approval', approvals: [{ id: 'approval-1', connector: 'Workspace', name: 'write', arguments: { path: 'app.tsx' } }] }];
+      state: 'awaiting_approval', activity: 'Waiting for approval', approvals: [{ id: 'approval-1', connector: 'Workspace', name: 'write_file', arguments: { path: 'app.tsx' } }] }];
     let saved: Message[] = [{ id: 'message', conversationId: 'chat', role: 'user', content: 'Export this message', reasoning: '', status: 'complete', createdAt: 0 },
       { id: 'response', conversationId: 'chat', role: 'assistant', content: 'Partial response', reasoning: '', status: 'streaming', createdAt: 1 }];
     mocks.listActiveRuns.mockImplementation(async () => snapshots);
     mocks.messages.mockImplementation(async () => saved);
     render(<App />);
     await userEvent.click(await screen.findByRole('button', { name: 'Saved chat' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Allow Workspace to run this tool?' });
-    expect(dialog).toHaveTextContent('Workspace');
+    expect(await screen.findByRole('dialog', { name: 'Write app.tsx?' })).toBeInTheDocument();
     expect(await screen.findByText('Input needed')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Allow once' }));
     expect(mocks.resolveToolApproval).toHaveBeenCalledWith('approval-1', true);
     snapshots = [{ ...snapshots[0], state: 'generating', approvals: [] }];
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Allow Workspace to run this tool?' })).not.toBeInTheDocument(), { timeout: 2500 });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Write app.tsx?' })).not.toBeInTheDocument(), { timeout: 2500 });
     expect(await screen.findByText('Partial response')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Stop response' }));
     expect(mocks.cancelGeneration).toHaveBeenCalledWith('chat');
@@ -1157,8 +1156,9 @@ describe('independent running conversations', () => {
       f.channels.get('one')!({ messageId: '', content: '', reasoning: '', item: { ...base, id: 'typed-delta', seq: 2, eventType: 'item.delta', payload: { itemId: 'thought-one', delta: { text: 'Checking the evidence.' } } } });
       f.channels.get('one')!({ messageId: 'one-answer', content: '', reasoning: 'Checking the evidence.' });
     });
-    const reasoning = screen.getByLabelText('Reasoning in progress');
+    const reasoning = screen.getByLabelText('Thinking');
     expect(reasoning).toBeInTheDocument();
+    expect(reasoning).toHaveTextContent('Checking the evidence.');
     fireEvent.click(reasoning);
     expect(screen.getByText('Checking the evidence.')).toBeInTheDocument();
     await act(async () => f.finish.get('one')!());
@@ -1377,14 +1377,14 @@ describe('independent running conversations', () => {
       await act(async () => f.channels.get('one')!({ messageId: '', content: '', reasoning: '', approval: approval('approve-one') }));
       expect(screen.getByText('Thread: Draft document')).toBeInTheDocument();
       await act(async () => f.channels.get('two')!({ messageId: '', content: '', reasoning: '', approval: { ...approval('approve-two'), closed: true } }));
-      expect(screen.queryByRole('dialog', { name: 'Allow Workspace to run this tool?' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('dialog', { name: 'Write report.md?' })).not.toBeInTheDocument();
       await userEvent.click(screen.getByRole('button', { name: 'Research notes' }));
       expect(screen.getByText('Thread: Research notes')).toBeInTheDocument();
       await act(async () => f.channels.get('two')!({ messageId: '', content: '', reasoning: '', approval: approval('approve-two-next') }));
       fireEvent.click(screen.getByRole('button', { name: 'Allow once' }));
       await waitFor(() => expect(mocks.resolveToolApproval).toHaveBeenCalledWith('approve-one', true));
       await act(async () => f.channels.get('one')!({ messageId: '', content: '', reasoning: '', approval: { ...approval('approve-one'), closed: true } }));
-      expect(screen.queryByRole('dialog', { name: 'Allow Workspace to run this tool?' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('dialog', { name: 'Write report.md?' })).not.toBeInTheDocument();
       await userEvent.click(screen.getByRole('button', { name: 'Draft document' }));
       expect(screen.getByText('Thread: Draft document')).toBeInTheDocument();
       // A delayed close for the previous session cannot dismiss this dialog.

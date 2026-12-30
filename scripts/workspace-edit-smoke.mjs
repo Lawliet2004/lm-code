@@ -1,4 +1,5 @@
 import { chromium, expect } from '@playwright/test';
+import { startThread, waitForApproval } from './smoke-tools.mjs';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -24,27 +25,16 @@ try {
   await invoke('save_preferences', { preferences: { ...originalPreferences, temperature: 0, maxTokens: 2048 } });
   await invoke('set_workspace', { path: folder });
   await page.reload();
-  await page.getByRole('button', { name: 'New thread', exact: true }).click();
-  const picker = page.locator('.tool-picker');
-  if (await picker.getAttribute('open') === null) await picker.locator('summary').first().click();
-  // The picker only enables workspace selection once the saved workspace
-  // path has loaded; stale UI state after reload keeps it disabled briefly.
-  await expect(page.getByRole('checkbox', { name: 'Workspace files', exact: true })).toBeEnabled({ timeout: 30000 });
-  await page.getByRole('checkbox', { name: 'Workspace files', exact: true }).check();
-  await expect(picker.locator('summary').first()).toContainText('5/32 enabled');
+  await startThread(page, { sources: ['Workspace files'] });
 
   // Turn 1: approved edit applies exactly. Approvals arrive through the
   // native dialog; allow every prompt and verify the resulting audits.
   await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Use read_file once to read note.txt. Then use edit_file exactly once to replace the_old_phrase with the_new_phrase, using the sha256 from your read. Reply briefly when done.');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   for (let index = 0; index < 4; index++) {
-    const dialog = page.getByRole('dialog');
-    try {
-      await expect(dialog).toBeVisible({ timeout: 180000 });
-    } catch {
-      break;
-    }
-    const args = JSON.parse(await dialog.locator('pre').first().innerText());
+    const request = await waitForApproval(page).catch(() => null);
+    if (!request) break;
+    const { dialog, args } = request;
     if (args.old_text !== undefined) {
       expect(args.path).toBe('note.txt');
       expect(typeof args.expected_sha256).toBe('string');
@@ -76,13 +66,9 @@ try {
   await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Use read_file once to read locked.txt. Then use edit_file exactly once to replace the_old_phrase with the_new_phrase. If denied, stop and say denied.');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   for (let index = 0; index < 4; index++) {
-    const dialog = page.getByRole('dialog');
-    try {
-      await expect(dialog).toBeVisible({ timeout: 180000 });
-    } catch {
-      break;
-    }
-    const args = JSON.parse(await dialog.locator('pre').first().innerText());
+    const request = await waitForApproval(page).catch(() => null);
+    if (!request) break;
+    const { dialog, args } = request;
     if (args.old_text !== undefined) {
       await dialog.getByRole('button', { name: 'Deny', exact: true }).click();
       await expect(dialog).toHaveCount(0, { timeout: 30000 });

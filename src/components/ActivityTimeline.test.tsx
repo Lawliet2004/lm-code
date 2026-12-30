@@ -1,10 +1,15 @@
-import { render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { ActivityTimeline, activityTools } from './ActivityTimeline';
+import { ToolMessage } from './ConversationTurn';
+import { textBefore } from '../lib/messageStream';
+import { toolOperationId } from '../lib/toolActivity';
 import type { Message, SessionEvent } from '../lib/types';
 const event = (seq: number, eventType: string, payload: unknown, toolCallId?: string, runId = 'run'): SessionEvent => ({ id: String(seq), conversationId: 'chat', runId, seq, eventType, payload, toolCallId, createdAt: seq, ignorable: false });
 const assistant = (status: Message['status'] = 'complete'): Message => ({ id: 'answer', conversationId: 'chat', role: 'assistant', status, content: 'Answer first.', reasoning: 'Private thought.', createdAt: 1 });
 const props = { renderMessage: (m: Message) => <p>{m.content}</p>, renderTool: (m: Message) => <p>{JSON.parse(m.content).request.name}</p> };
+/** The rows people see, for tests about wording and about one row staying put. */
+const real = { ...props, renderTool: (m: Message) => <ToolMessage message={m} /> };
 it('attaches a running shell handle to its call before the tool returns', () => {
   const first = event(1, 'tool_call', { name: 'shell_run' }, 'shell');
   const other = event(2, 'tool_call', { name: 'shell_run' }, 'shell', 'different-run');
@@ -17,25 +22,25 @@ it('attaches a running shell handle to its call before the tool returns', () => 
 });
 it('puts collapsed reasoning and activity before the final answer', () => {
   const { container } = render(<ActivityTimeline {...props} messages={[assistant()]} events={[event(1, 'tool_call', { name: 'web_search' }, 's'), event(2, 'tool_result', { name: 'web_search', result: {} }, 's')]} />);
-  expect(container.textContent).toMatch(/Reasoning.*web_search.*Answer first/s);
+  expect(container.textContent).toMatch(/Thought.*web_search.*Answer first/s);
   expect(screen.getByTestId('turn-reasoning')).not.toHaveAttribute('open');
   expect(screen.getByText('web_search').closest('.activity-summary')).toBeNull();
 });
 it('keeps one reasoning disclosure mounted across streaming and completed replay', () => {
   const view = render(<ActivityTimeline {...props} messages={[assistant('streaming')]} events={[]} />);
   const disclosure = screen.getByTestId('turn-reasoning');
-  fireEvent.click(screen.getByText('Reasoning'));
+  fireEvent.click(screen.getByText('Thought'));
   view.rerender(<ActivityTimeline {...props} messages={[assistant()]} events={[event(1, 'reasoning', { text: 'Private thought.', durationMs: 1234 })]} />);
   expect(screen.getByTestId('turn-reasoning')).toBe(disclosure);
-  expect(screen.getByText('Reasoning · 1.2s')).toBeInTheDocument();
+  expect(screen.getByText('Thought for 1s')).toBeInTheDocument();
 });
 it('respects the reasoning disclosure while streaming and after completion', () => {
   const message = { ...assistant('streaming'), content: '', reasoning: 'First thought' };
   const view = render(<ActivityTimeline {...props} messages={[message]} events={[]} generating />);
   const disclosure = screen.getByTestId('turn-reasoning');
   expect(disclosure).not.toHaveAttribute('open');
-  expect(screen.getByText('First thought')).toHaveClass('reasoning-excerpt');
-  fireEvent.click(screen.getByLabelText('Reasoning in progress'));
+  expect(screen.getByText('First thought')).toHaveClass('activity-detail');
+  fireEvent.click(screen.getByLabelText('Thinking'));
   expect(disclosure).toHaveAttribute('open');
   view.rerender(<ActivityTimeline {...props} messages={[{ ...message, reasoning: 'First thought and more' }]} events={[]} generating />);
   expect(disclosure).toHaveAttribute('open');
@@ -46,8 +51,8 @@ it('preserves reasoning from each assistant message without duplicating journal 
   const first = { ...assistant(), id: 'first', reasoning: 'First investigation' };
   const second = { ...assistant(), id: 'second', reasoning: 'Second investigation' };
   render(<ActivityTimeline {...props} messages={[first, second]} events={[event(1, 'reasoning', { text: 'First investigation' })]} />);
-  fireEvent.click(screen.getByText('Reasoning'));
-  fireEvent.click(screen.getByText('Reasoning'));
+  fireEvent.click(screen.getByText('Thought'));
+  fireEvent.click(screen.getByText('Thought'));
   expect(screen.getByText('First investigation')).toBeInTheDocument();
   expect(screen.getByText('Second investigation')).toBeInTheDocument();
 });
@@ -132,7 +137,7 @@ it('interleaves recorded reasoning rounds with the actions they precede', () => 
   ];
   const { container } = render(<ActivityTimeline {...props} messages={[message]} events={events} />);
   for (const disclosure of screen.getAllByTestId('turn-reasoning')) fireEvent.click(disclosure.querySelector('summary')!);
-  expect(container.textContent).toMatch(/Reasoning · 1.2s.*First thought.*Inspecting.*read_file.*Reasoning · 2.3s.*Second thought.*Fixed/s);
+  expect(container.textContent).toMatch(/Thought for 1s.*First thought.*Inspecting.*read_file.*Thought for 2s.*Second thought.*Fixed/s);
   expect(screen.getAllByTestId('turn-reasoning')).toHaveLength(2);
 });
 
@@ -144,11 +149,10 @@ it('renders typed live reasoning in order and uses the same result on replay', (
   const tool = event(4, 'tool_call', { name: 'read_file' }, 'read');
   const view = render(<ActivityTimeline {...props} messages={[message]} events={[started, delta]} generating />);
   const disclosure = screen.getByTestId('turn-reasoning');
-  expect(screen.getByLabelText('Reasoning in progress')).toBeInTheDocument();
   view.rerender(<ActivityTimeline {...props} messages={[{ ...message, status: 'complete' }]} events={[tool, done, delta, started, delta]} />);
   expect(screen.getByTestId('turn-reasoning')).toBe(disclosure);
   fireEvent.click(disclosure.querySelector('summary')!);
-  expect(view.container.textContent).toMatch(/Reasoning · 1.2s.*First thought.*read_file.*Inspecting/s);
+  expect(view.container.textContent).toMatch(/Thought for 1s.*First thought.*read_file.*Inspecting/s);
   expect(screen.getAllByTestId('turn-reasoning')).toHaveLength(1);
 });
 
@@ -158,24 +162,34 @@ it('uses complete legacy reasoning when a typed journal item never finished', ()
   const delta = event(2, 'item.delta', { itemId: 'thought', delta: { text: 'A partial' } });
   const legacy = event(3, 'reasoning', { text: 'A complete thought.', durationMs: 400 });
   render(<ActivityTimeline {...props} messages={[message]} events={[started, delta, legacy]} />);
-  expect(screen.getByText('Reasoning · 0.4s')).toBeInTheDocument();
+  expect(screen.getByText('Thought briefly')).toBeInTheDocument();
   expect(screen.getAllByTestId('turn-reasoning')).toHaveLength(1);
   expect(screen.queryByText('A partial')).not.toBeInTheDocument();
 });
 
-it('shows a tool request while arguments are being written, then hands off to the recorded call', () => {
+it('keeps one row from the first words of a call to its result', () => {
   const message = { ...assistant('streaming'), content: '', reasoning: '' };
-  const start = event(1, 'item.started', { item: { id: 'draft', runId: 'run', round: 0, kind: 'tool', status: 'running', startedAt: 1, payload: { phase: 'preparing', name: 'workspace_edit_file', arguments: {} } } });
-  const update = event(2, 'item.updated', { itemId: 'draft', payload: { phase: 'preparing', name: 'workspace_edit_file', callId: 'call', arguments: { path: 'src/App.tsx' } } });
-  const end = event(3, 'item.completed', { itemId: 'draft', status: 'completed', endedAt: 4 });
-  const call = event(4, 'tool_call', { name: 'edit_file', arguments: { path: 'src/App.tsx' } }, 'call');
-  const view = render(<ActivityTimeline {...props} messages={[message]} events={[start]} generating />);
-  expect(screen.getByText('Preparing edit')).toBeInTheDocument();
-  view.rerender(<ActivityTimeline {...props} messages={[message]} events={[start, update]} generating />);
-  expect(screen.getByText('src/App.tsx')).toBeInTheDocument();
-  view.rerender(<ActivityTimeline {...props} messages={[message]} events={[start, update, end, call]} generating />);
-  expect(screen.queryByText('Preparing edit')).not.toBeInTheDocument();
-  expect(screen.getByText('edit_file')).toBeInTheDocument();
+  const draft = (seq: number, args: object) => event(seq, seq === 1 ? 'item.started' : 'item.updated', seq === 1
+    ? { item: { id: 'draft', runId: 'run', round: 0, kind: 'tool', status: 'running', startedAt: 1, payload: { name: 'workspace_edit_file', callId: 'call', arguments: args } } }
+    : { itemId: 'draft', payload: { name: 'workspace_edit_file', callId: 'call', arguments: args } });
+  const events = [
+    draft(1, {}),
+    draft(2, { path: 'src/App.tsx' }),
+    // The request is complete before the journal knows about the call.
+    event(3, 'item.completed', { itemId: 'draft', status: 'completed', endedAt: 4 }),
+    event(4, 'tool_call', { name: 'workspace_edit_file', arguments: { path: 'src/App.tsx' } }, 'call'),
+    event(5, 'tool_result', { name: 'edit_file', result: { data: { path: 'src/App.tsx', diff: '@@ -1 +1,2 @@\n-old\n+new\n+line' } } }, 'call'),
+  ];
+  const show = (count: number, generating = true) => <ActivityTimeline {...real} messages={[message]} events={events.slice(0, count)} generating={generating} />;
+  const view = render(show(1));
+  const row = screen.getByTestId('command-run-card');
+  const labels = [1, 2, 3, 4, 5].map(count => {
+    view.rerender(show(count));
+    expect(screen.getAllByTestId('command-run-card')).toEqual([row]);
+    return row.querySelector('summary')!.getAttribute('aria-label');
+  });
+  expect(labels).toEqual(['Editing a file', 'Editing src/App.tsx', 'Editing src/App.tsx', 'Editing src/App.tsx', 'Edited src/App.tsx']);
+  expect(row).toHaveTextContent('+2−1');
 });
 
 it('counts the lines of a file while it is being written, without an arrow that opens nothing', () => {
@@ -183,12 +197,32 @@ it('counts the lines of a file while it is being written, without an arrow that 
   const start = event(1, 'item.started', { item: { id: 'draft', runId: 'run', round: 0, kind: 'tool', status: 'running', startedAt: 1, payload: { name: 'write_file', arguments: { path: 'src/new.ts' } } } });
   const update = event(2, 'item.updated', { itemId: 'draft', payload: { name: 'write_file', arguments: { path: 'src/new.ts' }, lines: 1240 } });
   const end = event(3, 'item.completed', { itemId: 'draft', status: 'interrupted', endedAt: 4 });
-  const { container, rerender } = render(<ActivityTimeline {...props} messages={[message]} events={[start, update]} generating />);
-  expect(container.querySelector('.live-tool-row')).toHaveTextContent('Preparing file src/new.ts');
-  expect(container.querySelector('.live-tool-detail')).toHaveTextContent(`${(1240).toLocaleString()} lines`);
-  expect(container.querySelector('.live-tool-row .lucide-chevron-right')).toBeNull();
-  rerender(<ActivityTimeline {...props} messages={[message]} events={[start, update, end]} />);
-  expect(container.querySelector('.live-tool-detail')).toBeNull();
+  const { container, rerender } = render(<ActivityTimeline {...real} messages={[message]} events={[start, update]} generating />);
+  expect(screen.getByLabelText('Writing src/new.ts')).toBeInTheDocument();
+  expect(container.querySelector('.activity-lines')).toHaveTextContent(`${(1240).toLocaleString()} lines`);
+  expect(container.querySelector('.activity-chevron')).toBeNull();
+  rerender(<ActivityTimeline {...real} messages={[message]} events={[start, update, end]} />);
+  expect(container.querySelector('.activity-lines')).toBeNull();
+});
+
+it('keeps a sentence above the call it introduced while neither is recorded yet', () => {
+  const answer = (content: string) => [{ ...assistant('streaming'), content, reasoning: '' }];
+  const sentence = 'I will read it first.';
+  const live = (status: Message['status']): Message => ({ ...assistant(), id: toolOperationId('call', 'run', 'step'), role: 'tool', status, reasoning: '', createdAt: 5,
+    content: JSON.stringify({ request: { name: 'read_file', callId: 'call', runId: 'run', stepId: 'step', arguments: { path: 'a.ts' } }, result: {} }) });
+  textBefore.set(live('streaming').id, sentence.length);
+  const view = render(<ActivityTimeline {...props} messages={answer(sentence)} events={[]} generating />);
+  const order = () => view.container.textContent;
+  expect(order()).toBe(sentence);
+  view.rerender(<ActivityTimeline {...props} messages={[...answer(sentence), live('streaming')]} events={[]} generating />);
+  expect(order()).toBe(`${sentence}read_file`);
+  // What the model says next belongs after the call, even before the journal catches up.
+  view.rerender(<ActivityTimeline {...props} messages={[...answer(`${sentence} It is fine.`), live('complete')]} events={[]} generating />);
+  expect(order()).toBe(`${sentence}read_fileIt is fine.`);
+  const recorded = [event(1, 'model_response', { content: sentence, final: false }),
+    { ...event(2, 'tool_call', { name: 'read_file', arguments: { path: 'a.ts' } }, 'call'), stepId: 'step' }];
+  view.rerender(<ActivityTimeline {...props} messages={[...answer(`${sentence} It is fine.`), live('complete')]} events={recorded} generating />);
+  expect(order()).toBe(`${sentence}read_fileIt is fine.`);
 });
 
 it('does not rerender finished steps or notes while the answer streams', () => {
@@ -214,8 +248,9 @@ it('does not rerender finished steps or notes while the answer streams', () => {
 it('does not imply an incomplete tool request executed', () => {
   const start = event(1, 'item.started', { item: { id: 'draft', runId: 'run', round: 0, kind: 'tool', status: 'running', startedAt: 1, payload: { name: 'workspace_edit_file', arguments: { path: 'app.ts' } } } });
   const end = event(2, 'item.completed', { itemId: 'draft', status: 'interrupted', endedAt: 3 });
-  render(<ActivityTimeline {...props} messages={[{ ...assistant(), reasoning: '' }]} events={[start, end]} />);
-  expect(screen.getByText('Tool request incomplete · not run')).toBeInTheDocument();
+  render(<ActivityTimeline {...real} messages={[{ ...assistant(), reasoning: '' }]} events={[start, end]} />);
+  expect(screen.getByLabelText('Edit app.ts')).toHaveTextContent('Not run');
+  expect(screen.queryByLabelText('Edited app.ts')).toBeNull();
 });
 
 it('keeps an interrupted draft before a later tool call even without reasoning', () => {
@@ -224,8 +259,8 @@ it('keeps an interrupted draft before a later tool call even without reasoning',
   const end = event(2, 'item.completed', { itemId: 'draft', status: 'interrupted', endedAt: 3 });
   const call = event(3, 'tool_call', { name: 'read_file' }, 'read');
   const result = event(4, 'tool_result', { name: 'read_file', result: {} }, 'read');
-  const { container } = render(<ActivityTimeline {...props} messages={[message]} events={[start, end, call, result]} />);
-  expect(container.textContent).toMatch(/Tool request incomplete · not run.*read_file.*Answer first/s);
+  const { container } = render(<ActivityTimeline {...real} messages={[message]} events={[start, end, call, result]} />);
+  expect(container.textContent).toMatch(/Edit app\.ts.*Not run.*Read.*Answer first/s);
 });
 
 it('does not group exploration across an unfinished tool request', () => {
@@ -236,8 +271,8 @@ it('does not group exploration across an unfinished tool request', () => {
     event(4, 'tool_call', { name: 'read_second', arguments: { path: 'b.ts' } }, 'second'),
     event(5, 'tool_result', { name: 'read_second', result: {} }, 'second')];
   const { container } = render(<ActivityTimeline {...props} messages={[message]} events={events} generating />);
-  expect(container.textContent).toMatch(/read_first.*Preparing edit.*read_second/s);
-  expect(container.querySelector('.activity-summary')).toBeNull();
+  expect(container.textContent).toMatch(/read_first.*workspace_edit_file.*read_second/s);
+  expect(container.querySelector('.activity-batch-toggle')).toBeNull();
 });
 
 it('preserves unrecorded live thought and falls back when journal text conflicts', () => {
@@ -245,10 +280,9 @@ it('preserves unrecorded live thought and falls back when journal text conflicts
   const events = [event(1, 'reasoning', { text: 'First thought.' }), event(2, 'tool_call', { name: 'read_file' }, 'read')];
   const view = render(<ActivityTimeline {...props} messages={[message]} events={events} generating />);
   expect(screen.getAllByTestId('turn-reasoning')).toHaveLength(2);
-  expect(screen.getByLabelText('Reasoning in progress')).toBeInTheDocument();
   view.rerender(<ActivityTimeline {...props} messages={[message]} events={[event(1, 'reasoning', { text: 'Different thought.' })]} generating />);
   expect(screen.getAllByTestId('turn-reasoning')).toHaveLength(1);
-  fireEvent.click(screen.getByText('Reasoning'));
+  fireEvent.click(screen.getByText('Thought'));
   expect(screen.getByText('First thought.Second thought.')).toBeInTheDocument();
   expect(screen.queryByText('Different thought.')).not.toBeInTheDocument();
 });
@@ -272,7 +306,7 @@ it('folds only adjacent successes around errors and approvals and keeps their or
   expect(screen.getByText('bad')).toBeVisible();
   expect(screen.getByText('pending')).toBeVisible();
   const groups = screen.getAllByRole('button');
-  expect(groups.map(group => group.textContent)).toEqual(['Read 2 files', 'Read 2 files']);
+  expect(groups.map(group => group.textContent)).toEqual(['Read 2 filesr1.ts, r2.ts', 'Read 2 filesr4.ts, r5.ts']);
   for (const group of groups) {
     expect(group).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(group);
@@ -341,24 +375,22 @@ it('retires an orphaned journal action after the active session ends', () => {
   expect(screen.getByText('interrupted')).toBeVisible();
 });
 
-it('keeps the last successful steps in place while the next command is prepared', () => {
-  const events = [
-    event(1, 'tool_call', { name: 'read_file', arguments: { path: 'a.ts' } }, 'a'),
-    event(2, 'tool_result', { result: {} }, 'a'),
-    event(3, 'tool_call', { name: 'read_file', arguments: { path: 'b.ts' } }, 'b'),
-    event(4, 'tool_result', { result: {} }, 'b'),
-    event(5, 'item.started', { item: { kind: 'tool', id: 'next', round: 1, runId: 'run', status: 'running', startedAt: 5, payload: { name: 'shell_run' } } }),
-  ];
-  const view = render(<ActivityTimeline {...props} messages={[]} events={events} generating />);
-  expect(screen.getByText('Preparing command')).toBeVisible();
-  expect(screen.queryByRole('button')).toBeNull();
-  const first = screen.getAllByText('read_file')[0];
-  const calls = [...events, event(6, 'item.completed', { itemId: 'next', status: 'completed' }), event(7, 'tool_call', { name: 'shell_run' }, 'cmd')];
-  view.rerender(<ActivityTimeline {...props} messages={[]} events={calls} generating />);
-  expect(screen.getAllByText('read_file')[0]).toBe(first);
-  expect(screen.getByRole('button', { name: 'Read 2 files' })).toHaveAttribute('aria-expanded', 'false');
-  view.rerender(<ActivityTimeline {...props} messages={[]} events={[...calls, event(8, 'tool_result', { result: { exitCode: 0 } }, 'cmd')]} />);
-  expect(screen.getByRole('button', { name: 'Read 2 files' })).toHaveAttribute('aria-expanded', 'false');
+it('grows a group in place while the run goes on', () => {
+  const read = (seq: number, id: string) => [event(seq, 'tool_call', { name: 'read_file', arguments: { path: `${id}.ts` } }, id), event(seq + 1, 'tool_result', { result: {} }, id)];
+  const events = [...read(1, 'a'), ...read(3, 'b'),
+    event(5, 'item.started', { item: { kind: 'tool', id: 'next', round: 1, runId: 'run', status: 'running', startedAt: 5, payload: { name: 'read_file', callId: 'c', arguments: { path: 'c.ts' } } } }),
+    ...read(6, 'c'),
+    event(8, 'tool_call', { name: 'shell_run', arguments: { command: 'npm test' } }, 'cmd'), event(9, 'tool_result', { result: { exitCode: 0 } }, 'cmd')];
+  const view = render(<ActivityTimeline {...props} messages={[]} events={events.slice(0, 4)} generating />);
+  const group = screen.getByRole('button');
+  const labels = [4, 5, 6, 7, 8, 9].map(count => {
+    view.rerender(<ActivityTimeline {...props} messages={[]} events={events.slice(0, count)} generating />);
+    expect(screen.getAllByRole('button')).toEqual([group]);
+    return group.querySelector('.activity-verb')!.textContent;
+  });
+  expect(labels).toEqual(['Read 2 files', 'Reading 3 files', 'Reading 3 files', 'Read 3 files', 'Read 3 files', 'Read 3 files']);
+  expect(group).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.getByText('shell_run')).toBeVisible();
 });
 
 it('folds historical process starts and compactions under a completed timer', () => {
@@ -376,39 +408,46 @@ it('folds historical process starts and compactions under a completed timer', ()
   expect(screen.getByText('shell_run')).toBeVisible();
 });
 
+const step = (index: number, name: string, extra: Partial<Message> = {}, request = {}, result = {}): Message => ({
+  ...assistant(), id: 'row-' + index, role: 'tool', reasoning: '',
+  content: JSON.stringify({ request: { name, arguments: { path: `${index}.ts`, command: name === 'shell_run' ? `run ${index}` : undefined }, ...request }, result }), ...extra,
+});
+
 it('bounds mixed live work, pages its history, and leaves the answer untouched', () => {
-  const tools: Message[] = Array.from({ length: 102 }, (_, index) => ({
-    ...assistant(), id: 'row-' + index, role: 'tool', reasoning: '',
-    content: JSON.stringify({ request: { name: ['read_file', 'edit_file', 'search_content', 'shell_run'][index % 4] }, result: {} }),
-  }));
+  const tools = Array.from({ length: 102 }, (_, index) => step(index, ['read_file', 'edit_file', 'search_content', 'shell_run'][index % 4]));
   const renderTool = (tool: Message) => <p data-tool={tool.id}>{tool.id}</p>;
+  const rows = () => [...view.container.querySelectorAll('[data-tool]')].map(row => row.getAttribute('data-tool'));
   const view = render(<ActivityTimeline {...props} renderTool={renderTool} messages={tools} events={[]} collapseWork generating />);
-  expect(view.container.querySelectorAll('[data-tool]')).toHaveLength(1);
-  expect(screen.getByText('row-101')).toBeVisible();
-  const history = screen.getByRole('button', { name: /101 steps/ });
-  expect(history).toHaveTextContent('26 reads · 25 edits · 25 searches · 25 commands');
+  expect(rows()).toEqual([96, 97, 98, 99, 100, 101].map(index => 'row-' + index));
+  const history = screen.getByRole('button', { name: 'Read 24 files, ran 24 searches, edited 24 files, ran 24 commands' });
   fireEvent.click(history);
-  expect(view.container.querySelectorAll('[data-tool]')).toHaveLength(21);
-  fireEvent.click(screen.getByText('Show 20 more steps'));
+  expect(rows()).toHaveLength(26);
+  fireEvent.click(screen.getByText('Show 20 more'));
   expect(screen.getByText('row-39')).toBeVisible();
   fireEvent.click(history);
   view.rerender(<ActivityTimeline {...props} renderTool={renderTool} messages={[...tools, assistant()]} events={[]} collapseWork workLabel="Worked for 25m" />);
   expect(screen.getByText('Answer first.')).toBeVisible();
-  expect(screen.getByRole('button', { name: 'Worked for 25m · 102 steps' })).toHaveAttribute('aria-expanded', 'false');
-  fireEvent.click(screen.getByText('Worked for 25m · 102 steps'));
-  expect(screen.getByRole('button', { name: /^102 steps/ })).toBeVisible();
+  const work = screen.getByRole('button', { name: 'Worked for 25m · 102 steps' });
+  expect(work).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(work);
+  expect(screen.getByText('row-101')).toBeVisible();
 });
 
-it('keeps decisions, errors, and running calls separate from compact history', () => {
-  const rows: Message[] = Array.from({ length: 7 }, (_, index) => ({
-    ...assistant(), id: 'step-' + index, role: 'tool', reasoning: '',
-    status: index === 6 ? 'streaming' : 'complete',
-    content: JSON.stringify({ request: { name: 'shell_run', decision: index === 5 ? 'pending' : undefined },
-      result: index === 4 ? { isError: true } : {} }),
-  }));
-  render(<ActivityTimeline {...props} renderTool={tool => <p>{tool.id}</p>} messages={rows} events={[]} collapseWork generating />);
-  expect(screen.getByRole('button', { name: /4 steps/ })).toBeVisible();
-  for (const id of [4, 5, 6]) expect(screen.getByText('step-' + id)).toBeVisible();
+it('folds the oldest row as each new one arrives, and never one that needs attention or was opened', () => {
+  const tools = [
+    step(0, 'shell_run'), step(1, 'shell_run', {}, {}, { isError: true }), step(2, 'shell_run'), step(3, 'shell_run'),
+    ...[4, 5, 6, 7, 8].map(index => step(index, 'shell_run')), step(9, 'shell_run', { status: 'streaming' }, { decision: 'pending' }),
+  ];
+  const renderTool = (tool: Message) => <details data-tool={tool.id}><summary>{tool.id}</summary></details>;
+  const show = (count: number) => <ActivityTimeline {...props} renderTool={renderTool} messages={tools.slice(0, count)} events={[]} collapseWork generating />;
+  const view = render(show(6));
+  const rows = () => [...view.container.querySelectorAll('[data-tool], .activity-history > button')].map(row => row.getAttribute('data-tool')?.replace('row-', '') ?? row.textContent);
+  expect(rows()).toEqual(['0', '1', '2', '3', '4', '5']);
+  view.rerender(show(7));
+  expect(rows()).toEqual(['Ran 1 command', '1', '2', '3', '4', '5', '6']);
+  fireEvent.click(screen.getByText('row-3'));
+  view.rerender(show(10));
+  expect(rows()).toEqual(['Ran 1 command', '1', 'Ran 1 command', '3', '4', '5', '6', '7', '8', '9']);
 });
 
 it('separates progress notes from the answer when a long turn loaded without its start', () => {
@@ -439,4 +478,45 @@ it('reveals a search hit inside collapsed long activity and keeps it accessible'
   expect(screen.getByText('tool-32')).toBeVisible();
   view.rerender(timeline());
   expect(screen.getByText('tool-32')).toBeVisible();
+});
+
+it('folds away an answer the run took back, and shows new text at once', () => {
+  vi.useFakeTimers();
+  try {
+    const answer = (content: string): Message => ({ id: 'a', conversationId: 'c', role: 'assistant', content, reasoning: '', status: 'streaming', createdAt: 0 });
+    const show = (content: string, generating = true) => <ActivityTimeline collapseWork generating={generating} events={[]} messages={[answer(content)]}
+      renderMessage={message => <p data-testid="answer">{message.content}</p>} renderTool={() => null} />;
+    const view = render(show('All done.'));
+    const text = () => screen.getByTestId('answer').textContent;
+    const folding = () => view.container.querySelector('.turn-answer')!.hasAttribute('data-withdrawn');
+    view.rerender(show(''));
+    expect([text(), folding()]).toEqual(['All done.', true]);
+    act(() => { vi.advanceTimersByTime(300); });
+    expect([text(), folding()]).toEqual(['', false]);
+
+    view.rerender(show('Second try'));
+    view.rerender(show(''));
+    expect(folding()).toBe(true);
+    // The next answer does not wait for the last one to finish leaving.
+    view.rerender(show('Third'));
+    expect([text(), folding()]).toEqual(['Third', false]);
+
+    // Text that ends with the run is the saved answer, not a withdrawal.
+    view.rerender(show('', false));
+    expect([text(), folding()]).toEqual(['', false]);
+  } finally { vi.useRealTimers(); }
+});
+
+it('says that the plan is being written, since the plan has no row of its own', () => {
+  const answer: Message = { id: 'a', conversationId: 'chat', role: 'assistant', content: 'I will plan this first.', reasoning: '', status: 'streaming', createdAt: 0 };
+  const draft = (status?: string) => [
+    event(1, 'item.started', { item: { id: 'd', runId: 'run', round: 0, kind: 'tool', status: 'running', startedAt: 0, payload: { callId: 'c', name: 'todo_write', arguments: {} } } }),
+    ...(status ? [event(2, 'item.completed', { itemId: 'd', status, endedAt: 1 })] : []),
+  ];
+  const view = render(<ActivityTimeline {...real} collapseWork generating events={draft()} messages={[answer]} />);
+  expect(screen.getByRole('status')).toHaveTextContent('Updating the plan');
+  expect(view.container.querySelectorAll('.command-run-card')).toHaveLength(0);
+  // Then the answer speaks for itself again.
+  view.rerender(<ActivityTimeline {...real} collapseWork generating events={draft('completed')} messages={[answer]} />);
+  expect(screen.queryByRole('status')).toBeNull();
 });

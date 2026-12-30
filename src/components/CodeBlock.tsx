@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Check, CodeXml, Copy, SquareTerminal, WrapText } from 'lucide-react';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
+import { FileTypeIcon } from './FileTypeIcon';
 import { ensureLanguageLoaded, hasLazyLanguage, highlightCode, languageLabel } from '../lib/highlight';
 
 export interface CodeBlockProps {
@@ -13,6 +14,8 @@ export interface CodeBlockProps {
   streaming?: boolean;
   defaultWrap?: boolean;
   className?: string;
+  /** A file path to show in the header instead of the language. */
+  title?: string;
   /** Accessible label describing this block (default: "<lang> code block"). */
   ariaLabel?: string;
   /** Shown while lines are not wrapped, for blocks up to 2,000 lines. */
@@ -45,7 +48,7 @@ function getSharedCodeBlockObserver(): ResizeObserver | null {
  * escaped in highlightCode, so innerHTML is safe for untrusted source.
  * Copy always returns the exact underlying source, not the rendered markup.
  */
-export const CodeBlock = memo(function CodeBlock({ code, language, actions, streaming = false, defaultWrap = false, className, ariaLabel, lineNumbers = false, firstLine = 1 }: CodeBlockProps) {
+export const CodeBlock = memo(function CodeBlock({ code, language, actions, streaming = false, defaultWrap = false, className, title, ariaLabel, lineNumbers = false, firstLine = 1 }: CodeBlockProps) {
   const { copied, copyError, copyText } = useCopyFeedback();
   const [wrap, setWrap] = useState(defaultWrap);
   const [overflows, setOverflows] = useState(false);
@@ -101,7 +104,7 @@ export const CodeBlock = memo(function CodeBlock({ code, language, actions, stre
   return (
     <div className={`code-block-wrapper${wrap ? ' is-wrap' : ''}${className ? ` ${className}` : ''}`} aria-label={ariaLabel ?? `${label} code block`}>
       <div className="code-block-header">
-        <span className="code-block-lang" data-language={highlighted.language ?? 'plain'}><LanguageIcon size={15} aria-hidden="true" />{label}</span>
+        <span className="code-block-lang" data-language={highlighted.language ?? 'plain'}>{title ? <><FileTypeIcon path={title} size={14} />{title}</> : <><LanguageIcon size={15} aria-hidden="true" />{label}</>}</span>
         <span className="code-block-actions">
           {highlighted.truncated && <span className="code-block-note" title="Highlighting skipped for a large block">plain</span>}
           {actions}

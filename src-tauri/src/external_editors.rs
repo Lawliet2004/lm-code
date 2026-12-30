@@ -1116,14 +1116,6 @@ pub(crate) fn detect_editors_with(env: &DetectionEnv) -> Vec<(DetectedEditor, La
     result
 }
 
-pub fn detect_editors_sync() -> Vec<DetectedEditor> {
-    let env = live_detection_env();
-    detect_editors_with(&env)
-        .into_iter()
-        .map(|(editor, _)| editor)
-        .collect()
-}
-
 pub(crate) fn spawn_editor_command(launch: &LaunchCommand, target: &Path) -> Result<(), String> {
     let mut cmd = match launch {
         LaunchCommand::Binary { executable, args } => {
@@ -1170,8 +1162,8 @@ pub(crate) fn spawn_editor_command(launch: &LaunchCommand, target: &Path) -> Res
 fn cached_live_editors(force_refresh: bool) -> Vec<(DetectedEditor, LaunchCommand)> {
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
-    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<(DetectedEditor, LaunchCommand)>)>>> =
-        OnceLock::new();
+    type CachedEditors = Option<(Instant, Vec<(DetectedEditor, LaunchCommand)>)>;
+    static CACHE: OnceLock<Mutex<CachedEditors>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(None));
     if !force_refresh {
         if let Ok(guard) = cache.lock() {

@@ -202,6 +202,44 @@ impl Store {
         Ok(found)
     }
 
+    /// What each bookmark points at. `matched` tells whether the text contains
+    /// `query`, and the excerpt then starts near it. Deleted messages are left
+    /// out, so the caller can tell which bookmarks lost theirs.
+    pub(crate) fn bookmarked_messages(
+        &self,
+        ids: &[String],
+        query: &str,
+    ) -> Result<Vec<Bookmarked>> {
+        let query = query.trim();
+        let needle = (!query.is_empty()).then(|| literal(query)).transpose()?;
+        let sql = format!(
+            "SELECT m.id,m.conversation_id,m.role,m.created_at,{} FROM messages m
+             WHERE m.id IN (SELECT value FROM json_each(?1)) ORDER BY m.created_at DESC,m.rowid DESC",
+            message_text("m.content", true)
+        );
+        let mut stmt = self.connection.prepare_cached(&sql).map_err(db_error)?;
+        let rows = stmt
+            .query_map([serde_json::json!(ids).to_string()], |row| {
+                let content: String = row.get(4)?;
+                let matched = needle
+                    .as_ref()
+                    .is_some_and(|needle| needle.is_match(&content));
+                Ok(Bookmarked {
+                    message_id: row.get(0)?,
+                    conversation_id: row.get(1)?,
+                    role: row.get(2)?,
+                    created_at: row.get(3)?,
+                    excerpt: match &needle {
+                        Some(needle) => build_excerpt(&content, needle),
+                        None => content.chars().take(280).collect(),
+                    },
+                    matched,
+                })
+            })
+            .map_err(db_error)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)
+    }
+
     /// The first readable message and the last four, without files or tools.
     /// Text stops at a size no caller shows in full.
     pub(crate) fn conversation_excerpts(&self, id: &str) -> Result<Vec<Excerpt>> {
@@ -233,6 +271,17 @@ impl Store {
 pub struct Found {
     pub message_id: String,
     pub count: usize,
+}
+
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bookmarked {
+    pub message_id: String,
+    pub conversation_id: String,
+    pub role: String,
+    pub created_at: i64,
+    pub excerpt: String,
+    pub matched: bool,
 }
 
 #[derive(Debug, PartialEq, serde::Serialize)]
@@ -292,6 +341,42 @@ mod tests {
             assert!(result[0].excerpt.contains("ÉCOLE"));
         }
         assert!(store.search_sessions("привет?", 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn bookmarks_are_found_by_text_in_every_thread_without_file_data() {
+        let store = Store::open_memory().unwrap();
+        let a = store.create_conversation().unwrap().id;
+        let b = store.create_conversation().unwrap().id;
+        let long = format!("{} École deploy steps", "x".repeat(600));
+        let first = store
+            .append_message(&a, "assistant", &long, "complete")
+            .unwrap()
+            .id;
+        let file = r#"{"kind":"lmcode-attachments-v1","text":"See the photo","attachments":[{"name":"a.png","content":"","imageUrl":"data:image/png;base64,QUJD"}]}"#;
+        let second = store
+            .append_message(&b, "user", file, "complete")
+            .unwrap()
+            .id;
+        store
+            .append_message(&b, "assistant", "école, not bookmarked", "complete")
+            .unwrap();
+        let ids = [first.clone(), second.clone(), "deleted".to_string()];
+
+        let all = store.bookmarked_messages(&ids, " ").unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|row| !row.matched));
+        let photo = all.iter().find(|row| row.message_id == second).unwrap();
+        assert_eq!(
+            (photo.conversation_id.as_str(), photo.role.as_str()),
+            (b.as_str(), "user")
+        );
+        assert!(photo.excerpt.starts_with("See the photo") && !photo.excerpt.contains("QUJD"));
+
+        let found = store.bookmarked_messages(&ids, "école").unwrap();
+        let hit = found.iter().find(|row| row.message_id == first).unwrap();
+        assert!(hit.matched && hit.excerpt.contains("École deploy"));
+        assert_eq!(found.iter().filter(|row| row.matched).count(), 1);
     }
 
     #[test]

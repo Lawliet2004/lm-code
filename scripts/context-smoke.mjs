@@ -1,4 +1,5 @@
 import { chromium, expect } from '@playwright/test';
+import { startThread } from './smoke-tools.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -29,10 +30,7 @@ try{
   await expect(page.getByRole('alert')).toHaveCount(0);
   await expect(page.locator('.message-assistant .markdown')).toContainText('OK');
   await invoke('set_workspace',{path:folder});await page.reload();
-  await page.getByRole('button',{name: 'New thread', exact: true}).click();
-  await page.getByRole('combobox',{name:'Permission mode'}).selectOption('autoApprove');
-  await page.locator('.tool-picker > summary').click();
-  await page.getByRole('checkbox',{name:'Workspace files',exact:true}).check();
+  await startThread(page,{sources:['Workspace files'],mode:'autoApprove'});
   await page.getByRole('textbox',{name:'Message',exact:true}).fill('Use read_file once with path long.txt. Read its first line. Do not list files first.');
   await page.getByRole('button',{name:'Send message',exact:true}).click();
   await expect(page.getByRole('alert')).toContainText('Context limit exceeded',{timeout:180000});
