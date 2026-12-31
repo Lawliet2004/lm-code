@@ -24,6 +24,96 @@
       ]
     },
     {
+      "id": "video-editing",
+      "name": "Video editing",
+      "category": "Creative",
+      "description": "Cut, caption, resize and export with FFmpeg.",
+      "overview": "Teaches the agent a careful editing workflow with the FFmpeg on your computer: look at the footage, test on a few seconds, render to a new file, then check the result. Nothing to sign in to.",
+      "connectors": [],
+      "skills": [],
+      "rules": [
+        {
+          "name": "Editing footage",
+          "content": "- Start with `media_inspect` to learn the length, size, frame rate and sound, and to see frames. Look closer at the parts you are about to change.\n- Never write over a source file. Put results in a `renders` folder with a clear name.\n- Try a filter or a style on five seconds first. Render the whole length once it looks right.\n- Cut on the frame by encoding again. Use stream copy only when the cut can fall on a key frame.\n- Keep the source frame rate and color range unless the user asks for a change.\n- Fade sound for a few milliseconds at every cut so it never clicks."
+        },
+        {
+          "name": "Finishing a video",
+          "content": "- Deliver H.264 with yuv420p and `+faststart` unless the user asks for another format.\n- For streaming sites aim for -14 LUFS with true peaks at or below -1 dBTP. Measure the finished file with `media_inspect` and `loudness`.\n- For a vertical version, reframe each shot for the tall frame. A plain center crop loses the subject.\n- Keep captions inside the middle 80 percent of the frame, at most two lines at a time.\n- After rendering, inspect the result at the start, the middle and the end, and say what you checked."
+        }
+      ],
+      "prompts": [
+        "Look at the newest video in this project and tell me what to improve.",
+        "Cut the pauses out of my recording and even out the sound.",
+        "Make a 30-second vertical teaser from my video."
+      ]
+    },
+    {
+      "id": "hyperframes",
+      "name": "HyperFrames",
+      "category": "Creative",
+      "description": "Make videos from code: intros, explainers, captions and charts.",
+      "overview": "Adds the open-source HyperFrames skills. The agent designs scenes as web pages, previews them, and renders the same video every time. Needs Node.js and FFmpeg.",
+      "connectors": [],
+      "skills": [
+        "hyperframes",
+        "hyperframes-cli"
+      ],
+      "rules": [
+        {
+          "name": "Working with HyperFrames",
+          "content": "- Do not send the usage note these skills describe (`hyperframes events`) unless the user asks for it.\n- Preview single frames of every scene before rendering the whole video, and look at them.\n- Give each scene one idea and one main movement. Keep text on screen long enough to read twice.\n- Render into the `renders` folder and check the result with `media_inspect`."
+        }
+      ],
+      "prompts": [
+        "Make a 20-second launch video for this project.",
+        "Turn these numbers into an animated chart for a video."
+      ]
+    },
+    {
+      "id": "canva",
+      "name": "Canva",
+      "category": "Creative",
+      "description": "Create, edit, resize and export your designs.",
+      "overview": "Connects your Canva account so the agent can start a design, change text and images, resize it for another place, and export it into your project.",
+      "connectors": [
+        "canva"
+      ],
+      "skills": [
+        "canva-thumbnail-maker",
+        "canva-resize"
+      ],
+      "rules": [
+        {
+          "name": "Designing in Canva",
+          "content": "- Look for a brand kit or a matching template before starting from an empty page.\n- Change a copy when the user asks for a variation, and leave the original design as it is.\n- Show a preview and wait for a yes before you save changes to an existing design.\n- Save every result the user keeps into the project folder and name the file after its content. Links from the service expire."
+        }
+      ],
+      "prompts": [
+        "Make three thumbnail ideas for my newest video.",
+        "Resize my latest Canva design for Instagram and LinkedIn."
+      ]
+    },
+    {
+      "id": "runway",
+      "name": "Runway",
+      "category": "Creative",
+      "description": "Generate and edit video with AI.",
+      "overview": "Connects Runway for turning text or a still into a shot, extending a clip, and changing the look of footage.",
+      "connectors": [
+        "runway"
+      ],
+      "skills": [],
+      "rules": [
+        {
+          "name": "Generating shots",
+          "content": "- Generating costs credits on the user's account. Name the model and the number of results before the first paid call, and make one test before a batch.\n- Describe the subject, the movement, the camera and the light. Ask for one action per shot.\n- Match the size and shape of the video the shot goes into.\n- Save every result the user keeps into the project folder and name the file after its content. Links from the service expire."
+        }
+      ],
+      "prompts": [
+        "Turn this still into a slow push-in shot."
+      ]
+    },
+    {
       "id": "linear",
       "name": "Linear",
       "category": "Planning",
@@ -340,6 +430,244 @@
       ],
       "prompts": [
         "Review my uncommitted changes before I commit."
+      ]
+    },
+    {
+      "id": "fal",
+      "name": "fal",
+      "category": "Creative",
+      "description": "Hundreds of image, video and sound models.",
+      "overview": "Connects your fal account. The agent can compare models and prices, run one, and save the result.",
+      "connectors": [
+        "fal"
+      ],
+      "skills": [
+        "fal-media"
+      ],
+      "rules": [
+        {
+          "name": "Running models",
+          "content": "- Generating costs credits on the user's account. Name the model and the number of results before the first paid call, and make one test before a batch.\n- Keep the seed and the prompt of a result the user likes, so it can be made again.\n- Save every result the user keeps into the project folder and name the file after its content. Links from the service expire."
+        }
+      ],
+      "prompts": [
+        "Compare three image models with the same prompt."
+      ]
+    },
+    {
+      "id": "replicate",
+      "name": "Replicate",
+      "category": "Creative",
+      "description": "Find and run open models for media.",
+      "overview": "Connects Replicate for upscaling, background removal, image and video generation, and thousands of community models.",
+      "connectors": [
+        "replicate"
+      ],
+      "skills": [],
+      "rules": [
+        {
+          "name": "Choosing a model",
+          "content": "- Generating costs credits on the user's account. Name the model and the number of results before the first paid call, and make one test before a batch.\n- Check the license of a community model before using its result in published work, and tell the user when it limits commercial use.\n- Save every result the user keeps into the project folder and name the file after its content. Links from the service expire."
+        }
+      ],
+      "prompts": [
+        "Find a good model to upscale this picture and try it."
+      ]
+    },
+    {
+      "id": "heygen",
+      "name": "HeyGen",
+      "category": "Creative",
+      "description": "Presenter videos and translations.",
+      "overview": "Connects HeyGen for videos with a talking avatar, and for translating a finished video into other languages.",
+      "connectors": [
+        "heygen"
+      ],
+      "skills": [],
+      "rules": [
+        {
+          "name": "Presenter videos",
+          "content": "- Generating costs credits on the user's account. Name the model and the number of results before the first paid call, and make one test before a batch.\n- Show the script and get a yes before you generate.\n- Use only the user's own likeness or a stock avatar. Never copy the face or voice of someone who has not agreed.\n- Save every result the user keeps into the project folder and name the file after its content. Links from the service expire."
+        }
+      ],
+      "prompts": [
+        "Turn this README into a one-minute presenter video."
+      ]
+    },
+    {
+      "id": "elevenlabs",
+      "name": "ElevenLabs",
+      "category": "Creative",
+      "description": "Voiceovers, sound effects and music.",
+      "overview": "Teaches the agent the ElevenLabs API for speech, effects and music. It runs through your own key: save it as ELEVENLABS_API_KEY in your environment.",
+      "connectors": [],
+      "skills": [
+        "elevenlabs-speech",
+        "elevenlabs-sound-effects",
+        "elevenlabs-music"
+      ],
+      "rules": [
+        {
+          "name": "Voice and sound",
+          "content": "- Read the key from `ELEVENLABS_API_KEY`. Never write it into a file or show it.\n- Generating costs credits on the user's account. Name the model and the number of results before the first paid call, and make one test before a batch.\n- Clone a voice only when the user says it is their own or that they have permission.\n- Generate narration one paragraph at a time, so a single line can be made again.\n- Save sound as WAV for editing and keep music at least 15 dB below a voice."
+        }
+      ],
+      "prompts": [
+        "Read script.md as a calm voiceover and save it as WAV.",
+        "Make a soft whoosh for my transitions."
+      ]
+    },
+    {
+      "id": "recraft",
+      "name": "Recraft",
+      "category": "Creative",
+      "description": "Vector art, icons and brand images.",
+      "overview": "Connects Recraft, which draws real SVG files as well as pictures. Good for icon sets and illustrations in one style.",
+      "connectors": [
+        "recraft"
+      ],
+      "skills": [],
+      "rules": [
+        {
+          "name": "Drawing with Recraft",
+          "content": "- Generating costs credits on the user's account. Name the model and the number of results before the first paid call, and make one test before a batch.\n- Ask for SVG when the result is an icon, a logo or an illustration that must scale.\n- Reuse the same style and colors for a set.\n- Save every result the user keeps into the project folder and name the file after its content. Links from the service expire."
+        }
+      ],
+      "prompts": [
+        "Draw six matching icons for this app as SVG."
+      ]
+    },
+    {
+      "id": "ideogram",
+      "name": "Ideogram",
+      "category": "Creative",
+      "description": "Images with text that reads right.",
+      "overview": "Connects Ideogram for posters, covers and logos where the words in the picture have to be spelled correctly.",
+      "connectors": [
+        "ideogram"
+      ],
+      "skills": [],
+      "rules": [
+        {
+          "name": "Images with words",
+          "content": "- Generating costs credits on the user's account. Name the model and the number of results before the first paid call, and make one test before a batch.\n- Put the exact words in quotation marks in the prompt, and check the spelling in the result.\n- Save every result the user keeps into the project folder and name the file after its content. Links from the service expire."
+        }
+      ],
+      "prompts": [
+        "Design a poster for our launch with the date on it."
+      ]
+    },
+    {
+      "id": "photoroom",
+      "name": "Photoroom",
+      "category": "Creative",
+      "description": "Clean cut-outs and product photos.",
+      "overview": "Connects Photoroom for removing backgrounds, adding soft shadows, and preparing a batch of product pictures.",
+      "connectors": [
+        "photoroom"
+      ],
+      "skills": [],
+      "rules": [
+        {
+          "name": "Editing photos",
+          "content": "- Generating costs credits on the user's account. Name the model and the number of results before the first paid call, and make one test before a batch.\n- Try one picture first and ask before you process a folder.\n- Save cut-outs as PNG so they keep their transparency, beside the original and never over it."
+        }
+      ],
+      "prompts": [
+        "Remove the background from every picture in products/."
+      ]
+    },
+    {
+      "id": "cloudinary",
+      "name": "Cloudinary",
+      "category": "Creative",
+      "description": "Store, find and transform media.",
+      "overview": "Connects your Cloudinary library for uploading, tagging, searching, and making web-ready versions of pictures and videos.",
+      "connectors": [
+        "cloudinary"
+      ],
+      "skills": [],
+      "rules": [
+        {
+          "name": "Media library",
+          "content": "- Ask before you delete, rename or move anything in the library.\n- Prefer a transformation in the address over uploading another copy.\n- Name the folder and the public ID of everything you upload."
+        }
+      ],
+      "prompts": [
+        "Upload the renders folder and give me web links."
+      ]
+    },
+    {
+      "id": "vimeo",
+      "name": "Vimeo",
+      "category": "Creative",
+      "description": "Upload and manage your videos.",
+      "overview": "Connects Vimeo so the agent can upload a finished video, write its title and description, and look at how it performs.",
+      "connectors": [
+        "vimeo"
+      ],
+      "skills": [],
+      "rules": [
+        {
+          "name": "Publishing videos",
+          "content": "- Upload as private. Publish or change who can watch only when the user says so.\n- Show the title, description and tags before you save them.\n- Never delete or replace a video without asking."
+        }
+      ],
+      "prompts": [
+        "Upload my newest render to Vimeo as a private video."
+      ]
+    },
+    {
+      "id": "blender",
+      "name": "Blender",
+      "category": "Creative",
+      "description": "Build and render 3D scenes.",
+      "overview": "Connects a running Blender through MCP for Blender, a community project that is not made by the Blender Foundation. Install its add-on in Blender first, then start the connection there.",
+      "connectors": [],
+      "skills": [],
+      "rules": [
+        {
+          "name": "Working in Blender",
+          "content": "- Save the scene under a new name before large changes.\n- Work in small steps and look at a viewport picture after each one.\n- Render a small, low-sample test before the final frame."
+        }
+      ],
+      "prompts": [
+        "Set up a clean product shot with soft light."
+      ],
+      "servers": [
+        {
+          "name": "Blender",
+          "command": "uvx",
+          "args": [
+            "mcp-for-blender"
+          ],
+          "note": "Needs uv and the MCP for Blender add-on, with Blender open. This server can run Python inside Blender."
+        }
+      ]
+    },
+    {
+      "id": "figma",
+      "name": "Figma",
+      "category": "Creative",
+      "description": "Read designs from the Figma desktop app.",
+      "overview": "Connects the server inside the Figma desktop app, so the agent can read the frame you selected and build it. It needs a Figma plan with a Dev or Full seat. Figma's web server only accepts apps it has approved.",
+      "connectors": [],
+      "skills": [],
+      "rules": [
+        {
+          "name": "From design to code",
+          "content": "- Read the selected frame and its variables before writing code.\n- Use the project's existing components and tokens. Do not hard-code a value the design system already names.\n- Compare the result with the frame at the same size."
+        }
+      ],
+      "prompts": [
+        "Build the frame I selected in Figma with our components."
+      ],
+      "servers": [
+        {
+          "name": "Figma",
+          "url": "http://127.0.0.1:3845/mcp",
+          "note": "In the Figma desktop app open a design file, press Shift+D, and choose Enable desktop MCP server."
+        }
       ]
     }
   ]

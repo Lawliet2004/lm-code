@@ -21,7 +21,7 @@ pub(crate) mod patch;
 #[path = "workspace_search.rs"]
 mod search;
 
-pub const TOOL_COUNT: usize = 30;
+pub const TOOL_COUNT: usize = 31;
 
 pub struct Workspace {
     directory: Dir,
@@ -339,6 +339,8 @@ pub(crate) fn open_file_no_links(
 #[serde(deny_unknown_fields)]
 struct ReadRequest {
     path: String,
+    #[serde(default, rename = "force_full")]
+    _force_full: bool,
     #[serde(default = "first_line")]
     start_line: usize,
     #[serde(default = "default_lines")]
@@ -1656,6 +1658,7 @@ impl Workspace {
             "document_inspect" | "document_read" | "view_image" => {
                 documents::call(&self.directory, name, arguments)
             }
+            "media_inspect" => crate::media::inspect(&self.root, arguments),
             _ => Err("Unknown workspace tool.".into()),
         };
         result.map(|mut value| {
@@ -1823,7 +1826,7 @@ impl Workspace {
     pub fn tools(self: Arc<Self>) -> Vec<crate::connectors::AgentTool> {
         let mut definitions=vec![
             ("list_files","List up to 500 entries in a workspace directory. Use path . for the root.",json!({"path":{"type":"string"}}),vec!["path"]),
-            ("read_file","Read UTF-8 workspace text with line numbers and SHA-256. Use a workspace-relative path and select up to 2000 lines (128 KiB slice, 1 MiB file max).",json!({"path":{"type":"string"},"start_line":{"type":"integer","minimum":1},"line_count":{"type":"integer","minimum":1,"maximum":2000}}),vec!["path"]),
+            ("read_file","Read UTF-8 workspace text with line numbers and SHA-256. Use a workspace-relative path and select up to 2000 lines (128 KiB slice, 1 MiB file max). Use force_full to repeat unchanged lines.",json!({"path":{"type":"string"},"force_full":{"type":"boolean"},"start_line":{"type":"integer","minimum":1},"line_count":{"type":"integer","minimum":1,"maximum":2000}}),vec!["path"]),
             ("read_files","Batch-read 1–16 UTF-8 workspace files or line ranges in one round (128 KiB aggregate output cap). Returns path, sha256, totalLines and line-numbered content per file.",json!({"files":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":4096},"start_line":{"type":"integer","minimum":1},"line_count":{"type":"integer","minimum":1,"maximum":2000}},"required":["path"],"additionalProperties":false}}}),vec!["files"]),
             ("outline","Return compact line-numbered structural symbols (functions, types, classes, components, shaders, CSS rules, headings) plus SHA-256 and totalLines for 1–16 files so you can jump directly to relevant ranges without reading whole files.",json!({"paths":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"string","minLength":1,"maxLength":4096}},"max_symbols_per_file":{"type":"integer","minimum":1,"maximum":500}}),vec!["paths"]),
             ("create_file","Create a new UTF-8 file inside the workspace (up to 1 MiB). Missing parent directories inside the workspace are created automatically. Existing files are never overwritten.",json!({"path":{"type":"string"},"content":{"type":"string"}}),vec!["path","content"]),
@@ -1833,6 +1836,7 @@ impl Workspace {
         definitions.extend(search::definitions());
         definitions.extend(patch::definitions());
         definitions.extend(documents::definitions());
+        definitions.extend(crate::media::definitions());
         definitions.extend(notebook::definitions());
         definitions.into_iter().map(|(name,description,properties,required)| crate::connectors::AgentTool::workspace(self.clone(),crate::connectors::ToolView { name:name.into(),description:description.into(),input_schema:json!({"type":"object","properties":properties,"required":required,"additionalProperties":false}) })).collect()
     }

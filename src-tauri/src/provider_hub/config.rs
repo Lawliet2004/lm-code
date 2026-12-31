@@ -149,8 +149,10 @@ fn migrate_from_legacy(legacy: LegacyExternalHarnessConfig) -> ProviderHubConfig
     let mut instances = Vec::new();
     for driver in ProviderDriverKind::ALL_EXTERNAL {
         let id = driver.id().to_string();
-        if driver == ProviderDriverKind::Acp { continue; }
-        if matches!(driver, ProviderDriverKind::OpenCode | ProviderDriverKind::Copilot)
+        // Pi is connected through a package from npm, so the user adds it.
+        if matches!(driver, ProviderDriverKind::Acp | ProviderDriverKind::Pi) { continue; }
+        // The older settings knew only the first four.
+        if !matches!(driver, ProviderDriverKind::Codex | ProviderDriverKind::Claude | ProviderDriverKind::Grok | ProviderDriverKind::Antigravity)
             && !legacy.connectors.contains_key(&id)
             && resolve_binary(driver.default_binary(), "").is_none()
         {
@@ -183,6 +185,7 @@ fn migrate_from_legacy(legacy: LegacyExternalHarnessConfig) -> ProviderHubConfig
                 },
                 custom_models: old.custom_models.clone(),
                 hidden_models: old.hidden_models.clone(),
+                sign_in: String::new(),
             });
         } else {
             let installed = resolve_binary(driver.default_binary(), "").is_some();
@@ -487,6 +490,7 @@ pub async fn create_instance_async(
         let mut home_path = input.home_path.trim().to_string();
         if home_path.is_empty()
             && input.shadow_home_path.trim().is_empty()
+            && input.driver.separate_sign_ins()
             && cfg.instances.iter().any(|i| i.driver == input.driver)
         {
             home_path = isolated_account_home(&store, &id)?;
@@ -508,6 +512,7 @@ pub async fn create_instance_async(
         approval_mode: input.driver.default_approval_mode().into(),
         custom_models: Vec::new(),
         hidden_models: Vec::new(),
+        sign_in: String::new(),
     };
     cfg.instances.push(inst.clone());
     let saved = save_config_async(state, &cfg).await?;
@@ -719,6 +724,7 @@ pub fn create_instance(
     let mut home_path = input.home_path.trim().to_string();
     if home_path.is_empty()
         && input.shadow_home_path.trim().is_empty()
+        && input.driver.separate_sign_ins()
         && cfg.instances.iter().any(|i| i.driver == input.driver)
     {
         home_path = isolated_account_home(store, &id)?;
@@ -738,6 +744,7 @@ pub fn create_instance(
         approval_mode: input.driver.default_approval_mode().into(),
         custom_models: Vec::new(),
         hidden_models: Vec::new(),
+        sign_in: String::new(),
     };
     cfg.instances.push(inst.clone());
     let saved = save_config(store, vault, &cfg)?;

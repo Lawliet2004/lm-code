@@ -148,6 +148,86 @@ function renderBrandMark(driver: string, size: number, gradId: string) {
         </svg>
       );
 
+    case 'cursor':
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="currentColor"
+          aria-hidden="true"
+          className="ph-driver-icon ph-driver-cursor"
+        >
+          <path fillRule="evenodd" d="M12 2 21 7.1v9.8L12 22 3 16.900V7.100ZM5.3 8.1 12 12v7.700l6.7-11.600Z" />
+        </svg>
+      );
+
+    case 'kiro':
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="currentColor"
+          aria-hidden="true"
+          className="ph-driver-icon ph-driver-kiro"
+        >
+          <path fillRule="evenodd" d="M12 3C8.1 3 5.6 5.9 5.4 9.800c-.1 2.6-.6 4.3-1.5 6-.7 1.3.3 2.4 1.8 2 .7 1.9 2.6 3.2 4.7 3.2 1.4 0 2.5-.5 3.3-1.3.6.5 1.4.7 2.1.5 2.3-.6 3.2-4.6 3.2-9C19 6.1 16.2 3 12 3Zm-.6 5.200c.7 0 1.2.8 1.2 1.800s-.5 1.8-1.2 1.8-1.2-.8-1.2-1.8.5-1.8 1.2-1.800Zm4.2 0c.7 0 1.2.8 1.2 1.800s-.5 1.8-1.2 1.8-1.2-.8-1.2-1.8.5-1.8 1.2-1.800Z" />
+        </svg>
+      );
+
+    case 'fx':
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className="ph-driver-icon ph-driver-fx"
+        >
+          <path d="M12 4.300c-2.7-.7-4.2.8-4.7 3.500L5.5 17.900c-.3 1.6-1.1 2.3-2.7 1.9" />
+          <path d="M4.3 10h6.800M12.8 10l7.4 9.500M20.7 10l-8.9 9.5" />
+        </svg>
+      );
+
+    case 'muse':
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className="ph-driver-icon ph-driver-muse"
+        >
+          <path d="M3.3 15.800c0-5 2.2-9.3 5.1-9.3 2.4 0 3.9 2.4 5.7 5.7 1.7 3 2.9 5.3 4.7 5.3 1.3 0 1.9-1.2 1.9-3.2 0-4.2-1.9-7.8-4.5-7.8-2.2 0-3.7 2.2-5.4 5.2-1.7 3-2.8 5.8-4.8 5.8-1.7 0-2.7-.6-2.7-1.700Z" />
+        </svg>
+      );
+
+    case 'pi':
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="currentColor"
+          aria-hidden="true"
+          className="ph-driver-icon ph-driver-pi"
+        >
+          <path fillRule="evenodd" d="M3 3h13.500v9H12v4.500H7.500V21H3ZM7.5 7.500V12H12V7.500Z" />
+          <path d="M16.5 12H21v9h-4.500Z" />
+        </svg>
+      );
+
     case 'openrouter':
       return (
         <svg

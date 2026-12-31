@@ -140,6 +140,30 @@ export function classifyExternalLink(rawUrl: string): ClassifiedExternalLink | n
     return { kind: 'pr', url, title: `PR #${number}`, number, repo: bbPr[1] };
   }
 
+  // Forgejo and Gitea: /owner/repo/pulls/123
+  const fjPr = /^\/([^/]+\/[^/]+)\/pulls\/(\d+)(?:\/|$)/.exec(path);
+  if (fjPr) {
+    const number = Number(fjPr[2]);
+    return { kind: 'pr', url, title: `PR #${number}`, number, repo: fjPr[1] };
+  }
+
+  // Azure DevOps: /org/project/_git/repo/pullrequest/123 and /org/project/_workitems/edit/123
+  const azPr = /^\/(.+\/_git\/[^/]+)\/pullrequest\/(\d+)(?:\/|$)/.exec(path);
+  if (azPr) {
+    const number = Number(azPr[2]);
+    return { kind: 'pr', url, title: `PR #${number}`, number, repo: azPr[1].replace('/_git', '') };
+  }
+  const azItem = /^\/(.+?)\/_workitems\/edit\/(\d+)(?:\/|$)/.exec(path);
+  if (azItem) {
+    const number = Number(azItem[2]);
+    return { kind: 'issue', url, title: `Issue #${number}`, number, repo: azItem[1] };
+  }
+
+  // Linear and Jira name issues with their team or project: ENG-123
+  const named = parsed.hostname === 'linear.app' ? /^\/[^/]+\/issue\/([A-Z][A-Z0-9]*-(\d+))(?:\/|$)/i.exec(path)
+    : parsed.hostname.endsWith('.atlassian.net') ? /^\/browse\/([A-Z][A-Z0-9_]*-(\d+))(?:\/|$)/i.exec(path) : null;
+  if (named) return { kind: 'issue', url, title: named[1].toUpperCase(), number: Number(named[2]) };
+
   const hostname = parsed.hostname.replace(/^www\./i, '') || 'Browser';
   return { kind: 'browser', url, title: hostname };
 }

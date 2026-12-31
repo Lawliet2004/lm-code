@@ -9,6 +9,8 @@ import { settleMarkdown } from '../lib/liveMarkdown';
 import { mathMarkdown } from '../lib/mathMarkdown';
 import { parseFileHref, parseInlineFileMention, resolveKnownFile } from '../lib/fileLinks';
 import { classifyExternalLink, isPlainPrimaryClick } from '../lib/sidebarLinks';
+import { nativeAvailable } from '../lib/api';
+import { localMediaPath } from '../lib/media';
 import { useSidebarRouter, type SidebarOpenLinkOptions } from '../lib/sidebarContext';
 import { CodeBlock } from './CodeBlock';
 import { FileTypeIcon } from './FileTypeIcon';
@@ -76,6 +78,8 @@ interface MarkdownRenderContext extends Omit<MarkdownViewProps, 'content'> {
 
 const MarkdownContext = createContext<MarkdownRenderContext>({});
 const InsideLinkContext = createContext(false);
+
+const WorkspaceMedia = lazy(() => import('./media/WorkspaceMedia').then(m => ({ default: m.WorkspaceMedia })));
 
 function markdownUrlTransform(url: string): string {
   if (/^file:\/\//i.test(url.trim())) return url.trim();
@@ -153,7 +157,16 @@ const MARKDOWN_COMPONENTS: Components = {
       </InsideLinkContext.Provider>
     );
   },
-  img: function Image({ src, alt }) { const { allowImages } = useContext(MarkdownContext); return allowImages ? <ImageLightbox src={src} alt={alt} /> : <span>{alt || 'Image reference'}</span>; },
+  img: function Image({ src, alt }) {
+    const { allowImages, assistant, onOpenFile, workspacePath } = useContext(MarkdownContext);
+    const sidebar = useSidebarRouter();
+    const root = workspacePath ?? sidebar?.workspacePath;
+    if (!allowImages) return <span>{alt || 'Image reference'}</span>;
+    const path = assistant && root && nativeAvailable ? localMediaPath(src) : null;
+    return path && root
+      ? <Suspense fallback={<span>{alt || path}</span>}><WorkspaceMedia root={root} path={path} alt={alt} onOpenFile={onOpenFile ?? sidebar?.openFile} /></Suspense>
+      : <ImageLightbox src={src} alt={alt} />;
+  },
   table: ({ children }) => <div className="markdown-table-scroll" role="region" aria-label="Table" tabIndex={0}><table>{children}</table></div>,
   pre: function Fence({ children }) {
     const { assistant, allowKnowledgeArtifacts, suppressOpenUi, streaming, getHeadingTitle, onSendPrompt, onOpenCanvas, onOpenCodeSidebar, conversationId, messageId } = useContext(MarkdownContext);

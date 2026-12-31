@@ -7,8 +7,8 @@ export interface SettingsControl {
   keywords: string;
   /** The label as the page shows it, when the search needs a clearer name. */
   text?: string;
-  /** The toggle that hides this control until it is opened. */
-  inside?: string;
+  /** The tabs or toggles that hide this control, from the outside in. */
+  inside?: string | string[];
 }
 
 const on = (page: Page, rows: [label: string, keywords: string, more?: Pick<SettingsControl, 'text' | 'inside'>][]): SettingsControl[] =>
@@ -16,6 +16,10 @@ const on = (page: Page, rows: [label: string, keywords: string, more?: Pick<Sett
 
 const GENERATION = { inside: 'Generation defaults (API providers)' };
 const ADVANCED = { inside: 'Advanced' };
+const FINE = { inside: ['Theme', 'Fine-tune colors'] };
+const BACKGROUND = { inside: 'Background' };
+const TEXT = { inside: 'Text & code' };
+const LAYOUT = { inside: 'Layout & motion' };
 
 /** Labels are matched against the text on the page. A test fails when a page
  * renames a control that is listed here. */
@@ -25,22 +29,24 @@ export const SETTINGS_CONTROLS: SettingsControl[] = [
     ['Project folder', 'workspace directory'],
   ]),
   ...on('appearance', [
-    ['App color', 'accent theme'],
-    ['Base palette', 'theme colors custom'],
-    ['Workspace tint', 'color background'],
-    ['Gloss intensity', 'glass blur shine transparency'],
-    ['Syntax palette', 'code highlighting theme colors'],
-    ['Code font', 'monospace typeface editor terminal'],
-    ['Code size', 'font size editor terminal text'],
-    ['Bold keywords', 'syntax code font weight'],
-    ['Italic comments', 'syntax code font style'],
-    ['Chat font', 'typeface text message composer'],
-    ['Text size', 'font size chat bigger smaller'],
-    ['Interface density', 'compact comfortable spacing'],
-    ['Chat width', 'wide narrow full column'],
-    ['Thinking indicator', 'animation ribbon pulse loader'],
-    ['Reduce motion', 'animations accessibility'],
-    ['Animation speed', 'motion fast slow'],
+    ['Look', 'theme preset style colors graphite indigo forest', { inside: 'Theme' }],
+    ['App color', 'accent theme', { inside: 'Theme' }],
+    ['Base palette', 'theme colors custom', FINE],
+    ['Workspace tint', 'color background', FINE],
+    ['Wallpaper', 'background image picture chat home', BACKGROUND],
+    ['Gloss intensity', 'glass blur shine transparency', BACKGROUND],
+    ['Syntax palette', 'code highlighting theme colors', TEXT],
+    ['Code font', 'monospace typeface editor terminal', TEXT],
+    ['Code size', 'font size editor terminal text', TEXT],
+    ['Bold keywords', 'syntax code font weight', TEXT],
+    ['Italic comments', 'syntax code font style', TEXT],
+    ['Chat font', 'typeface text message composer', TEXT],
+    ['Text size', 'font size chat bigger smaller', TEXT],
+    ['Interface density', 'compact comfortable spacing', LAYOUT],
+    ['Chat width', 'wide narrow full column', LAYOUT],
+    ['Thinking indicator', 'animation ribbon pulse loader', LAYOUT],
+    ['Reduce motion', 'animations accessibility', LAYOUT],
+    ['Animation speed', 'motion fast slow', LAYOUT],
   ]),
   ...on('inference', [
     ['Rich text composer', 'markdown formatting'],
@@ -103,6 +109,8 @@ export const SETTINGS_CONTROLS: SettingsControl[] = [
     ['Computer use', 'desktop control mouse'],
   ]),
   ...on('git', [
+    ['Connected accounts', 'github gitlab bitbucket forgejo gitea codeberg azure devops linear jira token sign in host tracker'],
+    ['Clone repository', 'copy download git url'],
     ['Author name', 'identity commit user'],
     ['Author email', 'identity commit user'],
     ['Check remotes automatically', 'fetch background sync'],
@@ -142,8 +150,8 @@ export function matchControls(query: string, limit = 8): SettingsControl[] {
   return ranked.sort((a, b) => a.misses - b.misses).slice(0, limit).map(item => item.control);
 }
 
-const LABELS = 'label, h2, h3, summary, .preference-title, .projects-row-title, .ph-field-label, #appearance-accent-label';
-const ROWS = '.preference-row, .projects-row, .ph-field-row, .appearance-accent-picker, .va-block';
+const LABELS = 'label, h2, h3, summary, .preference-title, .projects-row-title, .ph-field-label';
+const ROWS = '.preference-row, .projects-row, .ph-field-row, .appearance-block, .va-block';
 const INPUTS = 'input:not([type="hidden"]), select, textarea, button';
 
 /** The label's own words, without the options or badges inside it. */
@@ -159,10 +167,11 @@ export function findControl(root: Element, control: SettingsControl): { row: HTM
     const row = label.closest<HTMLElement>(ROWS) ?? label;
     return { row, input: label instanceof HTMLLabelElement && label.control || row.querySelector<HTMLElement>(INPUTS) };
   }
-  if (control.inside) {
-    const toggle = Array.from(root.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]'))
-      .find(button => button.textContent?.trim() === control.inside);
-    toggle?.click();
+  for (const name of [control.inside ?? []].flat()) {
+    const toggle = Array.from(root.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"], [role="tab"][aria-selected="false"]'))
+      .find(button => button.textContent?.trim() === name);
+    // The page changes first. The caller then looks for the next one.
+    if (toggle) { toggle.click(); break; }
   }
   return undefined;
 }

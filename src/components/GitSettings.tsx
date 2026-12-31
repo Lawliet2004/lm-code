@@ -10,7 +10,11 @@ import { api, errorMessage, nativeAvailable } from '../lib/api';
 import { readGitPreferences, saveGitPreferences, type GitUiPreferences } from '../lib/gitPreferences';
 import { useGitSync } from '../lib/gitSync';
 import type { GitAction, GitReview } from '../lib/types';
+import { requestClone } from '../lib/cloneRepository';
+import { capital, pullWord, useHostInfo } from '../lib/repositoryHost';
 import { SyncStatus } from './GitHubParts';
+import { HostAccounts } from './HostAccounts';
+import { PublishRepository } from './PublishRepository';
 import './GitHub.css';
 import './SourceControl.css';
 
@@ -19,12 +23,14 @@ export function GitSettings({
   onOpenReview,
   onOpenWorktrees,
   onOpenPulls,
+  onOpenIssues,
 }: {
   root?: string;
   /** Absent for a repository the current chat is not working in. */
   onOpenReview?: () => void;
   onOpenWorktrees?: () => void;
   onOpenPulls?: () => void;
+  onOpenIssues?: () => void;
 }) {
   const [git, setGit] = useState<GitReview | null>(null);
   const [error, setError] = useState('');
@@ -95,6 +101,9 @@ export function GitSettings({
   }
 
   const isRepo = git && git.repository !== false;
+  const { info } = useHostInfo(nativeAvailable && isRepo && git.remotes?.length ? root : undefined);
+  const host = info?.host;
+  const pulls = pullWord(host?.kind).many;
   const files = git?.files ?? [];
   const staged = files.filter(file => file.status !== '??' && file.status[0] !== ' ').length;
 
@@ -190,16 +199,27 @@ export function GitSettings({
               {onOpenPulls && isRepo && (
                 <button type="button" className="preference-row preference-nav" onClick={onOpenPulls}>
                   <span className="preference-copy">
-                    <span className="preference-title">Pull requests</span>
+                    <span className="preference-title">{capital(pulls)}</span>
                     <span className="preference-desc">
-                      {git.ghAvailable ? 'Review, comment on, and merge pull requests.' : 'Install GitHub CLI (gh) and sign in to see pull requests and issues.'}
+                      {host && host.kind !== 'github' ? `Review, comment on, and merge ${pulls} on ${host.label}.`
+                        : git.ghAvailable ? 'Review, comment on, and merge pull requests.' : 'Install GitHub CLI (gh) and sign in to see pull requests and issues.'}
                     </span>
                   </span>
                   <ChevronRight size={17} className="preference-nav-chevron" />
                 </button>
               )}
+              {root && isRepo && !git.remotes?.length && <PublishRepository key={root} root={root} ghAvailable={git.ghAvailable}
+                onPublished={url => { setNotice(url ? `Published to ${url}` : 'Published.'); void loadRepo(true); }} />}
+              <button type="button" className="preference-row preference-nav" onClick={() => requestClone()}>
+                <span className="preference-copy">
+                  <span className="preference-title">Clone repository</span>
+                  <span className="preference-desc">Copy a repository from any Git server and open it as a project.</span>
+                </span>
+              </button>
             </div>
           </section>
+
+          <HostAccounts onOpenIssues={onOpenIssues} />
 
           {isRepo && (
             <section className="preference-section" aria-labelledby="git-identity-heading">

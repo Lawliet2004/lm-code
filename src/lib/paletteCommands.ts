@@ -37,9 +37,10 @@ export function matchCommands(commands: PaletteCommand[], query: string): Palett
   return ranked.sort((a, b) => a.rank - b.rank).map(item => item.command);
 }
 
-/** Threads a person can switch to or quote. Trash and side chats are neither. */
+/** Threads a person can switch to or quote. Trash and side chats are neither, and
+ * a delegated task is opened from the thread that gave it away. */
 export function openThreads(threads: Conversation[], tasks: Record<string, TaskMeta>) {
-  return threads.filter(thread => !tasks[thread.id]?.sideChat && !tasks[thread.id]?.trashedAt);
+  return threads.filter(thread => !tasks[thread.id]?.sideChat && !tasks[thread.id]?.parentThread && !tasks[thread.id]?.trashedAt);
 }
 
 export interface PaletteState {
@@ -99,7 +100,9 @@ export interface PaletteActions {
   toggleSidebar(): void;
   toggleDetails(): void;
   openEditor(): void;
+  cloneRepository(): void;
   openSideChat(): void;
+  openMedia(): void;
   toggleVoice(): void;
   share(): void;
   openWindow(): void;
@@ -174,7 +177,11 @@ export function paletteCommands(state: PaletteState, act: PaletteActions): Palet
     { id: 'thread-details', label: 'Toggle thread details', category: 'View', shortcut: 'Ctrl+Shift+B', run: act.toggleDetails },
     { id: 'open-external-editor', label: state.editorName ? `Open workspace in ${state.editorName}` : 'Open workspace in Files', category: 'Action', shortcut: 'Ctrl+O',
       disabled: reason(notNative, [!state.projectPath, NO_PROJECT]), run: act.openEditor },
+    { id: 'clone', label: 'Clone repository…', category: 'Project', keywords: 'git github gitlab bitbucket azure url copy download new project',
+      disabled: reason(notNative, [state.threadWindow, 'Only in the main window'], navigation), run: act.cloneRepository },
     { id: 'side-chat', label: 'Open side chat', category: 'View', shortcut: 'Ctrl+Shift+S', run: act.openSideChat },
+    { id: 'media', label: 'Open project media', category: 'View', shortcut: 'Ctrl+Shift+M', keywords: 'pictures images videos sound audio library gallery',
+      disabled: reason([!state.projectPath, NO_PROJECT]), run: act.openMedia },
     { id: 'voice-toggle', label: 'Toggle Live Voice', category: 'Action', shortcut: 'Alt+Shift+V', disabled: reason(notNative), run: act.toggleVoice },
     ...threads.map((thread, index) => ({
       id: `conv-${thread.id}`, label: historyTitle(thread.title), category: workspace.tasks[thread.id]?.archived ? 'Archived' : 'Thread', detail: projectName(thread.id),

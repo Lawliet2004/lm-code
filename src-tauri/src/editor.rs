@@ -158,6 +158,23 @@ pub(crate) fn read_scoped_file(
     })
 }
 
+/// A regular workspace file and its place on disk, for programs that need a
+/// path. Links are refused at every level.
+pub(crate) fn scoped_file(
+    root: &str,
+    path: &str,
+) -> Result<(std::path::PathBuf, cap_std::fs::File), String> {
+    let (dir, name) = Editor::open(root)?.parent(path)?;
+    let meta = dir
+        .symlink_metadata(&name)
+        .map_err(|e| format!("Cannot read file: {e}"))?;
+    if meta.is_symlink() || !meta.is_file() {
+        return Err("Preview supports regular files, not links or folders.".into());
+    }
+    let file = dir.open(&name).map_err(|e| e.to_string())?;
+    Ok((Path::new(root).join(path), file))
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Mutation {

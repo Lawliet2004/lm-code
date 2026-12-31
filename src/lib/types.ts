@@ -131,7 +131,7 @@ export interface CompactionStatus {
   checkpoint: Checkpoint | null;
 }
 export interface Project { id: string; name: string; path: string }
-export interface TaskMeta { trashedAt?: number | null; detached?: boolean; workspacePath?: string; projectId: string | null; archived: boolean; pinned: boolean; sideChat?: boolean; settledAt?: number | null; snoozedAt?: number | null; snoozedUntil?: number | null; activeAt?: number | null }
+export interface TaskMeta { trashedAt?: number | null; detached?: boolean; workspacePath?: string; projectId: string | null; archived: boolean; pinned: boolean; sideChat?: boolean; /** The thread that gave this one its task. */ parentThread?: string; settledAt?: number | null; snoozedAt?: number | null; snoozedUntil?: number | null; activeAt?: number | null }
 export interface WorkspaceIndex { removedProjects?: { project: Project; chats: string[] }[]; projects: Project[]; tasks: Record<string, TaskMeta>; lastProjectId?: string | null; projectUsedAt?: Record<string, number> }
 export type RunState =
   | 'preparing'
@@ -216,7 +216,7 @@ export interface ChatEvent {
 export interface ToolView { name: string; description: string; inputSchema: Record<string, unknown> }
 export interface ToolSelection { connectorId: string; toolName: string }
 export interface ConnectorView {
-  id: string; description: string; url: string; authType: 'none' | 'apiKey' | 'oauth' | 'local';
+  id: string; /** The user's own name for a server they added. */ name?: string; description: string; url: string; authType: 'none' | 'apiKey' | 'oauth' | 'local';
   connected: boolean; hasCredential: boolean; tools: ToolView[]; connectionError?: string;
 }
 export interface SkillView {
@@ -282,11 +282,19 @@ export interface GitIssueTimelineEvent {
   currentTitle?: string | null;
   milestone?: string | null;
   stateReason?: string | null;
+  /** What a service wrote itself, for events of kind `note` and `status`. */
+  text?: string | null;
 }
+/** A named step of a tracker, such as "In review". */
+export interface GitIssueStatus { id: string; name: string; category: 'open' | 'closed' }
 export interface GitIssueRepoInfo { nameWithOwner: string; url: string; host: string }
 export interface GitIssueSummary {
   id?: string | null;
   number: number;
+  /** The full name where a number is not one, such as ENG-5. */
+  key?: string | null;
+  /** Named step of the issue, where the service has more than open and closed. */
+  status?: string | null;
   title: string;
   state?: string | null;
   stateReason?: string | null;
@@ -325,6 +333,10 @@ export interface GitIssueDetail extends GitIssueSummary {
   comments: GitIssueComment[];
   events: GitIssueTimelineEvent[];
   repoUrl?: string;
+  /** Steps this issue can move to. One without an ID is where it is now. */
+  statuses?: GitIssueStatus[];
+  /** The description has formatting that would be lost by saving it here. */
+  bodyLocked?: boolean;
 }
 export interface GitIssueMeta {
   labels: GitIssueLabel[];
@@ -345,6 +357,28 @@ export interface GitPullRequestDetail {
   reviewDecision: string; mergeable: string; mergeStateStatus: string;
   statusCheckRollup: { name?: string; context?: string; status?: string; conclusion?: string; state?: string; detailsUrl?: string; targetUrl?: string }[];
 }
+export type HostKind = 'github' | 'gitlab' | 'forgejo' | 'bitbucket' | 'bitbucketserver' | 'azure' | 'gitcafe' | 'origin' | 'tanstack' | 'linear' | 'jira';
+/** What a repository host or issue tracker supports. */
+export interface HostAbilities {
+  issues: boolean; issueWrite: boolean; issueReactions: boolean; commentReactions: boolean; notPlanned: boolean;
+  statuses: boolean; labels: boolean; assignees: boolean; singleAssignee: boolean;
+  pulls: boolean; requestChanges: boolean; draft: boolean; reopen: boolean;
+  mergeMethods: ('squash' | 'merge' | 'rebase')[]; publish: boolean;
+}
+export interface RepositoryHost {
+  kind: HostKind; label: string; host?: string | null; repo?: string | null; url?: string | null;
+  login?: string | null; signIn?: 'saved' | 'environment' | 'cli' | null; can: HostAbilities;
+}
+/** A Linear team or Jira project connected to this repository. */
+export interface IssueTracker { id: string; kind: HostKind; label: string; key: string; name: string; url?: string | null; can: HostAbilities }
+export interface HostInfo { host: RepositoryHost | null; trackers: IssueTracker[] }
+export interface HostService {
+  kind: HostKind; label: string; tracker: boolean; can: HostAbilities; environment: boolean;
+  form: { address: string; email: boolean; tokenPage: string; permissions: string } | null;
+  tool: { name: string; login: string; installed: boolean } | null;
+}
+export interface HostConnection { id: string; kind: HostKind; url: string; login: string; name: string }
+export interface HostConnections { services: HostService[]; connections: HostConnection[] }
 /** What changed in a checkout while one turn ran, whoever changed it. */
 export interface TurnTree {
   status: 'complete' | 'open' | 'unavailable';
@@ -386,12 +420,12 @@ export type GitAction =
   | { action: 'ghIssues'; state?: 'open' | 'closed' | 'all'; search?: string; sort?: 'updated' | 'newest' | 'oldest'; after?: string }
   | { action: 'ghIssueDetail'; number: number }
   | { action: 'ghIssueMeta' }
-  | { action: 'ghAccounts' }
+  | { action: 'ghAccounts' | 'hostInfo' }
   | { action: 'ghChooseAccount'; account?: { host: string; login: string } | null }
   | { action: 'ghIssueComment'; number: number; body: string }
   | { action: 'ghIssueCreate'; title: string; body?: string; labels?: string[] }
   | { action: 'ghIssueEdit'; number: number; title: string; body: string }
-  | { action: 'ghIssueState'; number: number; state: 'open' | 'closed' | 'not_planned' }
+  | { action: 'ghIssueState'; number: number; state: 'open' | 'closed' | 'not_planned' | `status:${string}` }
   | { action: 'ghIssueLabels'; number: number; add?: string[]; remove?: string[] }
   | { action: 'ghIssueAssignees'; number: number; add?: string[]; remove?: string[] }
   | { action: 'ghIssueReaction'; subjectId: string; content: string; remove?: boolean }
@@ -427,6 +461,8 @@ export interface SubagentRun {
   error: string | null;
   createdAt: number;
   updatedAt: number;
+  /** The thread a task given to another agent works in. */
+  childConversationId?: string | null;
 }
 
 export interface AutomationConfig {
@@ -536,6 +572,8 @@ export interface PluginBundle {
   connectors: string[];
   skills: string[];
   rules: { name: string; content: string }[];
+  /** Servers of programs on this computer, added after a review. */
+  servers?: { name: string; command?: string; args?: string[]; url?: string; note: string }[];
   prompts: string[];
   installed: boolean;
 }
@@ -627,6 +665,11 @@ export type ProviderDriverKind =
   | 'antigravity'
   | 'opencode'
   | 'copilot'
+  | 'cursor'
+  | 'kiro'
+  | 'fx'
+  | 'muse'
+  | 'pi'
   | 'acp';
 
 export type HarnessKind = ProviderDriverKind | (string & {});
@@ -732,6 +775,32 @@ export interface ProviderAuthStatus {
   planLabel: string | null;
   method: string | null;
   hint: string;
+  /** The ways to sign in that an ACP agent offers. */
+  methods?: SignInMethod[];
+}
+
+export interface SignInMethod {
+  id: string;
+  name: string;
+  description: string;
+  kind: 'agent' | 'terminal' | 'key';
+  vars: string[];
+}
+
+/** An agent of the public ACP registry. */
+export interface RegistryAgent {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  website: string | null;
+  license: string | null;
+  runner: 'npx' | 'uvx' | 'download' | '';
+  from: string;
+  checked: boolean;
+  problem: string | null;
+  builtIn: ProviderDriverKind | null;
+  accounts: { id: string; name: string; version: string }[];
 }
 
 export interface ProviderInstanceConfig {
@@ -1008,4 +1077,14 @@ export interface DetectedEditor {
   id: string;
   name: string;
   iconId: string;
+}
+
+/** A command or skill a connected agent has of its own. */
+export interface AgentCommand {
+  name: string;
+  /** What a message starts with to use it, such as `/review` or `$pdf`. */
+  invocation: string;
+  description: string;
+  kind: 'command' | 'skill';
+  aliases?: string[];
 }

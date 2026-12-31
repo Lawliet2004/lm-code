@@ -593,7 +593,16 @@ async fn delete_selected(
     let mut guards = Vec::new();
     let mut deleted = Vec::new();
     let mut error = None;
-    for id in ids {
+    // Threads of delegated tasks belong to the thread that gave them away.
+    let mut all = Vec::new();
+    {
+        let store = state.database()?;
+        for id in ids {
+            all.extend(store.delegated_threads(&id)?);
+            all.push(id);
+        }
+    }
+    for id in all {
         if !seen.insert(id.clone()) {
             continue;
         }

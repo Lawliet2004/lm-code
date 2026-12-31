@@ -15,6 +15,7 @@ mod connectors;
 mod context;
 pub mod continuation;
 mod conversation_title;
+pub mod delegation;
 mod development_tools;
 mod document_index;
 mod retrieval;
@@ -49,6 +50,7 @@ pub mod local_only;
 mod mcp_http;
 mod mcp_input;
 mod mcp_protocol;
+mod media;
 pub mod memory;
 mod oauth;
 mod package_install;
@@ -68,6 +70,7 @@ mod provider_capabilities;
 pub mod provider_hub;
 mod providers;
 mod research_tasks;
+mod remote_mcp_config;
 mod responses_adapter;
 pub mod sandbox;
 pub mod session_runs;
@@ -452,6 +455,8 @@ pub(crate) fn install_web_process_recovery(window: &tauri::WebviewWindow) -> tau
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub use provider_hub::agent_tools::{bridge as agent_tools_bridge, FLAG as AGENT_TOOLS_FLAG};
+
 pub fn run() {
     std::panic::set_hook(Box::new(|info| {
         let message = format!(
@@ -478,6 +483,18 @@ pub fn run() {
             ctx.app_handle()
                 .state::<html_preview::HtmlPreviewStore>()
                 .handle_request(request.method(), request.uri())
+        })
+        .manage(media::MediaStore::default())
+        .register_asynchronous_uri_scheme_protocol(media::SCHEME, |ctx, request, responder| {
+            // Pages in the preview browser never get project media.
+            let label = ctx.webview_label();
+            if label != "main" && thread_windows::conversation(label).is_none() {
+                return responder.respond(media::refused());
+            }
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(app.state::<media::MediaStore>().respond(&request));
+            });
         })
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
@@ -595,6 +612,15 @@ pub fn run() {
                 Err(error) => {
                     eprintln!("Could not open database for startup recovery: {error}");
                 }
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = media::serve(handle).await {
+                        eprintln!("Could not start media playback: {error}");
+                    }
+                });
             }
             scheduler::start(app.handle().clone())?;
             enterprise::sync::start(app.handle().clone());
@@ -753,12 +779,27 @@ pub fn run() {
                 workspace_ui::workspace_search,
                 workspace_ui::workspace_git,
                 workspace_ui::workspace_git_action,
+                workspace_ui::forge::connections::source_connections,
+                workspace_ui::forge::publish::repository_publish,
+                workspace_ui::forge::publish::repository_clone,
+                workspace_ui::forge::publish::repository_clone_cancel,
                 editor::editor_read,
                 editor::editor_read_media,
                 editor::editor_read_pdf_text,
                 editor::editor_save,
                 editor::editor_mutate,
                 file_preview::editor_preview_file,
+                media::media_open,
+                media::media_preview,
+                media::media_cancel,
+                media::media_thumbnail,
+                media::media_strip,
+                media::media_frame,
+                media::media_loudness,
+                media::media_export,
+                media::media_save_edit,
+                media::media_library,
+                media::media_lookup,
                 html_preview::register_html_preview,
                 html_preview::release_html_preview,
                 terminal_ui::terminal_open,
@@ -844,6 +885,9 @@ pub fn run() {
                 connectors::read_local_connector,
                 connectors::save_local_connector,
                 connectors::remove_local_connector,
+                connectors::save_remote_connector,
+                connectors::remove_remote_connector,
+                connectors::resolve_connector_command,
                 connectors::connect_connector,
                 connectors::disconnect_connector,
                 connectors::sign_in_connector,
@@ -862,9 +906,14 @@ pub fn run() {
                 provider_hub::get_provider_hub_snapshot,
                 provider_hub::save_provider_hub_config,
                 provider_hub::create_provider_instance,
+                provider_hub::acp_registry::acp_registry_agents,
+                provider_hub::acp_registry::acp_registry_install,
+                provider_hub::acp_registry::acp_sign_in,
+                provider_hub::acp_registry::acp_registry_cancel,
                 provider_hub::upsert_provider_instance,
                 provider_hub::remove_provider_instance,
                 provider_hub::prepare_agent,
+                provider_hub::list_agent_commands,
                 provider_hub::set_project_provider_override,
                 provider_hub::probe_provider_instance,
                 provider_hub::antigravity_usage_limits,

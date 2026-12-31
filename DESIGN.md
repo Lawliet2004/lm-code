@@ -20,6 +20,12 @@ Make assistant text the main reading path. Keep tool summaries compact, show pro
 
 Use searchable navigation and a consistent detail column. Show account names, connection status, model visibility and project scope together. Keep executable paths and other advanced configuration behind a disclosure. Allow controls to wrap on narrow windows.
 
+Appearance shows one live picture of the app, then four short tabs. Start with a complete look and keep single colors behind **Fine-tune colors**. Use a row of answers for two to four choices and a menu for more. Do not add a second preview.
+
+## Media
+
+Show media where people look for it: under the answer that made it, and in the Media panel. Use thumbnails and plain file names. Keep the player's controls in one place, and keep exports behind one button. An export always makes a new file and says its name. Say what a format needs instead of showing a broken player.
+
 ## Previous releases
 
 The following notes describe earlier versions of the interface.

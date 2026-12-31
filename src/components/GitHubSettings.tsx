@@ -6,6 +6,8 @@ import { isPlainPrimaryClick } from '../lib/sidebarLinks';
 import { useSidebarRouter } from '../lib/sidebarContext';
 import type { GitHubListItem, GitHubListPage, GitReview, Project } from '../lib/types';
 import { useAutoSync } from '../lib/gitSync';
+import { capital, GITHUB, hostAction, itemName, numberFromUrl, pullWord, useHostInfo } from '../lib/repositoryHost';
+import { IssueSource, readIssueSource, saveIssueSource } from './IssueSource';
 import { GitHubAccount } from './GitHubAccount';
 import { Avatar, CheckMark, Label, SyncStatus } from './GitHubParts';
 import { IssueDetail, itemState, PullRequestDetail, StateIcon } from './GitHubDetail';
@@ -34,7 +36,7 @@ function mergeFirstPage(old: List | undefined, fresh: List, sort: Sort): List {
   return { ...fresh, items: [...fresh.items, ...older], next: older.length ? old.next : fresh.next };
 }
 
-function CreateForm({ pulls, root, onClose, onCreated }: { pulls: boolean; root: string; onClose: () => void; onCreated: (number?: number) => void }) {
+function CreateForm({ pulls, root, tracker, word, onClose, onCreated }: { pulls: boolean; root: string; tracker?: string; word: string; onClose: () => void; onCreated: (number?: number) => void }) {
   const [git, setGit] = useState<GitReview>();
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
@@ -53,13 +55,14 @@ function CreateForm({ pulls, root, onClose, onCreated }: { pulls: boolean; root:
     setBusy(true);
     setError('');
     try {
-      const { url } = await api.workspaceGitAction<{ url?: string }>(
+      const { url } = await hostAction<{ url?: string }>(
         root,
         pulls
           ? { action: 'ghPullRequestCreate', title: title.trim(), body, base: base || undefined, draft }
           : { action: 'ghIssueCreate', title: title.trim(), body },
+        tracker,
       );
-      onCreated(Number(url?.match(/\/(\d+)\s*$/)?.[1]) || undefined);
+      onCreated(numberFromUrl(url));
     } catch (e) {
       setError(errorMessage(e));
       setBusy(false);
@@ -79,7 +82,7 @@ function CreateForm({ pulls, root, onClose, onCreated }: { pulls: boolean; root:
       )}
       <input aria-label="Title" placeholder="Title" maxLength={256} autoFocus value={title} onChange={(e) => setTitle(e.target.value)} />
       <textarea aria-label="Description" placeholder="Description (Markdown)" rows={5} value={body} onChange={(e) => setBody(e.target.value)} />
-      {uncommitted > 0 && <p className="gh-muted">{uncommitted} uncommitted {uncommitted === 1 ? 'file is' : 'files are'} not part of this pull request.</p>}
+      {uncommitted > 0 && <p className="gh-muted">{uncommitted} uncommitted {uncommitted === 1 ? 'file is' : 'files are'} not part of this {word}.</p>}
       {error && <p role="alert" className="error-banner">{error}</p>}
       <div className="gh-create-actions">
         <button type="button" className="secondary" onClick={onClose}>Cancel</button>
@@ -98,6 +101,7 @@ export function GitHubSettings({
   conversation,
   projects,
   onStartInChat,
+  onOpenAccounts,
 }: {
   pulls: boolean;
   root?: string;
@@ -106,10 +110,23 @@ export function GitHubSettings({
   chatRoot?: string;
   conversation?: string | null;
   onStartInChat?: (prompt: string) => void;
+  /** Opens the page where accounts are connected and a project is published. */
+  onOpenAccounts?: () => void;
 }) {
-  const title = pulls ? 'Pull requests' : 'Issues';
   const sidebar = useSidebarRouter();
   const [path, setPath] = useState(root || projects[0]?.path);
+  const { info } = useHostInfo(nativeAvailable ? path : undefined);
+  const [chosen, setChosen] = useState(() => readIssueSource(path));
+  // A tracker answers for issues only, and only while it is still connected.
+  const connected = pulls ? undefined : info?.trackers.find((t) => t.id === chosen) ?? (info && !info.host?.can.issues ? info.trackers[0] : undefined);
+  const tracker = info ? connected?.id : pulls ? undefined : chosen;
+  const host = info?.host ?? GITHUB;
+  const service = connected ?? host;
+  const word = pullWord(host.kind);
+  const title = pulls ? capital(word.many) : 'Issues';
+  // Without a remote there is nobody to ask.
+  const nowhere = !!info && !info.host && !tracker;
+  const cannot = !!info && !nowhere && !(pulls ? host.can.pulls : service.can.issues);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
   const [search, setSearch] = useState('');
@@ -120,14 +137,14 @@ export function GitHubSettings({
   const [creating, setCreating] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [more, setMore] = useState(false);
-  const key = JSON.stringify([path, pulls, filter, sort, label, search]);
+  const key = JSON.stringify([path, tracker ?? '', pulls, filter, sort, label, search]);
   const [shown, setShown] = useState<{ key: string; list?: List }>({ key, list: seen.get(key) });
   const list = shown.key === key ? shown.list : seen.get(key);
-  const scope = JSON.stringify([path, pulls]).slice(0, -1);
-  const sameState = (other: string) => other.startsWith(JSON.stringify([path, pulls, filter]).slice(0, -1));
+  const scope = JSON.stringify([path, tracker ?? '', pulls]).slice(0, -1);
+  const sameState = (other: string) => other.startsWith(JSON.stringify([path, tracker ?? '', pulls, filter]).slice(0, -1));
   const latest = useRef(0);
 
-  // GitHub searches the whole repository, so wait for a pause in typing.
+  // The host searches the whole repository, so wait for a pause in typing.
   useEffect(() => {
     const timer = setTimeout(() => setSearch(query.trim()), 350);
     return () => clearTimeout(timer);
@@ -136,17 +153,18 @@ export function GitHubSettings({
   const request = useCallback(async (after?: string): Promise<List> => {
     const words = [label && `label:"${label.replace(/"/g, '')}"`, search].filter(Boolean).join(' ');
     const options = { ...(words && { search: words }), ...(sort !== 'updated' && { sort }), ...(after && { after }) };
-    const page = await api.workspaceGitAction<GitHubListPage>(
+    const page = await hostAction<GitHubListPage>(
       path!,
       pulls
         ? { action: 'ghPullRequests', ...(filter !== 'open' && { state: filter }), ...options }
         : { action: 'ghIssues', ...(filter !== 'open' && { state: 'closed' as const }), ...options },
+      tracker,
     );
     return { items: (pulls ? page.pullRequests : page.issues) ?? [], next: page.next, counts: page.counts, repo: page.repo, at: Date.now() };
-  }, [path, pulls, filter, sort, label, search]);
+  }, [path, tracker, pulls, filter, sort, label, search]);
 
   const load = useCallback(async () => {
-    if (!nativeAvailable || !path) return;
+    if (!nativeAvailable || !path || nowhere || cannot) return;
     const id = ++latest.current;
     setSyncing(true);
     try {
@@ -162,14 +180,14 @@ export function GitHubSettings({
     } finally {
       if (id === latest.current) setSyncing(false);
     }
-  }, [path, key, request, sort]);
+  }, [path, key, request, sort, nowhere, cannot]);
 
   useEffect(() => {
     setError('');
     void load();
     return () => { latest.current++; };
   }, [load]);
-  useAutoSync(load, 45_000, !!path && !more);
+  useAutoSync(load, 45_000, !!path && !more && !nowhere && !cannot);
 
   async function loadMore() {
     if (!list?.next || more) return;
@@ -194,11 +212,11 @@ export function GitHubSettings({
   const loaded = [...seen].filter(([other]) => other.startsWith(scope)).flatMap(([, value]) => value.items);
   const labels = Array.from(new Set([label, ...loaded.flatMap((item) => item.labels.map((l) => l.name))].filter(Boolean))).sort();
   const words = query.trim().toLowerCase();
-  // Until GitHub answers, narrow the rows already on screen.
+  // Until the host answers, narrow the rows already on screen.
   const settled = !!list && words === search.toLowerCase();
   const preview = settled ? undefined : (list ?? (sameState(shown.key) ? shown.list : undefined))?.items.filter((item) =>
     (!label || item.labels.some((l) => l.name === label))
-    && [item.title, '#' + item.number, item.author?.login, item.headRefName].join(' ').toLowerCase().includes(words));
+    && [item.title, itemName(item), '#' + item.number, item.status, item.author?.login, item.headRefName].join(' ').toLowerCase().includes(words));
   // An empty preview proves nothing: the match may be on a page not loaded yet.
   const visible = settled ? list.items : preview?.length ? preview : undefined;
 
@@ -206,7 +224,7 @@ export function GitHubSettings({
     const Detail = pulls ? PullRequestDetail : IssueDetail;
     return (
       <div className="settings-page github-page">
-        <Detail conversation={path === chatRoot ? conversation : null} key={path + selected} root={path} number={selected} onBack={() => setSelected(undefined)} onChanged={() => void load()}
+        <Detail host={service} tracker={tracker} conversation={path === chatRoot ? conversation : null} key={path + tracker + selected} root={path} number={selected} onBack={() => setSelected(undefined)} onChanged={() => void load()}
           onStartInChat={path === chatRoot ? onStartInChat : undefined} />
       </div>
     );
@@ -217,30 +235,31 @@ export function GitHubSettings({
       <div className="page-heading gh-heading">
         <div>
           <h1>{title}</h1>
-          {list?.repo && <p className="gh-repo"><FolderGit2 size={13} aria-hidden="true" /> {list.repo.nameWithOwner}</p>}
+          {(connected || list?.repo) && <p className="gh-repo"><FolderGit2 size={13} aria-hidden="true" /> {connected ? `${connected.name} (${connected.key})` : list?.repo?.nameWithOwner}{service.kind !== 'github' && ` · ${service.label}`}</p>}
         </div>
         {nativeAvailable && path && (
           <div className="gh-heading-actions">
-            <GitHubAccount key={path} root={path} onChanged={() => {
+            {info && service.kind === 'github' && <GitHubAccount key={path} root={path} onChanged={() => {
               // Another account may not see the same repository.
               for (const other of [...seen.keys()]) if (other.startsWith(JSON.stringify([path]).slice(0, -1))) seen.delete(other);
               void load();
-            }} />
+            }} />}
+            {service.kind !== 'github' && 'login' in service && service.login && <span className="gh-person" title={`Signed in to ${service.label}`}><Avatar login={service.login} size={18} /> {service.login}</span>}
             <SyncStatus at={list?.at} busy={syncing} failed={!!error} onSync={() => void load()} />
-            {!creating && (
+            {!creating && !nowhere && !cannot && (pulls || service.can.issueWrite) && (
               <button type="button" className="primary" onClick={() => setCreating(true)}>
-                <Plus size={15} aria-hidden="true" /> {pulls ? 'New pull request' : 'New issue'}
+                <Plus size={15} aria-hidden="true" /> {pulls ? `New ${word.one}` : 'New issue'}
               </button>
             )}
           </div>
         )}
       </div>
       {!nativeAvailable || !path ? (
-        <p className="gh-muted">Open a GitHub project in the desktop app to see {title.toLowerCase()}.</p>
+        <p className="gh-muted">Open a project in the desktop app to see its {title.toLowerCase()}.</p>
       ) : (
         <>
           {creating && (
-            <CreateForm key={path} pulls={pulls} root={path} onClose={() => setCreating(false)}
+            <CreateForm key={path} pulls={pulls} root={path} tracker={tracker} word={word.one} onClose={() => setCreating(false)}
               onCreated={(number) => { setCreating(false); void load(); setSelected(number); }} />
           )}
           <div className="gh-toolbar">
@@ -249,11 +268,27 @@ export function GitHubSettings({
               <input type="search" aria-label={'Search ' + title.toLowerCase()} placeholder={`Search all ${title.toLowerCase()}`}
                 maxLength={150} value={query} onChange={(e) => setQuery(e.target.value)} />
             </label>
-            <select aria-label="Project" value={path} onChange={(e) => { setPath(e.target.value); setLabel(''); }}>
+            <select aria-label="Project" value={path} onChange={(e) => { setPath(e.target.value); setChosen(readIssueSource(e.target.value)); setLabel(''); setCreating(false); }}>
               {root && !projects.some((p) => p.path === root) && <option value={root}>{root.split(/[\\/]/).filter(Boolean).pop()}</option>}
               {projects.map((p) => <option key={p.id} value={p.path}>{p.name}</option>)}
             </select>
+            {!pulls && <IssueSource key={path} root={path} info={info} value={tracker} onOpenAccounts={onOpenAccounts}
+              onChange={(id) => { saveIssueSource(path, id); setChosen(id); setLabel(''); setCreating(false); }} />}
           </div>
+          {info && service.kind !== 'github' && 'signIn' in service && !service.signIn && !nowhere && (
+            <p className="gh-note">Only public data can be read until you connect {service.label}.
+              {onOpenAccounts && <button type="button" onClick={onOpenAccounts}>Connect {service.label}</button>}</p>
+          )}
+          {nowhere || cannot ? (
+            <div className="gh-empty gh-board">
+              <StateIcon pull={pulls} state="open" size={26} />
+              <strong>{nowhere ? 'This project is not on a repository host yet' : `${service.label} has no ${title.toLowerCase()}`}</strong>
+              <span>{nowhere
+                ? pulls ? 'Publish it to see and open pull requests here.' : 'Publish it, or connect a Linear team or a Jira project.'
+                : 'Connect a Linear team or a Jira project to see its issues here.'}</span>
+              {onOpenAccounts && <button type="button" className="secondary" onClick={onOpenAccounts}>{nowhere ? 'Publish or connect' : 'Connect an account'}</button>}
+            </div>
+          ) : (
           <div className="gh-board">
             <div className="gh-board-bar">
               <div className="gh-states" role="group" aria-label="State">
@@ -279,7 +314,7 @@ export function GitHubSettings({
             </div>
             {error && <p role="alert" className="error-banner">{error}</p>}
             {!visible ? (
-              !error && <div role="status" className="gh-skeleton"><span className="sr-only">Loading from GitHub…</span><i /><i /><i /><i /></div>
+              !error && <div role="status" className="gh-skeleton"><span className="sr-only">Loading from {service.label}…</span><i /><i /><i /><i /></div>
             ) : !visible.length ? (
               <div className="gh-empty">
                 <StateIcon pull={pulls} state={filter} size={26} />
@@ -301,7 +336,8 @@ export function GitHubSettings({
                             {item.labels.map((l) => <Label key={l.name} label={l} />)}
                           </span>
                           <span className="gh-row-meta">
-                            <span>#{item.number}</span>
+                            <span>{itemName(item)}</span>
+                            {item.status && <span>{item.status}</span>}
                             {item.author?.login && <span className="gh-person"><Avatar login={item.author.login} size={16} /> {item.author.login}</span>}
                             <span>{formatRelativeTime(Date.parse(item.updatedAt))}</span>
                             {item.headRefName && <code className="gh-branch">{item.headRefName}{item.baseRefName && <><ArrowRight size={11} aria-label="into" />{item.baseRefName}</>}</code>}
@@ -320,11 +356,11 @@ export function GitHubSettings({
                           {!!item.commentsCount && <span className="gh-comments" title={`${item.commentsCount} comments`}><MessageSquare size={13} aria-hidden="true" /> {item.commentsCount}</span>}
                         </span>
                       </button>
-                      <a className="gh-row-link" href={url} target="_blank" rel="noreferrer" aria-label={`Open ${item.title} on GitHub`} title="Open on GitHub"
+                      <a className="gh-row-link" href={url} target="_blank" rel="noreferrer" aria-label={`Open ${item.title} on ${service.label}`} title={`Open on ${service.label}`}
                         onClick={sidebar && url ? event => {
                           if (!isPlainPrimaryClick(event)) return;
                           event.preventDefault();
-                          sidebar.openLink(url, { title: `${pulls ? 'PR' : 'Issue'} #${item.number}`, linkKind: pulls ? 'pr' : 'issue' });
+                          sidebar.openLink(url, { title: item.key || `${pulls ? word.short : 'Issue'} #${item.number}`, linkKind: pulls ? 'pr' : 'issue' });
                         } : undefined}>
                         <ExternalLink size={14} />
                       </a>
@@ -335,6 +371,7 @@ export function GitHubSettings({
             )}
             {list?.next && <button type="button" className="gh-more" disabled={more} onClick={() => void loadMore()}>{more ? 'Loading…' : 'Load more'}</button>}
           </div>
+          )}
         </>
       )}
     </div>

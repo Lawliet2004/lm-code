@@ -519,7 +519,11 @@ pub(crate) fn call(directory: &Dir, name: &str, arguments: Value) -> Result<Valu
                 Format::Unknown => {
                     out.insert(
                         "note".into(),
-                        json!("unrecognized binary or non-UTF-8 content"),
+                        json!(if crate::media::kind_of(&request.path).is_some() {
+                            "a recording or picture; use media_inspect for video and sound"
+                        } else {
+                            "unrecognized binary or non-UTF-8 content"
+                        }),
                     );
                 }
                 Format::Text => {}

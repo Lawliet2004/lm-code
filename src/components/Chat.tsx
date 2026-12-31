@@ -7,6 +7,7 @@ import { useFindInThread } from '../hooks/useFindInThread';
 import { VirtualTurns, type TurnWindow } from './VirtualTurns';
 import { usePromptStash } from '../hooks/usePromptStash';
 const PromptStashMenu = lazy(() => import('./PromptStashMenu').then(m => ({ default: m.PromptStashMenu })));
+import type { AgentCommands } from '../hooks/useAgentCommands';
 import { useComposerSuggestions } from '../hooks/useComposerSuggestions';
 import { useDraftHistory } from '../hooks/useDraftHistory';
 import { usePasteFiles } from '../hooks/usePasteFiles';
@@ -130,6 +131,8 @@ interface Props {
   liveActivity?: { state?: string; activity?: string } | null;
   /** A message is being written, so whoever answers it can get ready. */
   onTyping?: () => void;
+  /** What the connected agent offers after "/" and "$". */
+  agentCommands?: AgentCommands;
   providers?: ProviderConnection[];
   onSelectModel?: (selection: ModelSelection) => Promise<void>;
   chatError?: string;
@@ -221,6 +224,7 @@ export const Chat = memo(function Chat({
   onRestoreDraft,
   liveActivity,
   onTyping,
+  agentCommands,
   providers,
   onSelectModel,
   chatError,
@@ -531,11 +535,12 @@ export const Chat = memo(function Chat({
   }, [conversationKey]);
   const connectedAgent = activeHarness !== 'lmcode';
   const {
-    slashItems, activeSlashIndex, showSlashPopover, slashPopoverRef, setSlashIndex, setSlashDismissedFor,
+    slashItems, activeSlashIndex, showSlashPopover, agentNote, slashPopoverRef, setSlashIndex, setSlashDismissedFor,
     mentionMatch, mentionSuggestions, activeMentionIndex, showMentionPopover, showNoProjectMentionHint, mentionPopoverRef, setMentionIndex, setMentionDismissedFor,
     mentionedFiles, setCaret, applyMention, insertShortcut,
   } = useComposerSuggestions({
     draft, setDraft, input, generating, loading: Boolean(loading), projectPath, knownFiles, connectedAgent,
+    agentName: externalHarnesses?.find(status => status.id === activeHarness)?.name || activeHarness, agentCommands,
     showSkills: chatSettings.showSkillsInSlashMenu,
   });
 
@@ -550,6 +555,11 @@ export const Chat = memo(function Chat({
   function applySlashItem(item: (typeof slashItems)[number]) {
     if (item.kind === 'skill') {
       setDraft(`$${item.skillId} `);
+      input.current?.focus();
+      return;
+    }
+    if (item.kind === 'agent') {
+      setDraft(`${item.invocation} `);
       input.current?.focus();
       return;
     }
@@ -1299,7 +1309,7 @@ export const Chat = memo(function Chat({
             )}
             {showMentionPopover && mentionMatch && <MentionSuggestions ref={mentionPopoverRef} trigger={mentionMatch.trigger}
               items={mentionSuggestions} active={activeMentionIndex} onHover={setMentionIndex} onPick={applyMention} />}
-            {showSlashPopover && <SlashSuggestions ref={slashPopoverRef} items={slashItems} active={activeSlashIndex}
+            {(showSlashPopover || agentNote) && <SlashSuggestions ref={slashPopoverRef} items={showSlashPopover ? slashItems : []} active={activeSlashIndex} note={agentNote}
               onHover={setSlashIndex} onPick={applySlashItem} />}
           <textarea
             ref={input}
@@ -1382,8 +1392,10 @@ export const Chat = memo(function Chat({
                     return;
                   }
                   const normalized = draft.trim().toLowerCase();
-                  const isImmediateAction = chosen.command.action === 'sketch' || chosen.command.action === 'plan' || chosen.command.action === 'compact';
-                  const exactMatch = normalized === chosen.command.command || (chosen.command.aliases ?? []).some(alias => normalized === `/${alias.toLowerCase()}`);
+                  // A command typed in full is sent. An agent runs its own, so there is nothing to do here first.
+                  const isImmediateAction = chosen.kind === 'command' && ['sketch', 'plan', 'compact'].includes(chosen.command.action ?? '');
+                  const exactMatch = chosen.kind === 'agent' ? normalized === chosen.invocation.toLowerCase()
+                    : normalized === chosen.command.command || (chosen.command.aliases ?? []).some(alias => normalized === `/${alias.toLowerCase()}`);
                   if (isImmediateAction || !exactMatch) {
                     e.preventDefault();
                     applySlashItem(chosen);

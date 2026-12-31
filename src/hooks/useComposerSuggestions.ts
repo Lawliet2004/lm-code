@@ -1,16 +1,18 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { availableToConnectedAgents, matchSlashCommands } from '../knowledge/artifacts/slashCommands';
+import { availableToConnectedAgents, KNOWLEDGE_SLASH_COMMANDS, matchSlashCommands } from '../knowledge/artifacts/slashCommands';
 import { api, nativeAvailable } from '../lib/api';
 import { extractFileMentions, findActiveMention, formatMentionPath, normalizeMentionPath, rankWorkspaceSuggestions } from '../lib/mentions';
+import { matchAgentCommands } from '../lib/agentCommands';
 import type { SkillView } from '../lib/types';
+import type { AgentCommands } from './useAgentCommands';
 
 function singleLineText(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
 /** The lists the composer opens while typing: commands and skills after "/",
- * files after "@" and skills after "$". */
-export function useComposerSuggestions({ draft, setDraft, input, generating, loading, projectPath, knownFiles, connectedAgent, showSkills }: {
+ * files after "@" and skills after "$". A connected agent brings its own. */
+export function useComposerSuggestions({ draft, setDraft, input, generating, loading, projectPath, knownFiles, connectedAgent, agentName, agentCommands, showSkills }: {
   draft: string;
   setDraft: (draft: string) => void;
   input: RefObject<HTMLTextAreaElement | null>;
@@ -20,16 +22,18 @@ export function useComposerSuggestions({ draft, setDraft, input, generating, loa
   /** Files the thread already mentions, by name. */
   knownFiles: Map<string, string>;
   connectedAgent: boolean;
+  agentName: string;
+  agentCommands?: AgentCommands;
   showSkills: boolean;
 }) {
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
   const slashMatches = useMemo(() => matchSlashCommands(draft), [draft]);
-  const slashSkillQuery = useMemo(() => {
+  const slashQuery = useMemo(() => {
     const trimmed = draft.trimStart();
-    if (!showSkills || !trimmed.startsWith('/') || /\s/.test(trimmed)) return null;
-    return trimmed.slice(1).toLowerCase();
-  }, [showSkills, draft]);
+    return trimmed.startsWith('/') && !/\s/.test(trimmed) ? trimmed.slice(1).toLowerCase() : null;
+  }, [draft]);
+  const slashSkillQuery = showSkills ? slashQuery : null;
 
   // @ file mention and $ skill mention autocomplete (cursor-aware)
   const [caret, setCaret] = useState<number>(draft.length);
@@ -79,14 +83,19 @@ export function useComposerSuggestions({ draft, setDraft, input, generating, loa
   }, [mentionMatch?.trigger, mentionMatch?.query, projectPath]);
 
   useEffect(() => {
-    const wantsSkills = (mentionMatch?.trigger === '$' || slashSkillQuery !== null) && skillCatalog === null;
+    const wantsSkills = !connectedAgent && (mentionMatch?.trigger === '$' || slashSkillQuery !== null) && skillCatalog === null;
     if (!wantsSkills || !nativeAvailable || typeof api.listSkills !== 'function') return;
     let cancelled = false;
     void api.listSkills().then(list => {
       if (!cancelled) setSkillCatalog(Array.isArray(list) ? list : []);
     }).catch(() => { if (!cancelled) setSkillCatalog([]); });
     return () => { cancelled = true; };
-  }, [mentionMatch?.trigger, slashSkillQuery, skillCatalog]);
+  }, [mentionMatch?.trigger, slashSkillQuery, skillCatalog, connectedAgent]);
+
+  const agentMenuOpen = connectedAgent && !generating && !loading && (slashQuery !== null || mentionMatch?.trigger === '$');
+  const loadAgentCommands = agentCommands?.load;
+  // `load` asks once per account and folder, so every letter may call it.
+  useEffect(() => { if (agentMenuOpen) loadAgentCommands?.(); }, [agentMenuOpen, draft, loadAgentCommands]);
 
   const slashPopoverRef = useRef<HTMLDivElement>(null);
   const mentionPopoverRef = useRef<HTMLDivElement>(null);
@@ -99,9 +108,27 @@ export function useComposerSuggestions({ draft, setDraft, input, generating, loa
       label: command.command,
       tag: undefined as string | undefined,
       description: singleLineText(command.description),
+      group: undefined as string | undefined,
     }));
+    if (connectedAgent) {
+      if (slashQuery === null || !agentCommands) return commands;
+      // LM Code answers to its own names first, so an agent's command of the same name would never run.
+      const taken = new Set(KNOWLEDGE_SLASH_COMMANDS.filter(availableToConnectedAgents).map(command => command.command));
+      const own = matchAgentCommands(agentCommands.items, slashQuery)
+        .filter(item => !taken.has(item.invocation) && (showSkills || item.kind !== 'skill'))
+        .map(item => ({
+          kind: 'agent' as const,
+          key: `agent:${item.invocation}`,
+          invocation: item.invocation,
+          label: item.invocation,
+          tag: item.kind === 'skill' ? 'Skill' : undefined,
+          description: singleLineText(item.description),
+          group: agentName as string | undefined,
+        }));
+      return [...own, ...commands.map(item => ({ ...item, group: own.length ? 'LM Code' : undefined }))];
+    }
     // LM Code's skills run in its own API loop. A connected agent has its own.
-    if (slashSkillQuery === null || connectedAgent) return commands;
+    if (slashSkillQuery === null) return commands;
     const skills = (skillCatalog ?? [])
       .filter(s => `${s.id} ${s.description}`.toLowerCase().includes(slashSkillQuery))
       .slice(0, 6)
@@ -112,9 +139,10 @@ export function useComposerSuggestions({ draft, setDraft, input, generating, loa
         label: `/${skill.id}`,
         tag: 'Skill',
         description: singleLineText(skill.description),
+        group: undefined as string | undefined,
       }));
     return [...commands, ...skills];
-  }, [slashMatches, slashSkillQuery, skillCatalog, connectedAgent]);
+  }, [slashMatches, slashQuery, slashSkillQuery, skillCatalog, connectedAgent, agentCommands, agentName, showSkills]);
   const showSlashPopover = !generating && !loading && slashItems.length > 0 && slashDismissedFor !== draft;
   const activeSlashIndex = slashItems.length ? Math.min(slashIndex, slashItems.length - 1) : 0;
 
@@ -127,17 +155,26 @@ export function useComposerSuggestions({ draft, setDraft, input, generating, loa
         return { label: item.path, detail: dir, inChat: item.inChat };
       });
     }
-    if (connectedAgent) return [];
+    if (connectedAgent) {
+      return matchAgentCommands((agentCommands?.items ?? []).filter(item => item.invocation.startsWith('$')), mentionMatch.query)
+        .map(item => ({ label: item.name, detail: singleLineText(item.description) }));
+    }
     const q = mentionMatch.query.toLowerCase();
     return (skillCatalog ?? [])
       .filter(s => `${s.id} ${s.description}`.toLowerCase().includes(q))
       .slice(0, 8)
       .map(s => ({ label: s.id, detail: singleLineText(s.description) }));
-  }, [mentionMatch, projectPath, rawFilePaths, knownFiles, skillCatalog, connectedAgent]);
+  }, [mentionMatch, projectPath, rawFilePaths, knownFiles, skillCatalog, connectedAgent, agentCommands]);
 
   const showNoProjectMentionHint = !showSlashPopover && !loading && mentionMatch?.trigger === '@' && !projectPath && mentionDismissedFor !== draft;
   const showMentionPopover = !showSlashPopover && !loading && Boolean(mentionMatch) && mentionSuggestions.length > 0 && mentionDismissedFor !== draft;
   const activeMentionIndex = mentionSuggestions.length ? Math.min(mentionIndex, mentionSuggestions.length - 1) : 0;
+
+  // The first list of an agent takes as long as the agent takes to start.
+  const agentNote = agentMenuOpen && slashQuery !== null && slashDismissedFor !== draft
+    ? agentCommands?.loading && !agentCommands.items.length ? `Loading the commands of ${agentName}…`
+      : agentCommands?.error ? `Could not load the commands of ${agentName}: ${agentCommands.error}` : ''
+    : '';
 
   useEffect(() => {
     if (!showSlashPopover) return;
@@ -191,7 +228,7 @@ export function useComposerSuggestions({ draft, setDraft, input, generating, loa
   }, [draft, slashDismissedFor, mentionDismissedFor]);
 
   return {
-    slashItems, activeSlashIndex, showSlashPopover, slashPopoverRef, setSlashIndex, setSlashDismissedFor,
+    slashItems, activeSlashIndex, showSlashPopover, agentNote, slashPopoverRef, setSlashIndex, setSlashDismissedFor,
     mentionMatch, mentionSuggestions, activeMentionIndex, showMentionPopover, showNoProjectMentionHint, mentionPopoverRef, setMentionIndex, setMentionDismissedFor,
     /** Files named in the draft. */
     mentionedFiles,

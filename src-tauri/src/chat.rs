@@ -210,6 +210,7 @@ use answer_text::*;
 pub use ledger::{begin_catalog_op, persist_tool_outcome, run_catalog_and_record};
 use ledger::*;
 use read_groups::*;
+pub(crate) use stream_recovery::is_context_overflow_error;
 use stream_recovery::*;
 use turn_policy::*;
 
@@ -244,6 +245,17 @@ impl<'a> Drop for TurnBudgetRegistration<'a> {
 
 /// Removes a run's shared blocked-signature set on any exit path so nested
 /// dispatch never consults a finished turn's replay guards.
+/// A correction is part of the turn, so later turns replay it too.
+fn record_correction(state: &AppState, conversation: &str, run: &str, text: &str, read: bool) {
+    if let Ok(store) = state.database() {
+        let mut payload = json!({"content":text});
+        if !read {
+            payload["unread"] = json!(true);
+        }
+        emit_session_event(&store, conversation, Some(run), None, None, "turn_steered", payload, false);
+    }
+}
+
 struct TurnBlockedRegistration<'a> {
     map: &'a std::sync::Mutex<
         std::collections::HashMap<
@@ -390,6 +402,8 @@ impl<'a> TurnRounds<'a> {
             ))
             .map_err(|error| error.to_string())?;
 
+        let thread_depth = crate::delegation::depth(&*state.database()?, &conversation_id)?;
+        let mailbox = crate::provider_hub::steering::Mailbox::new(&conversation_id, &run.id);
         let mut tool_use_denied = false;
         // Loop-hygiene streaks: consecutive identical calls, guarded centrally.
         let mut recent_calls: Vec<(String, String)> = Vec::new();
@@ -447,6 +461,7 @@ impl<'a> TurnRounds<'a> {
     let mut output_recoveries = 0u32;
     // Set when a round was cut off mid-text and the next one carries on.
     let mut continues_text = false;
+    let mut answered_before_correction = false;
     let mut model_retries = 0;
     let mut round_preferences = plan.preferences.clone();
     // Non-retryable signatures are shared for the run: nested dispatch
@@ -479,6 +494,11 @@ impl<'a> TurnRounds<'a> {
             return Ok(false);
         }
         let step_id = format!("step-{round}");
+        for text in mailbox.take() {
+            record_correction(state, &conversation_id, &run.id, &text, true);
+            messages.push(json!({"role":"user","_continuation":true,"content":format!(
+                "[The user sent this while you were working. Take it into account from here on.]\n{text}")}));
+        }
         if model_retries == 0 && !self.recovery_only && !tool_use_denied && self.research_fallback.is_none() && !self.finalization_retried {
             let mut budget = budgets.lock().map_err(|_| "The turn budget is unavailable.")?;
             let limit = budget.limit_reason()
@@ -550,6 +570,11 @@ impl<'a> TurnRounds<'a> {
             );
         }
 
+        if !plan.recalled.is_empty() && !crate::retrieval::recall::current(
+            state, &plan.workspace_path, plan.selection.provider_id.as_deref(), plan.ranked_facts, &plan.recalled,
+        ) {
+            crate::retrieval::recall::forget_turn(messages);
+        }
         if recount_needed {
             let tokens = tokio::select! {
                 _ = cancellation.changed() => return Ok(false),
@@ -883,6 +908,9 @@ impl<'a> TurnRounds<'a> {
                     &conversation_id,
                     messages,
                     true,
+                    // The provider refused a request that should have fit.
+                    0.5,
+                    plan.context_length,
                 )?;
                 if compacted.is_none() || !loop_state.note_compaction() {
                     return Err(error);
@@ -1286,10 +1314,25 @@ impl<'a> TurnRounds<'a> {
             emit_session_event(&store, &conversation_id, Some(&run.id), Some(&step_id), None,
                 "model_response", json!({"content":round_answer,"final":calls.is_empty()}), false);
         }
+        if calls.is_empty() && !finalizing && !round_answer.trim().is_empty() && !mailbox.close_if_empty() {
+            // The user said something while this answer was written.
+            let reply = protocol.assistant_message(&round_answer, &[]);
+            messages.push(if crate::history::saved_native_message(&reply).is_some() {
+                reply
+            } else {
+                json!({"role":"assistant","content":round_answer})
+            });
+            answered_before_correction = true;
+            let _ = run.transition_to(crate::agent_run::RunState::PreparingNextRound);
+            state.database()?.update_run_status(&run.id, run.status, None, Some(&step_id))?;
+            continue;
+        }
         if calls.is_empty() {
             if round_answer.trim().is_empty() {
                 return Err(EMPTY_FINAL_ANSWER_ERROR.into());
             }
+            // Both parts of the answer count, so its whole text is replayed later.
+            if answered_before_correction { self.replay_answer = None; }
             if let Some(measurement) = response_metrics.rounds.last_mut() { measurement.phase = Some("answer".into()); }
             if stalled_uncited {
                 if let Some(footer) = sources_footer(&research_evidence) {
@@ -1889,7 +1932,7 @@ impl<'a> TurnRounds<'a> {
                                     run_id: run.id.clone(),
                                     step_id: step_id.clone(),
                                     access_mode: plan.access_mode,
-                                    depth: 0,
+                                    depth: thread_depth,
                                     preset_id: preset_id.clone(),
                                     inherit_tools: &plan.tools,
                                     emit,
@@ -2133,11 +2176,15 @@ impl<'a> TurnRounds<'a> {
             // image parts into conversation-owned artifacts that
             // add_model_images rehydrates only for vision-capable models.
             if matches!(tool.connector.as_str(), "Browser" | "Computer")
-                || (tool.connector == "Workspace" && matches!(tool.tool.name.as_str(), "document_read" | "view_image"))
+                || (tool.connector == "Workspace" && matches!(tool.tool.name.as_str(), "document_read" | "view_image" | "media_inspect"))
             {
                 if let Err(error) = crate::automation::capture_images(&mut result, &*state.database()?, &conversation_id, &run.id, &tool.tool.name) {
                     result = crate::tool_envelope::normalize_error(&error, crate::tool_envelope::Cause::default(), tool.envelope_family());
                 }
+            }
+
+            if tool.is_mcp() {
+                crate::automation::capture_connector_images(&mut result, &*state.database()?, &conversation_id, &run.id, &tool.tool.name);
             }
 
             // Excerpt size follows the tokens still free after the counted
@@ -2182,7 +2229,11 @@ impl<'a> TurnRounds<'a> {
                 }
             }
             state.database()?.update_message(&row.id,&json!({"request":audit,"result":bounded_val}).to_string(),"","complete")?;
-            messages.push(json!({"role":"tool","tool_call_id":call.id,"content":bounded_val.to_string()}));
+            let mut reply = json!({"role":"tool","tool_call_id":call.id,"content":bounded_val.to_string()});
+            if tool.alias == "workspace_read_file" && tool.connector == "Workspace" && call.arguments["force_full"] != true {
+                reply["_lmcode_read_root"] = json!(crate::retrieval::recall::hash(&snapshot.workspace_path));
+            }
+            messages.push(reply);
             if let Some(task) = ledger.as_mut() {
                 task.context.verification = verification.clone();
                 let store = state.database()?;
@@ -2257,6 +2308,10 @@ impl<'a> TurnRounds<'a> {
     }
     Err(EMPTY_FINAL_ANSWER_ERROR.into())
     }.await;
+        for text in mailbox.close() {
+            // The run ended first. The next turn of this thread still sees it.
+            record_correction(state, &conversation_id, &run.id, &text, false);
+        }
         if let (Some(task_id), true) = (self.research_task_id.as_deref(), plan.goal.is_some()) {
             if let Ok(store) = state.database() {
                 verification.refresh_goal_evidence(&store, &conversation_id, &snapshot.workspace_path);
@@ -2602,6 +2657,9 @@ async fn send_message_with_pending(
         if let Some(source) = crate::retrieval::recall::withdrawn(&saved.history, shares) {
             return Err(format!("The saved request includes {source} you no longer share with this provider. Send a new message instead."));
         }
+        if crate::retrieval::recall::legacy_history(&saved.history) {
+            return Err("This older retry contains saved project context. Send a new message to refresh it.".into());
+        }
         plan.tools.clear();
         plan.tool_definitions.clear();
     }
@@ -2609,6 +2667,10 @@ async fn send_message_with_pending(
         let mut event = ChatEvent::progress("", "", "", "Preparing request…", None);
         event.notice = Some(notice.clone());
         let _ = channel.send(event);
+    }
+    if plan.reopened {
+        // This model has room for turns an earlier one had to leave out.
+        state.database()?.reopen_compaction(&conversation_id)?;
     }
     let mut messages = build_turn_messages(&plan);
     if let Some(saved) = &resume {
@@ -2997,6 +3059,7 @@ async fn send_message_with_pending(
         None
     };
 
+    crate::retrieval::recall::forget_turn(&mut messages);
     // Transaction 1 (authoritative): commit final assistant message, run state, and turn_end.
     let (end_payload, end_seq) = {
         let store = state.database()?;
@@ -3222,7 +3285,16 @@ fn request_payload(
     finalizing: bool,
 ) -> Value {
     let mut payload = json!({"messages":messages,"temperature":preferences.temperature,"top_p":preferences.top_p,"max_tokens":preferences.max_tokens,"stream":true,"cache_prompt":true,"stream_options":{"include_usage":true}});
+    if let Some(rows) = payload["messages"].as_array_mut() {
+        crate::history::compact_reads(rows);
+    }
     for message in payload["messages"].as_array_mut().into_iter().flatten() {
+        if let Some(Value::String(prefix)) = message
+            .as_object_mut()
+            .and_then(|m| m.remove(crate::retrieval::recall::TURN_ONLY))
+        {
+            *message = crate::prompt::with_volatile_prefix(message, Some(&prefix));
+        }
         if let Some(message) = message.as_object_mut() {
             message.remove("_continuation");
             message.remove("_plan_focus");

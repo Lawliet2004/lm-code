@@ -370,7 +370,7 @@ export const Sidebar = memo(function Sidebar(props: Props) {
     return !!workspace.tasks[id]?.pinned || autoPinned(id);
   }
   function matches(id: string) {
-    if (workspace.tasks[id]?.sideChat || workspace.tasks[id]?.trashedAt) return false;
+    if (workspace.tasks[id]?.sideChat || workspace.tasks[id]?.parentThread || workspace.tasks[id]?.trashedAt) return false;
     if (search.active && searchFilters.project && workspace.tasks[id]?.projectId !== searchFilters.project) return false;
     if (view.archived && !workspace.tasks[id]?.archived) return false;
     switch (view.Filters) {

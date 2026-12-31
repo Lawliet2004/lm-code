@@ -50,6 +50,9 @@ fn select_views<'a>(
 #[serde(rename_all = "camelCase")]
 pub struct ConnectorView {
     pub id: String,
+    /// The user's own name for a server they added.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub description: String,
     pub url: String,
     pub auth_type: String,
@@ -113,9 +116,28 @@ impl ConnectorSession {
 fn local_view(server: &crate::local_mcp_config::LocalServer) -> ConnectorView {
     ConnectorView {
         id: server.id.clone(),
+        name: Some(server.name.clone()),
         description: server.name.clone(),
         url: String::new(),
         auth_type: "local".into(),
+        connected: false,
+        has_credential: false,
+        tools: Vec::new(),
+        connection_error: None,
+    }
+}
+fn remote_view(server: &crate::remote_mcp_config::RemoteServer) -> ConnectorView {
+    ConnectorView {
+        id: server.id.clone(),
+        name: Some(server.name.clone()),
+        description: server.name.clone(),
+        url: server.url.clone(),
+        auth_type: match server.auth {
+            crate::remote_mcp_config::Auth::None => "none",
+            crate::remote_mcp_config::Auth::Oauth => "oauth",
+            crate::remote_mcp_config::Auth::Header { .. } => "apiKey",
+        }
+        .into(),
         connected: false,
         has_credential: false,
         tools: Vec::new(),
@@ -297,7 +319,17 @@ pub fn tool_alias(connector: &str, name: &str) -> String {
     use sha2::{Digest, Sha256};
     let identity = format!("{connector}\0{name}");
     let digest = format!("{:x}", Sha256::digest(identity.as_bytes()));
-    let readable = format!("{connector}_{name}")
+    // The random id of an added server would leave no room for the tool's own
+    // name, and a model chooses tools by their names.
+    let source = ["local-", "custom-"]
+        .iter()
+        .find(|kind| {
+            connector
+                .strip_prefix(**kind)
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+        })
+        .map_or(connector, |kind| &connector[..kind.len() + 8]);
+    let readable = format!("{source}_{name}")
         .chars()
         .map(|character| {
             if character.is_ascii_alphanumeric() || character == '_' {
@@ -515,6 +547,7 @@ impl AgentTool {
                         | "file_info"
                         | "document_inspect"
                         | "document_read"
+                        | "media_inspect"
                         | "view_image"
                         | "notebook_read"
                 ))
@@ -524,8 +557,7 @@ impl AgentTool {
     /// scheduler share one classification: trusted reads only,
     /// never anything behind an approval gate.
     pub fn concurrent_read(&self) -> bool {
-        self.trusted_read()
-            && !crate::git_tools::owns(&self.alias)
+        self.trusted_read() && !crate::git_tools::owns(&self.alias)
     }
     pub(crate) fn is_package_install(&self) -> bool {
         matches!(self.backend, ToolBackend::Execution(_)) && self.tool.name == "install_package"
@@ -863,8 +895,22 @@ fn sse_retry_policy() -> rmcp::transport::common::client_side_sse::ExponentialBa
 /// `inputRequired` through the associated-call input scope, echo the opaque
 /// `request_state` verbatim, and surface `task` results explicitly. The outer
 /// dispatch deadline still applies; a user cancellation is never converted
-/// into a client-side success and the result bound stays at 256 KiB.
+/// into a client-side success and the result bound stays at 256 KiB of text.
 pub(crate) mod tasks;
+
+/// The size of a result without its pictures. Those become artifacts with
+/// their own limit, and a generated picture alone is larger than any text.
+pub(crate) fn text_size(result: &Value) -> usize {
+    let pictures: usize = result["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|part| part["type"] == "image")
+        .filter_map(|part| part["data"].as_str().map(str::len))
+        .sum();
+    result.to_string().len().saturating_sub(pictures)
+}
+
 async fn mcp_tool_call(
     peer: &rmcp::Peer<RoleClient>,
     server: &str,
@@ -887,7 +933,7 @@ async fn mcp_tool_call(
                 }
                 let value =
                     serde_json::to_value(result).map_err(|_| "Could not decode tool result.")?;
-                if value.to_string().len() > 262_144 {
+                if text_size(&value) > 262_144 {
                     return Err("Tool result exceeds 256 KiB. Request a narrower result.".into());
                 }
                 return Ok(value);
@@ -910,7 +956,7 @@ async fn mcp_tool_call(
                 params.input_responses = Some(scope.fulfill(required.input_requests).await?);
             }
             rmcp::model::CallToolResponse::Task(task) => {
-                return tasks::poll(peer,server,name,task.task,scope).await;
+                return tasks::poll(peer, server, name, task.task, scope).await;
             }
             _ => return Err("The server sent an unsupported tool response type.".into()),
         }
@@ -927,6 +973,7 @@ fn presets() -> Vec<ConnectorView> {
         .iter()
         .map(|item| ConnectorView {
             id: item["name"].as_str().unwrap_or_default().into(),
+            name: None,
             description: item["description"].as_str().unwrap_or_default().into(),
             url: item["url"].as_str().unwrap_or_default().into(),
             auth_type: match item["auth"]["type"].as_str() {
@@ -944,7 +991,22 @@ fn presets() -> Vec<ConnectorView> {
 }
 /// The address of a bundled connector. A local server has none.
 pub(crate) fn preset_url(id: &str) -> String {
-    preset(id).map(|item| item.url).unwrap_or_default()
+    preset(id)
+        .map(|item| item.url)
+        .ok()
+        .or_else(|| crate::remote_mcp_config::address(id))
+        .unwrap_or_default()
+}
+/// A bundled service, or one the user added by its address.
+fn remote(vault: &crate::vault::Vault, id: &str) -> Result<ConnectorView, String> {
+    if !crate::remote_mcp_config::is_custom(id) {
+        return preset(id);
+    }
+    crate::remote_mcp_config::load(vault)?
+        .iter()
+        .find(|server| server.id == id)
+        .map(remote_view)
+        .ok_or_else(|| "Unknown connector.".into())
 }
 fn preset(id: &str) -> Result<ConnectorView, String> {
     presets()
@@ -957,12 +1019,16 @@ fn preset(id: &str) -> Result<ConnectorView, String> {
 /// `dcr` presets use the OAuth flow exclusively (the token vault is never
 /// consulted for them); `none` presets are public endpoints. Local servers
 /// never use this transport.
-fn preset_credential(id: &str) -> Result<&'static str, String> {
-    Ok(match preset(id)?.auth_type.as_str() {
+fn credential_kind(item: &ConnectorView) -> &'static str {
+    match item.auth_type.as_str() {
         "oauth" => "dcr",
         "apiKey" => "header",
         _ => "none",
-    })
+    }
+}
+#[cfg(test)]
+fn preset_credential(id: &str) -> Result<&'static str, String> {
+    preset(id).map(|item| credential_kind(&item))
 }
 fn validate_token(value: &str) -> Result<(), String> {
     if value.is_empty()
@@ -1103,6 +1169,11 @@ impl McpHub {
                 .iter()
                 .map(local_view),
         );
+        items.extend(
+            crate::remote_mcp_config::load(&self.vault)?
+                .iter()
+                .map(remote_view),
+        );
         for item in &mut items {
             item.connection_error = self.restore_errors.get(&item.id).cloned();
             item.has_credential = if item.auth_type == "local" {
@@ -1213,14 +1284,16 @@ impl McpHub {
             .find(|server| server.id == id);
         let mut item = match &local {
             Some(server) => local_view(server),
-            None => preset(id)?,
+            None => remote(&vault, id)?,
         };
+        let custom = crate::remote_mcp_config::load(&vault)?
+            .into_iter()
+            .find(|server| server.id == id);
         let url = if local.is_some() { "" } else { &item.url };
         crate::enterprise::guard::connector(id, url)?;
-        let credential = preset_credential(id).ok();
         let secret = if local.is_some() {
             None
-        } else if credential == Some("header") {
+        } else if credential_kind(&item) == "header" {
             // The keyring call is a blocking D-Bus round trip: it must not
             // run on a tokio worker thread.
             let vault_for_read = std::sync::Arc::clone(&vault);
@@ -1246,7 +1319,11 @@ impl McpHub {
             // different answer than the vetted one.
             let url =
                 reqwest::Url::parse(&item.url).map_err(|_| "Connector endpoint is invalid.")?;
-            let vetted = crate::sandbox::vet_fetch_target(&url, false)
+            // Only an address the user typed may point at this computer.
+            let own = custom
+                .as_ref()
+                .is_some_and(|server| server.is_this_computer());
+            let vetted = crate::sandbox::vet_fetch_target(&url, own)
                 .await
                 .map_err(|error| format!("Connector endpoint rejected: {error}"))?;
             let mut builder = reqwest::Client::builder()
@@ -1274,8 +1351,19 @@ impl McpHub {
         // server-initiated channel. Bound reconnects so exhaustion surfaces a
         // real error while ordinary blips still recover transparently.
         config.retry_config = Arc::new(sse_retry_policy());
-        if let Some(secret) = &secret {
-            config = config.auth_header(secret);
+        let header = custom.as_ref().and_then(|server| server.header());
+        match (&secret, header) {
+            // Some services want the key under a name of their own.
+            (Some(secret), Some(name)) => {
+                let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+                    .map_err(|_| "The header name is invalid.")?;
+                let mut value = reqwest::header::HeaderValue::from_str(secret)
+                    .map_err(|_| "The API key has characters that cannot be sent.")?;
+                value.set_sensitive(true);
+                config = config.custom_headers([(name, value)].into());
+            }
+            (Some(secret), None) => config = config.auth_header(secret),
+            (None, _) => {}
         }
         let redact = |error: String| {
             if local.is_some() {
@@ -1288,10 +1376,7 @@ impl McpHub {
         };
         // Per-session typed-input channel shared by every tool issued through
         // this connection; the handler advertises form elicitation only.
-        let input = crate::mcp_input::SessionInput::new(
-            id.to_string(),
-            local.as_ref().map(|server| server.name.clone()),
-        );
+        let input = crate::mcp_input::SessionInput::new(id.to_string(), item.name.clone());
         let service = if let Some(server) = &local {
             ConnectorSession::Local(
                 crate::local_mcp_process::connect(
@@ -1412,12 +1497,13 @@ impl McpHub {
         item.connected = true;
         item.has_credential = secret.is_some() || item.auth_type == "oauth";
         item.tools = views.clone();
+        let local_name = item.name.clone();
         Ok((
             item,
             Connection {
                 service,
                 tools: views,
-                local_name: local.as_ref().map(|server| server.name.clone()),
+                local_name,
                 input,
             },
         ))
@@ -1500,6 +1586,11 @@ pub async fn list_connectors(
             crate::local_mcp_config::load(&vault)?
                 .iter()
                 .map(local_view),
+        );
+        items.extend(
+            crate::remote_mcp_config::load(&vault)?
+                .iter()
+                .map(remote_view),
         );
         for item in &mut items {
             item.connection_error = restore_errors.get(&item.id).cloned();
@@ -1615,6 +1706,93 @@ pub async fn remove_local_connector(
     .map_err(|error| error.to_string())??;
     remember_connection(&*state.database()?, &id, false)
 }
+/// Add or change a server the user reaches by address. Nothing connects yet.
+#[tauri::command]
+pub async fn save_remote_connector(
+    state: tauri::State<'_, crate::AppState>,
+    server: crate::remote_mcp_config::RemoteServer,
+) -> Result<(), String> {
+    let _operation = state
+        .operation
+        .try_lock()
+        .map_err(|_| "Wait for the current model operation before editing connectors.")?;
+    let vault = {
+        let hub = state.connectors.lock().await;
+        if hub.connections.contains_key(&server.id) {
+            return Err("Disconnect this server before changing it.".into());
+        }
+        hub.vault.clone()
+    };
+    server.validate()?;
+    crate::enterprise::guard::connector(&server.id, &server.url)?;
+    tokio::task::spawn_blocking(move || {
+        let mut servers = crate::remote_mcp_config::load(&vault)?;
+        match servers.iter_mut().find(|previous| previous.id == server.id) {
+            Some(previous) => {
+                // A saved key or sign-in belongs to the address it was given for.
+                if previous.url != server.url || previous.auth != server.auth {
+                    vault.clear(&format!("token-{}", server.id))?;
+                    vault.clear(&format!("oauth-{}", server.id))?;
+                }
+                *previous = server;
+            }
+            None => servers.push(server),
+        }
+        crate::remote_mcp_config::save(&vault, &servers)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+/// Remove an added server together with its key or sign-in.
+#[tauri::command]
+pub async fn remove_remote_connector(
+    state: tauri::State<'_, crate::AppState>,
+    id: String,
+) -> Result<(), String> {
+    let _operation = state
+        .operation
+        .try_lock()
+        .map_err(|_| "Wait for the current model operation before editing connectors.")?;
+    let vault = {
+        let hub = state.connectors.lock().await;
+        if hub.connections.contains_key(&id) {
+            return Err("Disconnect this server before removing it.".into());
+        }
+        hub.vault.clone()
+    };
+    let removed = id.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut servers = crate::remote_mcp_config::load(&vault)?;
+        let before = servers.len();
+        servers.retain(|server| server.id != removed);
+        if servers.len() == before {
+            return Err("Unknown connector.".to_string());
+        }
+        crate::remote_mcp_config::save(&vault, &servers)?;
+        vault.clear(&format!("token-{removed}"))?;
+        vault.clear(&format!("oauth-{removed}"))
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    remember_connection(&*state.database()?, &id, false)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedCommand {
+    executable: Option<String>,
+    home: String,
+}
+/// Where a command such as `npx` or `uvx` is installed.
+#[tauri::command(async)]
+pub fn resolve_connector_command(command: String) -> ResolvedCommand {
+    use crate::provider_hub::process::{resolve_binary, user_home_dir};
+    let text = |path: std::path::PathBuf| path.to_string_lossy().into_owned();
+    ResolvedCommand {
+        executable: resolve_binary(None, &command).map(text),
+        home: user_home_dir().map(text).unwrap_or_default(),
+    }
+}
 #[tauri::command]
 pub async fn connect_connector(
     state: tauri::State<'_, crate::AppState>,
@@ -1629,7 +1807,7 @@ pub async fn connect_connector(
         let credential = format!("token-{id}");
         let secret = secret.into_bytes();
         tokio::task::spawn_blocking(move || {
-            if preset_credential(&preset_id)? != "header" {
+            if credential_kind(&remote(&vault, &preset_id)?) != "header" {
                 return Err("This connector does not use an API token. Use account sign-in for OAuth connectors.".into());
             }
             validate_token(std::str::from_utf8(&secret).map_err(|_| "Invalid token encoding.")?)?;
@@ -1710,7 +1888,7 @@ pub async fn disconnect_connector(
         .map_err(|error| error.to_string())??
     };
     if !is_local {
-        preset(&id)?;
+        remote(&vault, &id)?;
     }
     if had_unconfirmed {
         return Err(
@@ -1755,11 +1933,11 @@ pub async fn sign_in_connector(
     if state.database()?.setting::<bool>("offline_mode")? {
         return Err("Offline mode is enabled. Turn off Offline mode in Security settings to sign in to remote connectors.".into());
     }
-    let item = preset(&id)?;
+    let vault = state.connectors.lock().await.vault.clone();
+    let item = remote(&vault, &id)?;
     if item.auth_type != "oauth" {
         return Err("This connector does not use account sign-in.".into());
     }
-    let vault = state.connectors.lock().await.vault.clone();
     state.oauth_cancel.send_replace(false);
     crate::oauth::sign_in(&app, &id, &item.url, vault, state.oauth_cancel.subscribe()).await?;
     connect_connector(state.clone(), id, None).await
@@ -1779,14 +1957,18 @@ mod tests {
         for id in ["unused", "source", "tool"] {
             super::remember_connection(&state.database().unwrap(), id, true).unwrap();
         }
-        super::restore_connections(&state, Some((&[], &[]))).await.unwrap();
+        super::restore_connections(&state, Some((&[], &[])))
+            .await
+            .unwrap();
         assert!(state.connectors.lock().await.restore_errors.is_empty());
         let sources = ["source".to_string(), "disconnected".to_string()];
         let tools = [super::ToolSelection {
             connector_id: "tool".into(),
             tool_name: "lookup".into(),
         }];
-        super::restore_connections(&state, Some((&sources, &tools))).await.unwrap();
+        super::restore_connections(&state, Some((&sources, &tools)))
+            .await
+            .unwrap();
         let hub = state.connectors.lock().await;
         assert_eq!(hub.restore_errors.len(), 2);
         assert!(hub.restore_errors.contains_key("source"));
@@ -2118,7 +2300,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
         let tools = workspace.tools();
         assert_eq!(tools.len(), crate::workspace::TOOL_COUNT);
         assert!(tools.iter().any(|tool| tool.tool.name == "edit_file"));
-        assert_eq!(tools.iter().filter(|tool| tool.trusted_read()).count(), 13);
+        assert_eq!(tools.iter().filter(|tool| tool.trusted_read()).count(), 14);
         for tool in tools {
             assert_eq!(
                 tool.trusted_read(),
@@ -2135,6 +2317,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
                         | "file_info"
                         | "document_inspect"
                         | "document_read"
+                        | "media_inspect"
                         | "view_image"
                         | "notebook_read"
                 )
@@ -2148,6 +2331,16 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
         assert!(alias.starts_with("deepwiki_read_wiki_structure_"));
         assert_ne!(tool_alias("x", "a-b"), tool_alias("x", "a_b"));
         assert_ne!(tool_alias("x", "read"), tool_alias("y", "read"));
+        let id = "local-816d9dfb-0ea5-412d-bd81-88fead52bc0d";
+        let own = tool_alias(id, "generate_image");
+        assert!(own.starts_with("local_816d9dfb_generate_image_"), "{own}");
+        assert_ne!(
+            own,
+            tool_alias(
+                "local-816d9dfb-1111-412d-bd81-88fead52bc0d",
+                "generate_image"
+            )
+        );
         let long = tool_alias("connector", &"long-tool".repeat(50));
         assert_eq!(long.len(), 64);
         assert!(long
@@ -2202,7 +2395,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
     #[test]
     fn bundled_presets_have_unique_ids_and_secure_endpoints() {
         let items = presets();
-        assert_eq!(items.len(), 15);
+        assert_eq!(items.len(), 25);
         let mut ids = std::collections::HashSet::new();
         for item in items {
             assert!(ids.insert(item.id));
@@ -2249,14 +2442,35 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
             ("posthog", "https://mcp.posthog.com/mcp", "dcr"),
             ("firecrawl", "https://mcp.firecrawl.dev/v2/mcp", "header"),
         ];
-        assert_eq!(bundled.len(), expected.len());
+        // The services after these are for creative work. Each answered at its
+        // address on 2026-12-31 and accepted the registration of a desktop app.
+        let creative: Vec<_> = bundled[expected.len()..]
+            .iter()
+            .map(|item| item.0.as_str())
+            .collect();
+        assert_eq!(
+            creative,
+            [
+                "canva",
+                "runway",
+                "fal",
+                "replicate",
+                "heygen",
+                "recraft",
+                "ideogram",
+                "photoroom",
+                "cloudinary",
+                "vimeo"
+            ]
+        );
+        assert!(bundled[expected.len()..].iter().all(|item| item.2 == "dcr"));
         for (index, (name, url, auth)) in expected.iter().enumerate() {
             assert_eq!(&bundled[index].0, name, "preset order drift at {index}");
             assert_eq!(&bundled[index].1, url, "endpoint drift for {name}");
             assert_eq!(&bundled[index].2, auth, "auth drift for {name}");
         }
         let views = presets();
-        assert_eq!(views.len(), expected.len());
+        assert_eq!(views.len(), bundled.len());
         for (view, (name, _, auth)) in views.iter().zip(expected.iter()) {
             assert_eq!(&view.id, name);
             assert_eq!(

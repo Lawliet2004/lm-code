@@ -25,7 +25,7 @@ fn remember(task: &Pending, remove: bool) -> Result<(), String> {
 }
 fn completed(result: serde_json::Map<String, Value>) -> Result<Value, String> {
     let value = Value::Object(result);
-    if value.to_string().len() > 262144 {
+    if super::text_size(&value) > 262_144 {
         return Err("Task result exceeds 256 KiB.".into());
     }
     serde_json::from_value::<rmcp::model::CallToolResult>(value.clone())

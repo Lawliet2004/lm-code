@@ -5,7 +5,7 @@ import { notifyThreadAgentChanged } from './threadAgentEvents';
 import { listen } from '@tauri-apps/api/event';
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import type {
-  Project, TaskMeta, WorkspaceIndex, ProviderHubSnapshot, ProviderInstanceStatus,
+  AgentCommand, Project, TaskMeta, WorkspaceIndex, ProviderHubSnapshot, ProviderInstanceStatus,
   ArtifactRecord,
   Bootstrap,
   ChatEvent,
@@ -133,9 +133,29 @@ export type DroppedPathItem =
   | { kind: 'image'; path: string; name: string; size: number; mimeType: string; imageUrl: string }
   | { kind: 'media'; path: string; name: string; size: number; mimeType: string; mediaUrl: string }
   | { kind: 'text'; path: string; name: string; size: number; content: string }
+  | { kind: 'reference'; path: string; name: string; size: number; mediaKind: MediaKind }
   | { kind: 'error'; path: string; name: string; message: string };
 export interface EditorDocument { content: string; sha256: string }
 export interface MediaDocument { mimeType: string; base64: string; sizeBytes: number; sha256: string; totalPages?: number; encrypted?: boolean }
+export type MediaKind = 'image' | 'video' | 'audio';
+export interface MediaDetails {
+  duration?: number | null; width?: number | null; height?: number | null; fps?: number | null;
+  videoCodec?: string | null; audioCodec?: string | null; channels?: number | null; sampleRate?: number | null; bitRate?: number | null;
+}
+export interface OpenedMedia { url: string; kind: MediaKind; mimeType: string; format: string; sizeBytes: number; details: MediaDetails; /** FFmpeg is available for frames, exports and preview copies. */ tools: boolean }
+export interface MediaItem { path: string; kind: MediaKind; size: number; modified: number; sequence?: number }
+export interface MediaSpan { start: number; end: number }
+export type MediaFill = 'crop' | 'blur' | 'fit';
+export type MediaExport =
+  | { action: 'clip'; span: MediaSpan; exact: boolean }
+  | { action: 'frame'; time: number }
+  | { action: 'audio'; format: 'wav' | 'mp3' | 'm4a'; span?: MediaSpan }
+  | { action: 'gif'; span: MediaSpan; width: number }
+  | { action: 'compress'; height: number; span?: MediaSpan }
+  | { action: 'reframe'; width: number; height: number; fill: MediaFill; span?: MediaSpan }
+  | { action: 'loudness' }
+  | { action: 'image'; width?: number; height?: number; fill: MediaFill; format: 'png' | 'jpg' | 'webp' };
+export interface MediaLoudness { integrated: number; peak: number; range: number }
 export interface PreviewTextRun { text: string; bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean; code?: boolean }
 export type PreviewDocBlock =
   | { kind: 'heading'; level: number; text: string; runs?: PreviewTextRun[] }
@@ -172,6 +192,7 @@ export interface LocalServerConfig {
   workingDirectory: string;
   environment: Record<string, string>;
 }
+export interface RemoteServerConfig { id: string; name: string; url: string; auth: import('./mcpImport').McpAuth }
 export const api = {
   stashPrompt: (prompt: PromptDraft) => invoke<void>('stash_prompt', { prompt }),
   listStashedPrompts: () => invoke<PromptSummary[]>('list_stashed_prompts'),
@@ -216,11 +237,39 @@ export const api = {
   workspaceInspect: (path: string, directory: boolean, root?: string) => invoke<{ entries?: {name: string; kind: string}[]; content?: string; truncated?: boolean; totalLines?: number; workspaceId?: string; root?: string }>('workspace_inspect', { path, directory, root }),
   workspaceSearch: (query: string, root?: string) => invoke<{ results: { path: string; kind: string }[]; truncated: boolean; truncation?: 'result' | 'scan' | 'depth' | null; workspaceId?: string; root?: string }>('workspace_search', { query, root }),
   workspaceGit: (branch?: string, root?: string) => invoke<import('./types').GitReview>('workspace_git', { branch, root }),
-  workspaceGitAction: <T = import('./types').GitReview>(root: string, request: import('./types').GitAction) => invoke<T>('workspace_git_action', { root, request }),
+  /** `tracker` sends an issue action to a connected Linear team or Jira project instead of the repository's host. */
+  workspaceGitAction: <T = import('./types').GitReview>(root: string, request: import('./types').GitAction, tracker?: string) => invoke<T>('workspace_git_action', { root, request, tracker }),
+  sourceConnections: <T = import('./types').HostConnections>(request:
+    | { action: 'list' }
+    | { action: 'connect'; kind: string; url: string; login: string; token: string }
+    | { action: 'disconnect' | 'check' | 'scopes'; id: string }
+    | { action: 'bind'; root: string; id: string; scope: string }
+    | { action: 'unbind'; root: string; id: string }
+    | { action: 'owners'; kind: string; id?: string }) => invoke<T>('source_connections', { request }),
+  repositoryPublish: (root: string, request: { kind: string; connection?: string; owner: string; name: string; private: boolean; ssh?: boolean }) =>
+    invoke<{ url: string; remote: string }>('repository_publish', { root, request }),
+  repositoryClone: (id: string, url: string, parent: string, name?: string, hostFolders?: boolean) => invoke<{ path: string }>('repository_clone', { id, url, parent, name, hostFolders }),
+  onCloneProgress: (handler: (event: { id: string; phase: string; percent?: number | null }) => void) =>
+    listen<{ id: string; phase: string; percent?: number | null }>('repository-clone', event => handler(event.payload)),
+  repositoryCloneCancel: (id: string) => invoke<void>('repository_clone_cancel', { id }),
   editorRead: (root: string, path: string) => invoke<EditorDocument>('editor_read', { root, path }),
   editorReadMedia: (root: string, path: string) => invoke<MediaDocument>('editor_read_media', { root, path }),
   editorReadPdfText: (root: string, path: string, page?: number, count?: number) => invoke<PdfTextResult>('editor_read_pdf_text', { root, path, page, count }),
   editorPreviewFile: (root: string, path: string, allowConverter?: boolean) => invoke<FilePreviewPayload>('editor_preview_file', { root, path, allowConverter }),
+  mediaOpen: (root: string, path: string) => invoke<OpenedMedia>('media_open', { root, path }),
+  mediaPreview: (root: string, path: string, jobId: string) => invoke<string>('media_preview', { root, path, jobId }),
+  mediaCancel: (jobId: string) => invoke<void>('media_cancel', { jobId }),
+  mediaThumbnail: (root: string, path: string, size: number) => invoke<string>('media_thumbnail', { root, path, size }),
+  mediaStrip: (root: string, path: string) => invoke<{ image: string; frames: number }>('media_strip', { root, path }),
+  mediaFrame: (root: string, path: string, time: number) => invoke<string>('media_frame', { root, path, time }),
+  mediaLoudness: (root: string, path: string, jobId: string) => invoke<MediaLoudness>('media_loudness', { root, path, jobId }),
+  mediaExport: (root: string, path: string, jobId: string, request: MediaExport) => invoke<string>('media_export', { root, path, jobId, request }),
+  mediaSaveEdit: (root: string, path: string, dataUrl: string) => invoke<string>('media_save_edit', { root, path, dataUrl }),
+  mediaLibrary: (root: string) => invoke<{ items: MediaItem[]; truncated: boolean }>('media_library', { root }),
+  mediaLookup: (root: string, paths: string[], since: number) => invoke<MediaItem[]>('media_lookup', { root, paths, since }),
+  /** Progress of a preview, measurement or export, from 0 to 1. */
+  onMediaProgress: (jobId: string, handler: (done: number) => void) =>
+    listen<{ job: string; done: number }>('media-progress', event => { if (event.payload.job === jobId) handler(event.payload.done); }),
   editorSave: (root: string, path: string, content: string, expectedSha256: string) => invoke<EditorDocument>('editor_save', { root, path, content, expectedSha256 }),
   editorMutate: (root: string, mutation: EditorMutation) => invoke<string>('editor_mutate', { root, mutation }),
   registerHtmlPreview: (html: string) => invoke<{ id: string; url: string }>('register_html_preview', { html }),
@@ -278,6 +327,9 @@ export const api = {
   testProviderInference: (id: string, modelId: string) => invoke<ProviderTestResult>('test_provider_inference', { id, modelId }),
   readLocalConnector: (id: string) => invoke<LocalServerConfig>('read_local_connector', { id }),
   saveLocalConnector: (server: LocalServerConfig) => invoke<void>('save_local_connector', { server }),
+  saveRemoteConnector: (server: RemoteServerConfig) => invoke<void>('save_remote_connector', { server }),
+  removeRemoteConnector: (id: string) => invoke<void>('remove_remote_connector', { id }),
+  resolveConnectorCommand: (command: string) => invoke<{ executable?: string | null; home: string }>('resolve_connector_command', { command }),
   removeLocalConnector: (id: string) => invoke<void>('remove_local_connector', { id }),
   getExecutionConfig: () => invoke<ExecutionConfig>('get_execution_config'),
   saveExecutionConfig: (config: ExecutionConfig) => invoke<void>('save_execution_config', { config }),
@@ -303,6 +355,8 @@ export const api = {
     invoke<Conversation>('create_conversation', { projectId, agent, detached: projectId === null }),
   prepareAgent: (conversationId: string | null, projectId: string | null, agent: { harness: string; model?: string | null; reasoningEffort?: string | null; approvalMode?: string | null }) =>
     invoke<void>('prepare_agent', { conversationId, projectId, agent }),
+  listAgentCommands: (conversationId: string | null, projectId: string | null, agent: { harness: string; model?: string | null; reasoningEffort?: string | null; approvalMode?: string | null }) =>
+    invoke<AgentCommand[]>('list_agent_commands', { conversationId, projectId, agent }),
   forkConversation: (conversationId: string, throughMessageId: string) =>
     invoke<{ conversation: Conversation; workspace: WorkspaceIndex }>('fork_conversation', { conversationId, throughMessageId }),
   renameConversation: (id: string, title: string) => invoke<void>('rename_conversation', { id, title }),
@@ -539,6 +593,13 @@ export const api = {
     invoke<import('./types').ProviderHubSnapshot>('create_provider_instance', { input }),
   upsertProviderInstance: (instance: import('./types').ProviderInstanceConfig) =>
     invoke<import('./types').ProviderHubSnapshot>('upsert_provider_instance', { instance }),
+  acpRegistryAgents: () => invoke<import('./types').RegistryAgent[]>('acp_registry_agents'),
+  acpRegistryInstall: (task: string, agentId: string, instanceId?: string) =>
+    invoke<import('./types').ProviderHubSnapshot>('acp_registry_install', { task, agentId, instanceId }),
+  acpRegistryCancel: (id: string) => invoke<void>('acp_registry_cancel', { id }),
+  onAcpRegistryProgress: (handler: (event: { id: string; phase: string; percent?: number | null }) => void) =>
+    listen<{ id: string; phase: string; percent?: number | null }>('acp-registry', event => handler(event.payload)),
+  acpSignIn: (task: string, instanceId: string, method: string) => invoke<string>('acp_sign_in', { task, instanceId, method }),
   removeProviderInstance: (instanceId: string) =>
     invoke<import('./types').ProviderHubSnapshot>('remove_provider_instance', { instanceId }),
   setProjectProviderOverride: (projectId: string, instanceId: string, enabled: boolean | null) =>

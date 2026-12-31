@@ -1,53 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Archive, Binary, ExternalLink, File, Folder, Search } from 'lucide-react';
 import type { PreviewArchiveEntry, PreviewHexRow } from '../../lib/api';
-import { formatBytes, useBase64BlobUrl } from './SidebarChrome';
-
-export function MediaSidebarViewer({
-  title,
-  mediaKind,
-  mimeType,
-  base64,
-  sizeBytes,
-  onOpenExternal,
-}: {
-  title: string;
-  mediaKind: 'audio' | 'video';
-  mimeType: string;
-  base64: string;
-  sizeBytes: number;
-  onOpenExternal?: () => void;
-}) {
-  const { url, error } = useBase64BlobUrl(base64, mimeType);
-  const src = url ?? `data:${mimeType};base64,${base64}`;
-
-  if (error) {
-    return (
-      <div className="sidebar-doc-empty">
-        <p>{error}</p>
-        {onOpenExternal && (
-          <button type="button" className="secondary" onClick={onOpenExternal}>
-            <ExternalLink size={14} /> Open externally
-          </button>
-        )}
-      </div>
-    );
-  }
-
-  return (
-    <div className="sidebar-media-stage" aria-label={`${mediaKind === 'audio' ? 'Audio' : 'Video'} ${title}`}>
-      {mediaKind === 'video' ? (
-        <video className="sidebar-video-el" src={src} controls preload="metadata" />
-      ) : (
-        <div className="sidebar-audio-card">
-          <strong>{title}</strong>
-          <small>{mimeType} · {formatBytes(sizeBytes)}</small>
-          <audio className="sidebar-audio-el" src={src} controls preload="metadata" />
-        </div>
-      )}
-    </div>
-  );
-}
+import { formatBytes } from './SidebarChrome';
 
 export function ArchiveSidebarViewer({
   title,

@@ -519,6 +519,21 @@ pub async fn run_logout_command(cmd_spec: &DriverAuthCommand) -> Result<String, 
     }
 }
 
+/// The command as one line for a POSIX shell, with the account's own environment.
+#[cfg(any(test, target_os = "macos"))]
+fn shell_line(command: &DriverAuthCommand) -> String {
+    let quote = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
+    let mut words = Vec::new();
+    if !command.env_vars.is_empty() || !command.env_removals.is_empty() {
+        words.push("env".to_string());
+        words.extend(command.env_removals.iter().map(|name| format!("-u {}", quote(name))));
+        words.extend(command.env_vars.iter().map(|(name, value)| quote(&format!("{name}={value}"))));
+    }
+    words.push(quote(&command.executable.to_string_lossy()));
+    words.extend(command.args.iter().map(|arg| quote(arg)));
+    words.join(" ")
+}
+
 /// Launch an official CLI auth command inside the user's native terminal emulator.
 pub fn launch_in_terminal(cmd_spec: &DriverAuthCommand) -> Result<String, String> {
     #[cfg(target_os = "linux")]
@@ -565,12 +580,7 @@ pub fn launch_in_terminal(cmd_spec: &DriverAuthCommand) -> Result<String, String
 
     #[cfg(target_os = "macos")]
     {
-        if !cmd_spec.env_vars.is_empty() || !cmd_spec.env_removals.is_empty() {
-            return Err(
-                "Use in-app sign-in to preserve this account’s isolated environment.".into(),
-            );
-        }
-        let escaped = cmd_spec.display_command.replace('"', "\\\"");
+        let escaped = shell_line(cmd_spec).replace('\\', "\\\\").replace('"', "\\\"");
         let script = format!("tell application \"Terminal\" to do script \"{escaped}\"");
         if std::process::Command::new("osascript")
             .args(["-e", &script])
@@ -671,6 +681,22 @@ pub fn extract_device_code(line: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_gets_the_command_with_its_account() {
+        let command = DriverAuthCommand {
+            executable: "/Users/me/Application Support/agent".into(),
+            args: vec!["login".into(), "it's".into()],
+            env_vars: vec![("FX_HOME".into(), "/a b".into())],
+            env_removals: vec!["KEY".into()],
+            display_command: String::new(),
+            requires_tty: true,
+            accepts_stdin: false,
+            input_prompt: None,
+            suppress_auto_browser: false,
+        };
+        assert_eq!(shell_line(&command), r"env -u 'KEY' 'FX_HOME=/a b' '/Users/me/Application Support/agent' 'login' 'it'\''s'");
+    }
 
     #[test]
     fn extracts_oauth_url_and_device_code_safely() {

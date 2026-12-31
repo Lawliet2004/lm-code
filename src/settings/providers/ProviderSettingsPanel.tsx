@@ -20,6 +20,7 @@ import type {
   ProviderHubSnapshot,
   ProviderInstanceConfig,
   ProviderInstanceTestResult,
+  RegistryAgent,
 } from '../../lib/types';
 import { mergeAccounts, useProviderHub, type ProviderHub } from '../../hooks/useProviderHub';
 import { SettingsScopeBar } from '../SettingsLayout';
@@ -314,6 +315,17 @@ export function ProviderSettingsPanel({
     }
   }
 
+  function handleInstalled(next: ProviderHubSnapshot, agent: RegistryAgent, updated?: string) {
+    const known = new Set(snapshot?.config.instances.map(i => i.id) ?? []);
+    const account = next.config.instances.find(i => updated ? i.id === updated : !known.has(i.id));
+    const state = next.statuses.find(s => s.instanceId === account?.id);
+    applySnapshot(next, account?.id);
+    setAddModalOpen(false);
+    const label = account?.displayName ?? agent.name;
+    setNotice(updated ? `${label} now uses version ${agent.version}.`
+      : state?.auth.status === 'unauthenticated' ? `Added ${label}. Choose how to sign in below.` : `Added ${label}.`);
+  }
+
   async function handleCreateInstance(input: CreateProviderInstanceInput) {
     if (!nativeAvailable || typeof api.createProviderInstance !== 'function') return;
     setSaving(true);
@@ -458,7 +470,7 @@ export function ProviderSettingsPanel({
           type="button"
           className="secondary t3-compact-btn"
           aria-label="Add account"
-          title="Add a ChatGPT, Claude, Grok, Antigravity, OpenCode, or GitHub Copilot account"
+          title="Add an account of an agent such as Claude, ChatGPT or Cursor"
           disabled={!nativeAvailable || saving || drivers.length === 0}
           onClick={() => setAddModalOpen(true)}
         >
@@ -619,6 +631,7 @@ export function ProviderSettingsPanel({
           busy={saving}
           onClose={() => setAddModalOpen(false)}
           onCreate={handleCreateInstance}
+          onInstalled={handleInstalled}
         />
       )}
     </div>

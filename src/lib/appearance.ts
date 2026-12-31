@@ -250,8 +250,7 @@ export function applyAppearance(preferences: AppearancePreferences, theme = reso
     '--active': `${accent}${theme === 'dark' ? '28' : '14'}`,
   };
   const useAppColor = preferences.accent !== 'cobalt' || !!customAccent;
-  const tint = preferences.tint === 'auto' ? (useAppColor ? 1 : 0)
-    : preferences.tint === 'rich' ? 1.35 : preferences.tint === 'subtle' ? 0.45 : 0;
+  const tint = tintAmount(preferences.tint, useAppColor);
   const colors: Record<string, string> = {
     ...(tint ? tintApplication(accent, theme, preferences.palette, tint) : {}),
     ...overrides,
@@ -287,6 +286,11 @@ export function applyAppearance(preferences: AppearancePreferences, theme = reso
   root.style.setProperty('--chat-max-width', preferences.chatWidth === 'standard' ? '824px' : preferences.chatWidth === 'wide' ? '1080px' : '100%');
 }
 
+
+function tintAmount(tint: AppearancePreferences['tint'], useAppColor: boolean): number {
+  if (tint === 'auto') return useAppColor ? 1 : 0;
+  return tint === 'rich' ? 1.35 : tint === 'subtle' ? 0.45 : 0;
+}
 
 function mixHex(base: string, tint: string, strength: number): string {
   const channels = [1, 3, 5].map(offset => {
@@ -329,4 +333,60 @@ export function contrastRatio(first: string, second: string): number {
   const a = luminance(first);
   const b = luminance(second);
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+type Look = Pick<AppearancePreferences, 'palette' | 'accent' | 'tint' | 'syntax' | 'glossiness' | 'homeWallpaper'> & { label: string };
+const plain = { glossiness: glossLevels.Paper, homeWallpaper: 'none' } as const;
+
+/** Complete looks. Each one works in light and dark and can be changed further. */
+export const looks = {
+  standard: { label: 'LM Code', palette: 'classic', accent: 'cobalt', tint: 'auto', syntax: 'auto', ...plain },
+  graphite: { label: 'Graphite', palette: 'graphite', accent: 'onyx', tint: 'off', syntax: 'auto', ...plain },
+  indigo: { label: 'Indigo', palette: 'indigo', accent: 'iris', tint: 'off', syntax: 'auto', ...plain },
+  forest: { label: 'Forest', palette: 'classic', accent: 'forest', tint: 'subtle', syntax: 'lagoon', ...plain },
+  ember: { label: 'Ember', palette: 'classic', accent: 'orange', tint: 'subtle', syntax: 'ember', ...plain },
+  plum: { label: 'Plum', palette: 'indigo', accent: 'orchid', tint: 'subtle', syntax: 'bloom', ...plain },
+  blossom: { label: 'Blossom', palette: 'classic', accent: 'rose', tint: 'subtle', syntax: 'bloom', glossiness: 70, homeWallpaper: 'sakura' },
+  coast: { label: 'Coast', palette: 'classic', accent: 'teal', tint: 'subtle', syntax: 'lagoon', glossiness: 70, homeWallpaper: 'ocean' },
+  alpine: { label: 'Alpine', palette: 'graphite', accent: 'blue', tint: 'off', syntax: 'auto', glossiness: 85, homeWallpaper: 'mountains' },
+  orbit: { label: 'Orbit', palette: 'indigo', accent: 'iris', tint: 'subtle', syntax: 'bloom', glossiness: 85, homeWallpaper: 'space' },
+} as const satisfies Record<string, Look>;
+export type LookId = keyof typeof looks;
+
+/** A look sets every color, so single overrides make room for it. */
+export function lookPatch(id: LookId): Partial<AppearancePreferences> {
+  const { label: _, ...values } = looks[id];
+  return { ...values, lightColors: {}, darkColors: {} };
+}
+
+export function currentLook(preferences: AppearancePreferences): LookId | undefined {
+  if (Object.keys(preferences.lightColors).length || Object.keys(preferences.darkColors).length) return undefined;
+  return (Object.keys(looks) as LookId[]).find(id => (Object.keys(looks[id]) as (keyof Look)[])
+    .every(key => key === 'label' || looks[id][key] === preferences[key]));
+}
+
+/** The surfaces of each palette, for pictures of a look that is not in use. A
+ * test compares them with `tokens.css`, where the palettes are defined. */
+export const paletteSurfaces: Record<PalettePreset, Record<ResolvedTheme, Record<'--background' | '--sidebar' | '--surface' | '--text' | '--border', string>>> = {
+  classic: {
+    light: { '--background': '#f5f6f8', '--sidebar': '#f5f6f8', '--surface': '#ffffff', '--text': '#191c23', '--border': '#e2e5eb' },
+    dark: { '--background': '#141518', '--sidebar': '#18191d', '--surface': '#1c1d21', '--text': '#f2f3f6', '--border': '#32353e' },
+  },
+  graphite: {
+    light: { '--background': '#edeff1', '--sidebar': '#e2e6ea', '--surface': '#fafbfc', '--text': '#252b32', '--border': '#cdd4dd' },
+    dark: { '--background': '#17191d', '--sidebar': '#1d2127', '--surface': '#242830', '--text': '#e7eaf0', '--border': '#424b58' },
+  },
+  indigo: {
+    light: { '--background': '#eeedf8', '--sidebar': '#e6e4f4', '--surface': '#faf9ff', '--text': '#282443', '--border': '#d5cfe6' },
+    dark: { '--background': '#181627', '--sidebar': '#201d32', '--surface': '#28243c', '--text': '#efebfa', '--border': '#48415f' },
+  },
+};
+
+/** The colors a look would give the app. */
+export function lookColors(id: LookId, theme: ResolvedTheme): Record<string, string> {
+  const look = looks[id];
+  const accent = accentColors[look.accent][theme];
+  const amount = tintAmount(look.tint, look.accent !== 'cobalt');
+  const tinted = amount ? tintApplication(accent, theme, look.palette, amount) : {};
+  return Object.fromEntries([...Object.entries(paletteSurfaces[look.palette][theme]).map(([name, color]) => [name, tinted[name] ?? color]), ['--accent', accent]]);
 }

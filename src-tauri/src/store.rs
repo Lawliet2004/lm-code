@@ -232,6 +232,14 @@ pub struct RememberedTools {
     pub sources: Vec<String>,
     pub tools: Vec<crate::connectors::ToolSelection>,
 }
+fn connector_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 120
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
 fn validate_tool_selection(
     sources: &[String],
     tools: &[crate::connectors::ToolSelection],
@@ -248,6 +256,9 @@ fn validate_tool_selection(
             "__daytona" => 1,
             "__browser" => crate::automation::BROWSER_TOOL_COUNT,
             "__computer" => crate::automation::COMPUTER_TOOL_COUNT,
+            // A connected service or server as a whole. Its tools are only
+            // known while it is connected, so the turn counts them.
+            id if connector_id(id) => 0,
             _ => return Err("Unknown local tool source.".into()),
         };
     }
@@ -258,12 +269,7 @@ fn validate_tool_selection(
     }
     let mut seen = std::collections::HashSet::new();
     for tool in tools {
-        if tool.connector_id.is_empty()
-            || tool.connector_id.len() > 120
-            || !tool
-                .connector_id
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        if !connector_id(&tool.connector_id)
             || tool.tool_name.is_empty()
             || tool.tool_name.len() > 256
             || tool.tool_name.chars().any(char::is_control)
@@ -700,6 +706,8 @@ impl Store {
             ("pending_turns", "resume_task_id", "TEXT"),
             ("research_tasks", "context_json", "TEXT"),
             ("messages", "error", "TEXT"),
+            ("subagent_runs", "child_conversation_id", "TEXT"),
+            ("compaction", "context_length", "INTEGER"),
             ("conversations", "provider_id", "TEXT"),
             ("conversations", "model_id", "TEXT"),
             (
@@ -1047,11 +1055,40 @@ impl Store {
         self.connection
             .execute(
                 "INSERT INTO compaction(conversation_id, cutoff, artifact_id, created_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(conversation_id) DO UPDATE SET cutoff=excluded.cutoff, artifact_id=excluded.artifact_id, created_at=excluded.created_at",
+                 ON CONFLICT(conversation_id) DO UPDATE SET cutoff=excluded.cutoff, artifact_id=excluded.artifact_id, created_at=excluded.created_at, context_length=NULL",
                 params![checkpoint.conversation_id, checkpoint.cutoff, checkpoint.artifact_id, checkpoint.created_at],
             )
             .map_err(db_error)?;
         Ok(())
+    }
+    /// The context a checkpoint was made for, when a model ran out of it. A
+    /// checkpoint the user asked for has none, and stays.
+    pub fn compaction_window(&self, conversation_id: &str) -> Result<Option<u32>> {
+        self.connection
+            .query_row(
+                "SELECT context_length FROM compaction WHERE conversation_id=?1",
+                [conversation_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(db_error)
+    }
+    pub fn set_compaction_window(&self, conversation_id: &str, window: u32) -> Result<()> {
+        self.connection
+            .execute(
+                "UPDATE compaction SET context_length=?2 WHERE conversation_id=?1",
+                params![conversation_id, window],
+            )
+            .map(drop)
+            .map_err(db_error)
+    }
+    /// Replay the whole thread again. The archived copy stays readable.
+    pub fn reopen_compaction(&self, conversation_id: &str) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM compaction WHERE conversation_id=?1", [conversation_id])
+            .map(drop)
+            .map_err(db_error)
     }
     pub fn update_message_created_at(&self, message_id: &str, created_at: i64) -> Result<()> {
         self.connection
@@ -3480,11 +3517,25 @@ mod tests {
                 store.conversation_tools(&second).unwrap(),
                 ConversationTools::default()
             );
-            let invalid = ConversationTools {
-                sources: vec!["unknown".into()],
+            for source in ["__unknown", "Not An Id", ""] {
+                let invalid = ConversationTools {
+                    sources: vec![source.into()],
+                    ..settings.clone()
+                };
+                assert!(store.save_conversation_tools(&first, &invalid).is_err());
+            }
+            // A plugin or an added server is used as a whole.
+            let connected = ConversationTools {
+                sources: vec![
+                    "__workspace".into(),
+                    "canva".into(),
+                    format!("custom-{}", uuid::Uuid::new_v4()),
+                ],
                 ..settings.clone()
             };
-            assert!(store.save_conversation_tools(&first, &invalid).is_err());
+            store.save_conversation_tools(&first, &connected).unwrap();
+            assert_eq!(store.conversation_tools(&first).unwrap(), connected);
+            store.save_conversation_tools(&first, &settings).unwrap();
             assert_eq!(store.conversation_tools(&first).unwrap(), settings);
         }
         let store = Store::open(&path).unwrap();
@@ -3588,7 +3639,7 @@ mod tests {
         );
         // Invalid selections are rejected without touching the saved value.
         let unknown_source = RememberedTools {
-            sources: vec!["unknown".into()],
+            sources: vec!["__unknown".into()],
             ..RememberedTools::default()
         };
         assert!(store.save_remembered_tools(&unknown_source).is_err());

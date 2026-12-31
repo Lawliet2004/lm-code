@@ -8,6 +8,10 @@ const revisions = {
   'supabase/agent-skills': '8331f910845103c08d51f6ca1d86ebb7d1f745e3',
   'microsoft/skills': '02e0b2f852b39ea00c43283f999b83fc12079273',
   'openai/skills': '49f948faa9258a0c61caceaf225e179651397431',
+  'heygen-com/hyperframes': '28237ed7e82f60b412720f2ec8e76fe97b20c9ff',
+  'elevenlabs/skills': '0b96c4747da23706eb3dcd1a305f3424417d3c10',
+  'canva-sdks/canva-skills': 'ffc3ebd735436f53bd6c5bf2e4cb2dc188b613cf',
+  'fal-ai-community/skills': 'd002845b98ab6c19757cab9d73f5865407baa940',
 };
 const catalog = JSON.parse(readFileSync('src/lib/catalog.json', 'utf8')).skills;
 const trees = new Map();

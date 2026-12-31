@@ -43,7 +43,7 @@ use reqwest::header::{HeaderName, HeaderValue, ACCEPT, CONTENT_TYPE, WWW_AUTHENT
 const DEFAULT_MAX_SSE_EVENT_SIZE: usize = 16 * 1024 * 1024;
 /// Bound for a plain-JSON response body — aligned with the stdio frame bound
 /// (`crate::local_mcp_process::MAX_FRAME_BYTES`) so transports share limits.
-pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Bound for non-success error body text.
 pub const MAX_ERROR_BODY_BYTES: usize = 256 * 1024;
 

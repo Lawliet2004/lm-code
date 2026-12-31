@@ -60,6 +60,8 @@ export interface ImagePreviewDialogProps {
   alt?: string;
   editHistory?: ImageEditHistory;
   allowEdit?: boolean;
+  /** Open in the editor. Leaving the editor closes the picture. */
+  editOnly?: boolean;
   onSaveEdit?: (payload: ImageEditorSavePayload) => void;
   onRestoreVersion?: (target: 'previous' | 'original') => void;
   onAttachEdited?: (input: EditedImageAttachInput) => boolean | void;
@@ -84,6 +86,7 @@ export function ImagePreviewDialog({
   alt,
   editHistory,
   allowEdit = true,
+  editOnly = false,
   onSaveEdit,
   onRestoreVersion,
   onAttachEdited,
@@ -105,7 +108,7 @@ export function ImagePreviewDialog({
   const [zoomLevel, setZoomLevel] = useState(0);
   const [fitSize, setFitSize] = useState<{ width: number; height: number } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(editOnly);
   const [editorRevision, setEditorRevision] = useState(0);
   const [showRestoreMenu, setShowRestoreMenu] = useState(false);
   const [statusToast, setStatusToast] = useState('');
@@ -447,7 +450,7 @@ export function ImagePreviewDialog({
       aria-label={label}
       onCancel={event => {
         event.preventDefault();
-        if (editing) {
+        if (editing && !editOnly) {
           setEditing(false);
         } else if (showRestoreMenu) {
           setShowRestoreMenu(false);
@@ -471,7 +474,7 @@ export function ImagePreviewDialog({
             saveLabel={saveLabel}
             onSave={handleEditorSave}
             onRestoreVersion={onRestoreVersion ? handleRestore : undefined}
-            onCancel={() => setEditing(false)}
+            onCancel={() => editOnly ? onClose() : setEditing(false)}
           />
         </Suspense>
       ) : (

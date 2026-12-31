@@ -68,7 +68,7 @@ pub(super) async fn environment() -> Result<Option<(&'static str, String)>, Stri
             account.login, account.host
         )
     };
-    let mut command = tokio::process::Command::new("gh");
+    let mut command = tokio::process::Command::new(super::gh_program().unwrap_or_else(|| "gh".into()));
     command
         .args(["auth", "token", "--hostname", &account.host])
         .args(["--user", &account.login])

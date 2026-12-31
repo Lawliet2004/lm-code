@@ -7,7 +7,7 @@ import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useMemo,
 import { createPortal } from 'react-dom';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { ChevronLeft, ChevronRight, CodeXml, File, FileDiff, Files, FileText, FolderOpen, FolderTree, Globe, Maximize2, MessagesSquare, Minimize2, PanelBottom, PanelRight, Plus, SquareTerminal, Trash2, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, CodeXml, File, FileDiff, Files, FileText, FolderOpen, FolderTree, Globe, Images, Maximize2, MessagesSquare, Minimize2, PanelBottom, PanelRight, Plus, SquareTerminal, Trash2, X } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 import { prefersReducedMotion } from '../lib/appearance';
 import type { EditorMutation } from '../lib/api';
@@ -39,6 +39,7 @@ import { WorkspaceDialog } from './WorkspaceDialog';
 import type { DialogOptions, DialogResult } from './WorkspaceDialog';
 import type { SideChatContext, SideChatHandle } from './SideChatPanel';
 
+const MediaLibrary = lazy(() => import('./media/MediaLibrary').then(m => ({ default: m.MediaLibrary })));
 const TerminalPanel = lazy(() => import('./TerminalPanel').then(m => ({ default: m.TerminalPanel })));
 const FilePeek = lazy(() => import('./FilePeek').then(m => ({ default: m.FilePeek })));
 const FileEditor = lazy(() => import('./FileEditor').then(m => ({ default: m.FileEditor })));
@@ -88,7 +89,7 @@ const SideChatTab = memo(function SideChatTab({
 });
 
 export type WorkspacePanelRequest =
-  | { kind: 'review' | 'terminal' | 'files' | 'sidechat'; seq: number; command?: string; quote?: string; turn?: TurnReviewData }
+  | { kind: 'review' | 'terminal' | 'files' | 'media' | 'sidechat'; seq: number; command?: string; quote?: string; turn?: TurnReviewData }
   | { kind: 'file'; preview?: boolean; seq: number; path: string; line?: number }
   | { kind: 'browser'; seq: number; url: string; title?: string; linkKind?: ExternalLinkKind; reuse?: boolean }
   | { kind: 'document'; seq: number; doc: SidebarDocumentPayload };
@@ -96,15 +97,17 @@ const LAUNCHERS = [
   { kind: 'browser', label: 'Browser', icon: Globe, key: 'B', shortcut: 'Ctrl+T' },
   { kind: 'terminal', label: 'Terminal', icon: SquareTerminal, key: 'T', shortcut: 'Ctrl+`' },
   { kind: 'files', label: 'Files', icon: Files, key: 'F', shortcut: 'Ctrl+P' },
+  { kind: 'media', label: 'Media', icon: Images, key: 'M', shortcut: 'Ctrl+Shift+M' },
   { kind: 'review', label: 'Diff', icon: FileDiff, key: 'D', shortcut: 'Ctrl+Shift+G' },
   { kind: 'sidechat', label: 'Side chat', icon: MessagesSquare, key: 'S', shortcut: 'Ctrl+Shift+S' },
 ] as const;
-const SINGLETONS = new Set<TabKind>(['review', 'files']);
+const SINGLETONS = new Set<TabKind>(['review', 'files', 'media']);
 const TAB_ICONS = {
   review: FileDiff,
   terminal: SquareTerminal,
   browser: Globe,
   files: Files,
+  media: Images,
   file: File,
   sidechat: MessagesSquare,
   pdf: FileText,
@@ -391,7 +394,7 @@ export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onR
       kind,
       kind === 'terminal'
         ? { root }
-        : kind === 'files' || kind === 'review'
+        : kind === 'files' || kind === 'review' || kind === 'media'
           ? { root: root || undefined }
           : {},
       tabsRef.current,
@@ -800,13 +803,13 @@ export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onR
     const isEditable = Boolean(target?.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"], .cm-editor'));
     if (!(event.ctrlKey || event.metaKey)) {
       if (!open || tabs.length > 0 || event.altKey || event.shiftKey || isEditable) return;
-      const quickKind: TabKind | null = key === 'b' ? 'browser' : key === 't' ? 'terminal' : key === 'f' ? 'files' : key === 'd' ? 'review' : key === 's' ? 'sidechat' : null;
+      const quickKind: TabKind | null = key === 'b' ? 'browser' : key === 't' ? 'terminal' : key === 'f' ? 'files' : key === 'm' ? 'media' : key === 'd' ? 'review' : key === 's' ? 'sidechat' : null;
       if (quickKind) { event.preventDefault(); openKind(quickKind, false); }
       return;
     }
     if (key === 's' && !event.shiftKey && open && active?.kind === 'file') { event.preventDefault(); void handles.current.get(active.id)?.save(); return; }
     if (isEditable && !event.shiftKey && (key === 'p' || key === 't' || key === '`')) return;
-    const kind: TabKind | null = key === 'g' && event.shiftKey ? 'review' : key === 's' && event.shiftKey ? 'sidechat' : !event.shiftKey && key === '`' ? 'terminal' : !event.shiftKey && key === 'p' ? 'files' : !event.shiftKey && key === 't' ? 'browser' : null;
+    const kind: TabKind | null = key === 'g' && event.shiftKey ? 'review' : key === 's' && event.shiftKey ? 'sidechat' : key === 'm' && event.shiftKey ? 'media' : !event.shiftKey && key === '`' ? 'terminal' : !event.shiftKey && key === 'p' ? 'files' : !event.shiftKey && key === 't' ? 'browser' : null;
     if (kind) { event.preventDefault(); openKind(kind, false); }
   };
 
@@ -1125,6 +1128,8 @@ export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onR
                 />
               </div>
             )}
+            {open && visible && active?.kind === 'media' && <MediaLibrary key={root} root={root} revision={`${revision}:${fileRevision}`}
+              onOpen={path => openFile(path, root)} onAttachImage={onAttachImage} onAttachContext={onAttachContext} onChooseWorkspace={() => void choose()} />}
             {open && visible && active?.kind === 'browser' && <BrowserPanel
               key={active.id}
               tabId={active.id}
@@ -1215,6 +1220,7 @@ export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onR
                   root={imgDoc.root}
                   path={imgDoc.path}
                   active
+                  onAttachImage={onAttachImage}
                 />
               </Section>
             </div>;
@@ -1228,6 +1234,9 @@ export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onR
                   active
                   onOpenFile={(nextPath, line) => openFile(nextPath, tab.root!, line, Date.now())}
                   onOpenLink={openLinkInSidebar}
+                  onAttachImage={onAttachImage}
+                  onAttachContext={onAttachContext}
+                  onCreated={() => setFileRevision(value => value + 1)}
                   onSwitchToEditor={() => updateTab(tab.id, { kind: 'file' })}
                 />
               </Section>

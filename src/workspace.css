@@ -733,6 +733,8 @@
 .conversation-topbar-divider { width: 1px; height: 16px; background: var(--border); margin: 0 4px; flex-shrink: 0; }
 .conversation-topbar-breadcrumb { display: inline-flex; align-items: center; gap: 7px; min-width: 0; font-size: 13px; color: var(--secondary); white-space: nowrap; overflow: hidden; }
 .conversation-topbar-project { color: var(--secondary); font-weight: 500; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.conversation-topbar-parent { flex: 0 1 auto; min-width: 0; padding: 0; border: 0; background: none; color: var(--secondary); font: inherit; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.conversation-topbar-parent:hover { color: var(--text); text-decoration: underline; }
 .conversation-topbar-sep { color: var(--muted); opacity: 0.7; flex-shrink: 0; }
 .conversation-topbar-thread { color: var(--text); font-weight: 500; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .conversation-topbar-drag { flex: 1 0 16px; align-self: stretch; min-width: 16px; }
@@ -1896,11 +1898,6 @@ a.web-source-link::after { content: ''; position: absolute; inset: 0; border-rad
 .sidebar-deck-strip button:hover { color: var(--text); background: var(--hover); }
 .sidebar-deck-strip button.active { border-color: var(--focus-border); color: var(--text); font-weight: 600; }
 
-.sidebar-media-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 20px; background: var(--background); }
-.sidebar-video-el { max-width: 100%; max-height: 100%; border-radius: var(--radius-sm); background: var(--code-bg); }
-.sidebar-audio-card { width: 100%; max-width: 460px; display: flex; flex-direction: column; gap: 8px; padding: 18px 20px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
-.sidebar-audio-card small { font-size: 11.5px; color: var(--muted); }
-.sidebar-audio-el { width: 100%; margin-top: 4px; }
 
 .sidebar-archive-summary { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--secondary); font-weight: 500; }
 .sidebar-archive-name { display: inline-flex; align-items: center; gap: 6px; }

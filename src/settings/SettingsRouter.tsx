@@ -309,7 +309,7 @@ export function SettingsRouter({
       return <UsageSettings providers={data.providers} hub={providerHub} />;
     case 'issues':
     case 'pull-requests':
-      return <GitHubSettings conversation={activeConversationId} key={page} pulls={page === 'pull-requests'} root={gitRoot} chatRoot={activeProjectPath} projects={projects} onStartInChat={onStartInChat} />;
+      return <GitHubSettings conversation={activeConversationId} key={page} pulls={page === 'pull-requests'} root={gitRoot} chatRoot={activeProjectPath} projects={projects} onStartInChat={onStartInChat} onOpenAccounts={() => navigate('git')} />;
     case 'git':
       return (
         <GitSettings
@@ -317,6 +317,7 @@ export function SettingsRouter({
           onOpenReview={gitRoot === activeProjectPath ? onOpenGitReview : undefined}
           onOpenWorktrees={() => navigate('worktrees')}
           onOpenPulls={() => navigate('pull-requests')}
+          onOpenIssues={() => navigate('issues')}
         />
       );
     case 'worktrees':
@@ -394,6 +395,7 @@ export function SettingsRouter({
           selectedConnectors={selectedConnectors}
           onSelectConnectors={ids => onChangeTools(ids, selectedTools)}
           busy={busy || savingTools}
+          directory={activeProjectPath}
           onNavigate={navigate}
           onStartInChat={onStartInChat}
         />

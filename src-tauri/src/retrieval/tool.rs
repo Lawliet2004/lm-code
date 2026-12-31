@@ -33,7 +33,7 @@ pub fn registry() -> Vec<crate::tool_spec::ToolSpec> {
             "hits":{"type":"array","maxItems":8,"items":{"type":"object","additionalProperties":false,
                 "required":["path","startLine","endLine","sha256"],
                 "properties":{
-                    "path":{"type":"string"},"symbol":{"type":"string"},
+                    "path":{"type":"string"},"symbol":{"type":"string"},"match":{"type":"string","enum":["both","text","meaning"]},
                     "startLine":{"type":"integer","minimum":1},"endLine":{"type":"integer","minimum":1},
                     "sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"excerpt":{"type":"string"}
                 }}}
@@ -46,13 +46,18 @@ pub fn offered(store: &Store, root: &str, provider: Option<&str>) -> bool {
     sharing::shares(store, root, provider).code && service::indexed(store, root).unwrap_or(false)
 }
 
-fn shared(ctx: &HarnessCtx<'_>) -> Result<Shares> {
+pub(crate) fn shared(ctx: &HarnessCtx<'_>) -> Result<Shares> {
     let store = ctx.state.database()?;
-    let provider = store
-        .conversation_model(&ctx.conversation_id)?
-        .0
-        .provider_id;
-    let shares = sharing::shares(&store, &ctx.snapshot.workspace_path, provider.as_deref());
+    shared_with(&store, &ctx.conversation_id, &ctx.snapshot)
+}
+
+pub(crate) fn shared_with(
+    store: &Store,
+    conversation: &str,
+    snapshot: &crate::subagents::BackendSnapshot,
+) -> Result<Shares> {
+    let provider = store.conversation_model(conversation)?.0.provider_id;
+    let shares = sharing::shares(store, &snapshot.workspace_path, provider.as_deref());
     // A child can run on another model. Its endpoint must be the shared one.
     let same = provider
         .map(|id| store.provider(&id))
@@ -60,7 +65,7 @@ fn shared(ctx: &HarnessCtx<'_>) -> Result<Shares> {
         .flatten()
         .is_some_and(|p| {
             sharing::endpoint(&p.api_format, &p.base_url)
-                == sharing::endpoint(&ctx.snapshot.api_format, &ctx.snapshot.base_url)
+                == sharing::endpoint(&snapshot.api_format, &snapshot.base_url)
         });
     Ok(if same { shares } else { Shares::default() })
 }
@@ -157,7 +162,7 @@ fn pack(found: index::Results) -> Value {
         warnings.push("Matched by words only: the local model did not answer.");
     }
     if found.partial {
-        warnings.push("The index is behind the files, for example after your own edits. Files changed since are left out. Confirm absence with workspace_search_content.");
+        warnings.push("Index incomplete. Recent edits may match only by text. Confirm with workspace_search_content.");
     }
     let render = |excerpt: usize, count: usize, truncated: bool| {
         let hits: Vec<Value> = found
@@ -166,7 +171,7 @@ fn pack(found: index::Results) -> Value {
             .take(count)
             .map(|h| {
                 let mut hit =
-                    json!({"path":h.path,"startLine":h.line,"endLine":h.last,"sha256":h.sha256});
+                    json!({"path":h.path,"match":h.source,"startLine":h.line,"endLine":h.last,"sha256":h.sha256});
                 if !h.symbol.is_empty() {
                     hit["symbol"] = json!(h.symbol);
                 }
@@ -180,7 +185,7 @@ fn pack(found: index::Results) -> Value {
             "incomplete":found.partial, "truncated":truncated, "warnings":warnings})
     };
     let all = found.hits.len();
-    for (excerpt, truncated) in [(180, false), (90, true), (0, true)] {
+    for (excerpt, truncated) in [(180, false), (90, true), (40, true), (0, true)] {
         let value = render(excerpt, all, truncated);
         if value.to_string().len() <= MAX_BYTES {
             return value;

@@ -465,7 +465,7 @@ export function ChatSettings({
                       Custom system instructions
                     </label>
                     <p className="projects-row-desc">
-                      Prepended to API provider threads. Connected CLI agents (ChatGPT, Antigravity, Claude, Grok, OpenCode, GitHub Copilot) use their own profile instructions.
+                      Prepended to API provider threads. Connected agents use their own profile instructions.
                     </p>
                   </div>
                   <textarea

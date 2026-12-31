@@ -1,6 +1,7 @@
 import { lightweightStartup } from './lib/startup';
 import { useChatExport } from './hooks/useChatExport';
 import { allBookmarks, BROWSE_BOOKMARKS } from './lib/bookmarks';
+import { onCloneRequested } from './lib/cloneRepository';
 import { useProjectSettings, updateProjectSettings, loadProjectSettingsMap, type ProjectDefaultModel } from './lib/projectSettings';
 import { usePullWatches } from './lib/linkedWork';
 import { useThreadWindows, windowThread } from './lib/threadWindow';
@@ -18,6 +19,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { createPortal } from 'react-dom';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { mergeAccounts, useProviderHub } from './hooks/useProviderHub';
+import { useAgentCommands } from './hooks/useAgentCommands';
 import { useAgentPreparation } from './hooks/useAgentPreparation';
 import { useAgentSelection } from './hooks/useAgentSelection';
 import { useAppEvents } from './hooks/useAppEvents';
@@ -42,6 +44,7 @@ import { formatHarnessName, resolveActiveModelInfo } from './components/HarnessM
 import { buildUpdatedDefaultConfig, snapshotToLegacyState } from './lib/providerHub';
 
 import { Sidebar, type Page } from './components/Sidebar';
+import { takesCorrections } from './lib/agentModes';
 import { historyTitle, UNTITLED } from './lib/threadTitle';
 import { paletteCommands } from './lib/paletteCommands';
 import { ChatMark } from './components/ChatMark';
@@ -70,6 +73,7 @@ import { SETTINGS_REGISTRY } from './settings/registry';
 import { refreshEnterprise, useManaged } from './enterprise/status';
 import { useAppearance } from './lib/useAppearance';
 
+const CloneRepository = lazy(() => import('./components/CloneRepository').then(m => ({ default: m.CloneRepository })));
 const BookmarksDialog = lazy(() => import('./components/BookmarksDialog').then(m => ({ default: m.BookmarksDialog })));
 const CommandPalette = lazy(() => import('./components/CommandPalette').then(m => ({ default: m.CommandPalette })));
 const LiveVoice = lazy(() => import('./components/LiveVoice').then(m => ({ default: m.LiveVoice })));
@@ -414,6 +418,8 @@ export default function App() {
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  const [cloneUrl, setCloneUrl] = useState<string>();
+  useEffect(() => onCloneRequested(setCloneUrl), []);
   useEffect(() => {
     const show = () => setBookmarksOpen(true);
     window.addEventListener(BROWSE_BOOKMARKS, show);
@@ -627,6 +633,9 @@ export default function App() {
   const prepareAgent = useAgentPreparation({ enabled: usingExternalHarness && chatReady, generating, conversationId: activeId, projectId: draftProjectId,
     agent: () => agent.forNewChat(resolvedExternalModelInfo?.id) });
 
+  const agentCommands = useAgentCommands({ enabled: usingExternalHarness && chatReady, conversationId: activeId, projectId: draftProjectId,
+    agent: agent.forNewChat(resolvedExternalModelInfo?.id) });
+
   const modelLabel = usingExternalHarness
     ? externalHarnessModelDisplay
       ? `${externalHarnessName} · ${externalHarnessModelDisplay}`
@@ -647,6 +656,7 @@ export default function App() {
   }
 
   /** Another window or a notification asked for this thread. */
+  const parentThread = activeId ? workspaceIndex.tasks[activeId]?.parentThread : undefined;
   async function openFromElsewhere(id: string, messageId?: string) {
     const index = await refreshNavigation();
     // Select with the refreshed list, after it has rendered.
@@ -1282,7 +1292,7 @@ export default function App() {
       try {
       await api.sendMessage(conversationId, content, event => {
         if (pendingSends.current.get(conversationId) !== request) return;
-        if (event.runId && externalHarnesses.find(h => h.id === activeHarness)?.driver === 'codex') request.steerRun ??= event.runId;
+        if (event.runId && takesCorrections(usingExternalHarness, externalHarnesses.find(h => h.id === activeHarness)?.driver)) request.steerRun ??= event.runId;
         if (event.pendingTurnId) stagedId = event.pendingTurnId;
         if (request.cancelled && !retriedEarlyStop) {
           retriedEarlyStop = true;
@@ -1859,6 +1869,7 @@ export default function App() {
       draft: () => draftValue.current, updateRun: sessions.update, showChat: () => navigate('chat'),
       setAttachmentDrafts, setWorkspaceIndex, rememberLastProject, touchProject: touchWorkspaceProject,
       openProject: id => { setProjectCleared(false); setProjectId(id); },
+      attachContext,
       useWorkspaceTools: () => setSelectedConnectors(current => sourcesForNewConversation(current.length ? current : rememberedTools.current.sources, true)),
     },
   );
@@ -2306,6 +2317,8 @@ export default function App() {
       toggleSidebar: () => setCollapsed(value => !value),
       toggleDetails: () => setThreadDetailsOpen(value => !value),
       openEditor: () => void openExternalWorkspaceRef.current(),
+      cloneRepository: () => setCloneUrl(''),
+      openMedia: () => { navigate('chat'); setWorkspacePanelRequest(current => ({ kind: 'media', seq: (current?.seq ?? 0) + 1 })); },
       openSideChat: () => { navigate('chat'); setWorkspacePanelRequest(current => ({ kind: 'sidechat', seq: (current?.seq ?? 0) + 1 })); },
       toggleVoice: toggleLiveVoice,
       share: () => { if (active) setSharing({ id: active.id, title: historyTitle(active.title) }); },
@@ -2313,6 +2326,13 @@ export default function App() {
       zoomIn: viewZoom.zoomIn, zoomOut: viewZoom.zoomOut, zoomReset: viewZoom.resetZoom,
       toggleTheme,
     })} /></Suspense>}
+    {cloneUrl !== undefined && <Suspense fallback={null}><CloneRepository url={cloneUrl} onClose={() => setCloneUrl(undefined)}
+      onCloned={async path => {
+        if (!activeId) { await chooseTaskWorkspace(path); navigate('chat'); return; }
+        const { project, workspace } = await api.setTaskWorkspace(path, null);
+        setWorkspaceIndex(workspace);
+        await newConversation(project.id);
+      }} /></Suspense>}
     {bookmarksOpen && <Suspense fallback={null}><BookmarksDialog threads={data.conversations} workspace={workspaceIndex}
       blocked={id => (id === activeId ? busy : navigationBusy) ? 'Wait for the current work to finish' : undefined}
       onOpen={sidebarOnHit} onClose={() => setBookmarksOpen(false)} /></Suspense>}
@@ -2345,6 +2365,14 @@ export default function App() {
             {activeProjectName && (
               <>
                 <span className="conversation-topbar-project">{activeProjectName}</span>
+                <span className="conversation-topbar-sep" aria-hidden="true">/</span>
+              </>
+            )}
+            {parentThread && (
+              <>
+                <button type="button" className="conversation-topbar-parent" title="Back to the thread that gave this task" onClick={() => void openFromElsewhere(parentThread)}>
+                  {historyTitle(data.conversations.find(item => item.id === parentThread)?.title ?? 'Main thread')}
+                </button>
                 <span className="conversation-topbar-sep" aria-hidden="true">/</span>
               </>
             )}
@@ -2391,6 +2419,7 @@ export default function App() {
         onOpenEditor={handleOpenEditorPanel}
         onRunScript={handleRunThreadScript}
         onOpenUrl={openWorkspaceLink}
+        onOpenThread={id => void openFromElsewhere(id)}
       />
       <WorkspacePanel
         host={workspacePanelHost}
@@ -2526,6 +2555,7 @@ export default function App() {
 
         liveActivity={liveActivity}
         onTyping={prepareAgent}
+        agentCommands={agentCommands}
 
         providers={data.providers}
 

@@ -18,6 +18,7 @@ import type {
   ProviderInstanceStatus,
   ProviderInstanceTestResult,
 } from '../../lib/types';
+import { AgentSignIn } from './AgentSignIn';
 
 export function ProviderAuthSection({
   instance,
@@ -65,6 +66,8 @@ export function ProviderAuthSection({
   }, [instance.id, authFlow?.flowId]);
 
   const auth = status?.auth;
+  // A custom ACP agent brings its own ways to sign in.
+  const ownSignIn = instance.driver === 'acp';
   const verificationUrl = status?.verification?.url;
   const authenticated = auth?.status === 'authenticated';
   const interrupted = auth?.status !== 'unauthenticated' && !authenticated && transientAgentError(status?.error);
@@ -141,7 +144,7 @@ export function ProviderAuthSection({
         </div>
 
         <div className="t3-row-actions">
-          {instance.enabled && status?.installed && !authenticated && !interrupted && !activeFlow && (
+          {instance.enabled && status?.installed && !authenticated && !interrupted && !activeFlow && !ownSignIn && (
             <button
               type="button"
               className="primary t3-compact-btn"
@@ -152,7 +155,7 @@ export function ProviderAuthSection({
               Authorize
             </button>
           )}
-          {instance.enabled && status?.installed && !authenticated && !interrupted && !activeFlow && (
+          {instance.enabled && status?.installed && !authenticated && !interrupted && !activeFlow && !ownSignIn && (
             <button
               type="button"
               className="secondary t3-compact-btn"
@@ -164,7 +167,7 @@ export function ProviderAuthSection({
               Terminal sign-in
             </button>
           )}
-          {instance.enabled && status?.installed && authenticated && !activeFlow && (
+          {instance.enabled && status?.installed && authenticated && !activeFlow && !ownSignIn && (
             <button
               type="button"
               className="secondary t3-compact-btn"
@@ -195,6 +198,10 @@ export function ProviderAuthSection({
           </button>
         </div>
       </div>
+
+      {ownSignIn && instance.enabled && auth?.status === 'unauthenticated' && (
+        <AgentSignIn instanceId={instance.id} methods={auth.methods ?? []} disabled={!nativeAvailable || authBusy} onSignedIn={onRetry ?? onTest} />
+      )}
 
       {(activeFlow || failedFlow) && authFlow && (
         <div

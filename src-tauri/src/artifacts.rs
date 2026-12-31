@@ -744,6 +744,11 @@ fn artifact_page_excerpt(result: &Value, tool: &str, budget: usize) -> Option<Va
     let text = source["excerpt"].as_str()?;
     source["id"].as_str()?;
     let mut data = json!({"excerpt":"", "limit":0, "hasMore":true,"nextOffset":source["offset"]});
+    for key in ["found", "matchOffset"] {
+        if let Some(value) = source.get(key) {
+            data[key] = value.clone();
+        }
+    }
     for key in ["id", "tool", "offset", "totalChars"] {
         data[key] = source.get(key)?.clone();
     }
@@ -798,6 +803,50 @@ fn artifact_page_excerpt(result: &Value, tool: &str, budget: usize) -> Option<Va
     Some(out)
 }
 
+/// Keep raw workspace responses compatible for local callers. Only the
+/// model-facing search envelope needs a single copy of each line and hash.
+fn compact_search(result: &mut Value) {
+    if !result["data"]["matches"].is_array() {
+        return;
+    }
+    let map = result.as_object_mut().unwrap();
+    for key in ["matches", "hits", "results"] {
+        map.remove(key);
+    }
+    let data = map.get_mut("data").unwrap().as_object_mut().unwrap();
+    data.remove("hits");
+    data.remove("results");
+    let mut hashes = serde_json::Map::new();
+    for row in data.get_mut("matches").unwrap().as_array_mut().unwrap() {
+        let Some(fields) = row.as_object_mut() else {
+            continue;
+        };
+        if let Some(path) = fields
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        {
+            if let Some(hash) = fields.remove("sha256") {
+                hashes.insert(path, hash);
+            }
+        }
+        for field in ["before", "after"] {
+            if fields
+                .get(field)
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+            {
+                fields.remove(field);
+            }
+        }
+        if fields.get("textTruncated") == Some(&Value::Bool(false)) {
+            fields.remove("textTruncated");
+            fields.remove("textStartColumn");
+        }
+    }
+    data.insert("fileHashes".into(), Value::Object(hashes));
+}
+
 /// A full-result pointer is published only after durable capture succeeds.
 pub(crate) fn capture_tool_result(
     mut result: Value,
@@ -811,7 +860,12 @@ pub(crate) fn capture_tool_result(
     // Keep one copy of large canonical payload fields in new model history
     // and captured artifacts. The legacy readers still accept either shape.
     if crate::tool_envelope::is_envelope(&result) {
-        for field in ["content", "diff", "stdout", "stderr"] {
+        if matches!(tool, "search_content" | "workspace_search_content")
+            && result["metadata"]["family"] == "workspace"
+        {
+            compact_search(&mut result);
+        }
+        for field in ["content", "diff", "stdout", "stderr", "excerpt"] {
             if result.get(field).is_some_and(|value| {
                 result["data"].get(field) == Some(value)
                     || result["data"]["logs"].get(field) == Some(value)
@@ -1500,6 +1554,69 @@ pub fn bound_tool_result(
     };
 
     (excerpt, Some(artifact))
+}
+
+/// Both foreground and detached dispatch verify thread ownership first.
+pub(crate) fn tool_page(
+    record: &ArtifactRecord,
+    query: Option<&Value>,
+    offset: usize,
+    limit: usize,
+) -> Result<Value, String> {
+    if matches!(
+        record.tool_name.as_str(),
+        "memory_recall" | "workspace_semantic_search"
+    ) {
+        return Err("Repeat the search to retrieve currently shared results.".into());
+    }
+    if record.tool_name == "compact_conversation" {
+        let archive: Value =
+            serde_json::from_str(&record.content).map_err(|_| "Invalid checkpoint.")?;
+        if crate::retrieval::recall::legacy_archive(&archive) {
+            return Err("This legacy checkpoint contains private project context. Recall current records instead.".into());
+        }
+    }
+    let page = if let Some(query) = query {
+        crate::artifacts::find_window(record, query.as_str().unwrap_or(""), offset, limit)?
+    } else {
+        crate::artifacts::read_window(record, offset, limit.min(20000))
+    };
+    Ok(page)
+}
+
+/// Match against the original text so offsets remain valid even in a JSON
+/// archive with one long line. Query pages never wrap back to a previous hit.
+pub(crate) fn find_window(
+    record: &ArtifactRecord,
+    query: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<Value, String> {
+    if query.trim().is_empty()
+        || query.chars().count() > 256
+        || record.mime_type.starts_with("image/")
+    {
+        return Err("Use a literal query of 1–256 characters on a text artifact.".into());
+    }
+    let size = limit.clamp(1, 1600);
+    let text = &record.content;
+    let tail = text
+        .char_indices()
+        .nth(offset)
+        .map_or("", |(i, _)| &text[i..]);
+    let Some(i) = tail.find(query) else {
+        let mut page = read_window(record, text.chars().count(), 1);
+        page["found"] = json!(false);
+        return Ok(page);
+    };
+    let at = offset + tail[..i].chars().count();
+    let start = at
+        .saturating_sub((size.saturating_sub(query.chars().count()) / 3).min(240))
+        .max(offset);
+    let mut page = read_window(record, start, size);
+    page["found"] = json!(true);
+    page["matchOffset"] = json!(at);
+    Ok(page)
 }
 
 /// Page through a stored artifact's full content by character window.
@@ -2329,5 +2446,65 @@ mod copy_tests {
         assert_eq!(unavailable["metadata"]["operationStatus"], "success");
         assert_eq!(unavailable["data"]["sha256"], sha);
         crate::tool_envelope::validate_envelope(&unavailable).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod retrieval_tests {
+    use super::*;
+    #[test]
+    fn literal_windows_have_unicode_offsets_and_block_legacy_context() {
+        let mut record = ArtifactRecord {
+            id: "art_test".into(),
+            conversation_id: "owner".into(),
+            run_id: None,
+            tool_name: "shell_run".into(),
+            mime_type: "text/plain".into(),
+            size_bytes: 0,
+            sha256: String::new(),
+            content: "😀😀error first     error next".into(),
+            created_at: 1,
+        };
+        let q = json!("error");
+        let page = tool_page(&record, Some(&q), 0, 10).unwrap();
+        assert_eq!(page["matchOffset"], 2);
+        let next = tool_page(
+            &record,
+            Some(&q),
+            page["nextOffset"].as_u64().unwrap() as usize,
+            10,
+        )
+        .unwrap();
+        assert!(next["excerpt"].as_str().unwrap().contains("error"));
+        assert_eq!(
+            tool_page(&record, Some(&q), 99, 10).unwrap()["found"],
+            false
+        );
+        record.tool_name = "compact_conversation".into();
+        record.content =
+            json!({"messages":[{"role":"user","content":"[injected project_notes]\nprivate"}]})
+                .to_string();
+        assert!(tool_page(&record, Some(&q), 0, 10).is_err());
+        assert!(tool_page(&record, None, 0, 10).is_err());
+    }
+    #[test]
+    fn search_lines_and_file_hashes_are_sent_once() {
+        let result = crate::tool_envelope::normalize(
+            json!({"matches":[
+            {"path":"file.rs","line":1,"sha256":"uniquehash","text":"needle1","before":[]},
+            {"path":"file.rs","line":2,"sha256":"uniquehash","text":"needle2"}
+        ],"hits":["needle1","needle2"],"nextCursor":"more","incomplete":true,"warnings":["partial"]}),
+            crate::tool_envelope::Family::Workspace,
+        );
+        let (out, _) = capture_tool_result(result, "search_content", "c", None, 8192, |_| {
+            panic!("unexpected truncation")
+        });
+        for text in ["needle1", "needle2", "uniquehash"] {
+            assert_eq!(out.to_string().matches(text).count(), 1);
+        }
+        assert_eq!(out["data"]["fileHashes"]["file.rs"], "uniquehash");
+        assert_eq!(out["data"]["nextCursor"], "more");
+        assert_eq!(out["data"]["warnings"][0], "partial");
+        crate::tool_envelope::validate_envelope(&out).unwrap();
     }
 }

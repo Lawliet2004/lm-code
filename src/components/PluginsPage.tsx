@@ -1,16 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ArrowLeft, BookOpen, Bug, ChartNoAxesCombined, Check, CreditCard, Database, FlaskConical, Flame, FolderGit2, GitCommitHorizontal, GitPullRequest,
-  Globe, Hammer, LayoutTemplate, ListTodo, NotebookPen, Plug, Plus, ScrollText, Search, SquareKanban, Telescope, type LucideIcon,
+  ArrowLeft, AudioLines, BookOpen, Box, Boxes, Bug, ChartNoAxesCombined, Check, Clapperboard, CloudUpload, CreditCard, Database, Film, FlaskConical, Flame, FolderGit2, Frame,
+  GitCommitHorizontal, GitPullRequest, Globe, Hammer, ImageMinus, Images, LayoutTemplate, ListTodo, NotebookPen, Palette, PenTool, Plug, Plus, Scissors, ScrollText, Search,
+  Sparkles, SquareKanban, Telescope, Type, UserRound, type LucideIcon,
 } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 import catalog from '../lib/catalog.json';
 import pluginCatalog from '../lib/pluginCatalog.json';
 import type { ConnectorView, PluginBundle, SkillView } from '../lib/types';
+import type { McpDraft } from '../lib/mcpImport';
+import { AddMcpServer } from './AddMcpServer';
+import { McpServers } from './McpServers';
 import type { Page } from './Sidebar';
 import { MarkdownView } from './MarkdownView';
 import { PluginSettings } from './PluginSettings';
 import './Plugins.css';
+
+/** The person's own copy of a server that a plugin suggests. */
+const ownServer = (name: string, connectors?: ConnectorView[]) => connectors?.find(item => item.name === name && (item.authType === 'local' || item.id.startsWith('custom-')));
+const draftOf = (server: NonNullable<PluginBundle['servers']>[number]): McpDraft => server.url
+  ? { kind: 'remote', name: server.name, url: server.url, auth: { type: 'oauth' }, token: '' }
+  : { kind: 'local', name: server.name, command: server.command ?? '', args: server.args ?? [], env: {} };
 
 const PRESETS: PluginBundle[] = pluginCatalog.plugins.map(plugin => ({ ...plugin, installed: false }));
 const ICONS: Record<string, [LucideIcon, string]> = {
@@ -18,6 +28,9 @@ const ICONS: Record<string, [LucideIcon, string]> = {
   sentry: [Bug, 'reasoning'], supabase: [Database, 'read'], stripe: [CreditCard, 'command'], posthog: [ChartNoAxesCombined, 'edit'],
   'web-research': [Telescope, 'web'], 'web-search': [Globe, 'web'], firecrawl: [Flame, 'edit'], deepwiki: [FolderGit2, 'read'],
   notebooks: [FlaskConical, 'edit'], 'web-artifacts': [LayoutTemplate, 'web'], 'extension-builder': [Hammer, 'tool'], 'git-workflow': [GitCommitHorizontal, 'read'],
+  'video-editing': [Scissors, 'reasoning'], hyperframes: [Clapperboard, 'command'], canva: [Palette, 'web'], runway: [Film, 'reasoning'], fal: [Sparkles, 'edit'],
+  replicate: [Boxes, 'tool'], heygen: [UserRound, 'command'], elevenlabs: [AudioLines, 'reasoning'], recraft: [PenTool, 'edit'], ideogram: [Type, 'command'],
+  photoroom: [ImageMinus, 'web'], cloudinary: [Images, 'command'], vimeo: [CloudUpload, 'web'], blender: [Box, 'edit'], figma: [Frame, 'reasoning'],
 };
 const title = (id: string) => id.split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
 const connectorInfo = (id: string) => catalog.connectors.find(item => item.name === id);
@@ -31,7 +44,7 @@ function PluginIcon({ id, size = 18 }: { id: string; size?: number }) {
 /** What the bundle holds, in a few words. */
 function contents(plugin: PluginBundle) {
   const part = (count: number, one: string, many: string) => count ? `${count} ${count === 1 ? one : many}` : '';
-  return [part(plugin.connectors.length, 'MCP server', 'MCP servers'), part(plugin.skills.length, 'skill', 'skills'), part(plugin.rules.length, 'rule', 'rules')].filter(Boolean).join(' · ');
+  return [part(plugin.connectors.length + (plugin.servers?.length ?? 0), 'MCP server', 'MCP servers'), part(plugin.skills.length, 'skill', 'skills'), part(plugin.rules.length, 'rule', 'rules')].filter(Boolean).join(' · ');
 }
 
 export interface PluginsPageProps {
@@ -39,15 +52,17 @@ export interface PluginsPageProps {
   selectedConnectors: string[];
   onSelectConnectors: (ids: string[]) => void;
   busy: boolean;
+  /** The open project, where a new local server starts. */
+  directory?: string;
   onNavigate: (page: Page) => void;
   onStartInChat: (prompt: string) => void;
 }
 
-export function PluginsPage({ selectedConnectors, onSelectConnectors, busy, onNavigate, onStartInChat }: PluginsPageProps) {
+export function PluginsPage({ selectedConnectors, onSelectConnectors, busy, directory, onNavigate, onStartInChat }: PluginsPageProps) {
   const [plugins, setPlugins] = useState(PRESETS);
   const [connectors, setConnectors] = useState<ConnectorView[]>();
   const [skills, setSkills] = useState<SkillView[]>();
-  const [view, setView] = useState<'browse' | 'added' | 'custom'>('browse');
+  const [view, setView] = useState<'browse' | 'added' | 'servers' | 'custom'>('browse');
   const [category, setCategory] = useState('');
   const [query, setQuery] = useState('');
   const [openId, setOpenId] = useState<string>();
@@ -103,6 +118,10 @@ export function PluginsPage({ selectedConnectors, onSelectConnectors, busy, onNa
       try { await connect(id); ready.push(id); } catch { failed.push(title(id)); }
     }
     useInChat(ready);
+    if (plugin.servers?.length) {
+      setOpenId(plugin.id);
+      return `${plugin.name} was added. Set up its server below to finish.`;
+    }
     if (plugin.connectors.length > open.length) {
       setOpenId(plugin.id);
       return `${plugin.name} was added. Connect your account below to finish.`;
@@ -126,6 +145,8 @@ export function PluginsPage({ selectedConnectors, onSelectConnectors, busy, onNa
       <PluginDetail key={open.id} plugin={open} connectors={connectors} skills={skills} pending={pending} signingIn={signingIn} busy={busy} messages={messages} selectedConnectors={selectedConnectors}
         onAdd={() => void add(open)} onRemove={() => void remove(open)} onNavigate={onNavigate} onStartInChat={onStartInChat}
         onConnect={(id, token) => void run(id, async () => { await connect(id, token); useInChat([id]); return `${title(id)} is connected.`; })}
+        directory={directory}
+        onServer={item => { setConnectors(current => [...(current ?? []).filter(other => other.id !== item.id), item]); useInChat([item.id]); }}
         onUse={(id, on) => on ? useInChat([id]) : onSelectConnectors(selected.current.filter(item => item !== id))}
         onSkill={(id, active) => void run(id, async () => {
           if (active && !skills?.find(skill => skill.id === id)?.installed) await api.installSkill(id);
@@ -138,23 +159,26 @@ export function PluginsPage({ selectedConnectors, onSelectConnectors, busy, onNa
 
   const words = query.trim().toLowerCase();
   const added = plugins.filter(plugin => plugin.installed).length;
+  const running = connectors?.filter(item => item.connected).length ?? 0;
   const visible = plugins.filter(plugin => (view !== 'added' || plugin.installed) && (view === 'added' || !category || plugin.category === category)
     && [plugin.name, plugin.description, plugin.category, ...plugin.connectors, ...plugin.skills].join(' ').toLowerCase().includes(words));
   return <div className="settings-page plugins-page">
     <div className="page-heading">
       <h1>Plugins</h1>
-      <p>A plugin adds MCP servers, skills and rules together. They work in API threads; connected agents such as Claude Code manage their own.</p>
+      <p>Give your agent new abilities. A plugin brings MCP servers, skills and rules together. They work in API threads; connected agents such as Claude Code manage their own.</p>
     </div>
     <div className="plugin-toolbar">
       <div className="plugin-views" role="tablist" aria-label="Plugins">
-        {([['browse', 'Marketplace', 0], ['added', 'Added', added], ['custom', 'Command tools', 0]] as const).map(([id, name, count]) =>
+        {([['browse', 'Marketplace', 0], ['added', 'Added', added], ['servers', 'MCP servers', running], ['custom', 'Command tools', 0]] as const).map(([id, name, count]) =>
           <button key={id} type="button" role="tab" aria-selected={view === id} onClick={() => setView(id)}>{name}{!!count && <small>{count}</small>}</button>)}
       </div>
-      {view !== 'custom' && <label className="search-field"><Search size={15} aria-hidden="true" /><input type="search" aria-label="Search plugins" placeholder="Search plugins" value={query} onChange={event => setQuery(event.target.value)} /></label>}
+      {(view === 'browse' || view === 'added') && <label className="search-field"><Search size={15} aria-hidden="true" /><input type="search" aria-label="Search plugins" placeholder="Search plugins" value={query} onChange={event => setQuery(event.target.value)} /></label>}
     </div>
     {messages}
     {!nativeAvailable && <p className="catalog-notice" role="status">Open the desktop application to add plugins.</p>}
-    {view === 'custom' ? <PluginSettings /> : <>
+    {view === 'custom' ? <PluginSettings /> : view === 'servers' ? <McpServers connectors={connectors} directory={directory} selected={selectedConnectors} busy={busy}
+      onUse={(id, on) => on ? useInChat([id]) : onSelectConnectors(selected.current.filter(item => item !== id))}
+      onChange={update => setConnectors(current => update(current ?? []))} onAll={() => onNavigate('connectors')} /> : <>
       {view === 'browse' && <div className="plugin-categories" role="group" aria-label="Category">
         {['', ...new Set(plugins.map(plugin => plugin.category))].map(name => <button key={name} type="button" aria-pressed={category === name} onClick={() => setCategory(name)}>{name || 'All'}</button>)}
       </div>}
@@ -174,15 +198,21 @@ export function PluginsPage({ selectedConnectors, onSelectConnectors, busy, onNa
 }
 
 type Tab = 'overview' | 'mcp' | 'skills' | 'rules';
-function PluginDetail({ plugin, connectors, skills, pending, signingIn, busy, messages, selectedConnectors, onAdd, onRemove, onConnect, onUse, onSkill, onNavigate, onStartInChat }: {
+function PluginDetail({ plugin, connectors, skills, pending, signingIn, busy, messages, selectedConnectors, directory, onServer, onAdd, onRemove, onConnect, onUse, onSkill, onNavigate, onStartInChat }: {
+  directory?: string; onServer: (connector: ConnectorView) => void;
   plugin: PluginBundle; connectors?: ConnectorView[]; skills?: SkillView[]; pending: string; signingIn: boolean; busy: boolean; messages: React.ReactNode;
   selectedConnectors: string[]; onAdd: () => void; onRemove: () => void; onConnect: (id: string, token?: string) => void; onUse: (id: string, on: boolean) => void;
   onSkill: (id: string, active: boolean) => void; onNavigate: (page: Page) => void; onStartInChat: (prompt: string) => void;
 }) {
   const [tab, setTab] = useState<Tab>('overview');
   const [tokens, setTokens] = useState<Record<string, string>>({});
-  const tabs: [Tab, string, number][] = [['overview', 'Overview', 0], ['mcp', 'MCP servers', plugin.connectors.length], ['skills', 'Skills', plugin.skills.length], ['rules', 'Rules', plugin.rules.length]];
-  const waiting = plugin.installed ? plugin.connectors.filter(id => connectors && !connectors.find(item => item.id === id)?.connected) : [];
+  const [settingUp, setSettingUp] = useState('');
+  const servers = plugin.servers ?? [];
+  const tabs: [Tab, string, number][] = [['overview', 'Overview', 0], ['mcp', 'MCP servers', plugin.connectors.length + servers.length], ['skills', 'Skills', plugin.skills.length], ['rules', 'Rules', plugin.rules.length]];
+  const waiting = plugin.installed && connectors ? [
+    ...plugin.connectors.filter(id => !connectors.find(item => item.id === id)?.connected).map(title),
+    ...servers.filter(server => !ownServer(server.name, connectors)?.connected).map(server => server.name),
+  ] : [];
   const locked = !nativeAvailable || !!pending;
   return <>
     <header className="plugin-head">
@@ -193,7 +223,7 @@ function PluginDetail({ plugin, connectors, skills, pending, signingIn, busy, me
         : <button type="button" className="primary" disabled={locked} onClick={onAdd}><Plus size={15} aria-hidden="true" /> {pending === plugin.id ? 'Adding…' : 'Add plugin'}</button>}
     </header>
     {messages}
-    {!!waiting.length && tab !== 'mcp' && <p className="plugin-setup"><Plug size={15} aria-hidden="true" /><span>{waiting.map(title).join(' and ')} {waiting.length === 1 ? 'is' : 'are'} not connected yet.</span>
+    {!!waiting.length && tab !== 'mcp' && <p className="plugin-setup"><Plug size={15} aria-hidden="true" /><span>{waiting.join(' and ')} {waiting.length === 1 ? 'is' : 'are'} not connected yet.</span>
       <button type="button" className="secondary" onClick={() => setTab('mcp')}>Set up</button></p>}
     <div className="plugin-views" role="tablist" aria-label={plugin.name}>
       {tabs.filter(([id, , count]) => id === 'overview' || count).map(([id, name, count]) =>
@@ -204,6 +234,7 @@ function PluginDetail({ plugin, connectors, skills, pending, signingIn, busy, me
       <p>{plugin.overview}</p>
       <ul className="plugin-includes">
         {plugin.connectors.map(id => <li key={'m' + id}><Plug size={15} aria-hidden="true" /><span><strong>{title(id)}</strong> {connectorInfo(id)?.description}</span></li>)}
+        {servers.map(server => <li key={'l' + server.name}><Plug size={15} aria-hidden="true" /><span><strong>{server.name}</strong> {server.note}</span></li>)}
         {plugin.skills.map(id => <li key={'s' + id}><BookOpen size={15} aria-hidden="true" /><span><strong>{title(id)}</strong> {skillInfo(id)?.description}</span></li>)}
         {plugin.rules.map(rule => <li key={'r' + rule.name}><ScrollText size={15} aria-hidden="true" /><span><strong>{rule.name}</strong> Guidance the agent follows in every API thread.</span></li>)}
       </ul>
@@ -235,6 +266,22 @@ function PluginDetail({ plugin, connectors, skills, pending, signingIn, busy, me
         </>}
       </section>;
     })}
+      {servers.map(server => {
+        const item = ownServer(server.name, connectors);
+        if (settingUp === server.name) return <AddMcpServer key={server.name} initial={{ drafts: [draftOf(server)], note: server.note }} directory={directory} onAdded={onServer} onCancel={() => setSettingUp('')} />;
+        return <section key={server.name} className="plugin-item">
+          <header>
+            <div><h2>{server.name}</h2><p>{server.note}</p></div>
+            <span className="plugin-status" data-on={!!item?.connected}>{!nativeAvailable ? 'Desktop app only' : !connectors ? 'Checking…' : item?.connected ? 'Connected' : 'Not connected'}</span>
+          </header>
+          {item?.connected
+            ? <label className="plugin-use"><input type="checkbox" className="switch" checked={selectedConnectors.includes(item.id)} disabled={locked || busy} onChange={event => onUse(item.id, event.target.checked)} /> Use in this thread and new threads</label>
+            : <form onSubmit={event => { event.preventDefault(); if (item) onConnect(item.id); else setSettingUp(server.name); }}>
+              <button className="primary" disabled={locked || !plugin.installed || !connectors}>{item ? pending === item.id ? 'Connecting…' : 'Connect' : 'Set up'}</button>
+              {!plugin.installed && <small>Add the plugin first.</small>}
+            </form>}
+        </section>;
+      })}
       <p className="plugin-foot">Credentials are encrypted on this device. <button type="button" onClick={() => onNavigate('connectors')}>Manage all connectors</button></p>
     </div>}
 

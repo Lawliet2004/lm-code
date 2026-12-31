@@ -24,7 +24,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost data:; media-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; frame-src 'self' blob: lmcode-preview: http://lmcode-preview.localhost https://lmcode-preview.localhost; frame-ancestors 'none'; form-action 'self'; base-uri 'self'"
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost data: lmcode-media: http://lmcode-media.localhost; media-src 'self' blob: data: lmcode-media: http://lmcode-media.localhost http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; frame-src 'self' blob: lmcode-preview: http://lmcode-preview.localhost https://lmcode-preview.localhost; frame-ancestors 'none'; form-action 'self'; base-uri 'self'"
     }
   },
   "bundle": {

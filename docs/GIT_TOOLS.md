@@ -38,6 +38,8 @@ These are the user's own views, separate from the agent tools above.
   mode turn this off. It never pulls or changes files.
 - Issue and pull request lists sync every 45 seconds and an open item every 30
   seconds, and on return to the window. Offline mode stops this.
-- Search, sorting and paging run on GitHub, so they cover the whole repository.
+- Search, sorting and paging run on the server, so they cover the whole repository.
+- GitLab, Forgejo, Bitbucket, Azure DevOps, Linear, Jira and others are described in
+  [SOURCE_CONTROL_HOSTS.md](SOURCE_CONTROL_HOSTS.md).
 - Avatars are drawn as initials because the content security policy blocks
   remote images.

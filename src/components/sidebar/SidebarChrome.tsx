@@ -1,36 +1,8 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Check, Copy, Download, ExternalLink, RotateCw } from 'lucide-react';
 import { FileTypeIcon } from '../FileTypeIcon';
 
 export { formatBytes } from '../../lib/formatBytes';
-
-export function decodeBase64ToBytes(base64: string): Uint8Array {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
-
-export function useBase64BlobUrl(base64: string | undefined, mimeType: string | undefined): { url: string | null; error: string } {
-  const result = useMemo<{ url: string | null; error: string }>(() => {
-    if (!base64 || !mimeType) return { url: null, error: '' };
-    if (typeof URL.createObjectURL !== 'function') return { url: null, error: '' };
-    try {
-      const bytes = decodeBase64ToBytes(base64);
-      return { url: URL.createObjectURL(new Blob([bytes.buffer as ArrayBuffer], { type: mimeType })), error: '' };
-    } catch {
-      return { url: null, error: 'Could not decode file contents for inline preview.' };
-    }
-  }, [base64, mimeType]);
-
-  useEffect(() => {
-    if (!result.url) return;
-    const url = result.url;
-    return () => { URL.revokeObjectURL?.(url); };
-  }, [result.url]);
-
-  return result;
-}
 
 export function SidebarViewerHeader({
   title,

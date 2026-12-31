@@ -6,6 +6,7 @@
 //! open, and closes it again when no message follows.
 
 use super::antigravity::{open_session, OpenSession, SessionKey};
+use crate::provider_hub::commands::{from_acp, AgentCommand};
 use std::{
     sync::{Arc, LazyLock, Mutex, PoisonError},
     time::Duration,
@@ -19,12 +20,20 @@ use tokio::{
 /// How long an agent waits for a message after the last sign that one is coming.
 const PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 700 } else { 120_000 });
 
+/// How long an open session may take to announce its commands.
+const ANNOUNCEMENT: Duration = Duration::from_secs(3);
+/// How long a menu waits for them, which includes the start of the agent.
+const LISTING: Duration = Duration::from_secs(60);
+
+type Commands = Option<Result<Vec<AgentCommand>, String>>;
+
 struct Waiting {
     key: SessionKey,
     /// Hands the session over. Dropping it closes the session instead.
     hand_over: oneshot::Sender<()>,
     task: JoinHandle<Option<OpenSession>>,
     wanted: Arc<Mutex<Instant>>,
+    commands: watch::Receiver<Commands>,
 }
 
 /// One agent at a time: the one for the thread the user is writing in.
@@ -44,15 +53,35 @@ pub(super) fn prepare(key: SessionKey, name: String) {
         }
     }
     let (hand_over, order) = oneshot::channel();
+    let (tell, commands) = watch::channel(None);
     let wanted = Arc::new(Mutex::new(Instant::now()));
-    let task = tokio::spawn(wait(key.clone(), name, order, wanted.clone()));
+    let task = tokio::spawn(wait(key.clone(), name, order, wanted.clone(), tell));
     // An agent that waited for another thread closes itself.
     *slot = Some(Waiting {
         key,
         hand_over,
         task,
         wanted,
+        commands,
     });
+}
+
+/// What the agent of this session offers. Starts it like typing does, so the
+/// message that follows finds it ready.
+pub(super) async fn commands(key: SessionKey, name: String) -> Result<Vec<AgentCommand>, String> {
+    prepare(key.clone(), name.clone());
+    let list = waiting()
+        .as_ref()
+        .filter(|current| current.key == key)
+        .map(|current| current.commands.clone());
+    let gone = || format!("{name} closed before it listed its commands.");
+    let mut list = list.ok_or_else(gone)?;
+    let found = tokio::time::timeout(LISTING, list.wait_for(Option::is_some))
+        .await
+        .map_err(|_| format!("{name} did not list its commands in time."))?
+        .map_err(|_| gone())?
+        .clone();
+    found.unwrap_or_else(|| Err(gone()))
 }
 
 async fn wait(
@@ -60,10 +89,22 @@ async fn wait(
     name: String,
     mut order: oneshot::Receiver<()>,
     wanted: Arc<Mutex<Instant>>,
+    tell: watch::Sender<Commands>,
 ) -> Option<OpenSession> {
     // A start that fails is reported by the turn, which tries again.
-    let mut session = open_session(&key, &name, None).await.ok()?;
+    let mut session = match open_session(&key, &name, None).await {
+        Ok(session) => session,
+        Err(error) => {
+            let _ = tell.send(Some(Err(error)));
+            return None;
+        }
+    };
+    let quiet = Instant::now() + ANNOUNCEMENT;
     loop {
+        if let Some(update) = session.rpc.announced.take() {
+            tell.send_replace(Some(Ok(from_acp(&update))));
+        }
+        let silent = tell.borrow().is_none();
         let until = *wanted.lock().unwrap_or_else(PoisonError::into_inner) + PATIENCE;
         tokio::select! {
             biased;
@@ -73,10 +114,14 @@ async fn wait(
                 }
                 break;
             }
-            _ = tokio::time::sleep_until(until) => {
+            // Nobody has seen its commands yet, and a menu may be waiting for them.
+            _ = tokio::time::sleep_until(until), if !silent => {
                 if Instant::now() >= *wanted.lock().unwrap_or_else(PoisonError::into_inner) + PATIENCE {
                     break;
                 }
+            }
+            _ = tokio::time::sleep_until(quiet), if silent => {
+                tell.send_replace(Some(Ok(Vec::new())));
             }
             // Read what it announces, or it would stop to wait for a reader.
             message = session.rpc.next() => match message {
@@ -134,7 +179,7 @@ mod tests {
     use super::*;
     use crate::provider_hub::{
         config::save_config,
-        runner::{prepare_provider_turn, run_provider_turn},
+        runner::{list_agent_commands, prepare_provider_turn, run_provider_turn},
         types::{
             ConversationProviderOverride, ProviderDriverKind, ProviderHubConfig,
             ProviderInstanceConfig,
@@ -150,7 +195,7 @@ while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*) echo '{"id":'$id',"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"close":{}}}}}';;
     *'"method":"session/new"'*) echo new >> "$LOG"; sleep 0.2
-      echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"available_commands_update"}}}'
+      echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"goal","description":"Keep going"}]}}}'
       echo '{"id":'$id',"result":{"sessionId":"s1","models":{"currentModelId":"m","availableModels":[{"modelId":"m"}]}}}';;
     *'"method":"session/load"'*) echo load >> "$LOG"; echo '{"id":'$id',"result":{"models":{"currentModelId":"m","availableModels":[{"modelId":"m"}]}}}';;
     *'"method":"session/prompt"'*) echo prompt >> "$LOG"
@@ -230,6 +275,14 @@ echo exit >> "$LOG"
             prepare_provider_turn(&self.state, Some(thread), None, &self.chosen)
                 .await
                 .unwrap();
+        }
+        async fn commands(&self, thread: &str) -> Vec<String> {
+            list_agent_commands(&self.state, Some(thread), None, &self.chosen)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|entry| entry.invocation)
+                .collect()
         }
         async fn send(&self, thread: &str) -> (String, Vec<(Duration, String)>) {
             let began = std::time::Instant::now();
@@ -325,6 +378,15 @@ echo exit >> "$LOG"
         assert_eq!(answer, "First part. Held part.");
         f.until(mark, "exit").await;
 
+        // The agent that lists its commands is the one the message goes to.
+        let asked = f.thread();
+        let mark = f.log().len();
+        assert_eq!(f.commands(&asked).await, ["/goal"]);
+        assert_eq!(f.commands(&asked).await, ["/goal"]);
+        let _ = f.send(&asked).await;
+        assert_eq!(f.log()[mark..], ["start", "new", "prompt"]);
+        f.until(mark, "exit").await;
+
         // A sign-in or sign-out ends the wait.
         let mark = f.log().len();
         f.prepare(&f.thread()).await;
@@ -337,6 +399,7 @@ echo exit >> "$LOG"
             serde_json::json!({"schema":"lmcode.policy/1"}),
         );
         f.prepare(&f.thread()).await;
+        assert!(f.commands(&f.thread()).await.is_empty());
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(f.log().len(), mark);
     }

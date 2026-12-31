@@ -115,7 +115,7 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
     page: 'harnesses',
     label: 'Connected agents',
     group: 'Agents',
-    keywords: 'connected agents connections providers api keys external harnesses claude code codex chatgpt grok antigravity opencode github copilot connector authorize oauth profiles accounts',
+    keywords: 'connected agents connections providers api keys external harnesses claude code codex chatgpt grok antigravity opencode github copilot cursor kiro fx muse pi acp registry gemini goose connector authorize oauth profiles accounts',
     icon: Bot,
   },
   {
@@ -165,16 +165,16 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
     icon: LayoutPanelLeft,
   },
   {
-    page: 'issues', label: 'Issues', group: 'Code', icon: CircleDot, keywords: 'github bugs tickets',
+    page: 'issues', label: 'Issues', group: 'Code', icon: CircleDot, keywords: 'github gitlab forgejo azure linear jira bugs tickets work items',
   },
   {
-    page: 'pull-requests', label: 'Pull requests', group: 'Code', icon: GitPullRequest, keywords: 'github prs review',
+    page: 'pull-requests', label: 'Pull requests', group: 'Code', icon: GitPullRequest, keywords: 'github gitlab bitbucket forgejo gitea azure prs merge requests review',
   },
   {
     page: 'git',
     label: 'Source control & Git',
     group: 'Code',
-    keywords: 'git repository branch stage unstage commit history diff pull request pr remote fetch push stash identity',
+    keywords: 'git repository branch stage unstage commit history diff pull request pr remote fetch push stash identity github gitlab bitbucket forgejo gitea codeberg azure devops linear jira account token clone publish',
     icon: GitBranch,
   },
   {
@@ -216,7 +216,7 @@ export const SETTINGS_REGISTRY: SettingsNavItem[] = [
     page: 'plugins',
     label: 'Plugins',
     group: 'API harness',
-    keywords: 'plugin marketplace add bundle rules mcp skills github linear notion command tool extension custom deploy',
+    keywords: 'plugin marketplace add bundle rules mcp server skills github linear notion command tool extension custom deploy creative image video voice canva runway blender figma',
     icon: Blocks,
   },
   {

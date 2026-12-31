@@ -681,6 +681,822 @@
           "sha256": "62f102e8554b25716dccef0ffab4572d4e3eaf05ccc76562d33a065bc9c521fb"
         }
       ]
+    },
+    {
+      "id": "hyperframes",
+      "description": "Make and render videos from HTML: launch films, explainers, captions, charts and vertical clips.",
+      "repo": "heygen-com/hyperframes",
+      "revision": "28237ed7e82f60b412720f2ec8e76fe97b20c9ff",
+      "sourcePath": "skills/hyperframes",
+      "files": [
+        {
+          "path": "assets/frame-presets/biennale-yellow/caption-skin.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/biennale-yellow/caption-skin.html",
+          "size": 8131,
+          "sha256": "b0e4812d9cb5852969be276f8a98ffa2b293ba8cc902fababae3f3f6340088c3"
+        },
+        {
+          "path": "assets/frame-presets/biennale-yellow/frame-showcase.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/biennale-yellow/frame-showcase.html",
+          "size": 34908,
+          "sha256": "5ba04e47cf9897e023dcfa49e1ec26fe26bac0c5061097dc6e7cb1d9ed46d7d0"
+        },
+        {
+          "path": "assets/frame-presets/biennale-yellow/FRAME.md",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/biennale-yellow/FRAME.md",
+          "size": 18202,
+          "sha256": "2ce8978501afdc830ea2197395f627988641b9625fb316a40fab630b295f73b3"
+        },
+        {
+          "path": "assets/frame-presets/blockframe/caption-skin.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/blockframe/caption-skin.html",
+          "size": 8345,
+          "sha256": "a1073a9910efb0bd146d9ee4513ef95bd72c4993db399ccb4decf2d10002faab"
+        },
+        {
+          "path": "assets/frame-presets/blockframe/frame-showcase.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/blockframe/frame-showcase.html",
+          "size": 38856,
+          "sha256": "8d2e4963713928b353d0aa28c2c83fce415df81b66a500c192b602c0aaf4ddf2"
+        },
+        {
+          "path": "assets/frame-presets/blockframe/FRAME.md",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/blockframe/FRAME.md",
+          "size": 16292,
+          "sha256": "ef8d9d47a209bed4ccc2d928c14a81cdaecb5129f5dc0cdc0dc40afc7ef92931"
+        },
+        {
+          "path": "assets/frame-presets/blue-professional/caption-skin.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/blue-professional/caption-skin.html",
+          "size": 8257,
+          "sha256": "e2524d610d0c833f6b71355357c13b26e670ec581c28ce37d12ead15ce4297b4"
+        },
+        {
+          "path": "assets/frame-presets/blue-professional/frame-showcase.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/blue-professional/frame-showcase.html",
+          "size": 39108,
+          "sha256": "715b130d086977a48925a3c79bb079fbc7270274c9c9a7761bf275df3020b0ba"
+        },
+        {
+          "path": "assets/frame-presets/blue-professional/FRAME.md",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/blue-professional/FRAME.md",
+          "size": 17202,
+          "sha256": "62e9a445885f6057084493de385a8ce20c3b4a299ae36a553ef54884f06bad68"
+        },
+        {
+          "path": "assets/frame-presets/bold-poster/caption-skin.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/bold-poster/caption-skin.html",
+          "size": 8720,
+          "sha256": "a19c81d30377687605e2345601efabba5315d0d4db13c3ab4748d7004778c24a"
+        },
+        {
+          "path": "assets/frame-presets/bold-poster/frame-showcase.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/bold-poster/frame-showcase.html",
+          "size": 32385,
+          "sha256": "57bbc3374b6a8b37ce59e36ed784c22bbb88fd44d039955221913b3e1bacf159"
+        },
+        {
+          "path": "assets/frame-presets/bold-poster/FRAME.md",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/bold-poster/FRAME.md",
+          "size": 15984,
+          "sha256": "af756ef993099f9ac78328f676eb79a6572ff0e9c2aacf12787471cd4525b171"
+        },
+        {
+          "path": "assets/frame-presets/broadside/caption-skin.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/broadside/caption-skin.html",
+          "size": 8431,
+          "sha256": "f074e1a9662d48ec0008aff7fffa1bdeeda40c5c5e05db9bd0fa6dd2ecdc7a6b"
+        },
+        {
+          "path": "assets/frame-presets/broadside/frame-showcase.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/broadside/frame-showcase.html",
+          "size": 33899,
+          "sha256": "8d23a2cbeb898568a5626b38ffc864236fb4a09930d59b17c34c45f34c8e4161"
+        },
+        {
+          "path": "assets/frame-presets/broadside/FRAME.md",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/broadside/FRAME.md",
+          "size": 16303,
+          "sha256": "3af0a1e5e61bece19841671672d7732082f03d5699b713475e90323a21dbcc89"
+        },
+        {
+          "path": "assets/frame-presets/capsule/caption-skin.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/capsule/caption-skin.html",
+          "size": 8374,
+          "sha256": "0e62f725051213512566b6f615c438b893a3b39507a5a2666a52938c8dd74e46"
+        },
+        {
+          "path": "assets/frame-presets/capsule/frame-showcase.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/capsule/frame-showcase.html",
+          "size": 43052,
+          "sha256": "b3a642b5df3bbfb1ff227f1b82ee3ea02b51f20a0d7c5c46c97d72b180cddb4f"
+        },
+        {
+          "path": "assets/frame-presets/capsule/FRAME.md",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/capsule/FRAME.md",
+          "size": 17214,
+          "sha256": "f06dba67a3859f7c732b5177f7bcc58c94592caa5d6bbbcc6730a7876f5baa7a"
+        },
+        {
+          "path": "assets/frame-presets/cartesian/caption-skin.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/cartesian/caption-skin.html",
+          "size": 8315,
+          "sha256": "e3e08147d1725d40576f4f97687ce0c6a4c32ee1b74dac2720f0ba652b9dfcfd"
+        },
+        {
+          "path": "assets/frame-presets/cartesian/frame-showcase.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/cartesian/frame-showcase.html",
+          "size": 35340,
+          "sha256": "d7867cee5e07c4f22345c566071f2ce0261b3fccca111a94dfbec5fde64f3e55"
+        },
+        {
+          "path": "assets/frame-presets/cartesian/FRAME.md",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/cartesian/FRAME.md",
+          "size": 17294,
+          "sha256": "3dc6a31813a333b2a7a1509ddbd3b4dabbbd7e12e6479b6cff10d69c185fec95"
+        },
+        {
+          "path": "assets/frame-presets/cobalt-grid/caption-skin.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/cobalt-grid/caption-skin.html",
+          "size": 8825,
+          "sha256": "5cc71d8f0669e80d12ccb6bb83722870eecfeccade0bf64f8fb165e23fbadf3f"
+        },
+        {
+          "path": "assets/frame-presets/cobalt-grid/frame-showcase.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/cobalt-grid/frame-showcase.html",
+          "size": 47020,
+          "sha256": "b135214cd2e310273a01e3f72b2828149f022803954a22a13cbf27aa1c2f518a"
+        },
+        {
+          "path": "assets/frame-presets/cobalt-grid/FRAME.md",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/cobalt-grid/FRAME.md",
+          "size": 17286,
+          "sha256": "62a6c9e6e5188cc29b9c0098e9bb8e72c23f152d9a99dd92c58139d26b69b19f"
+        },
+        {
+          "path": "assets/frame-presets/code-editorial/caption-skin.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/code-editorial/caption-skin.html",
+          "size": 8322,
+          "sha256": "724a20adff3824e4d31d5d51cc094337209a896a5ef3ae1e4e28aa502ee980e4"
+        },
+        {
+          "path": "assets/frame-presets/code-editorial/fonts/EBGaramond-400.woff2",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/code-editorial/fonts/EBGaramond-400.woff2",
+          "size": 21704,
+          "sha256": "b63448e2680a0dbde70ebb2f3de78f6c515122835491f938e8a8595b46f29210"
+        },
+        {
+          "path": "assets/frame-presets/code-editorial/fonts/EBGaramond-700.woff2",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/code-editorial/fonts/EBGaramond-700.woff2",
+          "size": 23076,
+          "sha256": "5d0f8a497a48fd2a3611d07acc844f65c9fbb35419eafa4e1295f5f0f95f86e4"
+        },
+        {
+          "path": "assets/frame-presets/code-editorial/fonts/Inter-400.woff2",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/code-editorial/fonts/Inter-400.woff2",
+          "size": 23664,
+          "sha256": "8909904ab6c872eb994093482a88a28eca2cd95912d7b6fecd72103b0dc07edc"
+        },
+        {
+          "path": "assets/frame-presets/code-editorial/fonts/Inter-700.woff2",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/code-editorial/fonts/Inter-700.woff2",
+          "size": 24356,
+          "sha256": "6f56409fd3d64bb85f7d070bce20749db2d66b6d63cec586cc22d1c761be2491"
+        },
+        {
+          "path": "assets/frame-presets/code-editorial/fonts/JetBrainsMono-400.woff2",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/code-editorial/fonts/JetBrainsMono-400.woff2",
+          "size": 21168,
+          "sha256": "14425ba9c695763c1547f48a206b7aa60350a33ae23de09f0407877f3fcd89eb"
+        },
+        {
+          "path": "assets/frame-presets/code-editorial/fonts/JetBrainsMono-700.woff2",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/code-editorial/fonts/JetBrainsMono-700.woff2",
+          "size": 21908,
+          "sha256": "d0d4e818808f2a0ba39b2b09d1989366f63494e295f003c7ef436697378507e8"
+        },
+        {
+          "path": "assets/frame-presets/code-editorial/fonts/OFL-eb-garamond.txt",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/code-editorial/fonts/OFL-eb-garamond.txt",
+          "size": 4519,
+          "sha256": "f03c8eda63076cd52317dcd40aa04db8472d4cb592dfaafa385129dfdafc7f9c"
+        },
+        {
+          "path": "assets/frame-presets/code-editorial/fonts/OFL-inter.txt",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/code-editorial/fonts/OFL-inter.txt",
+          "size": 4477,
+          "sha256": "3b0a5fca3d17942cde889069889dedbbbd075e9b599968c82a95f4d944e9b345"
+        },
+        {
+          "path": "assets/frame-presets/code-editorial/fonts/OFL-jetbrains-mono.txt",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/code-editorial/fonts/OFL-jetbrains-mono.txt",
+          "size": 4524,
+          "sha256": "403581b69dac5cff4079205e01c6b467e56af449ecbd7247693ddb1baafa005b"
+        },
+        {
+          "path": "assets/frame-presets/code-editorial/frame-showcase.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/code-editorial/frame-showcase.html",
+          "size": 43711,
+          "sha256": "08d711f5409a6af3fb6de05febe47fee77e4c8e85517bf2d087e2277b524e4ab"
+        },
+        {
+          "path": "assets/frame-presets/code-editorial/FRAME.md",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/code-editorial/FRAME.md",
+          "size": 20610,
+          "sha256": "c24f6925cf938b88a93368443091440648e715c75ac38bd90abdaab6130bb4ad"
+        },
+        {
+          "path": "assets/frame-presets/coral/caption-skin.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/coral/caption-skin.html",
+          "size": 8330,
+          "sha256": "44904b0567292521391fb576f07de7d2f5d8bce81d0369460f1054d093a06877"
+        },
+        {
+          "path": "assets/frame-presets/coral/frame-showcase.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/coral/frame-showcase.html",
+          "size": 36472,
+          "sha256": "8ddf31ae13a4e57fe9730892fbbcb171cae67a204b5cb00b00374984f49b8f76"
+        },
+        {
+          "path": "assets/frame-presets/coral/FRAME.md",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/coral/FRAME.md",
+          "size": 18950,
+          "sha256": "8530ecb36d1bb2d53392d88d972df35beeba19a5bcb3260fc9b18a58de7cdfe8"
+        },
+        {
+          "path": "assets/frame-presets/creative-mode/caption-skin.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/creative-mode/caption-skin.html",
+          "size": 8389,
+          "sha256": "2a45f759d64f5f6713ad2d529468df5bb345afe7d441d46c6316072348c1061b"
+        },
+        {
+          "path": "assets/frame-presets/creative-mode/frame-showcase.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/creative-mode/frame-showcase.html",
+          "size": 38750,
+          "sha256": "32c1371fcd526c56edb515e5b255ad736a3e330ba3ff2631c61576064b384ef0"
+        },
+        {
+          "path": "assets/frame-presets/creative-mode/FRAME.md",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/creative-mode/FRAME.md",
+          "size": 19605,
+          "sha256": "c1a1359502d9fc79ef267305291fe0f651219c72d88088cee32327dd933dead8"
+        },
+        {
+          "path": "assets/frame-presets/daisy-days/caption-skin.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/daisy-days/caption-skin.html",
+          "size": 8516,
+          "sha256": "5af839f607efb817d96956f3b016fd6fd065851f69ac1ac223a8634737bd497e"
+        },
+        {
+          "path": "assets/frame-presets/daisy-days/frame-showcase.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/daisy-days/frame-showcase.html",
+          "size": 42293,
+          "sha256": "4fb93e5fa3ba12367f303996b6ca8b62f8e18c721d02e8032274df12d49d96f3"
+        },
+        {
+          "path": "assets/frame-presets/daisy-days/FRAME.md",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/daisy-days/FRAME.md",
+          "size": 17445,
+          "sha256": "42d827dbd279990052e171d04380b5e6bbc111ae391dc283deb7a452e70b9b97"
+        },
+        {
+          "path": "assets/frame-presets/editorial-forest/caption-skin.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/editorial-forest/caption-skin.html",
+          "size": 8356,
+          "sha256": "50427bf7fcec9c8ac22f195a0e7fc442ad85e733198837ee0b9b8050296a0fa5"
+        },
+        {
+          "path": "assets/frame-presets/editorial-forest/frame-showcase.html",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/editorial-forest/frame-showcase.html",
+          "size": 36847,
+          "sha256": "bb87b88b91184f4fee7f02eea63ed35d9d378fa89fad8988326e31e82a43dbb1"
+        },
+        {
+          "path": "assets/frame-presets/editorial-forest/FRAME.md",
+          "sourcePath": "skills/hyperframes/assets/frame-presets/editorial-forest/FRAME.md",
+          "size": 17019,
+          "sha256": "ceeb2ab768367da1e1f3e1eca36ab9feeb3de3e4d15493319b0044c3d869329c"
+        },
+        {
+          "path": "references/captions.md",
+          "sourcePath": "skills/hyperframes/references/captions.md",
+          "size": 5182,
+          "sha256": "69150030e4e2bc175befe098a9789347a75b7ebd2fad15a5aad52866d62384ca"
+        },
+        {
+          "path": "references/film.md",
+          "sourcePath": "skills/hyperframes/references/film.md",
+          "size": 7606,
+          "sha256": "f0a0244cc7fd67ebcf33eb72a7fdcca2889a0e6ad899bdd5134e5a0737fb5488"
+        },
+        {
+          "path": "references/format.md",
+          "sourcePath": "skills/hyperframes/references/format.md",
+          "size": 16544,
+          "sha256": "2aed5de89cd00c3417cdc6d0cee478f064b2cc0c2451c69f7179b8871d1e2524"
+        },
+        {
+          "path": "references/look.md",
+          "sourcePath": "skills/hyperframes/references/look.md",
+          "size": 6031,
+          "sha256": "5128a54cdb75bca2f627170e4a3a9667f4f11cf1579301fc16c53862c29c3ad3"
+        },
+        {
+          "path": "references/motion.md",
+          "sourcePath": "skills/hyperframes/references/motion.md",
+          "size": 14823,
+          "sha256": "1f2d61a2796c5689ed73fbe64b44371261d7836a95e5d06a48b47c99bc177423"
+        },
+        {
+          "path": "references/overlays.md",
+          "sourcePath": "skills/hyperframes/references/overlays.md",
+          "size": 2670,
+          "sha256": "1688fb7d000748aaff7214a2cde2fa8ea437f7881d49972c5edb3193defd1ed9"
+        },
+        {
+          "path": "references/path-tracing.md",
+          "sourcePath": "skills/hyperframes/references/path-tracing.md",
+          "size": 5762,
+          "sha256": "c45284156bfb77b5151cf6e5b34d47cad8e7da871147e842b4ebe358b187c6b7"
+        },
+        {
+          "path": "references/plugin-installation.md",
+          "sourcePath": "skills/hyperframes/references/plugin-installation.md",
+          "size": 5112,
+          "sha256": "09700a124449e000b8699648f033d15c6793c828dea352f86c4e1096724aeb2a"
+        },
+        {
+          "path": "references/review.md",
+          "sourcePath": "skills/hyperframes/references/review.md",
+          "size": 6529,
+          "sha256": "4a09ab3400623301db6fd377089c5fc3051eef23ce862887ab60e03804aed2a4"
+        },
+        {
+          "path": "references/runtimes.md",
+          "sourcePath": "skills/hyperframes/references/runtimes.md",
+          "size": 5212,
+          "sha256": "533601c17a98ebed586d9d44adf12cac9f4906efa5039db3ea3f78b0645dad87"
+        },
+        {
+          "path": "references/skill-lifecycle.md",
+          "sourcePath": "skills/hyperframes/references/skill-lifecycle.md",
+          "size": 5387,
+          "sha256": "9a368222f36164b6ff265f5a2ab400b7347b803398609eed93885f249bc8d7bb"
+        },
+        {
+          "path": "references/sound.md",
+          "sourcePath": "skills/hyperframes/references/sound.md",
+          "size": 3996,
+          "sha256": "a11f8142784c160ca8f41539f823da95979aa1a59a5c3641dc9e8b6c82b6704a"
+        },
+        {
+          "path": "references/spec.md",
+          "sourcePath": "skills/hyperframes/references/spec.md",
+          "size": 6055,
+          "sha256": "6fa0658c5cf5c23058f70a6549cc952d683979052a0934760ba748bbec88fbc0"
+        },
+        {
+          "path": "references/story.md",
+          "sourcePath": "skills/hyperframes/references/story.md",
+          "size": 11486,
+          "sha256": "3c2b96bb7f262652f4bf5efdef1ae806b47fd259c6704cb131938c5254965f22"
+        },
+        {
+          "path": "references/storyboard-format.md",
+          "sourcePath": "skills/hyperframes/references/storyboard-format.md",
+          "size": 6696,
+          "sha256": "f79e3be44cf2e506cdd2d1c46926319a0067f11889fe8aaf3a55759a9c61fb86"
+        },
+        {
+          "path": "references/storyboard.md",
+          "sourcePath": "skills/hyperframes/references/storyboard.md",
+          "size": 4493,
+          "sha256": "5f26984a065417203c82636c1f179c2b7f154976ab636e26f0653552294262f0"
+        },
+        {
+          "path": "references/types/3d.md",
+          "sourcePath": "skills/hyperframes/references/types/3d.md",
+          "size": 1805,
+          "sha256": "1194492ec496e2146ae1e772fd5de6e23d850d25523f80ea61540331d748291e"
+        },
+        {
+          "path": "references/types/character.md",
+          "sourcePath": "skills/hyperframes/references/types/character.md",
+          "size": 1635,
+          "sha256": "e8b4f6fd622acff593e2d7e478aa4e18ace1f9f785d16e42db5faf57ed525498"
+        },
+        {
+          "path": "references/types/data.md",
+          "sourcePath": "skills/hyperframes/references/types/data.md",
+          "size": 1322,
+          "sha256": "c5fda22433aca573b871eeff956cd57e3773d6b16ffd9b3cc5726937912c1b7a"
+        },
+        {
+          "path": "references/types/explainer.md",
+          "sourcePath": "skills/hyperframes/references/types/explainer.md",
+          "size": 3045,
+          "sha256": "ef2bd945bd347e760fd483515189c58e8000bd2cbc5f4b1c2d3e5d34e4d81f4e"
+        },
+        {
+          "path": "references/types/launch.md",
+          "sourcePath": "skills/hyperframes/references/types/launch.md",
+          "size": 4738,
+          "sha256": "1405b663227018d3dd7bfef895bcea3d3dd6c596078316bec30e8686d014f661"
+        },
+        {
+          "path": "references/types/music.md",
+          "sourcePath": "skills/hyperframes/references/types/music.md",
+          "size": 1606,
+          "sha256": "868df2814d2a8e8f2bc884372d674320aee43c995fc67d25a109ebfdecb58b4a"
+        },
+        {
+          "path": "references/types/vertical.md",
+          "sourcePath": "skills/hyperframes/references/types/vertical.md",
+          "size": 1909,
+          "sha256": "d722f9c42153fb299fcec756e3b0e9f76837370cdaed52d1af81d66707c2127a"
+        },
+        {
+          "path": "scripts/bake-basemap.mjs",
+          "sourcePath": "skills/hyperframes/scripts/bake-basemap.mjs",
+          "size": 19753,
+          "sha256": "08450d807202edab9de2c3ebe0f47032ecc63e20d51f4b66b0147787145e22e4"
+        },
+        {
+          "path": "scripts/bake-basemap.test.mjs",
+          "sourcePath": "skills/hyperframes/scripts/bake-basemap.test.mjs",
+          "size": 11656,
+          "sha256": "f6b7058ece6cc5e72fcacfc77b2df5b15733bbfb8fd9862913579e4b886463fd"
+        },
+        {
+          "path": "scripts/lib/link-safe-write.mjs",
+          "sourcePath": "skills/hyperframes/scripts/lib/link-safe-write.mjs",
+          "size": 3286,
+          "sha256": "c8942c7073360cebd30bb9da0d28238f0c7dc0e8537d48be5cf61791d89941da"
+        },
+        {
+          "path": "scripts/lib/link-safe-write.test.mjs",
+          "sourcePath": "skills/hyperframes/scripts/lib/link-safe-write.test.mjs",
+          "size": 2640,
+          "sha256": "218db19236609f04a8f410dbe85492b5327f2f00d0c77bdecbaa4b3a495e7dbe"
+        },
+        {
+          "path": "scripts/lib/literal-media-input.mjs",
+          "sourcePath": "skills/hyperframes/scripts/lib/literal-media-input.mjs",
+          "size": 2185,
+          "sha256": "4722a6864661fab65d46b76eb23c1342fe1bc493275a5c73eb63208bdb0d0016"
+        },
+        {
+          "path": "scripts/lib/main-module.mjs",
+          "sourcePath": "skills/hyperframes/scripts/lib/main-module.mjs",
+          "size": 479,
+          "sha256": "61811e09110856e1439c29875e4a4ad7701ae45d4045f9d1dcb6a7929698e4c0"
+        },
+        {
+          "path": "scripts/lib/main-module.test.mjs",
+          "sourcePath": "skills/hyperframes/scripts/lib/main-module.test.mjs",
+          "size": 1943,
+          "sha256": "3d0ee22dd8b7acbdf8997c11449f29f13bafe6b20668a478ba504f66ec1ef151"
+        },
+        {
+          "path": "scripts/lib/trusted-package.mjs",
+          "sourcePath": "skills/hyperframes/scripts/lib/trusted-package.mjs",
+          "size": 9044,
+          "sha256": "11e8595eae0a1b22a7a1b214f1d2bf3a9d78c49cc716f4b3f951e75c47dc066b"
+        },
+        {
+          "path": "scripts/lib/windows-exe-search.mjs",
+          "sourcePath": "skills/hyperframes/scripts/lib/windows-exe-search.mjs",
+          "size": 640,
+          "sha256": "6a301aa13e97d3e2e3ba7520c350ebec1b09ecafba24afd6a6866d5c3eb3b10f"
+        },
+        {
+          "path": "scripts/lib/windows-exe-search.test.mjs",
+          "sourcePath": "skills/hyperframes/scripts/lib/windows-exe-search.test.mjs",
+          "size": 5744,
+          "sha256": "44c45fa0b7f5e70b8a8d2678dcda2ea90a878189ffe8dbd8e3230b4524f08293"
+        },
+        {
+          "path": "scripts/literal-media-paths.test.mjs",
+          "sourcePath": "skills/hyperframes/scripts/literal-media-paths.test.mjs",
+          "size": 16797,
+          "sha256": "c5d2c7538feb4fc2d6b99a84aee95f979df974ed81286dbc5d89acea066178fb"
+        },
+        {
+          "path": "scripts/locate.mjs",
+          "sourcePath": "skills/hyperframes/scripts/locate.mjs",
+          "size": 9168,
+          "sha256": "f929932186ddd826dba17d2102a4824d3a1766196816f73b270864e8391033d4"
+        },
+        {
+          "path": "scripts/locate.test.mjs",
+          "sourcePath": "skills/hyperframes/scripts/locate.test.mjs",
+          "size": 3561,
+          "sha256": "08885694cfb4fca8dd6562d5fca4c28be4720bcdc8703ccc728ca97b4c2b65f7"
+        },
+        {
+          "path": "scripts/plugin-cli.mjs",
+          "sourcePath": "skills/hyperframes/scripts/plugin-cli.mjs",
+          "size": 9467,
+          "sha256": "66bb9a63f4d3e613db278a61e8b5410ed4654f692e16fc7fa13635786dc26919"
+        },
+        {
+          "path": "scripts/plugin-cli.test.mjs",
+          "sourcePath": "skills/hyperframes/scripts/plugin-cli.test.mjs",
+          "size": 26492,
+          "sha256": "bcee4f4c604d009f319dc1457d1217d7a5c970cd430ae13513f9cf808a046bcd"
+        },
+        {
+          "path": "SKILL.md",
+          "sourcePath": "skills/hyperframes/SKILL.md",
+          "size": 8585,
+          "sha256": "aefc547fc49c1965b85109880b7d0f4a9447ee8cf160f3b5e007add32db3c1dc"
+        },
+        {
+          "path": "UPSTREAM-LICENSE",
+          "sourcePath": "LICENSE",
+          "size": 10763,
+          "sha256": "4259155fb06f127687ee7b0a8a3682d45132db0f2da26cbc0b7a2d1e796436b8"
+        }
+      ]
+    },
+    {
+      "id": "hyperframes-cli",
+      "description": "Scaffold, preview, check and render HyperFrames videos from the command line.",
+      "repo": "heygen-com/hyperframes",
+      "revision": "28237ed7e82f60b412720f2ec8e76fe97b20c9ff",
+      "sourcePath": "skills/hyperframes-cli",
+      "files": [
+        {
+          "path": "references/beats.md",
+          "sourcePath": "skills/hyperframes-cli/references/beats.md",
+          "size": 992,
+          "sha256": "795f67b5c3fa680968a43e6482685fd55a0adb555d179643bfcb7989d251e69a"
+        },
+        {
+          "path": "references/cloud.md",
+          "sourcePath": "skills/hyperframes-cli/references/cloud.md",
+          "size": 13583,
+          "sha256": "a4f4ee11a587858e9eeffc46e5aadd61dcbb6784d60db302f6d3b32adb8bd71e"
+        },
+        {
+          "path": "references/cloudrun.md",
+          "sourcePath": "skills/hyperframes-cli/references/cloudrun.md",
+          "size": 3665,
+          "sha256": "55c9d6268aef573f08d09521c6da74b147fd7698fcc002c75945d6970ebce9ce"
+        },
+        {
+          "path": "references/compare-and-batch.md",
+          "sourcePath": "skills/hyperframes-cli/references/compare-and-batch.md",
+          "size": 4378,
+          "sha256": "d17fa5a16707d981fa6473b99a28aa45abf41bca0fd96c5157c632abd0bfc222"
+        },
+        {
+          "path": "references/conventions.md",
+          "sourcePath": "skills/hyperframes-cli/references/conventions.md",
+          "size": 2245,
+          "sha256": "478c20ce2bc6eabaf737b31ae36f04928a7e21360cc916bf7403edfa67ec6971"
+        },
+        {
+          "path": "references/doctor-browser.md",
+          "sourcePath": "skills/hyperframes-cli/references/doctor-browser.md",
+          "size": 4510,
+          "sha256": "b7fe93401b1230b3c5a44a7b9decfa9db3b89bf8a40ee443b301ae61539a8f61"
+        },
+        {
+          "path": "references/feedback.md",
+          "sourcePath": "skills/hyperframes-cli/references/feedback.md",
+          "size": 2828,
+          "sha256": "961c383a59240e516466123e18e9f1c6e788ed3dbfb964e5ffae13a02f277979"
+        },
+        {
+          "path": "references/init-and-scaffold.md",
+          "sourcePath": "skills/hyperframes-cli/references/init-and-scaffold.md",
+          "size": 6901,
+          "sha256": "048510d3db967334210aa49eac79b19bbc9c6d96ec7ef98ad20b06d7cedc51f8"
+        },
+        {
+          "path": "references/lambda.md",
+          "sourcePath": "skills/hyperframes-cli/references/lambda.md",
+          "size": 18270,
+          "sha256": "39afd65cdc7a8e50badbf55d2b5ab091b30c24846d1e1c99b2bee598dc7e440b"
+        },
+        {
+          "path": "references/lint-validate-inspect.md",
+          "sourcePath": "skills/hyperframes-cli/references/lint-validate-inspect.md",
+          "size": 21549,
+          "sha256": "9ac316253c55fda7f237ec9544019246d3aeb118391362882e1bbc783e841e77"
+        },
+        {
+          "path": "references/preview-render.md",
+          "sourcePath": "skills/hyperframes-cli/references/preview-render.md",
+          "size": 37861,
+          "sha256": "63e98241fe75efdc137fbee8c0c24a788d6e15debddcea6aa37b785a8b5dbbe8"
+        },
+        {
+          "path": "references/unattended.md",
+          "sourcePath": "skills/hyperframes-cli/references/unattended.md",
+          "size": 2748,
+          "sha256": "37d0fdda467582a3a8d8cd9d173d1f0012d6b7ce7c9d4f4ed1ea635587870217"
+        },
+        {
+          "path": "references/upgrade-info-misc.md",
+          "sourcePath": "skills/hyperframes-cli/references/upgrade-info-misc.md",
+          "size": 12664,
+          "sha256": "e59b7ebe54e094f58b426246c5cf575fec4a93ccb1585395e4c2e27af2d7ac07"
+        },
+        {
+          "path": "SKILL.md",
+          "sourcePath": "skills/hyperframes-cli/SKILL.md",
+          "size": 8203,
+          "sha256": "881e678d8678609365544211b71a34f9d8d79d530d1a21583b4200dd41f513b7"
+        },
+        {
+          "path": "UPSTREAM-LICENSE",
+          "sourcePath": "LICENSE",
+          "size": 10763,
+          "sha256": "4259155fb06f127687ee7b0a8a3682d45132db0f2da26cbc0b7a2d1e796436b8"
+        }
+      ]
+    },
+    {
+      "id": "elevenlabs-speech",
+      "description": "Create voiceovers with ElevenLabs. Needs an ELEVENLABS_API_KEY.",
+      "repo": "elevenlabs/skills",
+      "revision": "0b96c4747da23706eb3dcd1a305f3424417d3c10",
+      "sourcePath": "text-to-speech",
+      "files": [
+        {
+          "path": "references/installation.md",
+          "sourcePath": "text-to-speech/references/installation.md",
+          "size": 2904,
+          "sha256": "d7c820c9f1173b48d743a8f3393f210b168b5e40c8d4b9dff8193c1f01c5b187"
+        },
+        {
+          "path": "references/streaming.md",
+          "sourcePath": "text-to-speech/references/streaming.md",
+          "size": 12626,
+          "sha256": "226a078a275b5cc4fcab508d9c4c20c052c53122e98afe42bf38ff7184ad9f56"
+        },
+        {
+          "path": "references/voice-settings.md",
+          "sourcePath": "text-to-speech/references/voice-settings.md",
+          "size": 4086,
+          "sha256": "35ec0e270a3d28bfe328de370216acd2fb1db32883faeda043d8ea3f23555457"
+        },
+        {
+          "path": "SKILL.md",
+          "sourcePath": "text-to-speech/SKILL.md",
+          "size": 11155,
+          "sha256": "416fac1344b8d6c833cf339c5353fd421a34cf1d01bb3c0ff1a8bc7fc53cb03c"
+        },
+        {
+          "path": "UPSTREAM-LICENSE",
+          "sourcePath": "LICENSE",
+          "size": 1067,
+          "sha256": "4ab5e9af2296f748eefa6c0696667f83aa9c0edda7b6972785966b60644b3da6"
+        }
+      ]
+    },
+    {
+      "id": "elevenlabs-sound-effects",
+      "description": "Create sound effects from a description with ElevenLabs. Needs an ELEVENLABS_API_KEY.",
+      "repo": "elevenlabs/skills",
+      "revision": "0b96c4747da23706eb3dcd1a305f3424417d3c10",
+      "sourcePath": "sound-effects",
+      "files": [
+        {
+          "path": "references/installation.md",
+          "sourcePath": "sound-effects/references/installation.md",
+          "size": 2239,
+          "sha256": "40e28b7366308d7e22130b4688d1b9194b31567563e6cf0ecf6cd8cc5d957f0e"
+        },
+        {
+          "path": "SKILL.md",
+          "sourcePath": "sound-effects/SKILL.md",
+          "size": 4563,
+          "sha256": "c26a5828ad2176d5e9cb9f8e428d45654834510b6150c78bf2b12b2909292ccd"
+        },
+        {
+          "path": "UPSTREAM-LICENSE",
+          "sourcePath": "LICENSE",
+          "size": 1067,
+          "sha256": "4ab5e9af2296f748eefa6c0696667f83aa9c0edda7b6972785966b60644b3da6"
+        }
+      ]
+    },
+    {
+      "id": "elevenlabs-music",
+      "description": "Compose background music and songs with ElevenLabs. Needs an ELEVENLABS_API_KEY.",
+      "repo": "elevenlabs/skills",
+      "revision": "0b96c4747da23706eb3dcd1a305f3424417d3c10",
+      "sourcePath": "music",
+      "files": [
+        {
+          "path": "references/api_reference.md",
+          "sourcePath": "music/references/api_reference.md",
+          "size": 18748,
+          "sha256": "b547c4b1c6f83096e2794071f18779bd7d50c2579da52db842789de8db3af1fd"
+        },
+        {
+          "path": "references/installation.md",
+          "sourcePath": "music/references/installation.md",
+          "size": 2284,
+          "sha256": "bc434123987153fc0eb96409f503cee37c84b53a6ae95873ae85b368b2986bb9"
+        },
+        {
+          "path": "SKILL.md",
+          "sourcePath": "music/SKILL.md",
+          "size": 14338,
+          "sha256": "daf327449ac58dc29fb39e6baa02730f2527861cfc92386d56aeb81499acc15c"
+        },
+        {
+          "path": "UPSTREAM-LICENSE",
+          "sourcePath": "LICENSE",
+          "size": 1067,
+          "sha256": "4ab5e9af2296f748eefa6c0696667f83aa9c0edda7b6972785966b60644b3da6"
+        }
+      ]
+    },
+    {
+      "id": "canva-thumbnail-maker",
+      "description": "Build an editable Canva thumbnail from real frames of your video.",
+      "repo": "canva-sdks/canva-skills",
+      "revision": "ffc3ebd735436f53bd6c5bf2e4cb2dc188b613cf",
+      "sourcePath": "plugins/canva/skills/canva-thumbnail-maker",
+      "files": [
+        {
+          "path": "references/publish-links.md",
+          "sourcePath": "plugins/canva/skills/canva-thumbnail-maker/references/publish-links.md",
+          "size": 3313,
+          "sha256": "274b46875c36f59490282855fa2a4c97fb39ab6d3f3cdf582d211e59a590d868"
+        },
+        {
+          "path": "SKILL.md",
+          "sourcePath": "plugins/canva/skills/canva-thumbnail-maker/SKILL.md",
+          "size": 5533,
+          "sha256": "85987f5222e69b9f4bc61b554905e53a9948279bf29008ae2c52179abd712542"
+        },
+        {
+          "path": "UPSTREAM-LICENSE",
+          "sourcePath": "LICENSE",
+          "size": 11357,
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        }
+      ]
+    },
+    {
+      "id": "canva-resize",
+      "description": "Resize one Canva design for several social networks.",
+      "repo": "canva-sdks/canva-skills",
+      "revision": "ffc3ebd735436f53bd6c5bf2e4cb2dc188b613cf",
+      "sourcePath": "plugins/canva/skills/canva-resize-for-social-media",
+      "files": [
+        {
+          "path": "references/channel-formats.md",
+          "sourcePath": "plugins/canva/skills/canva-resize-for-social-media/references/channel-formats.md",
+          "size": 2074,
+          "sha256": "827e886d6e9574618a6f4b90e2feb1f53fd346c625678b657f18cf9528b8f55f"
+        },
+        {
+          "path": "references/publish-links.md",
+          "sourcePath": "plugins/canva/skills/canva-resize-for-social-media/references/publish-links.md",
+          "size": 3313,
+          "sha256": "274b46875c36f59490282855fa2a4c97fb39ab6d3f3cdf582d211e59a590d868"
+        },
+        {
+          "path": "SKILL.md",
+          "sourcePath": "plugins/canva/skills/canva-resize-for-social-media/SKILL.md",
+          "size": 7413,
+          "sha256": "85c872a9577e14e5bbe54a0c5a914db24faaee7251aac809d9f56081bb9b14ea"
+        },
+        {
+          "path": "UPSTREAM-LICENSE",
+          "sourcePath": "LICENSE",
+          "size": 11357,
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        }
+      ]
+    },
+    {
+      "id": "fal-media",
+      "description": "Choose, price and run fal models through the connected fal tools.",
+      "repo": "fal-ai-community/skills",
+      "revision": "d002845b98ab6c19757cab9d73f5865407baa940",
+      "sourcePath": "skills/fal-media",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sourcePath": "skills/fal-media/SKILL.md",
+          "size": 3611,
+          "sha256": "ccf94afe1396364d2c99f72c0d144fc575b54d6d8c643de0e2c1eded7aef8fbc"
+        },
+        {
+          "path": "UPSTREAM-LICENSE",
+          "sourcePath": "LICENSE",
+          "size": 1063,
+          "sha256": "c8758c0a3b859614b7acc251766fe1f313502f23dd2b933f4dd2b44dc2c3c7e7"
+        }
+      ]
     }
   ]
 }

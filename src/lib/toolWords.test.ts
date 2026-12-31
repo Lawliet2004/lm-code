@@ -34,9 +34,24 @@ describe('describeTool', () => {
     expect(say('fileChange', { changes: [{ path: `${root}/src/new.ts`, kind: { type: 'add' } }] }, { root })[1]).toBe('Creating src/new.ts');
     expect(say('mcp__linear__get_issue', { id: 'A-1' })[2]).toBe('Used Linear · get issue');
     expect(say('mcpToolCall', { server: 'linear', tool: 'get_issue' })[1]).toBe('Using Linear · get issue');
+    // LM Code's own tools read the same, whichever agent calls them.
+    expect(say('mcp__lmcode__delegate_task', { task: 'Check the docs' })[2]).toBe('Gave an agent a task Check the docs');
+    expect(say('mcpToolCall', { server: 'lmcode', tool: 'delegate_task', arguments: { title: 'Docs' } })[1]).toBe('Working with another agent Docs');
     expect(say('Read src/app.ts', { acpKind: 'other' })[2]).toBe('Read src/app.ts');
     expect(say('webSearch', { query: 'mark element' })[2]).toBe('Searched the web mark element');
     expect(say('WebFetch', { url: 'https://www.example.com/docs/a' })[2]).toBe('Opened example.com/docs/a');
+  });
+  it('says what an agent does on the desktop, without what it types', () => {
+    expect(say('mcp__computer-use__screenshot')[2]).toBe('Took a screenshot');
+    expect(say('mcp__computer-use__left_click', { coordinate: [10, 20] })).toEqual(['Click on the screen', 'Clicking on the screen', 'Clicked on the screen']);
+    expect(say('mcp__computer-use__open_application', { app: 'Notes' })[2]).toBe('Opened Notes');
+    expect(say('mcp__computer-use__computer_batch', { actions: [{}, {}] })[1]).toBe('Using the computer for 2 steps');
+    expect(say('mcp__computer-use__request_access', { apps: ['Notes', 'Mail'] })[0]).toBe('Ask to use Notes · Mail');
+    expect(say('mcp__computer-use__type', { text: 'hunter2' }).join()).not.toContain('hunter2');
+    expect(say('mcpToolCall', { server: 'computer-use', tool: 'click', arguments: { app: 'Safari' } })[2]).toBe('Clicked in Safari');
+    expect(say('mcpToolCall', { server: 'computer-use', tool: 'press_key', arguments: { key: 'Return' } })[2]).toBe('Pressed Return');
+    expect(say('mcpToolCall', { server: 'cua_repl', tool: 'js' })[2]).toBe('Used the computer');
+    expect(say('computer', { action: 'double_click' })[2]).toBe('Double-clicked on the screen');
   });
   it('shows commands without their shell and names the ones that only look', () => {
     expect(describeTool('commandExecution', { command: `/bin/bash -lc 'npm test'` })).toMatchObject({ kind: 'command', done: '', target: 'npm test', mono: true });

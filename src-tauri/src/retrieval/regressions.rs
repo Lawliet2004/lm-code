@@ -290,3 +290,31 @@ fn corrupt_cache_and_runtime_failure_are_reported() {
         "model unavailable"
     );
 }
+
+#[test]
+fn changed_files_use_live_lines_and_respect_scope_before_reindex() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    let mut db = index::open(&dir.path().join("cache.sqlite")).unwrap();
+    let mut scope = Scope::open(
+        root,
+        Default::default(),
+        policy(Action::Path, "blocked.rs", Effect::Deny),
+    )
+    .unwrap();
+    fs::write(dir.path().join("a.rs"), "fn obsolete() {}").unwrap();
+    index::build(&mut db, &mut scope, &mut Fake, |_| Ok(())).unwrap();
+    let paths: Vec<String> = vec!["a.rs".into(), "blocked.rs".into(), ".hidden.rs".into()];
+    for path in &paths {
+        fs::write(dir.path().join(path), "// comment\nfn fresh_name() {}").unwrap();
+    }
+    let mut result = index::query(&db, &mut scope, "fresh_name", None).unwrap();
+    index::include_changes(&db, &mut scope, &mut result, &paths, "fresh_name", "src", 5).unwrap();
+    assert!(result.hits.is_empty());
+    index::include_changes(&db, &mut scope, &mut result, &paths, "fresh_name", "", 5).unwrap();
+    assert!(result.partial);
+    assert_eq!(result.hits.len(), 1);
+    assert_eq!(result.hits[0].path, "a.rs");
+    assert_eq!(result.hits[0].line, 2);
+    assert!(result.hits[0].excerpt.contains("fresh_name"));
+}

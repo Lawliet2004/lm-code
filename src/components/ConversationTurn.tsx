@@ -15,6 +15,7 @@ import { plainResult } from './ToolResultViews';
 import { reduceTurnItems, type TurnItem } from '../lib/turnItems';
 import { FileResult } from './FileResult';
 import { WorkSummary } from './WorkSummary';
+import { TurnMedia } from './media/TurnMedia';
 import { AnswerSources, useAnswerEvidence, answerSourceLinks } from './AnswerSources';
 import { MessageCopyIcon, UserMessageCopyIcon, UserMessageEditIcon } from './MessageCopyIcon';
 import { ScreenshotPreview } from './ScreenshotPreview';
@@ -190,7 +191,8 @@ export const ToolMessage = memo(function ToolMessage({ message, reveal }: { mess
         originalBytes={originalBytes}
         authorization={authorization}
       />
-      {imageArtifactIds(message).map(id => <ScreenshotPreview key={id} id={id} conversationId={message.conversationId} />)}
+      {imageArtifactIds(message).map(id => <ScreenshotPreview key={id} id={id} conversationId={message.conversationId}
+        {...(connector && !['Browser', 'Computer', 'Workspace'].includes(connector) ? { thumbnail: true, name: `Picture from ${localName ?? connector}` } : {})} />)}
     </article>
   );
 });
@@ -490,6 +492,16 @@ const RUN_OUTCOMES: Record<string, string> = {
   outcome_unknown: 'This run ended without a recorded result. Check the steps above before trying again.',
 };
 
+interface Handoff { agent?: string; messages?: number; included?: number }
+
+/** Earlier messages an agent had not seen went along with this one. */
+export function handoffText({ agent = 'The agent', messages = 0, included = messages }: Handoff) {
+  const all = `${messages} earlier message${messages === 1 ? '' : 's'}`;
+  return included < messages
+    ? `${agent} had not seen ${all}. The ${included} that fit went along.`
+    : `${agent} had not seen ${all}. ${messages === 1 ? 'It' : 'They'} went along.`;
+}
+
 export const ConversationTurn = memo(function ConversationTurn({ searchHit, findText, messages, events, liveItems, liveTools, run, latest, generating, waiting, status, isFollowing, canAct, canFork, forkBusy, workspacePath, knownFiles, previousUserCreatedAt, onSendPrompt, onOpenCanvas, onOpenFile, onOpenReview, onForkMessage, onResume }: {
   searchHit?: string;
   /** Text being looked for in this turn. Folded work that holds it opens. */
@@ -554,8 +566,12 @@ export const ConversationTurn = memo(function ConversationTurn({ searchHit, find
       </div>
     )}
     {user && <MessageBody message={user} onSendPrompt={onSendPrompt} onOpenFile={onOpenFile} workspacePath={workspacePath} knownFiles={knownFiles} canAct={canAct} onForkMessage={onForkMessage} canFork={canFork} forkBusy={forkBusy} />}
-    {events.filter(event => event.eventType === 'turn_steered').map(event =>
-      <p className="turn-correction" key={event.id}><strong>Correction</strong> {String((event.payload as { content?: string }).content ?? '')}</p>)}
+    {events.filter(event => event.eventType === 'context_handoff').map(event =>
+      <p className="turn-correction" key={event.id}>{handoffText(event.payload as Handoff)}</p>)}
+    {events.filter(event => event.eventType === 'turn_steered').map(event => {
+      const { content = '', unread } = event.payload as { content?: string; unread?: boolean };
+      return <p className="turn-correction" key={event.id}><strong>Correction</strong> {content}{unread && ' (arrived after the answer; the next message includes it)'}</p>;
+    })}
     <ResearchContext.Provider value={research}>
       <ActivityRoot.Provider value={workspacePath}>
       <WorkSummary
@@ -589,6 +605,7 @@ export const ConversationTurn = memo(function ConversationTurn({ searchHit, find
       </WorkSummary>
       </ActivityRoot.Provider>
     </ResearchContext.Provider>
+    {!generating && workspacePath && onOpenFile && <TurnMedia root={workspacePath} messages={messages} tools={turnTools ?? activityTools(events, messages)} onOpenFile={onOpenFile} />}
     {!generating && <AnswerSources messages={messages} events={events} evidence={evidence} />}
     {run && !workMeta.outcome && !settledByMessage && RUN_OUTCOMES[run.status] && <p role="status" className="run-outcome">{RUN_OUTCOMES[run.status]}</p>}
     {!generating && onOpenReview && nativeAvailable && (settledByMessage || run?.status === 'outcome_unknown') &&

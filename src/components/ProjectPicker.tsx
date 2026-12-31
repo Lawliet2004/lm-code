@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Folder, FolderOpen, FolderPlus, Plus, Search, X } from 'lucide-react';
+import { Check, ChevronDown, Folder, FolderOpen, FolderPlus, GitBranch, Plus, Search, X } from 'lucide-react';
+import { requestClone } from '../lib/cloneRepository';
 import { sortAndFilterProjects, useProjectSettings } from '../lib/projectSettings';
 import type { Project } from '../lib/types';
 import { ProjectIconBadge } from './ProjectIconBadge';
@@ -324,6 +325,15 @@ export function ProjectPicker({
             >
               <Plus size={16} strokeWidth={2} aria-hidden="true" />
               <span>{choosing ? 'Choosing…' : 'Add Folder'}</span>
+            </button>
+            <button
+              type="button"
+              className="project-folder-add-btn"
+              disabled={!nativeAvailable || !onChooseProject || choosing}
+              onClick={() => { setModalOpen(false); requestClone(); }}
+            >
+              <GitBranch size={16} strokeWidth={2} aria-hidden="true" />
+              <span>Clone Repository</span>
             </button>
             <div className="project-folder-footer">
               <button

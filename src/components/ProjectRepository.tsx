@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronRight, CircleDot, GitBranch, GitPullRequest } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 import { useAutoSync, useGitSync } from '../lib/gitSync';
+import { capital, pullWord, useHostInfo } from '../lib/repositoryHost';
 import type { GitHubListPage, GitReview } from '../lib/types';
 
 export type RepositoryPage = 'git' | 'issues' | 'pull-requests';
@@ -30,7 +31,12 @@ export function ProjectRepository({ root, onOpen }: { root: string; onOpen: (pag
   }, [load]);
   useGitSync(root, () => void load());
 
-  const online = !!git?.ghAvailable && !!git.remotes?.length;
+  const { info } = useHostInfo(nativeAvailable && git?.remotes?.length ? root : undefined);
+  const host = info?.host;
+  // GitHub is asked through its command line tool. Every other host answers directly.
+  const online = !!git?.remotes?.length && !!host && (host.kind !== 'github' || !!git.ghAvailable);
+  const ownIssues = !!host?.can.issues;
+  const word = pullWord(host?.kind);
   const active = useRef(true);
   const countRequest = useRef(0);
   useEffect(() => {
@@ -39,9 +45,9 @@ export function ProjectRepository({ root, onOpen }: { root: string; onOpen: (pag
   }, []);
   const loadCounts = useCallback(async () => {
     const request = ++countRequest.current;
-    // Not every remote is on GitHub, so a failure only leaves the counts out.
+    // Not every host can be reached, so a failure only leaves the counts out.
     const [issues, pulls] = await Promise.allSettled([
-      api.workspaceGitAction<GitHubListPage>(root, { action: 'ghIssues' }),
+      ownIssues ? api.workspaceGitAction<GitHubListPage>(root, { action: 'ghIssues' }) : Promise.reject(),
       api.workspaceGitAction<GitHubListPage>(root, { action: 'ghPullRequests' }),
     ]);
     if (!active.current || request !== countRequest.current) return;
@@ -49,7 +55,7 @@ export function ProjectRepository({ root, onOpen }: { root: string; onOpen: (pag
       issues: issues.status === 'fulfilled' ? issues.value.counts?.open : undefined,
       pulls: pulls.status === 'fulfilled' ? pulls.value.counts?.open : undefined,
     });
-  }, [root]);
+  }, [root, ownIssues]);
   useEffect(() => {
     let current = true;
     if (!online) setCounts({});
@@ -74,8 +80,8 @@ export function ProjectRepository({ root, onOpen }: { root: string; onOpen: (pag
     value == null ? `Browse ${many}` : value === 0 ? `No open ${many}` : `${value.toLocaleString()} open ${value === 1 ? one : many}`;
   const rows = [
     { page: 'git' as const, icon: GitBranch, title: git?.branch || 'Source control', text: state, shown: true },
-    { page: 'pull-requests' as const, icon: GitPullRequest, title: 'Pull requests', text: count(counts.pulls, 'pull request', 'pull requests'), shown: online },
-    { page: 'issues' as const, icon: CircleDot, title: 'Issues', text: count(counts.issues, 'issue', 'issues'), shown: online },
+    { page: 'pull-requests' as const, icon: GitPullRequest, title: capital(word.many), text: count(counts.pulls, word.one, word.many), shown: online },
+    { page: 'issues' as const, icon: CircleDot, title: 'Issues', text: count(counts.issues, 'issue', 'issues'), shown: online && ownIssues || !!info?.trackers.length },
   ];
   return (
     <section className="projects-section" aria-labelledby="projects-repository-heading">

@@ -372,6 +372,10 @@ pub fn restore_handoff(
     }
     let record: Value =
         serde_json::from_str(&artifact.content).map_err(|_| "Checkpoint artifact is invalid.")?;
+    if crate::retrieval::recall::legacy_archive(&record) {
+        // Keep the cutoff notice without reusing a summary derived from withdrawn text.
+        return Ok(());
+    }
     let checkpoint = if let Some(handoff) = record.get("handoff") {
         serde_json::from_value::<TaskCheckpoint>(handoff.clone())
             .map_err(|_| "Checkpoint handoff is invalid.")?
@@ -488,7 +492,10 @@ pub fn plan_stale_tool_prune(
     let mut pruned_count = 0usize;
     for &msg_idx in &tool_indices[..cutoff] {
         let content = messages[msg_idx]["content"].as_str().unwrap_or("");
-        if content.len() < min_bytes || content.contains("\"_pruned\":true") {
+        if crate::retrieval::recall::transient_content(&messages[msg_idx])
+            || content.len() < min_bytes
+            || content.contains("\"_pruned\":true")
+        {
             continue;
         }
         let parsed = serde_json::from_str::<Value>(content).unwrap_or(Value::Null);
@@ -637,6 +644,7 @@ pub fn plan_compaction(messages: &[Value], keep: usize) -> Option<CompactionPlan
         return None;
     }
     let id = format!("art_{}", uuid::Uuid::new_v4().simple());
+    crate::retrieval::recall::forget_turn(&mut dropped);
     let checkpoint = task_checkpoint(&dropped, &id);
     let notice = handoff_message(&checkpoint);
     // Frozen system first, then the checkpoint, then any trailing volatile system
@@ -709,6 +717,7 @@ fn plan_active_exchange(messages: &[Value], user: usize, retain: usize) -> Optio
         // archive. Later handoffs already reference that first copy.
         archived.insert(0, messages[user].clone());
     }
+    crate::retrieval::recall::forget_turn(&mut archived);
     let checkpoint = task_checkpoint(&archived, &id);
     let mut kept = messages[..user + 1].to_vec();
     kept.push(handoff_message(&checkpoint));
@@ -894,7 +903,7 @@ fn checkpoint_artifact(
     checkpoint: &Checkpoint,
     dropped: &[crate::store::Message],
 ) -> Result<crate::artifacts::ArtifactRecord, String> {
-    let messages: Vec<Value> = dropped
+    let mut messages: Vec<Value> = dropped
         .iter()
         .map(|message| {
             json!({
@@ -907,6 +916,7 @@ fn checkpoint_artifact(
             })
         })
         .collect();
+    crate::retrieval::recall::forget_turn(&mut messages);
     let id = format!("art_{}", uuid::Uuid::new_v4().simple());
     let content = json!({
         "kind": "compaction-checkpoint",

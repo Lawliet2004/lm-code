@@ -2,7 +2,7 @@ import type { SidebarDocumentPayload } from './sidebarContext';
 import type { ExternalLinkKind } from './sidebarLinks';
 import { resolveFolderTabDisplay, resolveTerminalTabDisplay } from './tabLabels';
 
-export type TabKind = 'review' | 'terminal' | 'browser' | 'files' | 'file' | 'sidechat' | 'pdf' | 'image' | 'viewer' | 'document';
+export type TabKind = 'review' | 'terminal' | 'browser' | 'files' | 'media' | 'file' | 'sidechat' | 'pdf' | 'image' | 'viewer' | 'document';
 export interface WorkspaceTab {
   id: string;
   kind: TabKind;
@@ -69,6 +69,7 @@ export function makeTab(kind: TabKind, patch: Partial<WorkspaceTab> = {}, existi
     terminal: terminalDisplay?.title ?? terminalFallback ?? 'Terminal',
     browser: 'Browser',
     files: folderDisplay?.title ?? 'Files',
+    media: 'Media',
     file: 'File',
     sidechat: 'Side chat',
     pdf: 'PDF',

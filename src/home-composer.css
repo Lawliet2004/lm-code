@@ -323,6 +323,14 @@
   flex-shrink: 0;
 }
 
+.kw-slash-group {
+  padding: 6px 10px 3px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
 .kw-slash-empty {
   padding: 8px 10px;
   font-size: 12.5px;

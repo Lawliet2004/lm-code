@@ -5,9 +5,9 @@ Tauri app: Rust backend in `src-tauri/`, React/TypeScript frontend in `src/`.
 ## Verification commands
 
 - Rust library suite: `cd src-tauri && cargo test --lib` (current checkpoint:
-  1272 passed, 0 failed, 34 ignored)
+  1374 passed, 0 failed, 39 ignored)
 - Rust check: `cd src-tauri && cargo check --lib`
-- Frontend tests: `npx vitest run` (1415 passed, 30 skipped); focused:
+- Frontend tests: `npx vitest run` (1488 passed, 30 skipped); focused:
   `npx vitest run src/components/ToolControls.test.tsx`
 - Typecheck: `npm run typecheck` (`tsc --noEmit`)
 
@@ -98,8 +98,29 @@ Tauri app: Rust backend in `src-tauri/`, React/TypeScript frontend in `src/`.
   (`lib/paletteCommands.ts`). Trashed threads and side chats never appear there.
 - Search text comes from `message_text()` (`store/search.rs`). Attachment data
   must never reach the index.
+- A connected agent first gets the turns its session has not seen
+  (`provider_hub/handoff.rs`), then the message. Nothing else is added, the stored
+  message stays as typed, and the turn records `context_handoff`. Mark turns as
+  seen only when the message arrived. Guide: `docs/AGENTS_AND_CONTEXT.md`.
+- Tasks for another agent or model run in a thread of their own (`delegation.rs`),
+  through the ordinary turn. They never get more access than the parent, do not use
+  its response slots, and stay out of the sidebar (`TaskMeta.parentThread`).
+  `subagents.rs` is for children on the parent's own API model.
+- Private model context (`lmcode_origin`) is replayed only to the model that wrote it.
 - Connected agents receive the user's message verbatim. LM Code's own commands,
   skills, connectors and prompts belong to the API harness only.
+- What a connected agent offers after `/` and `$` comes from the agent itself
+  (`provider_hub/commands.rs`, `list_commands` in its driver), never from a fixed
+  list or a folder scan. List only what works when sent as a message. ACP agents
+  are asked through the prepared session, so a menu never starts a second one.
+- Agents that differ only in how they start are rows in `drivers/cli_agents.rs`. A
+  probe never opens a browser and never downloads a program the user did not add.
+  Registry entries (`provider_hub/acp_registry.rs`) are untrusted input. Guide:
+  `docs/CONNECTED_AGENTS.md`.
+- Repository hosts other than GitHub, and Linear and Jira, live in
+  `workspace_ui/forge/` and answer in the same shape as `github.rs`. The interface
+  asks `can` (`useHostInfo`) what a host supports, never its name. A saved token
+  goes only to its own server. Guide: `docs/SOURCE_CONTROL_HOSTS.md`.
 - Local search (`src-tauri/src/retrieval/`) never shares by default. Code
   search, ranked facts, summaries and notes reach a model only through
   `retrieval/sharing.rs`, per project and provider endpoint. Connected notes
@@ -108,6 +129,17 @@ Tauri app: Rust backend in `src-tauri/`, React/TypeScript frontend in `src/`.
   conversation. App-wide work (saved workspace, settings, quitting, voice, pull
   request watches) stays in the main window. A thread is open for editing in one
   window at a time, because drafts and queues share `localStorage`.
+- Project media goes through `src-tauri/src/media.rs`. FFmpeg gets fixed arguments, only
+  files that `locate` accepted, and `-protocol_whitelist file,pipe`. An export writes
+  a new file through `write_new` and never replaces one. Do not send whole recordings
+  through the bridge; players stream from `media_open`. Guide: `docs/MEDIA.md`.
+- A result field the interface reads must be camelCase. An enum with named fields needs
+  `rename_all_fields` as well as `rename_all`; without it every picture failed to open.
+- A thread uses a connected MCP server as a source by its ID. Servers added by address
+  have IDs starting with `custom-` (`remote_mcp_config.rs`), local ones with `local-`.
+  Pictures from a server become artifacts in `capture_connector_images`.
+- Pasted server settings are read only in `src/lib/mcpImport.ts`. The person sees the
+  command before it starts, and a failed first connection leaves nothing saved.
 - Only the user adds repositories to a thread (`repositories.rs`). Its tools
   expand into ordinary workspace calls, which rules and policies check per
   repository. Do not add a path around that expansion.

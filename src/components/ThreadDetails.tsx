@@ -5,6 +5,7 @@ import { LinkedWork } from './LinkedWork';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  ArrowUpRight,
   Bot,
   Check,
   ChevronDown,
@@ -77,6 +78,8 @@ export interface ThreadDetailsProps {
   onOpenEditor: () => void;
   onRunScript?: (command: string) => void;
   onOpenUrl?: (url: string) => void;
+  /** Open the thread a delegated task works in. */
+  onOpenThread?: (id: string) => void;
 }
 
 export const ThreadDetails = memo(function ThreadDetails({
@@ -94,6 +97,7 @@ export const ThreadDetails = memo(function ThreadDetails({
   onOpenEditor,
   onRunScript,
   onOpenUrl,
+  onOpenThread,
 }: ThreadDetailsProps) {
   const servers = useDevServers().filter(server => server.root === workspacePath);
   const [git, setGit] = useState<GitReview | null>(null);
@@ -941,6 +945,12 @@ export const ThreadDetails = memo(function ThreadDetails({
                   <small>Updated {new Date(sub.updatedAt).toLocaleString()}</small>
                   {sub.error && <p role="alert">{sub.error}</p>}
                 </details>
+                {sub.childConversationId && onOpenThread && (
+                  <button type="button" className="icon-button" aria-label={`Open the thread of ${sub.label || 'this task'}`}
+                    title="Open its thread" onClick={() => onOpenThread(sub.childConversationId!)}>
+                    <ArrowUpRight size={13} aria-hidden="true" />
+                  </button>
+                )}
                 {sub.status === 'running' && (
                   <button
                     type="button"
@@ -1028,11 +1038,12 @@ function AgentDetails({ sub }: { sub: SubagentRun }) {
     <p>{sub.prompt}</p>
     {data?.answer && <><strong>Result</strong><p>{data.answer}{data.truncated && '…'}</p></>}
     {error && <p role="alert">{error}</p>}
-    {sub.status === 'running' && <AgentReply sub={sub} />}
+    {sub.status === 'running' && !sub.childConversationId && <AgentReply sub={sub} />}
   </div>;
 }
 
-/** Only LM Code's own subagents run here, so a message always has a reader. */
+/** A task on another agent has a thread with its own composer. The others read
+ * messages between their steps. */
 function AgentReply({ sub }: { sub: SubagentRun }) {
   const [text, setText] = useState('');
   const [state, setState] = useState<'idle' | 'sending' | 'sent'>('idle');

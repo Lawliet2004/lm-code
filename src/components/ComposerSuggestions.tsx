@@ -1,5 +1,5 @@
-import type { Ref } from 'react';
-import { BarChart3, Brain, FileSearch, FileText, GitFork, HelpCircle, History, Layers, LineChart, ListTodo, Minimize2, Network, Palette, PenTool, Play, Shapes, Sparkles, Target, Workflow } from 'lucide-react';
+import { Fragment, type Ref } from 'react';
+import { BarChart3, Brain, FileSearch, FileText, GitFork, HelpCircle, History, Layers, LineChart, ListTodo, Minimize2, Network, Palette, PenTool, Play, Shapes, Sparkles, SquareSlash, Target, Workflow } from 'lucide-react';
 import { formatMentionPath } from '../lib/mentions';
 import { FileTypeIcon } from './FileTypeIcon';
 
@@ -66,14 +66,19 @@ export function MentionSuggestions({ ref, trigger, items, active, onHover, onPic
   );
 }
 
-export function SlashSuggestions<Item extends { kind: string; key: string; label: string; description?: string; tag?: string }>({ ref, items, active, onHover, onPick }: ListProps<Item>) {
+export function SlashSuggestions<Item extends { kind: string; key: string; label: string; description?: string; tag?: string; group?: string }>({ ref, items, active, note, onHover, onPick }: ListProps<Item> & {
+  /** Why the list is not complete. */
+  note?: string;
+}) {
   return (
     <div ref={ref} className="kw-slash-popover" role="listbox" aria-label="Chat shortcuts">
       {items.map((item, idx) => {
-        const Icon = item.kind === 'skill' ? Sparkles : (SLASH_COMMAND_ICONS[item.label] ?? FileText);
+        const Icon = item.kind === 'skill' || item.tag === 'Skill' ? Sparkles
+          : SLASH_COMMAND_ICONS[item.label] ?? (item.kind === 'agent' ? SquareSlash : FileText);
         return (
+          <Fragment key={item.key}>
+          {item.group && item.group !== items[idx - 1]?.group && <div className="kw-slash-group" role="presentation">{item.group}</div>}
           <button
-            key={item.key}
             id={`kw-slash-opt-${idx}`}
             type="button"
             role="option"
@@ -89,8 +94,10 @@ export function SlashSuggestions<Item extends { kind: string; key: string; label
             {item.description && <span className="kw-slash-desc">{item.description}</span>}
             {item.tag && <span className="kw-slash-tag">{item.tag}</span>}
           </button>
+          </Fragment>
         );
       })}
+      {note && <div className="kw-slash-empty" role="status">{note}</div>}
     </div>
   );
 }

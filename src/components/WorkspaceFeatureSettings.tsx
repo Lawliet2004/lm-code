@@ -232,6 +232,7 @@ const SHORTCUTS = [
   { keys: 'Ctrl / ⌘ + O', action: 'Open workspace in preferred editor', scope: 'Workspace' },
   { keys: 'Ctrl / ⌘ + Shift + S', action: 'Open side chat panel', scope: 'Workspace' },
   { keys: 'Ctrl / ⌘ + Shift + G', action: 'Open Git review panel', scope: 'Workspace' },
+  { keys: 'Ctrl / ⌘ + Shift + M', action: 'Open project media', scope: 'Workspace' },
   { keys: 'Ctrl / ⌘ + `', action: 'Open integrated terminal', scope: 'Workspace' },
   { keys: 'Ctrl / ⌘ + T', action: 'Open embedded browser', scope: 'Workspace' },
   { keys: 'Ctrl / ⌘ + P', action: 'Open file editor', scope: 'Workspace' },

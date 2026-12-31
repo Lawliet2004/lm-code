@@ -123,6 +123,7 @@ fn restart_reconciles_child_run_and_lineage_as_uncertain() {
                 error: None,
                 created_at: 1,
                 updated_at: 1,
+                child_conversation_id: None,
             })
             .unwrap();
     }

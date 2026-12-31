@@ -39,13 +39,23 @@ Installing the model leaves indexing off. Enabling an index applies only to the 
 | Choice | What a message can include |
 | --- | --- |
 | Code search | The model gets `workspace_semantic_search`. It returns up to eight locations with short previews, about 800 tokens at most. It needs a local index. |
-| Ranked facts | Saved facts that fit the message, pinned facts first. Standard chats use saved facts only when this is on. Other modes with memory otherwise send the newest 20. |
+| Ranked facts | Saved facts that fit the message, pinned facts first. Standard chats use saved facts only when this is on. Other modes with memory otherwise consider up to 20 recent facts, with pins first. |
 | Conversation summaries | Up to three matching summaries that you saved. |
 | Notes | Up to four matching sections from connected folders. |
 
-Facts, summaries and notes share one limit for each message: 768 tokens, 10% of the model's context, or the space left after the reply reserve, whichever is smallest. They are added to the message as quoted reference text, never to the system prompt. Use **Preview** to see what a message would add and why.
+Automatic excerpts from selected project documents, saved facts, reviewed summaries and notes share one allowance. LM Code takes the smallest of 768 tokens, 10% of the context window and the space left after reserving the reply and 256 extra tokens. Explicit attachments are separate. Pinned facts have priority. Each source keeps its own access rules.
 
-If the local model does not answer within 150 ms, facts are ranked by words and no notes or summaries are added to that message. Connected agents such as Codex or Claude Code never receive any of this, and neither do Minimal chats.
+A short follow-up such as “continue” can use the previous request or the thread goal to find relevant records. This only affects local ranking. Your message stays as typed. If Jina takes more than 150 ms, LM Code ranks facts by words and skips notes and summaries for that request. Connected agents and Minimal threads get no automatic excerpts.
+
+LM Code checks the selected records before each model round. The next turn starts with a fresh selection. Earlier lookups expire in model history. When older saved requests mix private excerpts with your message, LM Code rebuilds them from your original input. Older retries and archives that cannot be separated safely are unavailable to the model. Revoking access cannot undo an earlier disclosure or remove text already quoted in a visible reply.
+
+## Finding the right context
+
+- When ranked facts are shared, a model with `memory_recall` can supply a `query` to look up an older decision. It can only search active facts in this project and global memory.
+- `workspace_semantic_search` labels matches from text, meaning or both. While indexing catches up, it can also check up to eight recently changed files by text. Verify a missing feature with exact search.
+- Exact search returns each matching line once and puts file hashes in `data.fileHashes`. A fresh `workspace_read_file` can refer to identical lines already in view. Set `force_full` to get those lines again.
+- `artifact_read` accepts a literal `query` for long logs and thread checkpoints. It returns a short window with character offsets. Continue with `nextOffset` to search beyond that window.
+- `tool_search` ranks only authorized tools. When code search is enabled and the local catalog is ready, Jina can rank descriptive queries for catalogs of up to 256 tools. Otherwise keyword search works immediately. Exact aliases still work. The `trustedRead` flag helps distinguish read-only tools. Approval rules stay the same.
 
 ## Project memory
 

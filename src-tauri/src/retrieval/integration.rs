@@ -404,6 +404,25 @@ async fn installed_model_serves_the_tool_and_recall() {
     );
     assert_eq!(found["mode"], "hybrid");
     assert_eq!(found["hits"][0]["path"], "context.rs");
+    let descriptions = vec![
+        "run the project tests".to_owned(),
+        "read a file from the workspace".to_owned(),
+    ];
+    recall::warm_tools(&state, descriptions.clone());
+    let started = Instant::now();
+    while state.retrieval.catalog.ready.lock().unwrap().is_none() {
+        assert!(started.elapsed() < Duration::from_secs(20));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let scores = recall::tool_scores(&state, "read a file", &descriptions)
+        .await
+        .unwrap();
+    assert!(scores[1] > scores[0]);
+    assert!(
+        recall::tool_scores(&state, "read a file", &descriptions[..1])
+            .await
+            .is_none()
+    );
     // The first turn may rank facts by words while their vectors are written.
     let ask = "Can I log who the customer is when they click?";
     let _ = assemble(&state, &chat, ask).await;
@@ -517,4 +536,235 @@ fn prose_evaluation() {
         );
     }
     println!("records returned for unrelated questions [lexical, hybrid]: {volunteered:?}");
+}
+
+#[tokio::test]
+async fn legacy_cached_and_rebuilt_history_exclude_retired_and_withdrawn_context() {
+    for cached in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, root, chat) = setup(dir.path());
+        let vault = dir.path().join("Vault");
+        fs::create_dir_all(&vault).unwrap();
+        fs::write(
+            vault.join("Limits.md"),
+            "# Reply budget\n\nKeep 8k tokens free. NOTE_PROBE_47.\n",
+        )
+        .unwrap();
+        let folder = notes::connect(&state.database().unwrap(), &root, &vault).unwrap();
+        service::private_dir(&state.data_dir).unwrap();
+        let mut db = index::open(&service::tests::cache_of_id(&state, &folder.id)).unwrap();
+        let mut scope = Scope::notes(&folder.path, &[], Default::default()).unwrap();
+        index::build(&mut db, &mut scope, &mut Fake, |_| Ok(())).unwrap();
+        let ask = "What is the reply budget?";
+        let vector = Fake.encode(&[ask]).unwrap().remove(0);
+        state.retrieval.recall.remember(ask, vector);
+        share(
+            &state,
+            &root,
+            Shares {
+                notes: true,
+                facts: true,
+                ..Default::default()
+            },
+        );
+        let fact = state
+            .database()
+            .unwrap()
+            .teach_fact(&root, "Reply budget FACT_PROBE_83", "ui")
+            .unwrap();
+        let first = crate::chat::assemble_turn(
+            &state,
+            &chat,
+            ask,
+            vec!["__workspace".into()],
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let mut turns = crate::prompt::build_turn_messages(
+            "fixture",
+            &first.history,
+            crate::prompt::volatile_scratchpad(&first.injections).as_deref(),
+            &first.draft_message,
+        );
+        let sent = &turns.last().unwrap()["content"];
+        assert!(
+            sent.to_string().contains("NOTE_PROBE_47")
+                && sent.to_string().contains("FACT_PROBE_83")
+        );
+        {
+            let store = state.database().unwrap();
+            let a = store
+                .begin_turn_with_model_content(&chat, ask, sent)
+                .unwrap();
+            store.update_message(&a.id, "OK", "", "complete").unwrap();
+            if cached {
+                turns.push(json!({"role":"assistant","content":"OK"}));
+                store.save_model_history(&chat, &a.id, &turns[1..]).unwrap();
+            }
+            store.retire_fact(&fact.id, true).unwrap();
+        }
+        share(&state, &root, Shares::default());
+        let next = crate::chat::assemble_turn(
+            &state,
+            &chat,
+            "Tell me more.",
+            vec!["__workspace".into()],
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            block(&next.injections, "project_notes").is_empty()
+                && block(&next.injections, "memory").is_empty()
+        );
+        let rebuilt = crate::prompt::build_turn_messages(
+            "fixture",
+            &next.history,
+            crate::prompt::volatile_scratchpad(&next.injections).as_deref(),
+            &next.draft_message,
+        );
+        let body = serde_json::to_string(&rebuilt).unwrap();
+        assert!(
+            !body.contains("NOTE_PROBE_47") && !body.contains("FACT_PROBE_83"),
+            "{body}"
+        );
+        assert!(body.contains(ask));
+    }
+}
+
+#[tokio::test]
+async fn query_recall_is_scoped_and_finds_an_older_fact_for_followups() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, root, chat) = setup(dir.path());
+    let mut ctx = crate::harness::HarnessCtx {
+        state: &state,
+        snapshot: crate::test_support::snapshot(&state, Path::new(&root), &["memory_recall"]),
+        conversation_id: chat.clone(),
+        run_id: "run".into(),
+        step_id: "step".into(),
+        depth: 0,
+        access_mode: crate::permissions::AccessMode::FullAccess,
+        preset_id: crate::presets::CODING.into(),
+        inherit_tools: &[],
+        emit: std::sync::Arc::new(|_, _| {}),
+    };
+    let id = {
+        let store = state.database().unwrap();
+        let provider = store.provider(PROVIDER).unwrap().unwrap();
+        ctx.snapshot.base_url = provider.base_url;
+        ctx.snapshot.api_format = provider.api_format;
+        let id = store
+            .teach_fact(&root, "Invoices belong in SQLite", "ui")
+            .unwrap()
+            .id;
+        store
+            .teach_fact("/another", "Invoices secret", "ui")
+            .unwrap();
+        for i in 0..30 {
+            store
+                .teach_fact(&root, &format!("Styling {i}"), "ui")
+                .unwrap();
+        }
+        let a = store
+            .begin_turn_with_model_content(
+                &chat,
+                "Where are invoices?",
+                &json!("Where are invoices?"),
+            )
+            .unwrap();
+        store.update_message(&a.id, "OK", "", "complete").unwrap();
+        id
+    };
+    assert!(recall::query_facts(&ctx, "invoices", 3).await.is_err());
+    share(
+        &state,
+        &root,
+        Shares {
+            facts: true,
+            ..Default::default()
+        },
+    );
+    let found = recall::query_facts(&ctx, "invoices", 3).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, id);
+    let turn = assemble(&state, &chat, "implement that").await;
+    assert!(block(&turn.1, "memory").contains("Invoices belong"));
+    state.database().unwrap().retire_fact(&id, true).unwrap();
+    assert!(recall::query_facts(&ctx, "invoices", 3)
+        .await
+        .unwrap()
+        .is_empty());
+    move_endpoint(&state);
+    assert!(recall::query_facts(&ctx, "invoices", 3).await.is_err());
+}
+
+#[test]
+fn lookups_expire_in_replay_and_archives_without_erasing_user_or_assistant_text() {
+    let result = crate::tool_envelope::normalize(
+        json!({"facts":[{"fact":"RETIRED_78"}]}),
+        crate::tool_envelope::Family::Harness,
+    );
+    for content in [
+        result.to_string(),
+        json!({"request":{"name":"memory_recall"},"result":result}).to_string(),
+    ] {
+        let mut messages = vec![
+            json!({"role":"user","content":"Show the decision"}),
+            json!({"role":"tool","tool_call_id":"lookup","content":content}),
+            json!({"role":"assistant","content":"Quoted text stays."}),
+        ];
+        assert!(recall::legacy_archive(&json!({"messages":messages})));
+        assert!(recall::legacy_archive(
+            &json!({"entries":[{"content":content}]})
+        ));
+        recall::forget_turn(&mut messages);
+        assert!(!recall::legacy_history(&messages));
+        assert!(!messages[1].to_string().contains("RETIRED_78"));
+        assert_eq!(messages[1]["tool_call_id"], "lookup");
+        assert_eq!(messages[2]["content"], "Quoted text stays.");
+    }
+}
+
+#[tokio::test]
+async fn document_context_tracks_live_edits_and_expires_with_its_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, root, chat) = setup(dir.path());
+    let guide = Path::new(&root).join("guide.md");
+    fs::write(&guide, "Falcon uses SQLite.").unwrap();
+    let index = crate::document_index::DocumentIndex {
+        enabled: true,
+        paths: vec!["guide.md".into()],
+        updated_at: 1,
+    };
+    state
+        .database()
+        .unwrap()
+        .save_setting("document_indexes_v1", &json!({(root.clone()):index}))
+        .unwrap();
+    let plan = crate::chat::assemble_turn(
+        &state,
+        &chat,
+        "Falcon database",
+        vec!["__workspace".into()],
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(block(&plan.injections, "project_documents").contains("SQLite"));
+    let docs = crate::document_index::retrieve_from_index(index, &root, "Falcon").unwrap();
+    let items = vec![recall::document(docs[0].clone())];
+    let allowed = || recall::current(&state, &root, Some(PROVIDER), false, &items);
+    assert!(allowed());
+    fs::write(&guide, "Falcon uses SQLite. Updated.").unwrap();
+    assert!(!allowed());
+    fs::write(&guide, "Falcon uses SQLite.").unwrap();
+    crate::document_index::forget_project(&state.database().unwrap(), &root).unwrap();
+    assert!(!allowed());
 }

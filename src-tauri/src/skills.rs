@@ -214,6 +214,24 @@ impl Skills {
                     "Optional: uv pip install jupyterlab ipykernel for execution.",
                 ),
             ],
+            "hyperframes" | "hyperframes-cli" => vec![
+                Self::interpreter("node", "Run the HyperFrames command line and preview."),
+                Self::external_cli("ffmpeg", "Encode the rendered video."),
+            ],
+            "elevenlabs-speech" | "elevenlabs-sound-effects" | "elevenlabs-music" => {
+                vec![Self::interpreter(
+                    "python",
+                    "Call the ElevenLabs API with your ELEVENLABS_API_KEY.",
+                )]
+            }
+            "canva-thumbnail-maker" | "canva-resize" => vec![Self::connector(
+                "canva",
+                "Canva design, resize and export tools.",
+            )],
+            "fal-media" => vec![Self::connector(
+                "fal",
+                "fal model search and execution tools.",
+            )],
             _ => return Err("Unknown skill.".into()),
         })
     }
@@ -443,7 +461,10 @@ impl Skills {
             }
         }
         if context.len() > 65_536 {
-            return Err("Selected skill instructions exceed 64 KiB. Activate fewer skills for this thread.".into());
+            return Err(
+                "Selected skill instructions exceed 64 KiB. Activate fewer skills for this thread."
+                    .into(),
+            );
         }
         let reader = if include_reader && !ids.is_empty() {
             Some(self.build_reader(ids))
@@ -1255,7 +1276,7 @@ mod tests {
     #[test]
     fn all_presets_are_pinned_and_paths_are_safe() {
         let skills = catalog();
-        assert_eq!(skills.len(), 13);
+        assert_eq!(skills.len(), 21);
         for skill in skills {
             assert_eq!(skill.revision.len(), 40);
             assert!(skill.files.iter().any(|file| file.path == "SKILL.md"));

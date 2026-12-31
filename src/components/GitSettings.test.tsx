@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   workspaceGit: vi.fn(),
   workspaceGitAction: vi.fn(),
   confirm: vi.fn(),
+  sourceConnections: vi.fn(async () => ({ services: [], connections: [] })),
 }));
 
 vi.mock('../lib/api', () => ({
@@ -14,6 +15,7 @@ vi.mock('../lib/api', () => ({
   api: {
     workspaceGit: mocks.workspaceGit,
     workspaceGitAction: mocks.workspaceGitAction,
+    sourceConnections: mocks.sourceConnections,
   },
 }));
 

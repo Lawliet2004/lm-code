@@ -11,29 +11,47 @@ import { DiffLines } from '../DiffView';
 import { HtmlPreviewFrame } from '../HtmlPreviewFrame';
 import { MarkdownView } from '../MarkdownView';
 import { PdfSidebarViewer } from '../PdfSidebarViewer';
-import { ArchiveSidebarViewer, BinaryInfoViewer, MediaSidebarViewer } from './ExtraSidebarViewers';
+import { MediaViewer } from '../media/MediaViewer';
+import { mediaKindOf } from '../../lib/media';
+import type { AttachContext } from '../../lib/quotes';
+import { ArchiveSidebarViewer, BinaryInfoViewer } from './ExtraSidebarViewers';
 import { ImageSidebarViewer } from './ImageSidebarViewer';
 import { PresentationSidebarViewer } from './PresentationSidebarViewer';
 import { formatBytes, SidebarNotice, SidebarViewerHeader } from './SidebarChrome';
 import { SpreadsheetViewer } from './SpreadsheetViewer';
 import { WordDocumentViewer } from './WordDocumentViewer';
 
-export function UniversalFileViewer({
-  root,
-  path,
-  active,
-  onOpenFile,
-  onOpenLink,
-  onSwitchToEditor,
-}: {
+interface UniversalFileViewerProps {
   root: string;
   path: string;
   active: boolean;
   onOpenFile?: (path: string, line?: number) => void;
   onOpenLink?: (url: string, options?: SidebarOpenLinkOptions) => void;
+  onAttachImage?: (attachment: { name: string; dataUrl: string }) => void;
+  onAttachContext?: AttachContext;
+  /** An export or edit added a file to the project. */
+  onCreated?: () => void;
   /** Called when a user clicks Edit on a UTF-8 editable text file opened here. */
   onSwitchToEditor?: () => void;
-}) {
+}
+
+export function UniversalFileViewer(props: UniversalFileViewerProps) {
+  const kind = mediaKindOf(props.path);
+  // Recordings stream from disk. The other formats are read and converted.
+  return kind === 'video' || kind === 'audio' ? <MediaViewer key={`${props.root}\n${props.path}`} {...props} /> : <FileViewer {...props} />;
+}
+
+function FileViewer({
+  root,
+  path,
+  active,
+  onOpenFile,
+  onOpenLink,
+  onAttachImage,
+  onAttachContext,
+  onCreated,
+  onSwitchToEditor,
+}: UniversalFileViewerProps) {
   const [reloadSeq, setReloadSeq] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -88,26 +106,41 @@ export function UniversalFileViewer({
     return parseDelimitedRows(payload.content, delim);
   }, [payload, textPreviewKind, path]);
 
+  // Large pictures, and formats the web view does not know, show a copy.
+  const unreadable = payload?.kind === 'binary' && mediaKindOf(path) === 'image';
+  const [picture, setPicture] = useState<string>();
+  useEffect(() => {
+    setPicture(undefined);
+    if (!unreadable) return;
+    let live = true;
+    api.mediaThumbnail(root, path, 2400).then(image => { if (live) setPicture(image); }).catch(() => {});
+    return () => { live = false; };
+  }, [unreadable, root, path, reloadSeq]);
+
   const jsonInfo = useMemo(() => {
     if (!payload || payload.kind !== 'text' || textPreviewKind !== 'json') return null;
     return prettyFormatJson(payload.content);
   }, [payload, textPreviewKind]);
 
   // Image and PDF delegate to dedicated full-featured chrome components.
-  if (!loading && payload?.kind === 'image') {
+  if (!loading && payload && (payload.kind === 'image' || (payload.kind === 'binary' && picture))) {
     return (
       <ImageSidebarViewer
         title={title}
-        src={`data:${payload.mimeType};base64,${payload.base64}`}
+        src={payload.kind === 'image' ? `data:${payload.mimeType};base64,${payload.base64}` : picture!}
         mimeType={payload.mimeType}
         sizeBytes={payload.sizeBytes}
-        width={payload.width}
-        height={payload.height}
+        width={payload.kind === 'image' ? payload.width : undefined}
+        height={payload.kind === 'image' ? payload.height : undefined}
         root={root}
         path={path}
         active={active}
         onReload={reload}
         reloading={loading}
+        onAttachImage={onAttachImage}
+        onAttachContext={onAttachContext}
+        onOpenFile={onOpenFile}
+        onCreated={onCreated}
       />
     );
   }
@@ -246,14 +279,7 @@ export function UniversalFileViewer({
             />
           )}
           {payload.kind === 'media' && (
-            <MediaSidebarViewer
-              title={title}
-              mediaKind={payload.mediaKind}
-              mimeType={payload.mimeType}
-              base64={payload.base64}
-              sizeBytes={payload.sizeBytes}
-              onOpenExternal={openExternal}
-            />
+            <MediaViewer root={root} path={path} active={active} onOpenFile={onOpenFile} onAttachImage={onAttachImage} onAttachContext={onAttachContext} onCreated={onCreated} />
           )}
           {payload.kind === 'archive' && (
             <ArchiveSidebarViewer

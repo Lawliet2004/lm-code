@@ -27,6 +27,10 @@ fn configure_linux_webkit() {
 }
 
 fn main() {
+    // Started by a connected agent to reach the running app. No window here.
+    if std::env::args().nth(1).as_deref() == Some(tauri_app_lib::AGENT_TOOLS_FLAG) {
+        std::process::exit(tauri_app_lib::agent_tools_bridge());
+    }
     #[cfg(target_os = "linux")]
     configure_linux_webkit();
     tauri_app_lib::run()

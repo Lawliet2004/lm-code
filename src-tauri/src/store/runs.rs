@@ -197,9 +197,9 @@ impl Store {
     pub fn insert_subagent_run(&self, run: &crate::subagents::SubagentRun) -> Result<()> {
         self.connection
             .execute(
-                "INSERT INTO subagent_runs(id, conversation_id, parent_run_id, child_run_id, depth, status, label, prompt, error, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                params![run.id, run.conversation_id, run.parent_run_id, run.child_run_id, run.depth, run.status, run.label, run.prompt, run.error, run.created_at, run.updated_at],
+                "INSERT INTO subagent_runs(id, conversation_id, parent_run_id, child_run_id, depth, status, label, prompt, error, created_at, updated_at, child_conversation_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![run.id, run.conversation_id, run.parent_run_id, run.child_run_id, run.depth, run.status, run.label, run.prompt, run.error, run.created_at, run.updated_at, run.child_conversation_id],
             )
             .map_err(db_error)?;
         Ok(())
@@ -269,6 +269,26 @@ impl Store {
             params![child, run_status.as_str(), error, now()]).map_err(db_error)?;
         tx.commit().map_err(db_error)
     }
+    /// The threads of tasks a thread gave away, and of the tasks those gave away.
+    pub(crate) fn delegated_threads(&self, conversation_id: &str) -> Result<Vec<String>> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "WITH RECURSIVE child(id) AS (
+                   SELECT child_conversation_id FROM subagent_runs
+                    WHERE conversation_id=?1 AND child_conversation_id IS NOT NULL
+                   UNION
+                   SELECT run.child_conversation_id FROM subagent_runs run JOIN child ON run.conversation_id=child.id
+                    WHERE run.child_conversation_id IS NOT NULL)
+                 SELECT id FROM child WHERE id != ?1",
+            )
+            .map_err(db_error)?;
+        let rows = statement
+            .query_map([conversation_id], |row| row.get(0))
+            .map_err(db_error)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(db_error)
+    }
     pub fn subagent_runs_for_conversation(
         &self,
         conversation_id: &str,
@@ -276,7 +296,7 @@ impl Store {
         let mut statement = self
             .connection
             .prepare(
-                "SELECT id, conversation_id, parent_run_id, child_run_id, depth, status, label, prompt, error, created_at, updated_at
+                "SELECT id, conversation_id, parent_run_id, child_run_id, depth, status, label, prompt, error, created_at, updated_at, child_conversation_id
                  FROM subagent_runs WHERE conversation_id=?1 ORDER BY created_at",
             )
             .map_err(db_error)?;
@@ -294,6 +314,7 @@ impl Store {
                     error: row.get(8)?,
                     created_at: row.get(9)?,
                     updated_at: row.get(10)?,
+                    child_conversation_id: row.get(11)?,
                 })
             })
             .map_err(db_error)?;

@@ -54,6 +54,19 @@ it('opens the folded part of a page that holds the control', async () => {
   expect(field.closest('.projects-row')).toHaveAttribute('data-setting-found');
 });
 
+it('opens a tab and a fold to reach a control', async () => {
+  const user = userEvent.setup();
+  render(<Settings />);
+  const search = screen.getByRole('searchbox', { name: 'Search settings' });
+  await user.type(search, 'chat width{Enter}');
+  await waitFor(() => expect(screen.getByRole('group', { name: 'Chat width' }).closest('.preference-row')).toHaveAttribute('data-setting-found'));
+  // From another tab, the color sits two steps deep.
+  await user.clear(search);
+  await user.type(search, 'workspace tint{Enter}');
+  await waitFor(() => expect(screen.getByRole('group', { name: 'Workspace tint' }).closest('.preference-row')).toHaveAttribute('data-setting-found'));
+  expect(screen.getByRole('tab', { name: 'Theme' })).toHaveAttribute('aria-selected', 'true');
+});
+
 it('ranks names above keywords and lets a page name win', async () => {
   expect(matchControls('model')[0].label).toBe('New thread model');
   expect(matchControls('font size').map(item => item.label)).toEqual(['Code size', 'Text size']);

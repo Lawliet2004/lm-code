@@ -23,6 +23,9 @@ pub struct TaskMeta {
     pub pinned: bool,
     #[serde(default)]
     pub side_chat: bool,
+    /// The thread that gave this one its task. It is opened from there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_thread: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_path: Option<String>,
     /// When the user marked this thread as finished. Later activity reopens it.
@@ -247,6 +250,44 @@ pub fn file_task(
     Ok(())
 }
 
+/// A delegated task works in the folder of the thread that gave it away.
+pub(crate) fn bind_delegated_thread(
+    store: &crate::store::Store,
+    parent: &str,
+    child: &str,
+    folder: &std::path::Path,
+) -> Result<(), String> {
+    let _guard = WORKSPACE_INDEX_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut data = index(store)?;
+    let source = data.tasks.get(parent).cloned().unwrap_or_default();
+    data.tasks.insert(
+        child.to_owned(),
+        TaskMeta {
+            project_id: source.project_id,
+            detached: source.detached,
+            workspace_path: Some(folder.to_string_lossy().into_owned()),
+            parent_thread: Some(parent.to_owned()),
+            ..Default::default()
+        },
+    );
+    store.save_setting("workspace_index_v1", &data)
+}
+
+/// The thread the user started, above any chain of delegated tasks.
+pub(crate) fn root_thread(store: &crate::store::Store, id: &str) -> Result<String, String> {
+    let data = index(store)?;
+    let mut current = id.to_owned();
+    // A damaged index could name a thread as its own ancestor.
+    for _ in 0..16 {
+        let parent = data.tasks.get(&current).and_then(|t| t.parent_thread.clone());
+        let Some(parent) = parent else { break };
+        current = parent;
+    }
+    Ok(current)
+}
+
 /// A fork files next to its source: same folder, flags preserved.
 pub fn inherit_task_meta(
     store: &crate::store::Store,
@@ -258,6 +299,7 @@ pub fn inherit_task_meta(
     meta.archived = false;
     meta.trashed_at = None;
     meta.side_chat = false;
+    meta.parent_thread = None;
     let valid = meta
         .project_id
         .as_ref()
@@ -1085,7 +1127,7 @@ pub(crate) async fn git_capture(root:&str,args:&[&str],environment:&[(&str,&str)
     let limit = match args.first() {
         Some(&"fetch" | &"pull" | &"push") => 180,
         Some(&"worktree") if args.get(1) != Some(&"list") => 180,
-        Some(&"switch" | &"commit" | &"stash" | &"add" | &"restore") => 60,
+        Some(&"switch" | &"commit" | &"stash" | &"add" | &"restore" | &"merge") => 60,
         _ => 15,
     };
     let operation = async {
@@ -1245,6 +1287,8 @@ pub enum GitAction {
     SyncToken,
     /// Update remote-tracking branches in the background, without prompts.
     AutoFetch,
+    /// Which service hosts this repository, and what it can do. Sends no request.
+    HostInfo,
     GhPullRequests {
         #[serde(default)]
         state: Option<String>,
@@ -1377,6 +1421,7 @@ impl GitAction {
                 | Self::SyncToken
                 // Writes only remote-tracking refs, never the user's branches.
                 | Self::AutoFetch
+                | Self::HostInfo
         ) && !self.github_only()
     }
 
@@ -1412,7 +1457,7 @@ impl GitAction {
 
     fn enforce_github_mode(&self, offline: bool) -> Result<(), String> {
         if offline && self.uses_github() {
-            return Err("Offline mode is on. Turn it off to access GitHub.".into());
+            return Err("Offline mode is on. Turn it off to reach the repository host.".into());
         }
         Ok(())
     }
@@ -1446,33 +1491,27 @@ fn validate_commit_id(id: &str) -> Result<(), String> {
 }
 
 mod accounts;
+pub(crate) mod forge;
 mod github;
 
-fn gh_available() -> bool {
-    use std::sync::{Mutex, OnceLock};
+/// The GitHub CLI. An app started from the desktop often has a shorter search path
+/// than a terminal, so the usual install folders are searched too.
+fn gh_program() -> Option<std::path::PathBuf> {
     use std::time::{Duration, Instant};
-    static CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(None));
-    if let Ok(guard) = cache.lock() {
-        if let Some((at, val)) = *guard {
-            if at.elapsed() < Duration::from_secs(60) {
-                return val;
-            }
+    static CACHE: std::sync::Mutex<Option<(Instant, Option<std::path::PathBuf>)>> = std::sync::Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, found)) = &*cache {
+        if at.elapsed() < Duration::from_secs(60) {
+            return found.clone();
         }
     }
-    let val = std::env::var_os("PATH")
-        .into_iter()
-        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .any(|p| {
-            crate::execution::executable(
-                &p.join(if cfg!(windows) { "gh.exe" } else { "gh" })
-                    .to_string_lossy(),
-            )
-        });
-    if let Ok(mut guard) = cache.lock() {
-        *guard = Some((Instant::now(), val));
-    }
-    val
+    let found = crate::provider_hub::process::resolve_binary(Some("gh"), "");
+    *cache = Some((Instant::now(), found.clone()));
+    found
+}
+
+fn gh_available() -> bool {
+    gh_program().is_some()
 }
 
 async fn run_gh(root: &str, args: &[&str]) -> Result<String, String> {
@@ -1487,10 +1526,13 @@ async fn run_gh_with_options(
 ) -> Result<String, String> {
     use std::process::Stdio;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    if !gh_available() {
+    let Some(program) = gh_program() else {
         return Err("GitHub CLI (gh) is not installed or not on PATH.".into());
+    };
+    let mut cmd = tokio::process::Command::new(&program);
+    if let Some(path) = crate::provider_hub::process::path_with(&program) {
+        cmd.env("PATH", path);
     }
-    let mut cmd = tokio::process::Command::new("gh");
     cmd.current_dir(root)
         .args(args)
         .env("GH_PROMPT_DISABLED", "1")
@@ -2347,6 +2389,7 @@ pub async fn workspace_git_action(
     state: tauri::State<'_, crate::AppState>,
     root: String,
     request: GitAction,
+    tracker: Option<String>,
 ) -> Result<Value, String> {
     let _guard = if request.changes_workspace() {
         Some(
@@ -2366,6 +2409,15 @@ pub async fn workspace_git_action(
             return Ok(json!({ "fetched": false }));
         }
         request.enforce_github_mode(offline)?;
+    }
+    if request.uses_github() && !matches!(request, GitAction::GhAccounts) || matches!(request, GitAction::HostInfo) {
+        let access = forge::connections::Access::new(&*state.database()?, state.vault.clone())?;
+        if matches!(request, GitAction::HostInfo) {
+            return forge::info(&access, &root).await;
+        }
+        if let Some(cx) = forge::open(&access, &root, tracker.as_deref()).await? {
+            return forge::run(&cx, request).await;
+        }
     }
     // A conversation may be filed in the worktree being removed.
     const OWNER: &str = "settings";

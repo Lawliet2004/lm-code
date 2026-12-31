@@ -5,7 +5,7 @@ import { api, errorMessage, nativeAvailable } from '../lib/api';
 import type { AccessMode, ConnectorView, ToolSelection } from '../lib/types';
 import { PermissionSelector } from './PermissionSelector';
 
-const connectorName = (item: ConnectorView) => (item.authType === 'local' ? item.description : item.id);
+const connectorName = (item: ConnectorView) => (item.name ?? (item.authType === 'local' ? item.description : item.id));
 const workspaceName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path;
 const WORKSPACE_TOOL_COUNT = 28;
 
@@ -42,6 +42,8 @@ export function ToolsSettings({ scopeLabel, onBack, selected, onChange, selected
   }, []);
   const connectedItems = items.filter(item => item.connected);
   const toolCount = (selected.includes('__browser') ? 11 : 0) + selectedTools.length + (selected.includes('__workspace') ? WORKSPACE_TOOL_COUNT : 0) + (selected.includes('__execution') ? 1 : 0) + (selected.includes('__daytona') ? 1 : 0) + (activeSkills.length ? 1 : 0);
+  /** Plugins and added servers are used as a whole. */
+  const servers = selected.filter(id => !id.startsWith('__'));
   const workspaceMissing = !pending && !workspace;
   const toolUnavailable = (tool: ToolSelection) => !pending && !connectedItems.some(item => item.id === tool.connectorId && item.tools.some(available => available.name === tool.toolName));
   const unavailableCount = (selected.includes('__workspace') && workspaceMissing ? 1 : 0)
@@ -49,6 +51,7 @@ export function ToolsSettings({ scopeLabel, onBack, selected, onChange, selected
     + (selected.includes('__daytona') ? 1 : 0)
     + (selected.includes('__computer') ? 1 : 0)
     + (selected.includes('__browser') && !automation.browserEnabled ? 1 : 0)
+    + (pending ? 0 : servers.filter(id => !connectedItems.some(item => item.id === id)).length)
     + selectedTools.filter(toolUnavailable).length;
   const selectionSummary = [
     selected.length ? `${selected.length} ${selected.length === 1 ? 'source' : 'sources'}` : '',
@@ -157,8 +160,16 @@ export function ToolsSettings({ scopeLabel, onBack, selected, onChange, selected
         <div className="settings-note"><p>Public web read, workspace read/write, local code, and shell are separate. Offline mode turns off external retrieval without making shell or local MCP network-isolated.</p></div>
       </div>
     </section>
-    {selectedTools.length > 0 && <section className="preference-section" aria-labelledby="tools-connectors-heading"><div className="preference-section-heading"><h2 id="tools-connectors-heading">Selected connector tools</h2></div>
+    {selectedTools.length + servers.length > 0 && <section className="preference-section" aria-labelledby="tools-connectors-heading"><div className="preference-section-heading"><h2 id="tools-connectors-heading">Selected connector tools</h2></div>
       <div className="preference-group">
+        {servers.map(id => {
+          const item = items.find(value => value.id === id);
+          const name = item ? connectorName(item) : id;
+          return <div className="preference-row" key={id}>
+            <div className="preference-copy"><span className="preference-title">{name} · {item?.connected ? `All ${item.tools.length} tools` : 'Not connected'}</span></div>
+            <button type="button" className="secondary" aria-label={`Remove ${name}`} disabled={busy} onClick={() => onChange(selected.filter(value => value !== id))}>Remove</button>
+          </div>;
+        })}
         {selectedTools.map(tool => <div className="preference-row" key={`${tool.connectorId}:${tool.toolName}`}>
           <div className="preference-copy"><span className="preference-title">{tool.connectorId} · {tool.toolName}{toolUnavailable(tool) ? ' · Not connected' : ''}</span></div>
           <button type="button" className="secondary" aria-label={`Remove ${tool.connectorId} · ${tool.toolName}`} disabled={busy || !onToolsChange} onClick={() => onToolsChange?.(selectedTools.filter(item => item.connectorId !== tool.connectorId || item.toolName !== tool.toolName))}>Remove</button>

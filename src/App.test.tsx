@@ -900,10 +900,12 @@ describe('reference-style settings', () => {
     await userEvent.type(screen.getByRole('searchbox', { name: 'Search settings' }), 'font');
     await userEvent.click(screen.getByRole('button', { name: 'Settings: Appearance' }));
     await userEvent.click(screen.getByRole('button', { name: 'Ocean app color' }));
-    await userEvent.selectOptions(screen.getByLabelText('Chat font'), 'serif');
-    await userEvent.selectOptions(screen.getByLabelText('Code size'), '16');
-    await userEvent.selectOptions(screen.getByLabelText('Interface density'), 'compact');
-    await userEvent.selectOptions(screen.getByLabelText('Chat width'), 'wide');
+    await userEvent.click(screen.getByRole('tab', { name: 'Text & code' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Plex Serif' }));
+    fireEvent.change(screen.getByLabelText('Code size'), { target: { value: '16' } });
+    await userEvent.click(screen.getByRole('tab', { name: 'Layout & motion' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Compact' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Wide' }));
     await userEvent.click(screen.getByRole('switch', { name: 'Reduce motion' }));
     expect(document.documentElement).toHaveAttribute('data-accent', 'blue');
     expect(document.documentElement).toHaveAttribute('data-density', 'compact');

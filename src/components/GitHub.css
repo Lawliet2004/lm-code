@@ -134,7 +134,7 @@
 .gh-stack .gh-avatar { box-shadow: 0 0 0 2px var(--elevated); }
 .gh-stack .gh-avatar + .gh-avatar { margin-inline-start: -6px; }
 .gh-check { display: inline-flex; }
-/* The hue comes from GitHub; mixing with the text colour keeps it readable in both themes. */
+/* The hue comes from the host; mixing with the text colour keeps it readable in both themes. */
 .gh-label[data-colored=true] { background: color-mix(in srgb, var(--label) 18%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--label) 34%, transparent); color: color-mix(in srgb, var(--label) 42%, var(--text)); }
 .gh-label[data-tone=good] { background: var(--issue-open-soft); color: var(--issue-open); }
 .github-page .gh-branch { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 1px 7px; border-radius: 6px; background: var(--hover); font-size: 11.5px; }
@@ -222,3 +222,38 @@
 .gh-review-guide label { overflow-wrap: anywhere; }
 .gh-review-guide > .diff-lines { max-height: 55vh; overflow: auto; }
 .gh-checks .gh-check-actions { display: flex; align-items: center; gap: 10px; }
+
+.gh-note { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin: 0 0 12px; padding: 9px 14px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--overlay); color: var(--secondary); font-size: 13px; }
+.gh-note button { padding: 0; border: 0; background: transparent; color: var(--accent); font: inherit; cursor: pointer; }
+.gh-empty.gh-board { margin-bottom: 16px; }
+.gh-empty button { margin-top: 8px; }
+.github-page .gh-status { width: 100%; max-width: none; margin-top: 4px; }
+.gh-trackers { flex: 1 1 100%; margin: 4px 0 0; }
+.gh-trackers header { display: flex; align-items: center; justify-content: space-between; font-size: 13px; }
+.gh-trackers .gh-people li > button { margin-inline-start: auto; }
+.gh-trackers .gh-create-actions { align-self: end; }
+
+/* Accounts, publishing and cloning. */
+.host-group { margin: 0; padding: 12px 16px 6px; color: var(--secondary); font-size: 12px; font-weight: 600; }
+.host-service { display: grid; gap: 8px; }
+.host-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.host-head .preference-copy { display: grid; gap: 2px; min-width: 0; }
+.host-account { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding: 7px 12px; border-radius: var(--radius-md); background: var(--overlay); font-size: 13px; }
+.host-account > span { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
+.host-account small { color: var(--secondary); }
+.host-account button, .host-link { padding: 2px 0; border: 0; background: transparent; color: var(--secondary); font-size: 12.5px; cursor: pointer; }
+.host-account button:hover:not(:disabled), .host-link:hover { color: var(--text); }
+.host-link { justify-self: start; }
+.host-form { display: grid; gap: 12px; }
+.host-form label:not(.clone-check) { display: grid; gap: 5px; margin: 0; color: var(--secondary); font-size: 12px; font-weight: 500; }
+.host-form :is(input:not([type=checkbox]), select) { width: 100%; }
+.host-form p { margin: 0; }
+.host-form a { color: var(--accent); }
+.host-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.clone-check, .workspace-dialog .clone-check { display: flex; flex-direction: row; align-items: center; gap: 8px; margin: 0; font-size: 13px; }
+.workspace-dialog .clone-check input { width: auto; }
+.clone-folder { display: flex; gap: 8px; }
+.clone-folder button { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.clone-dialog .error-banner { margin: 14px 0 0; }
+.clone-progress { display: grid; gap: 6px; margin-top: 16px; color: var(--secondary); font-size: 12.5px; }
+.clone-progress progress { width: 100%; height: 6px; accent-color: var(--accent); }

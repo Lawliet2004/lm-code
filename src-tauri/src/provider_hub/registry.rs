@@ -9,6 +9,7 @@
 use crate::{
     agent_run::RunRecord,
     chat::ChatEvent,
+    provider_hub::commands::AgentCommand,
     provider_hub::types::{
         CliInvocation, DriverDescriptor, ExternalEvent, ProviderAuthStatus, ProviderDriverKind,
         ProviderInstanceConfig, ProviderModelInfo,
@@ -82,6 +83,8 @@ pub struct NativeTurnContext<'a> {
     pub channel: &'a Channel<ChatEvent>,
     pub cancellation: &'a mut tokio::sync::watch::Receiver<bool>,
     pub seq: &'a mut u32,
+    /// Who the agent's calls to LM Code's own tools speak for, if it gets them.
+    pub caller: Option<super::agent_tools::Caller>,
 }
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -128,6 +131,19 @@ pub trait ProviderDriver: Send + Sync {
         &'a self,
         _ctx: NativeTurnContext<'a>,
     ) -> Option<BoxFuture<'a, Result<ProtocolTurnResult, String>>> {
+        None
+    }
+
+    /// The agent's own commands and skills, or `None` when it cannot be asked.
+    /// Takes the invocation of a turn without a message. `tools` says whether that
+    /// turn will offer LM Code's own tools.
+    fn list_commands<'a>(
+        &'a self,
+        _instance: &'a ProviderInstanceConfig,
+        _invocation: &'a CliInvocation,
+        _resume_session_id: Option<&'a str>,
+        _tools: bool,
+    ) -> Option<BoxFuture<'a, Result<Vec<AgentCommand>, String>>> {
         None
     }
 

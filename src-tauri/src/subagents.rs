@@ -17,6 +17,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
+pub(crate) use lifecycle::settle_notice;
 pub(crate) use usage::for_parent as usage_for_parent;
 
 pub const MAX_DEPTH_KEY: &str = "subagents.max_depth";
@@ -36,6 +37,8 @@ pub struct SubagentRun {
     pub error: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// The thread a delegated task works in. Other children have none.
+    pub child_conversation_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,6 +286,34 @@ pub async fn harness_detached(
                 scope
             };
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
+            if scope != workspace_path && scope != "global" {
+                return Err("Recall is limited to the current project and global facts.".into());
+            }
+            if let Some(query) = args.get("query") {
+                let query = query
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|q| !q.is_empty() && q.chars().count() <= 512)
+                    .ok_or("Enter a short memory query.")?;
+                if scope != workspace_path
+                    || !crate::retrieval::tool::shared_with(
+                        &store,
+                        &request.conversation_id,
+                        snapshot,
+                    )?
+                    .facts
+                {
+                    return Err("Ranked facts are not shared with this provider.".into());
+                }
+                let facts = crate::retrieval::recall::rank_facts(
+                    &store,
+                    &scope,
+                    query,
+                    limit.clamp(1, 20),
+                    None,
+                )?;
+                return Ok(serde_json::json!({"facts":facts}));
+            }
             let facts = store.recall_facts(&scope, limit.min(50))?;
             Ok(serde_json::json!({"facts": facts}))
         }
@@ -341,11 +372,7 @@ pub async fn harness_detached(
             if record.conversation_id != request.conversation_id {
                 return Err("Unknown artifact id for this workspace.".into());
             }
-            Ok(crate::artifacts::read_window(
-                &record,
-                offset,
-                limit.min(20000),
-            ))
+            crate::artifacts::tool_page(&record, args.get("query"), offset, limit)
         }
         _ => Err(format!(
             "Harness tool '{alias}' needs the foreground dispatcher."
@@ -766,6 +793,22 @@ impl SubagentRegistry {
             self.interrupt(&id);
         }
     }
+    /// Show a request in a thread whose own turn is not the one asking.
+    pub(crate) fn show_ask(&self, id: &str, conversation: &str, request: serde_json::Value) {
+        self.asks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(id.to_owned(), (conversation.to_owned(), request));
+        crate::sessions::runs_changed();
+    }
+    pub(crate) fn withdraw_ask(&self, id: &str) {
+        self.asks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(id);
+        crate::sessions::runs_changed();
+    }
+
     pub fn take_mail(&self, child_run_id: &str) -> Vec<String> {
         self.mailbox
             .lock()
@@ -1945,23 +1988,13 @@ impl<'a> DetachedAsk<'a> {
             "arguments": call.arguments, "subagentLabel": request.label,
             "childRunId": child_run_id,
         });
-        registry
-            .asks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(id.clone(), (request.conversation_id.clone(), payload));
-        crate::sessions::runs_changed();
+        registry.show_ask(&id, &request.conversation_id, payload);
         Self { registry, id }
     }
 }
 impl Drop for DetachedAsk<'_> {
     fn drop(&mut self) {
-        self.registry
-            .asks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&self.id);
-        crate::sessions::runs_changed();
+        self.registry.withdraw_ask(&self.id);
     }
 }
 
@@ -2065,6 +2098,16 @@ fn bind_child_to_parent<'a>(
     })
 }
 
+/// The record, slot and cancellation of a task that runs in its own thread.
+pub(crate) fn delegated_lease(
+    db: &std::path::Path,
+    model: &str,
+    request: &ChildRequest,
+    thread: &str,
+) -> Result<lifecycle::ChildLease, String> {
+    lifecycle::ChildLease::create(global_registry(), db, model, request, false, Some(thread))
+}
+
 pub async fn run_child_inline(
     state: &crate::AppState,
     snapshot: &BackendSnapshot,
@@ -2075,7 +2118,7 @@ pub async fn run_child_inline(
     validate_child_request(&request)?;
     let backend = snapshot.backend()?;
     let mut lease =
-        lifecycle::ChildLease::create(state.subagents.clone(), snapshot, &request, false)?;
+        lifecycle::ChildLease::create(state.subagents.clone(), &snapshot.db_path, &snapshot.model_id, &request, false, None)?;
     let child_run_id = lease.id.clone();
     let capability_policy = crate::capabilities::ToolPolicy::guard(state.database());
     let owned = local_tools(snapshot, &capability_policy);
@@ -2116,7 +2159,7 @@ pub fn spawn_background(
     // Reject invalid snapshots before publishing a running row.
     snapshot.backend()?;
     let registry = global_registry();
-    let mut lease = lifecycle::ChildLease::create(registry.clone(), &snapshot, &request, true)?;
+    let mut lease = lifecycle::ChildLease::create(registry.clone(), &snapshot.db_path, &snapshot.model_id, &request, true, None)?;
     let child_run_id = lease.id.clone();
     let cancel = lease.cancellation(None);
     let task_child = child_run_id.clone();
@@ -2996,6 +3039,9 @@ pub async fn message_subagent(
             .ok_or("Subagent not found in this thread.")?;
         if row.status != "running" {
             return Err("This subagent has already finished.".into());
+        }
+        if row.child_conversation_id.is_some() {
+            return Err("This task has its own thread. Open it to send a message.".into());
         }
         crate::workspace_ui::task_workspace(&store, &conversation_id)?
             .unwrap_or(store.workspace_path()?)

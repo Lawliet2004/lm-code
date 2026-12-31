@@ -1,6 +1,6 @@
 # Plugins
 
-**Settings → Plugins** has two kinds of plugin.
+**Settings → Plugins** has ready-made plugins, your own MCP servers, and command tools.
 
 ## Marketplace plugins
 
@@ -18,6 +18,52 @@ A marketplace plugin adds MCP servers, skills and rules together. The list is
   subagents. They grant no permissions. Connected agents never receive them.
 - Every connector and skill in a bundle must exist in `src/lib/catalog.json`.
   A test checks this.
+- A plugin can suggest a server of a program on this computer (`servers` in the
+  catalog), such as Blender or the Figma desktop app. **Set up** shows the
+  command or address first. Nothing starts before you confirm it.
+
+### Creative plugins
+
+| Plugin | Adds |
+| --- | --- |
+| Video editing | Rules for working with FFmpeg. No account. |
+| HyperFrames | Open-source skills that make videos from HTML. Needs Node.js and FFmpeg. |
+| Canva, Runway, fal, Replicate, HeyGen, Recraft, Ideogram, Photoroom, Cloudinary, Vimeo | Their own MCP servers, with a sign-in in the browser. Most of them charge for generated work. |
+| ElevenLabs | Skills for speech, effects and music through your `ELEVENLABS_API_KEY`. |
+| Blender | The community server MCP for Blender, started with `uvx`. |
+| Figma | The server inside the Figma desktop app. Figma's web server only accepts apps it has approved. |
+
+The service addresses were checked on 31 December 2026, and each service accepted
+the sign-in registration of a desktop app. Signing in with a real account was
+not tested. The HyperFrames skills describe a usage note to their makers. The
+plugin's rule tells the agent not to send it unless you ask.
+
+## Your own MCP servers
+
+**Plugins → MCP servers → Add a server** takes whatever a server's page gives you:
+
+- an address, such as `https://mcp.example.com/mcp`
+- a command, such as `npx -y @example/mcp-server` or `uvx example-mcp`
+- a `claude mcp add` or `codex mcp add` line
+- an install link of Cursor or VS Code
+- JSON from another app, with one or more servers
+
+The form asks only for what is missing, such as a key or a folder, and shows the
+exact command before it starts. It then connects at once. A server that needs an
+account opens the sign-in in your browser. If the connection fails, nothing is
+saved and the form stays filled in.
+
+- Web addresses need `https://`. Only a server on this computer may use `http://`.
+- An API key is sent as `Authorization: Bearer`, or under a header you name.
+- Keys, addresses and commands are encrypted on this device.
+- Package runners such as `npx`, `uvx` and `docker` get two minutes for the first
+  start, because they may have to download the server.
+- Pictures a server returns are shown under the answer and passed to models that
+  can see. They do not count towards the 256 KiB limit for text.
+
+A thread uses a connected server as a whole. **Settings → Tools** lists the
+servers a thread uses. Connected agents such as Antigravity, Claude Code or Codex
+use the servers from their own settings.
 
 # Command tools
 

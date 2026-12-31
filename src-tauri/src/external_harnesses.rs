@@ -965,6 +965,55 @@ echo '{{"type":"result","session_id":"grok-sess-42","is_error":false}}'
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn claude_takes_a_correction_while_it_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = write_mock_script(
+            dir.path(),
+            "claude",
+            r#"#!/bin/sh
+read -r prompt
+echo '{"type":"stream_event","session_id":"s1","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Started."}}}'
+read -r more
+case "$more" in *'"content":"Use tabs"'*) echo '{"type":"result","is_error":false,"result":"Started."}';; esac
+cat >/dev/null
+"#,
+        );
+        let state = crate::test_support::app_state(dir.path());
+        let chat = {
+            let store = state.database().unwrap();
+            store.save_workspace_path(&dir.path().to_string_lossy()).unwrap();
+            let mut hub = ProviderHubConfig::default();
+            let mut inst = ProviderInstanceConfig::default_for(ProviderDriverKind::Claude, true);
+            inst.binary_path = script.to_string_lossy().into_owned();
+            hub.default_instance_id = "claude-code".into();
+            hub.instances.push(inst);
+            save_hub(&store, Some(&state.vault), &hub).unwrap();
+            store.create_conversation().unwrap().id
+        };
+        let (thread, once) = (chat.clone(), std::sync::Once::new());
+        let runtime = tokio::runtime::Handle::current();
+        let channel = Channel::new(move |body| {
+            let tauri::ipc::InvokeResponseBody::Json(raw) = body else { return Ok(()) };
+            let event: serde_json::Value = serde_json::from_str(&raw)?;
+            if event["content"] == "Started." {
+                once.call_once(|| {
+                    let run = event["runId"].as_str().unwrap().to_owned();
+                    let send = crate::provider_hub::steering::steer_generation(thread.clone(), run, "Use tabs".into());
+                    runtime.spawn(async move { send.await.unwrap() });
+                });
+            }
+            Ok(())
+        });
+        let (_tx, mut rx) = tokio::sync::watch::channel(false);
+        let turn = run_external_harness_turn(&state, "claude-code", &chat, "Format it", None, false, &channel, &mut rx);
+        let done = tokio::time::timeout(std::time::Duration::from_secs(20), turn).await.unwrap().unwrap();
+        assert_eq!(done.answer, "Started.");
+        let events = state.database().unwrap().session_events(&chat, None, None).unwrap();
+        assert!(events.iter().any(|e| e.event_type == "turn_steered" && e.payload["content"] == "Use tabs"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn claude_turn_is_verbatim_asks_for_approval_and_journals_tools_in_order() {
         let dir = tempfile::tempdir().unwrap();
         let ws = dir.path().join("workspace");

@@ -160,6 +160,7 @@ struct Job {
     progress: Mutex<Progress>,
     stop: AtomicBool,
     dirty: AtomicBool,
+    changed: Mutex<Vec<String>>,
 }
 #[derive(Default)]
 pub struct Service {
@@ -173,6 +174,7 @@ pub struct Service {
     running_query: AtomicBool,
     indexing: Mutex<()>,
     pub(super) recall: super::recall::Cache,
+    pub(super) catalog: Arc<super::recall::Catalog>,
     /// Lets background memory work see whether a turn is running.
     app: std::sync::OnceLock<tauri::AppHandle>,
 }
@@ -257,7 +259,7 @@ impl Encoder for SharedCpu<'_> {
 }
 
 /// The rules that let the app read `folder` for this project without asking.
-fn permit(state: &AppState, root: &str, folder: &str) -> Result<RuleSet> {
+pub(crate) fn permit(state: &AppState, root: &str, folder: &str) -> Result<RuleSet> {
     if crate::workspace_ui::bound_root(state, root)? != root {
         return Err("Workspace changed.".into());
     }
@@ -353,6 +355,7 @@ fn watch(app: tauri::AppHandle, job: Arc<Job>) {
     let state = app.state::<AppState>();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let root = PathBuf::from(job.source.folder(&job.root));
+    let watched = job.clone();
     let watcher = notify::RecommendedWatcher::new(
         move |e: notify::Result<notify::Event>| {
             if let Ok(event) = e {
@@ -384,6 +387,19 @@ fn watch(app: tauri::AppHandle, job: Arc<Job>) {
                     })
                 {
                     return;
+                }
+                if matches!(watched.source, Source::Code(_)) {
+                    if let Ok(mut recent) = watched.changed.lock() {
+                        for path in event.paths {
+                            if let Some(rel) = path.strip_prefix(&root).ok().and_then(Path::to_str)
+                            {
+                                let path = rel.replace(std::path::MAIN_SEPARATOR, "/");
+                                recent.retain(|p| p != &path);
+                                recent.insert(0, path);
+                                recent.truncate(8);
+                            }
+                        }
+                    }
                 }
             }
             let _ = tx.try_send(());
@@ -490,6 +506,7 @@ pub(super) fn activate(
         }),
         stop: AtomicBool::new(false),
         dirty: AtomicBool::new(false),
+        changed: Default::default(),
     });
     let handle = app.clone();
     let run = job.clone();
@@ -772,6 +789,16 @@ pub(super) fn look(
     let v = vector(text);
     let tx = db.unchecked_transaction().map_err(err)?;
     let mut result = index::query_in(&tx, &mut scope, text, v.as_deref(), within, limit)?;
+    if matches!(source, Source::Code(_)) {
+        let paths = service
+            .jobs
+            .lock()
+            .map_err(err)?
+            .get(&source.key(root))
+            .and_then(|job| job.changed.lock().ok().map(|v| v.clone()))
+            .unwrap_or_default();
+        index::include_changes(&tx, &mut scope, &mut result, &paths, text, within, limit)?;
+    }
     tx.commit().map_err(err)?;
     if managed.as_ref().map(Arc::as_ptr) != crate::enterprise::current().as_ref().map(Arc::as_ptr) {
         return Err("Organization policy changed. Retry search.".into());
@@ -848,6 +875,7 @@ pub async fn retrieval_model(
             delete_cache(&cache(&state.data_dir, &folder.id))?;
         }
         state.retrieval.recall.clear();
+        *state.retrieval.catalog.ready.lock().map_err(err)? = None;
         super::recall::forget_vectors(&state.data_dir)?;
         *service.runtime.lock().map_err(err)? = None;
         if target.exists() {
@@ -943,6 +971,7 @@ pub(super) mod tests {
             progress: Default::default(),
             stop: false.into(),
             dirty: false.into(),
+            changed: Default::default(),
         };
         scan(state, &job).unwrap()
     }
@@ -1001,6 +1030,7 @@ pub(super) mod tests {
             progress: Default::default(),
             stop: false.into(),
             dirty: false.into(),
+            changed: Default::default(),
         };
         std::fs::write(tmp.path().join("sample.rs"), "fn sample() {}").unwrap();
         let _active = state.session_runs.register("active").unwrap();
@@ -1036,6 +1066,7 @@ pub(super) mod tests {
             progress: Default::default(),
             stop: false.into(),
             dirty: false.into(),
+            changed: Default::default(),
         };
         std::fs::write(
             folder.join("lib.rs"),

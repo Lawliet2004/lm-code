@@ -11,6 +11,7 @@
 //!   unauthenticated, returns an empty model list so the user is prompted to
 //!   authorize instead of seeing fake/static models.
 
+use crate::provider_hub::commands::AgentCommand;
 use crate::provider_hub::{
     process::{
         expand_tilde, extract_content_text, non_empty_str, probe_cli_version, read_json_line,
@@ -156,6 +157,7 @@ pub fn parse_claude_control_initialize(
             .clone()
             .unwrap_or_else(|| "Claude CLI authenticated".into());
         ProviderAuthStatus {
+            methods: vec![],
             status: "authenticated".into(),
             usage_label: None,
             usage_windows: Vec::new(),
@@ -170,6 +172,7 @@ pub fn parse_claude_control_initialize(
         }
     } else {
         ProviderAuthStatus {
+            methods: vec![],
             status: "unauthenticated".into(),
             usage_label: None,
             usage_windows: Vec::new(),
@@ -318,6 +321,7 @@ async fn probe_claude_auth_status(
     }
     let Ok(output) = tokio::time::timeout(Duration::from_secs(5), cmd.output()).await else {
         return ProviderAuthStatus {
+            methods: vec![],
             status: "error".into(),
             hint: "Claude account check timed out.".into(),
             ..Default::default()
@@ -337,6 +341,7 @@ async fn probe_claude_auth_status(
                     .or_else(|| non_empty_str(val.get("authMethod")));
                 let plan_label = sub.as_deref().map(format_subscription_label);
                 return ProviderAuthStatus {
+                    methods: vec![],
                     status: "authenticated".into(),
                     usage_label: None,
                     usage_windows: Vec::new(),
@@ -347,6 +352,7 @@ async fn probe_claude_auth_status(
                 };
             }
             return ProviderAuthStatus {
+                methods: vec![],
                 status: "unauthenticated".into(),
                 hint: "Click Authorize or run `claude auth login` to sign in.".into(),
                 ..Default::default()
@@ -358,6 +364,7 @@ async fn probe_claude_auth_status(
     // official CLI's own status/control-protocol answer counts.
     let _ = config_dir;
     ProviderAuthStatus {
+        methods: vec![],
         status: "unauthenticated".into(),
         hint: "Could not confirm Claude login. Click Authorize or run `claude auth login`.".into(),
         ..Default::default()
@@ -810,6 +817,19 @@ impl ProviderDriver for ClaudeDriver {
 
     fn parse_stream_line(&self, line: &str) -> Vec<ExternalEvent> {
         parse_claude_stream_event(line)
+    }
+
+    fn list_commands<'a>(
+        &'a self,
+        instance: &'a ProviderInstanceConfig,
+        invocation: &'a CliInvocation,
+        _resume: Option<&'a str>,
+        _tools: bool,
+    ) -> Option<BoxFuture<'a, Result<Vec<AgentCommand>, String>>> {
+        Some(Box::pin(crate::provider_hub::commands::claude(
+            invocation,
+            instance.effective_display_name(),
+        )))
     }
 
     fn build_login_command(

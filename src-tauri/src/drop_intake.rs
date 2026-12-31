@@ -55,6 +55,15 @@ pub enum DroppedPathItem {
         size: u64,
         content: String,
     },
+    /// A recording or picture that is too large, or of a kind, that cannot
+    /// travel inside a message. The draft names the file instead.
+    #[serde(rename_all = "camelCase")]
+    Reference {
+        path: String,
+        name: String,
+        size: u64,
+        media_kind: crate::media::Kind,
+    },
     Error {
         path: String,
         name: String,
@@ -206,12 +215,24 @@ fn inspect_single_path(raw: &str) -> DroppedPathItem {
     };
     header.truncate(header_len);
 
+    // A long recording stays where it is. Agents and tools work with its path.
+    let media = crate::media::identify(&header, &canon_str).map(|(kind, ..)| kind);
+    let reference = |kind| DroppedPathItem::Reference {
+        path: canon_str.clone(),
+        name: name.clone(),
+        size,
+        media_kind: kind,
+    };
+
     let sniffed = crate::file_preview::sniff_media_mime(&header)
         .or_else(|| (ext == ".mp4" && is_mp4_header(&header)).then_some("video/mp4"));
 
     if let Some(mime) = sniffed {
         if is_supported_image_mime(mime) || is_supported_media_mime(mime) {
             if size > MAX_MEDIA_BYTES {
+                if let Some(kind) = media {
+                    return reference(kind);
+                }
                 return error_item(
                     &canon_str,
                     name.clone(),
@@ -252,11 +273,17 @@ fn inspect_single_path(raw: &str) -> DroppedPathItem {
                 }
             };
         }
+        if let Some(kind) = media {
+            return reference(kind);
+        }
         return error_item(
             &canon_str,
             name.clone(),
             format!("{name}: attach PNG, JPEG, WebP, PDF, MP4, or UTF-8 text."),
         );
+    }
+    if let Some(kind) = media {
+        return reference(kind);
     }
 
     if is_claimed_media_extension(&ext) {
@@ -403,6 +430,32 @@ mod tests {
     }
 
     #[test]
+    fn long_recordings_are_named_instead_of_refused() {
+        let dir = TempDir::new().unwrap();
+        let film = dir.path().join("final.mp4");
+        let mut file = File::create(&film).unwrap();
+        file.write_all(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00")
+            .unwrap();
+        file.set_len(600 * 1024 * 1024).unwrap();
+        let sound = dir.path().join("voice.wav");
+        std::fs::write(&sound, b"RIFF\x10\x00\x00\x00WAVEfmt ").unwrap();
+        let paths = [&film, &sound].map(|path| path.to_string_lossy().into_owned());
+        let results = inspect_dropped_paths(&paths);
+        assert!(
+            matches!(&results[0], DroppedPathItem::Reference { size, media_kind, .. }
+            if *size == 600 * 1024 * 1024 && *media_kind == crate::media::Kind::Video)
+        );
+        assert!(
+            matches!(&results[1], DroppedPathItem::Reference { media_kind, .. } if *media_kind == crate::media::Kind::Audio)
+        );
+        let sent = serde_json::to_value(&results[0]).unwrap();
+        assert_eq!(
+            (&sent["kind"], &sent["mediaKind"]),
+            (&serde_json::json!("reference"), &serde_json::json!("video"))
+        );
+    }
+
+    #[test]
     fn rejects_invalid_binary_relative_and_oversized_items() {
         let dir = TempDir::new().unwrap();
 
@@ -454,7 +507,7 @@ mod tests {
             matches!(&results[2], DroppedPathItem::Error { message, .. } if message.contains("not supported"))
         );
         assert!(
-            matches!(&results[3], DroppedPathItem::Error { message, .. } if message.contains("PNG, JPEG, WebP"))
+            matches!(&results[3], DroppedPathItem::Reference { media_kind, .. } if *media_kind == crate::media::Kind::Image)
         );
         assert!(
             matches!(&results[4], DroppedPathItem::Error { message, .. } if message.contains("UTF-8 text"))

@@ -552,3 +552,85 @@ pub fn query_in(
     }
     Ok(result)
 }
+
+/// Watcher hints are untrusted paths. Only scoped live reads can contribute
+/// text while the indexer yields to generation. Never reuse a stale vector.
+pub(super) fn include_changes(
+    db: &Connection,
+    scope: &mut Scope,
+    result: &mut Results,
+    paths: &[String],
+    query: &str,
+    within: &str,
+    limit: usize,
+) -> Result<()> {
+    if scope.is_notes() || paths.is_empty() {
+        return Ok(());
+    }
+    let terms = keywords(query);
+    if terms.is_empty() {
+        return Ok(());
+    }
+    let mut remaining = 1024 * 1024usize;
+    for path in paths.iter().take(8) {
+        if !within.is_empty()
+            && path != within
+            && !path
+                .strip_prefix(within)
+                .is_some_and(|s| s.starts_with('/'))
+        {
+            continue;
+        }
+        let Ok(Some(body)) = scope.read(path) else {
+            continue;
+        };
+        let sha = digest(&body);
+        let old: Option<String> = db
+            .query_row("SELECT sha FROM sources WHERE path=?1", [path], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(err)?;
+        if old.as_deref() == Some(&sha) {
+            continue;
+        }
+        result.partial = true;
+        result.hits.retain(|h| h.path != *path);
+        if body.len() > remaining {
+            break;
+        }
+        remaining -= body.len();
+        let Some((score, n, line)) = body
+            .lines()
+            .enumerate()
+            .filter_map(|(n, line)| {
+                let words = words(line);
+                let hits = terms.iter().filter(|term| words.contains(term)).count();
+                let score = if line.contains(query) {
+                    1.
+                } else {
+                    0.032 * hits as f32 / terms.len() as f32
+                };
+                (score > 0.).then_some((score, n, line))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
+        else {
+            continue;
+        };
+        let excerpt: String = line.trim().chars().take(180).collect();
+        result.hits.push(Hit {
+            path: path.clone(),
+            sha256: sha,
+            line: n + 1,
+            last: n + 1,
+            symbol: String::new(),
+            text: excerpt.clone(),
+            excerpt,
+            source: "text",
+            score,
+        });
+    }
+    result.hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+    result.hits.truncate(limit.clamp(1, 8));
+    Ok(())
+}

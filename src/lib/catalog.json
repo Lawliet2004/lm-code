@@ -152,6 +152,96 @@
           "Authorization": "Bearer YOUR_FIRECRAWL_API_KEY"
         }
       }
+    },
+    {
+      "type": "remote",
+      "name": "canva",
+      "url": "https://mcp.canva.com/mcp",
+      "description": "Create, edit, resize and export Canva designs.",
+      "auth": {
+        "type": "dcr"
+      }
+    },
+    {
+      "type": "remote",
+      "name": "runway",
+      "url": "https://mcp.runwayml.com/mcp",
+      "description": "Generate and edit video and images with Runway models.",
+      "auth": {
+        "type": "dcr"
+      }
+    },
+    {
+      "type": "remote",
+      "name": "fal",
+      "url": "https://mcp.fal.ai/mcp",
+      "description": "Run image, video and audio models hosted by fal.",
+      "auth": {
+        "type": "dcr"
+      }
+    },
+    {
+      "type": "remote",
+      "name": "replicate",
+      "url": "https://mcp.replicate.com/mcp",
+      "description": "Find and run community and official models on Replicate.",
+      "auth": {
+        "type": "dcr"
+      }
+    },
+    {
+      "type": "remote",
+      "name": "heygen",
+      "url": "https://mcp.heygen.com/mcp/v1/",
+      "description": "Make presenter videos with avatars and translate them.",
+      "auth": {
+        "type": "dcr"
+      }
+    },
+    {
+      "type": "remote",
+      "name": "recraft",
+      "url": "https://mcp.recraft.ai/mcp",
+      "description": "Generate vector art, icons and brand images.",
+      "auth": {
+        "type": "dcr"
+      }
+    },
+    {
+      "type": "remote",
+      "name": "ideogram",
+      "url": "https://mcp.ideogram.ai/mcp",
+      "description": "Generate images with readable text, such as posters and logos.",
+      "auth": {
+        "type": "dcr"
+      }
+    },
+    {
+      "type": "remote",
+      "name": "photoroom",
+      "url": "https://mcp.photoroom.com/mcp",
+      "description": "Remove backgrounds and edit product photos.",
+      "auth": {
+        "type": "dcr"
+      }
+    },
+    {
+      "type": "remote",
+      "name": "cloudinary",
+      "url": "https://asset-management.mcp.cloudinary.com/mcp",
+      "description": "Store, find and transform images and videos.",
+      "auth": {
+        "type": "dcr"
+      }
+    },
+    {
+      "type": "remote",
+      "name": "vimeo",
+      "url": "https://mcp.vimeo.com/mcp",
+      "description": "Upload, organize and review videos on Vimeo.",
+      "auth": {
+        "type": "dcr"
+      }
     }
   ],
   "skills": [
@@ -258,6 +348,70 @@
       "path": "skills/.curated/jupyter-notebook",
       "ref": "main",
       "description": "Perform data analysis in Jupyter notebooks — load data, compute, and visualize results."
+    },
+    {
+      "type": "git",
+      "name": "hyperframes",
+      "url": "https://github.com/heygen-com/hyperframes",
+      "path": "skills/hyperframes",
+      "ref": "main",
+      "description": "Make and render videos from HTML: launch films, explainers, captions, charts and vertical clips."
+    },
+    {
+      "type": "git",
+      "name": "hyperframes-cli",
+      "url": "https://github.com/heygen-com/hyperframes",
+      "path": "skills/hyperframes-cli",
+      "ref": "main",
+      "description": "Scaffold, preview, check and render HyperFrames videos from the command line."
+    },
+    {
+      "type": "git",
+      "name": "elevenlabs-speech",
+      "url": "https://github.com/elevenlabs/skills",
+      "path": "text-to-speech",
+      "ref": "main",
+      "description": "Create voiceovers with ElevenLabs. Needs an ELEVENLABS_API_KEY."
+    },
+    {
+      "type": "git",
+      "name": "elevenlabs-sound-effects",
+      "url": "https://github.com/elevenlabs/skills",
+      "path": "sound-effects",
+      "ref": "main",
+      "description": "Create sound effects from a description with ElevenLabs. Needs an ELEVENLABS_API_KEY."
+    },
+    {
+      "type": "git",
+      "name": "elevenlabs-music",
+      "url": "https://github.com/elevenlabs/skills",
+      "path": "music",
+      "ref": "main",
+      "description": "Compose background music and songs with ElevenLabs. Needs an ELEVENLABS_API_KEY."
+    },
+    {
+      "type": "git",
+      "name": "canva-thumbnail-maker",
+      "url": "https://github.com/canva-sdks/canva-skills",
+      "path": "plugins/canva/skills/canva-thumbnail-maker",
+      "ref": "main",
+      "description": "Build an editable Canva thumbnail from real frames of your video."
+    },
+    {
+      "type": "git",
+      "name": "canva-resize",
+      "url": "https://github.com/canva-sdks/canva-skills",
+      "path": "plugins/canva/skills/canva-resize-for-social-media",
+      "ref": "main",
+      "description": "Resize one Canva design for several social networks."
+    },
+    {
+      "type": "git",
+      "name": "fal-media",
+      "url": "https://github.com/fal-ai-community/skills",
+      "path": "skills/fal-media",
+      "ref": "main",
+      "description": "Choose, price and run fal models through the connected fal tools."
     }
   ]
 }

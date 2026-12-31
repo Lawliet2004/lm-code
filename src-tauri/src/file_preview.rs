@@ -60,7 +60,11 @@ pub struct TextRun {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum DocBlock {
     Heading {
         level: u8,
@@ -93,7 +97,11 @@ pub struct SpreadsheetSheet {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum SlideBlock {
     Paragraph {
         text: String,
@@ -133,7 +141,11 @@ pub struct HexRow {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum FilePreviewPayload {
     Text {
         content: String,
@@ -304,7 +316,7 @@ pub(crate) fn sniff_media_mime(bytes: &[u8]) -> Option<&'static str> {
     None
 }
 
-fn sniff_audio_or_video(
+pub(crate) fn sniff_audio_or_video(
     bytes: &[u8],
     ext: &str,
 ) -> Option<(&'static str, &'static str, &'static str)> {
@@ -326,6 +338,31 @@ fn sniff_audio_or_video(
     }
     if bytes.starts_with(b"ID3") {
         return Some(("audio", "audio/mpeg", "mp3"));
+    }
+    if bytes.starts_with(b"FORM") && matches!(bytes.get(8..12), Some(b"AIFF" | b"AIFC")) {
+        return Some(("audio", "audio/aiff", "aiff"));
+    }
+    // Camera and studio containers. The name only decides between their uses.
+    if bytes.starts_with(&[0x00, 0x00, 0x01, 0xba]) && matches!(ext, "mpg" | "mpeg") {
+        return Some(("video", "video/mpeg", "mpg"));
+    }
+    if matches!(ext, "mts" | "m2ts")
+        && (bytes.first() == Some(&0x47) || bytes.get(4) == Some(&0x47))
+    {
+        return Some(("video", "video/mp2t", "mts"));
+    }
+    if bytes.starts_with(&[0x06, 0x0e, 0x2b, 0x34]) {
+        return Some(("video", "application/mxf", "mxf"));
+    }
+    if bytes.starts_with(b"FLV\x01") {
+        return Some(("video", "video/x-flv", "flv"));
+    }
+    if bytes.starts_with(&[0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11]) {
+        return Some(if ext == "wma" {
+            ("audio", "audio/x-ms-wma", "wma")
+        } else {
+            ("video", "video/x-ms-wmv", "wmv")
+        });
     }
     if bytes.len() >= 4
         && bytes[0] == 0xff
@@ -352,6 +389,10 @@ fn sniff_audio_or_video(
             brand,
             b"isom" | b"iso2" | b"mp41" | b"mp42" | b"avc1" | b"M4V " | b"dash"
         ) {
+            return Some(("video", "video/mp4", "mp4"));
+        }
+        // Cameras and editors write many other brands into the same container.
+        if matches!(ext, "mp4" | "m4v" | "3gp") {
             return Some(("video", "video/mp4", "mp4"));
         }
     }
@@ -466,7 +507,9 @@ fn decode_text(bytes: &[u8], full_file: bool) -> Option<(String, &'static str, b
     if bytes.starts_with(&[0xff, 0xfe]) && bytes.len() >= 2 {
         let body = &bytes[2..];
         let units: Vec<u16> = body
-            .as_chunks::<2>().0.iter()
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         return Some((String::from_utf16_lossy(&units), "UTF-16 LE", false));
@@ -474,7 +517,9 @@ fn decode_text(bytes: &[u8], full_file: bool) -> Option<(String, &'static str, b
     if bytes.starts_with(&[0xfe, 0xff]) && bytes.len() >= 2 {
         let body = &bytes[2..];
         let units: Vec<u16> = body
-            .as_chunks::<2>().0.iter()
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect();
         return Some((String::from_utf16_lossy(&units), "UTF-16 BE", false));
@@ -3034,6 +3079,37 @@ mod tests {
             writer.finish().unwrap();
         }
         cursor.into_inner()
+    }
+
+    /// The interface reads `mimeType`. A field sent as `mime_type` once made
+    /// every picture fail to open.
+    #[test]
+    fn previews_use_the_field_names_the_interface_reads() {
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x02\x00\x00\x00\x03";
+        let list = DocBlock::Paragraph {
+            text: "x".into(),
+            runs: Vec::new(),
+            list_level: Some(1),
+            list_ordered: true,
+        };
+        for value in [
+            serde_json::to_value(build_preview(
+                png,
+                png.len() as u64,
+                false,
+                None,
+                "a.png",
+                false,
+            ))
+            .unwrap(),
+            serde_json::to_value(build_preview(b"hello", 5, false, None, "a.txt", false)).unwrap(),
+            serde_json::to_value(build_preview(&[0, 1, 2, 3], 4, false, None, "a.bin", false))
+                .unwrap(),
+            serde_json::to_value(list).unwrap(),
+        ] {
+            let names: Vec<_> = value.as_object().unwrap().keys().collect();
+            assert!(names.iter().all(|name| !name.contains('_')), "{names:?}");
+        }
     }
 
     #[test]

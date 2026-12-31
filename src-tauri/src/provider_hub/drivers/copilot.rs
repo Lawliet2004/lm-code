@@ -2,7 +2,8 @@
 //!
 //! Models and reasoning levels come from the session the CLI opens. The turn
 //! itself is the shared ACP turn in `antigravity.rs`.
-use super::{acp::probe_acp, antigravity::run_acp_turn};
+use crate::provider_hub::commands::AgentCommand;
+use super::{acp::probe_acp, antigravity::{acp_commands, run_acp_turn}};
 use crate::provider_hub::{process::resolve_binary, registry::*, types::*};
 use std::path::Path;
 
@@ -146,6 +147,16 @@ impl ProviderDriver for CopilotDriver {
         ctx: NativeTurnContext<'a>,
     ) -> Option<BoxFuture<'a, Result<ProtocolTurnResult, String>>> {
         Some(Box::pin(run_acp_turn(ctx)))
+    }
+
+    fn list_commands<'a>(
+        &'a self,
+        instance: &'a ProviderInstanceConfig,
+        invocation: &'a CliInvocation,
+        resume: Option<&'a str>,
+        tools: bool,
+    ) -> Option<BoxFuture<'a, Result<Vec<AgentCommand>, String>>> {
+        Some(Box::pin(acp_commands(instance, invocation, resume, tools)))
     }
 
     fn build_login_command(

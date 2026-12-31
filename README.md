@@ -1,6 +1,6 @@
 # LM Code
 
-LM Code is a desktop workspace for coding and knowledge work with connected CLI agents (ChatGPT, Antigravity, Claude, Gemini, Grok, OpenCode, GitHub Copilot) and custom OpenAI/Claude-compatible API providers. Each connected agent account keeps its own profile, model catalog, and conversation sessions.
+LM Code is a desktop workspace for coding and knowledge work with connected CLI agents (ChatGPT, Antigravity, Claude, Gemini, Grok, OpenCode, GitHub Copilot, Cursor, Kiro, fx, Muse Code, Pi, and any agent that speaks ACP) and custom OpenAI/Claude-compatible API providers. Each connected agent account keeps its own profile, model catalog, and conversation sessions.
 
 ## Connect an account
 
@@ -34,6 +34,8 @@ In **Settings → API providers**, choose **Add provider** to connect OpenAI Cha
 
 ## Chat, presentation & Live Voice
 
+Type `/` in the composer to see the commands and skills of the connected agent, including those of the open project. ChatGPT (Codex) skills are also listed after `$`. The agent runs what you pick, so the lists differ between agents. OpenCode shows skills only, because its command line does not run its commands. Grok and organization-managed installations show no agent list. Type `@` to mention a project file.
+
 Ask for a diagram, quiz, flashcards or an interactive math plot in any chat. For example, try `/simulate Projectile motion with speed, angle and gravity sliders`. Reopen saved work under **Settings → Saved visuals**. See [inline visuals](docs/KNOWLEDGE_WORKSPACE.md) for the drawing API and examples.
 
 - **Settings → Chat** configures the default **Response presentation** (`Auto`, `Text`, or `Visual` using OpenUI Lang) and default API generation parameters (reasoning mode, temperature, top-p, max response tokens, and system prompt). The home and chat composers intentionally keep no response-mode selector.
@@ -60,7 +62,7 @@ Ask for a diagram, quiz, flashcards or an interactive math plot in any chat. For
 - **Thread details → Other repositories** lets API models read and edit up to four more projects in one thread. If one repository fails, the edit is undone in the others. See [other repositories](docs/HARNESS_TOOLS.md#other-repositories).
 - **Rewind files to before this message**, on a message you sent, undoes the file changes made since then in a Git project. Review the list first. See [rewinding](docs/SNAPSHOTS.md#rewinding-to-an-earlier-message).
 - **Open in new window**, in a thread's menu, gives a thread its own window. Selecting it in the main window brings that window forward. Closing it does not stop a response.
-- **Settings → Connected agents → Add account → Custom ACP** runs a trusted, already authenticated ACP v1 executable over standard input and output. Provide its absolute path and one argument per line. Discovery starts the program with your OS permissions. The agent must advertise models and support session loading or resumption for follow-ups. Its own sandbox governs tools.
+- **Settings → Connected agents → Add account → More agents** adds agents from the public ACP registry, such as Gemini, Goose, Kimi and Qwen Code. **Custom ACP** runs a trusted ACP v1 executable of your own. Both start with your OS permissions. See [connected agents](docs/CONNECTED_AGENTS.md).
 - [Scheduled tasks](docs/SCHEDULED_TASKS.md) can pause for approval between prompts.
 
 ## Workspace panels & Thread details
@@ -82,8 +84,10 @@ Open the workspace panel to use:
 - **Permissions**: Every conversation supports **Ask**, **Auto-approve reads**, and **Full access** modes, plus **Settings → Permission rules** (`deny`, `ask`, `allow` rules evaluated before the access mode; the last matching rule wins).
 - **Connectors & Skills**: Connect remote or local stdio MCP servers in **Settings → Connectors** and install pinned skill packages in **Settings → Skills**.
 - **Plugins**: Add ready-made bundles of MCP servers, skills and rules with one click in **Settings → Plugins**.
+- **MCP servers**: Paste an address, a command or a JSON config in **Settings → Plugins → MCP servers** and connect it in one step.
+- **Media**: Play video and sound, step through frames, cut, resize and export, and compare pictures in the **Media** panel (`Ctrl+Shift+M`). Uses the FFmpeg on your computer. See [docs/MEDIA.md](docs/MEDIA.md).
 - **Command tools**: Author custom argv-based commands in **Settings → Plugins → Command tools** (supports quoted arguments with spaces and always asks for approval).
-- **GitHub** (**Settings → Pull requests / Issues / Worktrees**, needs the `gh` CLI): review changes and checks, comment, approve, merge, check out and create pull requests; triage issues; run branches side by side in worktrees and start a thread in any of them.
+- **Repositories and issues** (**Settings → Pull requests / Issues / Source control**): review changes and checks, comment, approve, merge, check out and create pull requests, and triage issues on GitHub, GitLab, Forgejo, Bitbucket, Azure DevOps and others, with Linear and Jira as issue trackers. Clone and publish repositories. See [docs/SOURCE_CONTROL_HOSTS.md](docs/SOURCE_CONTROL_HOSTS.md).
 - **Offline mode** (**Settings → Security**): Blocks remote MCP connectors, skill downloads, browser automation, and Gemini Live voice.
 - **Diagnostics** (**Settings → Diagnostics**): Reports backend status, offline mode, connected agents, API providers, and active runs with a secret-free copyable summary.
 

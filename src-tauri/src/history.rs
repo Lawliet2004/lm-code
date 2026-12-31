@@ -2,6 +2,43 @@ use crate::store::Message;
 use serde_json::{json, Value};
 
 const NATIVE_MESSAGE: &str = "lmcode-native-message-v1";
+/// Which model wrote a native message. Never sent.
+pub const ORIGIN: &str = "lmcode_origin";
+
+/// Encrypted reasoning, signatures and reasoning fields belong to the model
+/// that wrote them. Another one rejects them or misreads them, so after a
+/// switch only the text, the calls and their results are replayed. Switching
+/// back restores the first model's own context, because nothing is deleted.
+pub fn keep_own_context(messages: &mut [Value], origin: &str, reads_reasoning: bool) {
+    for message in messages {
+        let Some(object) = message.as_object_mut() else {
+            continue;
+        };
+        let Some(writer) = object.remove(ORIGIN) else {
+            continue;
+        };
+        if writer == origin {
+            continue;
+        }
+        for field in ["lmcode_responses_output", "lmcode_claude_content", "extra_content"] {
+            object.remove(field);
+        }
+        if !reads_reasoning {
+            object.remove("reasoning_content");
+            object.remove("reasoning");
+        }
+        for call in object
+            .get_mut("tool_calls")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(call) = call.as_object_mut() {
+                call.remove("extra_content");
+            }
+        }
+    }
+}
 /// Anchor a native tool round before parallel reads can run. Reuse this row
 /// when consuming or cancelling the first member, so replay has one result per
 /// call and preserves the model's original opaque context even after a crash.
@@ -119,10 +156,22 @@ pub fn model_history_with_cutoff(
     model_history_with_contents(history, cutoff, &std::collections::HashMap::new())
 }
 
+#[cfg(test)]
 pub fn model_history_with_contents(
     history: &[Message],
     cutoff: Option<(i64, &str)>,
     contents: &std::collections::HashMap<String, Value>,
+) -> Result<Vec<Value>, String> {
+    model_history_with_notes(history, cutoff, contents, &Default::default())
+}
+
+/// `notes` holds what else happened in a turn, by the ID of its answer: the
+/// steps of a connected agent, and corrections the user sent meanwhile.
+pub fn model_history_with_notes(
+    history: &[Message],
+    cutoff: Option<(i64, &str)>,
+    contents: &std::collections::HashMap<String, Value>,
+    notes: &std::collections::HashMap<String, String>,
 ) -> Result<Vec<Value>, String> {
     let mut messages = Vec::new();
     if let Some((cutoff, artifact_id)) = cutoff {
@@ -145,16 +194,20 @@ pub fn model_history_with_contents(
         match message.role.as_str() {
             "user" => {
                 flush_tools(&mut messages, &mut pending)?;
-                flush_answer(&mut messages, &mut answer, contents)?;
+                flush_answer(&mut messages, &mut answer, contents, notes)?;
                 let content = match contents.get(&message.id) {
-                    Some(content) => content.clone(),
-                    None => crate::attachments::model_content(&message.content)?,
+                    // Older versions fused private excerpts into the rendered draft.
+                    // Rebuild from the original, never parse or edit user-written markers.
+                    Some(content) if !crate::retrieval::recall::legacy_content(content) => {
+                        content.clone()
+                    }
+                    _ => crate::attachments::model_content(&message.content)?,
                 };
                 messages.push(json!({"role":"user", "content":content}));
             }
             "assistant" => {
                 flush_tools(&mut messages, &mut pending)?;
-                flush_answer(&mut messages, &mut answer, contents)?;
+                flush_answer(&mut messages, &mut answer, contents, notes)?;
                 answer = Some(message);
             }
             "tool" => {
@@ -170,7 +223,7 @@ pub fn model_history_with_contents(
         }
     }
     flush_tools(&mut messages, &mut pending)?;
-    flush_answer(&mut messages, &mut answer, contents)?;
+    flush_answer(&mut messages, &mut answer, contents, notes)?;
     Ok(messages)
 }
 
@@ -243,6 +296,11 @@ fn parse_pending(message: &Message) -> Result<PendingCall, String> {
             "No result was saved for this previous action. Do not automatically repeat it.",
             json!({"outcome":"unknown"}),
         )
+    };
+    let result = if crate::retrieval::recall::transient_result(&result) {
+        crate::retrieval::recall::expired_result()
+    } else {
+        result
     };
     Ok(PendingCall {
         call_id,
@@ -320,6 +378,7 @@ fn flush_answer(
     messages: &mut Vec<Value>,
     answer: &mut Option<&Message>,
     contents: &std::collections::HashMap<String, Value>,
+    notes: &std::collections::HashMap<String, String>,
 ) -> Result<(), String> {
     if let Some(answer) = answer.take() {
         if answer.status == "complete" {
@@ -332,6 +391,9 @@ fn flush_answer(
             if !content.is_null() && content.as_str() != Some("") {
                 messages.push(assistant_from_saved(&content)?);
             }
+        }
+        if let Some(note) = notes.get(&answer.id) {
+            messages.push(json!({"role":"user","_continuation":true,"content":note}));
         }
     }
     Ok(())
@@ -796,5 +858,63 @@ mod native_history_tests {
                 .is_err()
         );
         assert!(saved_native_message(&json!({"role":"assistant","content":"ordinary"})).is_none());
+    }
+}
+
+/// Project only the outgoing payload. Recompute after compaction so a pointer
+/// never survives the full read it references. The DB still has both reads.
+pub(crate) fn compact_reads(rows: &mut [Value]) {
+    let mut seen =
+        std::collections::HashMap::<(String, String, String), Vec<(String, String)>>::new();
+    for row in rows {
+        let Some(Value::String(root)) = row
+            .as_object_mut()
+            .and_then(|m| m.remove("_lmcode_read_root"))
+        else {
+            continue;
+        };
+        let (Some(id), Some(text)) = (row["tool_call_id"].as_str(), row["content"].as_str()) else {
+            continue;
+        };
+        let Ok(mut value) = serde_json::from_str::<Value>(text) else {
+            continue;
+        };
+        if value["status"] != "success"
+            || value["metadata"]["family"] != "workspace"
+            || value["metadata"]["truncated"] == true
+            || value.get("_artifactId").is_some()
+        {
+            continue;
+        }
+        let data = &value["data"];
+        let (Some(path), Some(hash), Some(body)) = (
+            data["path"].as_str(),
+            data["sha256"].as_str(),
+            data["content"].as_str(),
+        ) else {
+            continue;
+        };
+        if body.len() < 192 || hash.len() != 64 {
+            continue;
+        }
+        let reads = seen.entry((root, path.into(), hash.into())).or_default();
+        if let Some((prior, _)) = reads.iter().find(|(_, old)| {
+            old.match_indices(body).any(|(i, _)| {
+                (i == 0 || old.as_bytes()[i - 1] == b'\n')
+                    && (i + body.len() == old.len() || old.as_bytes()[i + body.len()] == b'\n')
+            })
+        }) {
+            let first = body.split_once(':').map(|p| p.0).unwrap_or("");
+            let last = body
+                .lines()
+                .last()
+                .and_then(|s| s.split_once(':'))
+                .map(|p| p.0)
+                .unwrap_or("");
+            value["data"]["content"]=json!(format!("Lines {first}–{last} unchanged. See tool call {prior} above or reread with force_full=true."));
+            row["content"] = json!(value.to_string());
+        } else {
+            reads.push((id.into(), body.into()));
+        }
     }
 }

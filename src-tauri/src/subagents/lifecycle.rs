@@ -1,13 +1,13 @@
 //! Admission and durable settlement owned by the lifetime of a child future.
 use super::{
-    BackendSnapshot, ChildCancel, ChildRequest, SubagentRegistry, SubagentRun, INTERRUPTED,
+    ChildCancel, ChildRequest, SubagentRegistry, SubagentRun, INTERRUPTED,
 };
 use crate::agent_run::{RunRecord, RunState};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub(super) struct ChildLease {
+pub(crate) struct ChildLease {
     pub id: String,
     registry: Arc<SubagentRegistry>,
     db: PathBuf,
@@ -21,16 +21,18 @@ pub(super) struct ChildLease {
 impl ChildLease {
     pub fn create(
         registry: Arc<SubagentRegistry>,
-        snapshot: &BackendSnapshot,
+        db: &std::path::Path,
+        model: &str,
         request: &ChildRequest,
         background: bool,
+        thread: Option<&str>,
     ) -> Result<Self, String> {
-        let permit = registry.slots_for(&snapshot.db_path)?.try_acquire_owned()
+        let permit = registry.slots_for(db)?.try_acquire_owned()
             .map_err(|_| "At most eight child agents may run across the application. Wait for a child to finish or interrupt one first.".to_string())?;
         let lease = Self {
             id: format!("child-{}", uuid::Uuid::new_v4()),
             registry,
-            db: snapshot.db_path.clone(),
+            db: db.to_path_buf(),
             owner: request.conversation_id.clone(),
             background,
             parent: request.parent_run_id.clone(),
@@ -48,7 +50,7 @@ impl ChildLease {
             conversation_id: lease.owner.clone(),
             status: RunState::Preparing,
             model_provider: None,
-            model_id: Some(snapshot.model_id.clone()),
+            model_id: Some(model.to_owned()),
             checkpoint: Some("subagent".into()),
             error: None,
             created_at: now,
@@ -66,6 +68,7 @@ impl ChildLease {
             error: None,
             created_at: now,
             updated_at: now,
+            child_conversation_id: thread.map(str::to_owned),
         })?;
         store.append_run_event(&crate::agent_run::RunEvent {
             run_id: lease.id.clone(), seq: 0, step_id: "start".into(), tool_call_id: None,
@@ -89,13 +92,7 @@ impl ChildLease {
     }
 
     pub fn finish(&mut self, result: &Result<String, String>) -> Result<(), String> {
-        let (status, run_status, error) = match result {
-            Ok(_) => ("completed", RunState::Completed, None),
-            Err(error) if error == INTERRUPTED || error.starts_with("Subagent was interrupted") => {
-                ("interrupted", RunState::Cancelled, Some(error.as_str()))
-            }
-            Err(error) => ("failed", RunState::Failed, Some(error.as_str())),
-        };
+        let (status, run_status, error) = ending(result);
         let store = crate::store::Store::open_secondary(&self.db)?;
         // Persist the actual answer before certifying completion; the small
         // background notice is only a projection of this durable result.
@@ -116,16 +113,7 @@ impl ChildLease {
         self.registry.retire(&self.id);
         let mut secondary_error: Option<String> = None;
         if self.background {
-            let result = match result {
-                Ok(answer) => {
-                    json!({"childRunId":self.id,"status":status,"summary":answer.chars().take(1500).collect::<String>()})
-                }
-                Err(error) => json!({"childRunId":self.id,"status":status,"error":error}),
-            };
-            if let Err(err) = store.append_message(&self.owner, "tool", &json!({
-                "request":{"connector":"Subagents","name":"subagent","arguments":{},"decision":"allowed","authorization":"background child settled"},
-                "result":result,
-            }).to_string(), "complete") {
+            if let Err(err) = settle_notice(&store, &self.owner, &self.id, result) {
                 eprintln!("Could not append background subagent settlement notice: {err}");
                 secondary_error = Some(err);
             }
@@ -195,5 +183,35 @@ impl Drop for ChildLease {
                 _ => settle(),
             }
         }
+    }
+}
+
+/// Tell the parent's transcript how a child ended. The next turn reads it.
+pub(crate) fn settle_notice(
+    store: &crate::store::Store,
+    owner: &str,
+    child: &str,
+    result: &Result<String, String>,
+) -> Result<(), String> {
+    let (status, _, _) = ending(result);
+    let result = match result {
+        Ok(answer) => {
+            json!({"childRunId":child,"status":status,"summary":answer.chars().take(1500).collect::<String>()})
+        }
+        Err(error) => json!({"childRunId":child,"status":status,"error":error}),
+    };
+    store.append_message(owner, "tool", &json!({
+        "request":{"connector":"Subagents","name":"subagent","arguments":{},"decision":"allowed","authorization":"background child settled"},
+        "result":result,
+    }).to_string(), "complete").map(drop)
+}
+
+fn ending(result: &Result<String, String>) -> (&'static str, RunState, Option<&str>) {
+    match result {
+        Ok(_) => ("completed", RunState::Completed, None),
+        Err(error) if error == INTERRUPTED || error.starts_with("Subagent was interrupted") => {
+            ("interrupted", RunState::Cancelled, Some(error.as_str()))
+        }
+        Err(error) => ("failed", RunState::Failed, Some(error.as_str())),
     }
 }

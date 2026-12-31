@@ -1,305 +1,65 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { ArrowUp, Check, ChevronDown, CodeXml, ImagePlus, Layers, LayoutPanelLeft, Monitor, Moon, Palette, Play, RotateCcw, Sun, SwatchBook, Type } from 'lucide-react';
-import { accentColors, codeFonts, colorGroups, contrastRatio, defaultAppearance, glossLevels, hexColor, palettePresets, paletteTokens, prefersReducedMotion, syntaxPresets, tintLevels, type PaletteOverrides, type PaletteToken, type AppearancePreferences, type ResolvedTheme } from '../lib/appearance';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
+import { Check, ChevronDown, ImagePlus, Monitor, Moon, Play, RotateCcw, Sun } from 'lucide-react';
+import {
+  accentColors, codeFonts, currentLook, defaultAppearance, glossLevels, lookColors, lookPatch, looks, palettePresets, prefersReducedMotion, syntaxPresets, tintLevels,
+  type AppearancePreferences, type LookId, type ResolvedTheme,
+} from '../lib/appearance';
 import { homeWallpapers, prepareWallpaper, wallpaperUrl, type HomeWallpaper } from '../lib/homeWallpaper';
-import { ThinkingIndicator } from './ActivityIndicator';
-import { ChatMark } from './ChatMark';
-import { DiffLines } from './DiffView';
-import { CodeBlock } from './CodeBlock';
+import { AppearancePreview } from './appearance/AppearancePreview';
+import { ColorControl, ColorStudio } from './appearance/ColorStudio';
 import './AppearanceSettings.css';
 
-const themes = [
+const modes = [
   { value: 'light', label: 'Light', icon: Sun },
   { value: 'dark', label: 'Dark', icon: Moon },
   { value: 'system', label: 'System', icon: Monitor },
 ] as const;
+const tabs = [['theme', 'Theme'], ['background', 'Background'], ['text', 'Text & code'], ['layout', 'Layout & motion']] as const;
+type Tab = typeof tabs[number][0];
 
-type AppearanceProps = {
+type Props = {
   preferences: AppearancePreferences;
   theme: ResolvedTheme;
   onChange: (patch: Partial<AppearancePreferences>) => void;
 };
 
-const codeSamples = {
-  typescript: `// Welcome a new teammate
-function greet(name: string) {
-  const hello = "Hello, ";
-  return hello + name;
-}
-
-greet("Sam").repeat(2);`,
-  python: `# Welcome a new teammate
-def greet(name: str) -> str:
-    return f"Hello, {name}"
-
-print(greet("Sam") * 2)`,
-  rust: `// Welcome a new teammate
-fn greet(name: &str) -> String {
-    format!("Hello, {name}")
-}`,
-  json: `{
-  "name": "Sam",
-  "visits": 2,
-  "active": true
-}`,
-  xml: `<!-- Welcome message -->
-<section class="welcome">
-  <a href="/">Hello, Sam</a>
-</section>`,
-  markdown: `# Workspace notes
-
-- [Open workspace](/workspace)
-- Read the \`README\` first.`,
-} as const;
-
-function LivePreview({ theme }: Pick<AppearanceProps, 'theme'>) {
-  const [language, setLanguage] = useState<keyof typeof codeSamples>('typescript');
-  return <div className="appearance-preview" role="region" aria-label="Live theme preview">
-    <div className="appearance-studio-title">
-      <strong>Live preview</strong><span>{theme === 'dark' ? 'Dark' : 'Light'}</span>
-    </div>
-    <div className="appearance-reading-preview">
-      <div className="appearance-chat-nav"><ChatMark />LM Code</div>
-      <div className="appearance-chat-sample">
-        <p>Add a welcome message.</p>
-        <div className="appearance-thinking"><ThinkingIndicator />Thinking</div>
-        <div className="appearance-chat-input">Ask a follow-up<span className="appearance-chat-send"><ArrowUp size={16} /></span></div>
-      </div>
-    </div>
-    <div className="appearance-studio-title">
-      <label htmlFor="appearance-sample-language">Code preview</label>
-      <select id="appearance-sample-language" value={language} onChange={event => setLanguage(event.target.value as keyof typeof codeSamples)}>
-        <option value="typescript">TypeScript</option><option value="python">Python</option>
-        <option value="rust">Rust</option><option value="json">JSON</option>
-        <option value="xml">HTML</option><option value="markdown">Markdown</option>
-      </select>
-    </div>
-    <CodeBlock code={codeSamples[language]} language={language} ariaLabel="Syntax color preview" lineNumbers />
-  </div>;
-}
-
-function ColorControl({ token, label, value, resolved, onChange }: {
-  token: PaletteToken; label: string; value?: string; resolved?: string;
-  onChange: (token: PaletteToken, color?: string) => void;
+/** One question with a few answers, all in view. */
+function Choice<T extends string>({ children, options, value, onChange, help }: {
+  children: ReactNode; options: readonly (readonly [T, ReactNode])[]; value: T; onChange: (value: T) => void; help?: string;
 }) {
-  const [draft, setDraft] = useState<string | null>(null);
-  useEffect(() => { setDraft(null); }, [value]);
-  const id = `appearance${token}`;
-  const name = token === '--accent' ? 'app color' : `${label.toLowerCase()} color`;
-  const invalid = draft !== null && !hexColor.test(draft.trim());
-  const current = value ?? resolved ?? '';
-  function commit() {
-    if (draft === null) return;
-    const text = draft.trim();
-    if (hexColor.test(text)) {
-      onChange(token, text);
-      setDraft(null);
-    }
-  }
-
-  return <div className="appearance-color">
-    <label htmlFor={id}>{label}</label>
-    <div className="appearance-color-controls">
-      <input type="color" aria-label={`Pick ${name}`} value={hexColor.test(current) ? current : '#000000'} onChange={event => { setDraft(null); onChange(token, event.target.value); }} />
-      <input id={id} type="text" value={draft ?? current.toUpperCase()} placeholder="#RRGGBB" maxLength={7} spellCheck={false}
-        aria-invalid={invalid} aria-describedby={invalid ? `${id}-error` : undefined}
-        onChange={event => setDraft(event.target.value)} onBlur={commit}
-        onKeyDown={event => {
-          if (event.key === 'Enter') { event.preventDefault(); commit(); }
-          if (event.key === 'Escape' && draft !== null) { event.preventDefault(); event.stopPropagation(); setDraft(null); }
-        }} />
-      <button type="button" className="secondary" aria-label={`Reset ${name}`} title={`Reset ${name}`}
-        disabled={!value && draft === null} onClick={() => { setDraft(null); onChange(token); }}><RotateCcw size={13} /></button>
+  const id = useId();
+  return <div className="preference-row">
+    <div className="preference-copy"><span className="preference-title" id={id}>{children}</span>{help && <p>{help}</p>}</div>
+    <div className="appearance-choice" role="group" aria-labelledby={id}>
+      {options.map(([option, label]) => <button key={option} type="button" aria-pressed={value === option} onClick={() => onChange(option)}>{label}</button>)}
     </div>
-    {invalid && <small id={`${id}-error`}>Use # followed by six hex digits.</small>}
   </div>;
 }
 
-function PaletteStudio({ preferences, theme, onChange }: AppearanceProps) {
-  const [resolved, setResolved] = useState<PaletteOverrides>({});
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const key = theme === 'dark' ? 'darkColors' : 'lightColors';
-  const colors = preferences[key];
-  const hasOverrides = Object.keys(colors).length > 0;
-  const needsResolvedColors = hasOverrides || Object.values(expanded).some(Boolean);
-
-  useEffect(() => {
-    if (!needsResolvedColors) return;
-    // The parent applies the palette in a layout effect before this read.
-    const styles = getComputedStyle(document.documentElement);
-    setResolved(Object.fromEntries(paletteTokens.map(token => [token, styles.getPropertyValue(token).trim()])));
-  }, [preferences.palette, preferences.accent, preferences.tint, preferences.syntax, theme, colors, needsResolvedColors]);
-
-  const updateColor = (token: PaletteToken, color?: string) => {
-    const next = { ...colors };
-    if (color) next[token] = color;
-    else delete next[token];
-    onChange({ [key]: next });
-  };
-
-  const allColors = { ...resolved, ...colors };
-  const pairs = [
-    ['--text', '--background'], ['--text', '--surface'], ['--text', '--input'],
-    ['--secondary', '--sidebar'], ['--secondary', '--surface'],
-    ['--accent', '--surface'], ['--accent', '--sidebar'],
-    ['--diff-add-fg', '--diff-add-bg'], ['--diff-del-fg', '--diff-del-bg'],
-    ...paletteTokens.filter(token => token.startsWith('--cat-')).map(token => [token, '--surface'] as const),
-    ['--code-fg', '--code-bg'], ['--code-gutter', '--code-bg'],
-    ...paletteTokens.filter(token => token.startsWith('--syn-')).map(token => [token, '--code-bg'] as const),
-  ] as const;
-  const warnings = new Set<string>();
-  const labels: Record<string, string> = Object.assign({}, ...colorGroups.map(group => group.colors));
-  for (const [fg, bg] of pairs) {
-    const foreground = allColors[fg];
-    const background = allColors[bg];
-    if ((colors[fg] || colors[bg]) && foreground && background && hexColor.test(foreground) && hexColor.test(background) && contrastRatio(foreground, background) < 4.5) {
-      warnings.add(`${labels[fg]} on ${labels[bg].toLowerCase()}`);
-    }
-  }
-
-  return <section className="preference-section" aria-labelledby="appearance-palette-heading">
-    <div className="preference-section-heading">
-      <h2 id="appearance-palette-heading"><SwatchBook size={17} aria-hidden="true" />Custom colors</h2>
-      <p>Overrides apply to {theme} mode and stay in place when you change palettes.</p>
+function SizeRow({ children, min, max, value, onChange }: { children: ReactNode; min: number; max: number; value: number; onChange: (value: number) => void }) {
+  const id = useId();
+  return <div className="preference-row">
+    <div className="preference-copy"><label htmlFor={id}>{children}</label></div>
+    <div className="appearance-range">
+      <input id={id} type="range" min={min} max={max} step="1" value={value} aria-valuetext={`${value} pixels`} onChange={event => onChange(event.target.valueAsNumber)} />
+      <output htmlFor={id}>{value} px</output>
     </div>
-    <div className="preference-group appearance-palette-controls">
-      {warnings.size > 0 && <p className="appearance-contrast" role="status">Low contrast (below 4.5:1) for {[...warnings].join(', ')}.</p>}
-      {colorGroups.map((group, index) => {
-        const open = !!expanded[group.label];
-        const panelId = `appearance-color-group-${index}`;
-        const entries = Object.entries(group.colors).filter(([token]) => token !== '--accent');
-        const edited = entries.filter(([token]) => colors[token as PaletteToken]);
-        return <div key={group.label} className="appearance-color-group">
-          <button type="button" aria-expanded={open} aria-controls={panelId}
-            onClick={() => setExpanded(current => ({ ...current, [group.label]: !open }))}>
-            {group.label}
-            <span className="appearance-color-strip" aria-hidden="true">
-              {entries.map(([token]) => <i key={token} style={{ backgroundColor: `var(${token})` }} />)}
-            </span>
-            <ChevronDown size={15} aria-hidden="true" />
-          </button>
-          <div id={panelId} hidden={!open}>{open && <>
-            {'--diff-add-fg' in group.colors && <DiffLines excerpt diff={'@@ -1 +1 @@\n-return "Hi"\n+return "Hello"'} />}
-            <div className="appearance-color-grid" key={theme}>{entries.map(([name, label]) => {
-              const token = name as PaletteToken;
-              return <ColorControl key={token} token={token} label={label} value={colors[token]} resolved={resolved[token]} onChange={updateColor} />;
-            })}</div>
-            {edited.length > 0 && <button type="button" className="appearance-group-reset" onClick={() => {
-              const next = { ...colors };
-              for (const [token] of edited) delete next[token as PaletteToken];
-              onChange({ [key]: next });
-            }}>Reset {group.label.toLowerCase()}</button>}
-          </>}</div>
-        </div>;
-      })}
-      <div className="appearance-studio-title">
-        <span>{Object.keys(colors).length} custom {Object.keys(colors).length === 1 ? 'color' : 'colors'}</span>
-        <button type="button" className="secondary" disabled={!hasOverrides}
-          onClick={() => onChange({ [key]: {} })}>Reset {theme} colors</button>
-      </div>
-    </div>
-  </section>;
-}
-
-function MotionPreview({ motion, speed }: Pick<AppearancePreferences, 'motion'> & { speed: AppearancePreferences['motionSpeed'] }) {
-  const [systemReduced, setSystemReduced] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  const [run, setRun] = useState(0);
-  useEffect(() => {
-    if (typeof window.matchMedia !== 'function') return;
-    const media = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const sync = () => setSystemReduced(media.matches);
-    sync();
-    media.addEventListener('change', sync);
-    return () => media.removeEventListener('change', sync);
-  }, []);
-  const reduced = motion === 'reduced' || systemReduced;
-
-  return <div className="appearance-motion-preview">
-    <div className="appearance-studio-title"><strong>Motion preview</strong>
-      <button type="button" className="secondary" disabled={reduced} onClick={() => { if (!prefersReducedMotion()) setRun(value => value + 1); }}><Play size={13} />Replay animation</button>
-    </div>
-    <div className="appearance-motion-track">
-      <div key={`${run}-${speed}-${reduced}`} className={`appearance-motion-card${reduced ? '' : ' is-animated'}`}>
-        <ThinkingIndicator /><strong>Workspace ready</strong>
-      </div>
-    </div>
-    <p className="appearance-preview-caption" role="status">{reduced ? 'The preview stays still while reduced motion is active.' : 'Speed applies to the thinking indicator and panel transitions.'}</p>
   </div>;
 }
 
-function HomeWallpaperSettings({ preferences, onChange }: {
-  preferences: AppearancePreferences; onChange: (patch: Partial<AppearancePreferences>) => void;
-}) {
-  const fileInput = useRef<HTMLInputElement>(null);
-  const applyImage = useRef<typeof onChange | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  useLayoutEffect(() => {
-    applyImage.current = onChange;
-    return () => { applyImage.current = null; };
-  }, [onChange]);
+const lookStyle = (id: LookId, theme: ResolvedTheme) => {
+  const { homeWallpaper } = looks[id];
+  const image = wallpaperUrl(homeWallpaper, '');
+  return {
+    ...Object.fromEntries(Object.entries(lookColors(id, theme)).map(([name, color]) => [name.replace('--', '--look-'), color])),
+    ...(image ? { '--look-image': `url("${image}")` } : {}),
+  } as CSSProperties;
+};
 
-  async function upload(file: File) {
-    setLoading(true);
-    setError('');
-    try {
-      const image = await prepareWallpaper(file);
-      applyImage.current?.({ homeWallpaper: 'custom', customWallpaper: image });
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not set this wallpaper.');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  const choices: [HomeWallpaper, string][] = [
-    ['none', 'None'],
-    ...Object.entries(homeWallpapers) as [keyof typeof homeWallpapers, string][],
-  ];
-  if (preferences.customWallpaper) choices.push(['custom', 'My image']);
-
-  return <section className="preference-section" aria-labelledby="appearance-wallpaper-heading">
-    <div className="preference-section-heading">
-      <h2 id="appearance-wallpaper-heading"><ImagePlus size={17} aria-hidden="true" />Chat wallpaper</h2>
-      <p>Choose a background for the chat screen and your threads.</p>
-    </div>
-    <div className="preference-group wallpaper-settings">
-      <div className="wallpaper-options" role="group" aria-label="Chat wallpaper">
-        {choices.map(([id, label]) => {
-          const url = wallpaperUrl(id, preferences.customWallpaper);
-          const selected = preferences.homeWallpaper === id;
-          return <button key={id} type="button" className="wallpaper-option" aria-pressed={selected} disabled={loading}
-            onClick={() => { setError(''); onChange({ homeWallpaper: id }); }}>
-            <span className="wallpaper-thumbnail" aria-hidden="true">
-              {url && <img src={url} alt="" loading="lazy" />}
-              {selected && <span className="wallpaper-check"><Check size={13} /></span>}
-            </span>
-            <span>{label}</span>
-          </button>;
-        })}
-      </div>
-      <div className="wallpaper-actions">
-        <input ref={fileInput} type="file" hidden accept="image/jpeg,image/png,image/webp"
-          onChange={event => {
-            const file = event.target.files?.[0];
-            event.target.value = '';
-            if (file) void upload(file);
-          }} />
-        <button type="button" className="secondary" disabled={loading} onClick={() => fileInput.current?.click()}>
-          <ImagePlus size={15} />{loading ? 'Preparing image…' : 'Upload wallpaper'}
-        </button>
-        {preferences.customWallpaper && <button type="button" className="secondary" disabled={loading}
-          onClick={() => onChange({ customWallpaper: '', ...(preferences.homeWallpaper === 'custom' ? { homeWallpaper: 'none' } : {}) })}>
-          Remove my image
-        </button>}
-        <span className="appearance-preview-caption">JPEG, PNG, or WebP · Up to 16 MB</span>
-      </div>
-      {error && <p className="wallpaper-error" role="alert">{error}</p>}
-    </div>
-  </section>;
-}
-
-function ThemeSettings({ preferences, theme, onChange }: AppearanceProps) {
+function ThemeTab({ preferences, theme, onChange, onLook }: Props & { onLook: (id: LookId) => void }) {
+  const [fine, setFine] = useState(false);
+  const fineId = useId();
+  const active = currentLook(preferences);
   const key = theme === 'dark' ? 'darkColors' : 'lightColors';
   const custom = preferences[key]['--accent'];
   const selected = accentColors[preferences.accent];
@@ -311,196 +71,226 @@ function ThemeSettings({ preferences, theme, onChange }: AppearanceProps) {
     onChange({ accent, [key]: colors });
   }
 
-  return <section className="preference-section appearance-theme" aria-labelledby="appearance-theme-heading">
-    <div className="preference-section-heading">
-      <h2 id="appearance-theme-heading"><Palette size={17} aria-hidden="true" />App theme</h2>
-    </div>
-    <div className="preference-group">
-      <div className="appearance-modes" role="group" aria-label="Theme previews">
-        {themes.map(({ value, label, icon: Icon }) => <button key={value} type="button"
-          aria-label={`Use ${value} appearance`} aria-pressed={preferences.theme === value} onClick={() => onChange({ theme: value })}>
-          <Icon size={16} aria-hidden="true" />{label}
+  return <>
+    <section className="appearance-block">
+      <div className="appearance-block-head"><h2 id="appearance-looks">Look</h2><span>{active ? looks[active].label : 'Your own mix'}</span></div>
+      <div className="appearance-looks" role="group" aria-labelledby="appearance-looks">
+        {(Object.keys(looks) as LookId[]).map(id => <button key={id} type="button" className="appearance-look" aria-pressed={active === id} aria-label={`${looks[id].label} look`} onClick={() => onLook(id)}>
+          <span className="appearance-look-art" data-wallpaper={looks[id].homeWallpaper !== 'none'} style={lookStyle(id, theme)} aria-hidden="true">
+            <i /><b><u /><u /><s /></b>
+            {active === id && <span className="appearance-tick"><Check size={12} strokeWidth={2.75} /></span>}
+          </span>
+          {looks[id].label}
         </button>)}
       </div>
-      <div className="appearance-accent-picker">
-        <div className="appearance-studio-title">
-          <strong id="appearance-accent-label">App color</strong>
-          <span>{custom ? 'Custom' : selected.label}</span>
-        </div>
-        <div className="appearance-accents" role="group" aria-labelledby="appearance-accent-label">
+    </section>
+    <section className="appearance-block">
+      <div className="appearance-block-head"><h2 id="appearance-accents">App color</h2><span>{custom ? 'Custom' : selected.label}</span></div>
+      <div className="appearance-accent-row">
+        <div className="appearance-accents" role="group" aria-labelledby="appearance-accents">
           {Object.entries(accentColors).map(([value, color]) => {
             const pressed = !custom && preferences.accent === value;
-            return <button type="button" key={value} className="appearance-accent" title={color.label}
-              aria-label={`${color.label} app color`} aria-pressed={pressed}
+            return <button type="button" key={value} className="appearance-accent" title={color.label} aria-label={`${color.label} app color`} aria-pressed={pressed}
               onClick={() => changeAccent(value as AppearancePreferences['accent'])}>
-              <span className="appearance-swatch" style={{ backgroundColor: color[theme] }} aria-hidden="true">
-                {pressed && <Check size={15} strokeWidth={2.5} />}
-              </span>
+              <span className="appearance-swatch" style={{ backgroundColor: color[theme] }} aria-hidden="true">{pressed && <Check size={13} strokeWidth={2.75} />}</span>
             </button>;
           })}
         </div>
         <ColorControl key={`${theme}-${preferences.accent}`} token="--accent" label={`Custom ${theme} color`} value={custom}
           resolved={selected[theme]} onChange={(_, color) => changeAccent(preferences.accent, color)} />
       </div>
-      <div className="appearance-fields">
-        <label>Base palette
-          <select value={preferences.palette} onChange={event => onChange({ palette: event.target.value as AppearancePreferences['palette'] })}>
-            {Object.entries(palettePresets).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-          </select>
-        </label>
-        <label>Workspace tint
-          <select value={preferences.tint} onChange={event => onChange({ tint: event.target.value as AppearancePreferences['tint'] })}>
-            {Object.entries(tintLevels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-          </select>
-        </label>
-      </div>
-    </div>
-  </section>;
+    </section>
+    <section className="appearance-fine">
+      <button type="button" className="appearance-fine-toggle" aria-expanded={fine} aria-controls={fineId} onClick={() => setFine(value => !value)}>Fine-tune colors<ChevronDown size={15} aria-hidden="true" /></button>
+      <div id={fineId} hidden={!fine}>{fine && <div className="preference-group">
+        <Choice options={Object.entries(palettePresets) as [AppearancePreferences['palette'], string][]} value={preferences.palette} onChange={palette => onChange({ palette })}
+          help="The grays under everything else.">Base palette</Choice>
+        <Choice options={Object.entries(tintLevels) as [AppearancePreferences['tint'], string][]} value={preferences.tint} onChange={tint => onChange({ tint })}
+          help="How much of the app color reaches the background.">Workspace tint</Choice>
+        <ColorStudio preferences={preferences} theme={theme} onChange={onChange} />
+      </div>}</div>
+    </section>
+  </>;
 }
 
-function GlossinessSettings({ preferences, onChange }: Omit<AppearanceProps, 'theme'>) {
-  const { glossiness } = preferences;
-  const presets = Object.entries(glossLevels);
-  const current = presets.find(([, level]) => level === glossiness)?.[0];
-  return <section className="preference-section" aria-labelledby="appearance-gloss-heading">
-    <div className="preference-section-heading">
-      <h2 id="appearance-gloss-heading"><Layers size={17} aria-hidden="true" />Glossiness</h2>
-      <p id="appearance-gloss-help">Higher levels add shine and blur the wallpaper behind controls.</p>
-    </div>
-    <div className="preference-group">
-      <div className="appearance-modes appearance-finishes" role="group" aria-label="Surface finish">
-        {presets.map(([label, level]) => <button type="button" key={label} title={`${label} · ${level}%`}
-          aria-pressed={glossiness === level} onClick={() => onChange({ glossiness: level })}>
-          <span className="finish-sample" aria-hidden="true" style={{ '--gloss-level': level / 100 } as CSSProperties}>
-            {glossiness === level && <span className="wallpaper-check"><Check size={12} strokeWidth={2.5} /></span>}
-          </span>
-          {label}
-        </button>)}
+function BackgroundTab({ preferences, onChange }: Omit<Props, 'theme'>) {
+  const fileInput = useRef<HTMLInputElement>(null);
+  const applyImage = useRef<typeof onChange | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  useLayoutEffect(() => {
+    applyImage.current = onChange;
+    return () => { applyImage.current = null; };
+  }, [onChange]);
+
+  async function upload(file: File) {
+    setLoading(true); setError('');
+    try {
+      const image = await prepareWallpaper(file);
+      applyImage.current?.({ homeWallpaper: 'custom', customWallpaper: image });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not set this wallpaper.');
+    } finally { setLoading(false); }
+  }
+  const choices: [HomeWallpaper, string][] = [['none', 'None'], ...Object.entries(homeWallpapers) as [keyof typeof homeWallpapers, string][]];
+  if (preferences.customWallpaper) choices.push(['custom', 'My image']);
+  const level = preferences.glossiness;
+  const named = Object.entries(glossLevels).find(([, value]) => value === level)?.[0];
+
+  return <>
+    <section className="appearance-block">
+      <div className="appearance-block-head"><h2 id="appearance-wallpapers">Wallpaper</h2><span>Behind the start page and your threads</span></div>
+      <div className="appearance-wallpapers" role="group" aria-labelledby="appearance-wallpapers">
+        {choices.map(([id, label]) => {
+          const url = wallpaperUrl(id, preferences.customWallpaper);
+          const pressed = preferences.homeWallpaper === id;
+          return <button key={id} type="button" className="appearance-wallpaper" aria-pressed={pressed} disabled={loading} onClick={() => { setError(''); onChange({ homeWallpaper: id }); }}>
+            <span aria-hidden="true">{url && <img src={url} alt="" loading="lazy" />}{pressed && <span className="appearance-tick"><Check size={12} strokeWidth={2.75} /></span>}</span>
+            {label}
+          </button>;
+        })}
+        <button type="button" className="appearance-wallpaper is-upload" disabled={loading} title="JPEG, PNG or WebP, up to 16 MB" onClick={() => fileInput.current?.click()}>
+          <span aria-hidden="true"><ImagePlus size={20} strokeWidth={1.6} /></span>{loading ? 'Preparing…' : 'Upload wallpaper'}
+        </button>
+        <input ref={fileInput} type="file" hidden accept="image/jpeg,image/png,image/webp" onChange={event => {
+          const file = event.target.files?.[0];
+          event.target.value = '';
+          if (file) void upload(file);
+        }} />
       </div>
-      <div className="appearance-range appearance-gloss-range">
-        <label htmlFor="appearance-gloss">Gloss intensity</label>
-        <input id="appearance-gloss" type="range" min="0" max="100" step="1" value={glossiness}
-          aria-describedby="appearance-gloss-help" aria-valuetext={`${glossiness}% (${current ?? 'Custom'})`}
+      {preferences.customWallpaper && <button type="button" className="appearance-link" disabled={loading}
+        onClick={() => onChange({ customWallpaper: '', ...(preferences.homeWallpaper === 'custom' ? { homeWallpaper: 'none' as const } : {}) })}>Remove my image</button>}
+      {error && <p className="appearance-error" role="alert">{error}</p>}
+    </section>
+    <section className="appearance-block">
+      <div className="appearance-block-head"><h2><label htmlFor="appearance-gloss">Gloss intensity</label></h2><span>{named ?? 'Custom'} · {level}%</span></div>
+      <div className="appearance-gloss">
+        <input id="appearance-gloss" type="range" min="0" max="100" step="1" value={level} aria-describedby="appearance-gloss-help" aria-valuetext={`${level}% (${named ?? 'Custom'})`}
           onChange={event => onChange({ glossiness: event.target.valueAsNumber })} />
-        <output htmlFor="appearance-gloss">{glossiness}%</output>
+        <div role="group" aria-label="Surface finish">{Object.entries(glossLevels).map(([label, value]) =>
+          <button type="button" key={label} style={{ '--at': value / 100 } as CSSProperties} aria-pressed={level === value} onClick={() => onChange({ glossiness: value })}>{label}</button>)}</div>
       </div>
-    </div>
-  </section>;
+      <p id="appearance-gloss-help" className="appearance-note">{preferences.homeWallpaper === 'none' ? 'Adds shine to panels and buttons. With a wallpaper, higher levels let it show through.' : 'Adds shine, and above 50% lets the wallpaper show through panels.'}</p>
+    </section>
+  </>;
 }
 
-function CodeSettings({ preferences, onChange }: Omit<AppearanceProps, 'theme'>) {
-  return <section className="preference-section" aria-labelledby="appearance-code-heading">
-    <div className="preference-section-heading">
-      <h2 id="appearance-code-heading"><CodeXml size={17} aria-hidden="true" />Code style</h2>
-      <p>Font and size also apply to the editor and terminal.</p>
-    </div>
-    <div className="preference-group">
-      <div className="preference-row">
-        <div className="preference-copy"><label htmlFor="appearance-syntax">Syntax palette</label></div>
-        <select id="appearance-syntax" value={preferences.syntax} onChange={event => onChange({ syntax: event.target.value as AppearancePreferences['syntax'] })}>
-          {Object.entries(syntaxPresets).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-        </select>
+const chatFonts = [['plex', <span key="a" style={{ fontFamily: "'IBM Plex Sans'" }}>Plex Sans</span>], ['system', <span key="b" style={{ fontFamily: 'system-ui' }}>System</span>], ['serif', <span key="c" style={{ fontFamily: "'IBM Plex Serif'" }}>Plex Serif</span>]] as const;
+
+function TextTab({ preferences, onChange }: Omit<Props, 'theme'>) {
+  return <div className="appearance-columns">
+    <section className="appearance-block">
+      <div className="appearance-block-head"><h2>Conversation</h2></div>
+      <div className="preference-group">
+        <Choice options={chatFonts} value={preferences.chatFont} onChange={chatFont => onChange({ chatFont })}>Chat font</Choice>
+        <SizeRow min={12} max={20} value={preferences.chatFontSize} onChange={chatFontSize => onChange({ chatFontSize })}>Text size</SizeRow>
       </div>
-      <div className="appearance-fields">
-        <label>Code font
-          <select value={preferences.codeFont} onChange={event => onChange({ codeFont: event.target.value as AppearancePreferences['codeFont'] })}>
-            {Object.entries(codeFonts).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-          </select>
-        </label>
-        <label>Code size
-          <select value={preferences.codeFontSize} onChange={event => onChange({ codeFontSize: Number(event.target.value) })}>
-            {Array.from({ length: 8 }, (_, i) => i + 11).map(size => <option value={size} key={size}>{size} px</option>)}
-          </select>
-        </label>
+    </section>
+    <section className="appearance-block">
+      <div className="appearance-block-head"><h2>Code</h2><span>Also in the editor and terminal</span></div>
+      <div className="preference-group">
+        <div className="preference-row"><div className="preference-copy"><label htmlFor="appearance-code-font">Code font</label></div>
+          <select id="appearance-code-font" value={preferences.codeFont} onChange={event => onChange({ codeFont: event.target.value as AppearancePreferences['codeFont'] })}>
+            {Object.entries(codeFonts).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></div>
+        <SizeRow min={11} max={18} value={preferences.codeFontSize} onChange={codeFontSize => onChange({ codeFontSize })}>Code size</SizeRow>
+        <div className="preference-row"><div className="preference-copy"><label htmlFor="appearance-syntax">Syntax palette</label></div>
+          <select id="appearance-syntax" value={preferences.syntax} onChange={event => onChange({ syntax: event.target.value as AppearancePreferences['syntax'] })}>
+            {Object.entries(syntaxPresets).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></div>
+        <div className="preference-row preference-toggle"><div className="preference-copy"><label htmlFor="appearance-bold">Bold keywords</label></div>
+          <input id="appearance-bold" type="checkbox" role="switch" className="switch" checked={preferences.boldKeywords} onChange={event => onChange({ boldKeywords: event.target.checked })} /></div>
+        <div className="preference-row preference-toggle"><div className="preference-copy"><label htmlFor="appearance-italic">Italic comments</label></div>
+          <input id="appearance-italic" type="checkbox" role="switch" className="switch" checked={preferences.italicComments} onChange={event => onChange({ italicComments: event.target.checked })} /></div>
       </div>
-      <div className="appearance-emphasis">
-        <label><input type="checkbox" checked={preferences.boldKeywords} onChange={event => onChange({ boldKeywords: event.target.checked })} />Bold keywords</label>
-        <label><input type="checkbox" checked={preferences.italicComments} onChange={event => onChange({ italicComments: event.target.checked })} />Italic comments</label>
-      </div>
-    </div>
-  </section>;
+    </section>
+  </div>;
 }
 
-export function AppearanceSettings({ preferences, theme, onChange, onReset, saveError }: AppearanceProps & {
-  onReset: () => void; saveError: string;
-}) {
-  const [beforeReset, setBeforeReset] = useState<AppearancePreferences | null>(null);
+const reducedBySystem = () => typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function LayoutTab({ preferences, onChange, onReplay }: Omit<Props, 'theme'> & { onReplay: () => void }) {
+  const [systemReduced, setSystemReduced] = useState(reducedBySystem);
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const media = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const sync = () => setSystemReduced(media.matches);
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, []);
+  const still = preferences.motion === 'reduced' || systemReduced;
+  return <div className="appearance-columns">
+    <section className="appearance-block">
+      <div className="appearance-block-head"><h2>Layout</h2></div>
+      <div className="preference-group">
+        <Choice options={[['comfortable', 'Comfortable'], ['compact', 'Compact']]} value={preferences.density} onChange={density => onChange({ density })}>Interface density</Choice>
+        <Choice options={[['standard', 'Standard'], ['wide', 'Wide'], ['full', 'Full']]} value={preferences.chatWidth} onChange={chatWidth => onChange({ chatWidth })}>Chat width</Choice>
+      </div>
+    </section>
+    <section className="appearance-block">
+      <div className="appearance-block-head"><h2>Motion</h2>
+        <button type="button" className="appearance-link" disabled={still} onClick={() => { if (!prefersReducedMotion()) onReplay(); }}><Play size={12} aria-hidden="true" />Replay animation</button></div>
+      <div className="preference-group">
+        <Choice options={[['ribbon', 'Ribbon'], ['pulse', 'Dot']]} value={preferences.thinking} onChange={thinking => onChange({ thinking })}>Thinking indicator</Choice>
+        <Choice options={[['fast', 'Fast'], ['standard', 'Standard'], ['slow', 'Slow']]} value={preferences.motionSpeed} onChange={motionSpeed => { onChange({ motionSpeed }); if (!still) onReplay(); }}>Animation speed</Choice>
+        <div className="preference-row preference-toggle">
+          <div className="preference-copy"><label htmlFor="appearance-motion">Reduce motion</label><p id="motion-help">{systemReduced ? 'Your device already asks for less motion.' : 'Keep everything still.'}</p></div>
+          <input id="appearance-motion" type="checkbox" role="switch" className="switch" aria-describedby="motion-help" checked={preferences.motion === 'reduced'}
+            onChange={event => onChange({ motion: event.target.checked ? 'reduced' : 'system' })} />
+        </div>
+      </div>
+    </section>
+  </div>;
+}
+
+export function AppearanceSettings({ preferences, theme, onChange, onReset, saveError }: Props & { onReset: () => void; saveError: string }) {
+  const [tab, setTab] = useState<Tab>('theme');
+  const [replay, setReplay] = useState(0);
+  const [undo, setUndo] = useState<{ before: AppearancePreferences; text: string } | null>(null);
+  /** The change that offered the undo. Any later one takes the offer back. */
+  const offered = useRef(false);
+  const tabList = useRef<HTMLDivElement>(null);
   const isDefault = (Object.keys(defaultAppearance) as (keyof AppearancePreferences)[]).every(key =>
     key === 'lightColors' || key === 'darkColors' ? Object.keys(preferences[key]).length === 0 : preferences[key] === defaultAppearance[key]);
   useEffect(() => {
-    if (!isDefault) setBeforeReset(null);
-  }, [isDefault]);
+    if (offered.current) offered.current = false;
+    else setUndo(null);
+  }, [preferences]);
+
+  function offerUndo(text: string, apply: () => void) {
+    offered.current = true;
+    setUndo({ before: preferences, text });
+    apply();
+  }
+  function moveTab(event: KeyboardEvent) {
+    const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+    if (!step) return;
+    event.preventDefault();
+    const next = tabs[(tabs.findIndex(([id]) => id === tab) + step + tabs.length) % tabs.length][0];
+    setTab(next);
+    tabList.current?.querySelector<HTMLButtonElement>(`[data-tab="${next}"]`)?.focus();
+  }
 
   return <div className="settings-page appearance-settings">
-    <div className="page-heading">
-      <div className="appearance-studio-title">
-        <h1>Appearance</h1>
-        <button type="button" className="secondary" disabled={isDefault && !saveError} onClick={() => {
-          if (!isDefault) setBeforeReset(preferences);
-          onReset();
-        }}><RotateCcw size={14} />Reset appearance</button>
+    <div className="page-heading appearance-heading">
+      <div><h1>Appearance</h1>
+        {undo ? <p role="status">{undo.text} <button type="button" className="appearance-link" onClick={() => { onChange(undo.before); setUndo(null); }}>Undo</button></p>
+          : <p>Changes apply at once and stay on this device.</p>}</div>
+      <div className="appearance-choice appearance-mode" role="group" aria-label="Light or dark">
+        {modes.map(({ value, label, icon: Icon }) => <button key={value} type="button" aria-label={`Use ${value} appearance`} aria-pressed={preferences.theme === value} onClick={() => onChange({ theme: value })}><Icon size={15} aria-hidden="true" />{label}</button>)}
       </div>
-      {beforeReset && isDefault
-        ? <p role="status">Restored defaults. <button type="button" className="appearance-undo"
-          onClick={() => { onChange(beforeReset); setBeforeReset(null); }}>Undo reset</button></p>
-        : !saveError && <p>Changes apply immediately and are saved on this device.</p>}
     </div>
     {saveError && <p className="appearance-save-error" role="alert">{saveError}</p>}
-    <div className="appearance-studio">
-      <div>
-        <ThemeSettings preferences={preferences} theme={theme} onChange={onChange} />
-        <GlossinessSettings preferences={preferences} onChange={onChange} />
+    <AppearancePreview theme={theme} codeFirst={tab === 'text'} run={`${replay}-${preferences.motionSpeed}`} />
+    <div className="appearance-tabs">
+      <div ref={tabList} role="tablist" aria-label="Appearance" onKeyDown={moveTab}>
+        {tabs.map(([id, label]) => <button key={id} type="button" role="tab" data-tab={id} id={`appearance-tab-${id}`} aria-selected={tab === id} aria-controls="appearance-panel" tabIndex={tab === id ? 0 : -1} onClick={() => setTab(id)}>{label}</button>)}
       </div>
-      <LivePreview theme={theme} />
-      <div className="appearance-details">
-        <CodeSettings preferences={preferences} onChange={onChange} />
-        <PaletteStudio preferences={preferences} theme={theme} onChange={onChange} />
-        <section className="preference-section" aria-labelledby="appearance-text-heading">
-          <div className="preference-section-heading"><h2 id="appearance-text-heading"><Type size={17} aria-hidden="true" />Text &amp; readability</h2></div>
-          <div className="preference-group">
-            <div className="preference-row"><div className="preference-copy"><label htmlFor="appearance-font">Chat font</label><p>Applies to messages and the composer.</p></div><select id="appearance-font" value={preferences.chatFont} onChange={event => onChange({ chatFont: event.target.value as AppearancePreferences['chatFont'] })}><option value="plex">IBM Plex Sans</option><option value="system">System font</option><option value="serif">IBM Plex Serif</option></select></div>
-            <div className="preference-row"><div className="preference-copy"><label htmlFor="appearance-text-size">Text size</label></div><div className="appearance-range"><input id="appearance-text-size" type="range" min="12" max="20" step="1" value={preferences.chatFontSize} aria-valuetext={`${preferences.chatFontSize} pixels`} onChange={event => onChange({ chatFontSize: Number(event.target.value) })} /><output htmlFor="appearance-text-size">{preferences.chatFontSize} px</output></div></div>
-          </div>
-        </section>
-
-        <section className="preference-section" aria-labelledby="appearance-layout-heading">
-          <div className="preference-section-heading"><h2 id="appearance-layout-heading"><LayoutPanelLeft size={17} aria-hidden="true" />Layout</h2></div>
-          <div className="preference-group">
-            <div className="preference-row"><div className="preference-copy"><label htmlFor="appearance-density">Interface density</label></div><select id="appearance-density" value={preferences.density} onChange={event => onChange({ density: event.target.value as AppearancePreferences['density'] })}><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select></div>
-            <div className="preference-row"><div className="preference-copy"><label htmlFor="appearance-width">Chat width</label></div><select id="appearance-width" value={preferences.chatWidth} onChange={event => onChange({ chatWidth: event.target.value as AppearancePreferences['chatWidth'] })}><option value="standard">Standard</option><option value="wide">Wide</option><option value="full">Full width</option></select></div>
-          </div>
-        </section>
-
-        <section className="preference-section" aria-labelledby="appearance-motion-heading">
-          <div className="preference-section-heading"><h2 id="appearance-motion-heading"><Play size={17} aria-hidden="true" />Motion</h2></div>
-          <div className="preference-group">
-            <div className="preference-row">
-              <div className="preference-copy"><label htmlFor="appearance-thinking">Thinking indicator</label></div>
-              <select id="appearance-thinking" value={preferences.thinking} onChange={event => onChange({ thinking: event.target.value as AppearancePreferences['thinking'] })}>
-                <option value="ribbon">Flowing ribbon</option><option value="pulse">Pulsing dot</option>
-              </select>
-            </div>
-            <div className="preference-row preference-toggle">
-              <div className="preference-copy">
-                <label htmlFor="appearance-motion">Reduce motion</label>
-                <p id="motion-help">Keep animations still even when your device allows motion.</p>
-              </div>
-              <input id="appearance-motion" type="checkbox" role="switch" className="switch"
-                aria-describedby="motion-help" checked={preferences.motion === 'reduced'}
-                onChange={event => onChange({ motion: event.target.checked ? 'reduced' : 'system' })} />
-            </div>
-            <div className="preference-row">
-              <div className="preference-copy"><label htmlFor="appearance-motion-speed">Animation speed</label></div>
-              <select id="appearance-motion-speed" value={preferences.motionSpeed} onChange={event => onChange({ motionSpeed: event.target.value as AppearancePreferences['motionSpeed'] })}>
-                <option value="fast">Fast</option><option value="standard">Standard</option><option value="slow">Slow</option>
-              </select>
-            </div>
-          </div>
-          <MotionPreview motion={preferences.motion} speed={preferences.motionSpeed} />
-        </section>
-
-      </div>
+      <button type="button" className="appearance-link" disabled={isDefault && !saveError} onClick={() => isDefault ? onReset() : offerUndo('Restored defaults.', onReset)}><RotateCcw size={13} aria-hidden="true" />Reset appearance</button>
     </div>
-    <HomeWallpaperSettings preferences={preferences} onChange={onChange} />
+    <div id="appearance-panel" role="tabpanel" aria-labelledby={`appearance-tab-${tab}`} className="appearance-panel">
+      {tab === 'theme' && <ThemeTab preferences={preferences} theme={theme} onChange={onChange} onLook={id => offerUndo(`${looks[id].label} applied.`, () => onChange(lookPatch(id)))} />}
+      {tab === 'background' && <BackgroundTab preferences={preferences} onChange={onChange} />}
+      {tab === 'text' && <TextTab preferences={preferences} onChange={onChange} />}
+      {tab === 'layout' && <LayoutTab preferences={preferences} onChange={onChange} onReplay={() => setReplay(value => value + 1)} />}
+    </div>
   </div>;
 }

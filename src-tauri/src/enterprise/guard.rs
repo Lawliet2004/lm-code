@@ -69,6 +69,7 @@ fn class(call: &ToolCall<'_>) -> Class {
     let list = match name.strip_prefix("workspace_").unwrap_or(name) {
         "list_files" | "read_file" | "read_files" | "outline" | "glob_files" | "search_content"
         | "search_files" | "semantic_search" | "file_info" | "list_tree" | "document_inspect" | "document_read"
+        | "media_inspect"
         | "view_image" | "notebook_read" | "project_inspect" | "file_read" | "file_search"
         | "open_preview" => {
             vec![FileRead]
@@ -541,6 +542,29 @@ pub fn connector(name: &str, url: &str) -> Result<(), String> {
     refuse(&snapshot, &rules, decision, "connector.blocked", name)
 }
 
+/// Fetching a program or a list the user asked for.
+pub fn download(name: &str, host: &str) -> Result<(), String> {
+    let Some(snapshot) = super::current() else {
+        return Ok(());
+    };
+    let rules = snapshot.rules(context().workspace.as_deref());
+    let hosts = [host.to_string()];
+    let decision = rules.policy.tool(ToolRequest {
+        name,
+        category: ToolCategory::Network,
+        command: None,
+        hosts: &hosts,
+        connector: None,
+        plugin: None,
+        skill: None,
+        paths: &[],
+        access: PathAccess::Read,
+        trusted_read: false,
+        level: Level::Public,
+    });
+    refuse(&snapshot, &rules, decision, "download.blocked", host)
+}
+
 /// The user started this, which is the approval an "ask" rule wants.
 fn refuse(
     snapshot: &Snapshot,
@@ -576,7 +600,7 @@ pub fn command(name: &str, args: &Value) -> Result<(), String> {
         "install_skill" => Skill,
         "set_skill_active" if args["active"] != false => Skill,
         "save_plugin" | "install_plugin_bundle" => Plugin,
-        "save_local_connector" => Mcp,
+        "save_local_connector" | "save_remote_connector" => Mcp,
         "save_hooks"
             if args["hooks"]
                 .as_array()
@@ -598,17 +622,35 @@ pub fn command(name: &str, args: &Value) -> Result<(), String> {
             let action = args["request"]["action"].as_str().unwrap_or_default();
             if action.starts_with("gh") {
                 Integration
-            } else if matches!(action, "history" | "commitDiff") {
+            } else if matches!(action, "history" | "commitDiff" | "hostInfo") {
                 GitRead
             } else {
                 GitWrite
             }
         }
-        "enter_conversation_worktree" => GitWrite,
+        "enter_conversation_worktree" | "repository_clone" => GitWrite,
+        // It creates a repository on a server and pushes to it.
+        "repository_publish" => {
+            feature(GitWrite)?;
+            Integration
+        }
+        "source_connections"
+            if !matches!(args["request"]["action"].as_str(), Some("list" | "disconnect" | "unbind")) =>
+        {
+            Integration
+        }
         "editor_read"
         | "editor_read_media"
         | "editor_read_pdf_text"
         | "editor_preview_file"
+        | "media_open"
+        | "media_preview"
+        | "media_thumbnail"
+        | "media_strip"
+        | "media_frame"
+        | "media_loudness"
+        | "media_export"
+        | "media_save_edit"
         | "open_in_editor"
         | "open_workspace_path"
         | "workspace_inspect" => {
@@ -842,6 +884,16 @@ mod tests {
     }
 
     #[test]
+    fn accounts_can_be_removed_but_not_added_without_integrations() {
+        let _policy = policy(json!({"tools":{"categories":{"integration":"deny"}}}));
+        for (action, refused) in [("connect", true), ("owners", true), ("list", false), ("disconnect", false)] {
+            let args = json!({"request":{"action":action}});
+            assert_eq!(command("source_connections", &args).is_err(), refused, "{action}");
+        }
+        assert!(command("repository_publish", &json!({"root":"/work","request":{}})).is_err());
+    }
+
+    #[test]
     fn commands_from_the_window_follow_the_same_rules() {
         let open = json!({"root":"/work","path":"a.txt"});
         assert!(command("terminal_open", &open).is_ok());
@@ -865,6 +917,9 @@ mod tests {
             "workspace_git_action",
             json!({"root":"/work","request":{"action":"history"}})
         ));
+        assert!(blocked("repository_publish", json!({"root":"/work","request":{}})));
+        assert!(blocked("repository_clone", json!({"url":"https://github.com/a/b"})));
+        assert!(!blocked("source_connections", json!({"request":{"action":"connect"}})));
         assert!(blocked(
             "editor_read",
             json!({"root":"/work","path":"deep/.env"})

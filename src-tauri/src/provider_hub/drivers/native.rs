@@ -51,6 +51,9 @@ pub(crate) struct Rpc {
     buf: Vec<u8>,
     id: u64,
     cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    /// The last command list an ACP agent announced, which can come before the
+    /// answer to the request that opened its session.
+    pub announced: Option<Value>,
 }
 
 impl Rpc {
@@ -68,6 +71,9 @@ impl Rpc {
         cmd.current_dir(&invocation.cwd).args(&invocation.args);
         for key in &invocation.env_removals {
             cmd.env_remove(key);
+        }
+        if let Some(path) = crate::provider_hub::process::path_with(&invocation.executable) {
+            cmd.env("PATH", path);
         }
         cmd.envs(invocation.env_vars.iter().map(|(k, v)| (k, v)));
         Self::spawn(cmd, label)
@@ -129,6 +135,7 @@ impl Rpc {
             buf: vec![],
             id: 0,
             cancel: None,
+            announced: None,
         })
     }
 
@@ -162,17 +169,27 @@ impl Rpc {
     }
 
     pub async fn next(&mut self) -> Result<Value, String> {
-        read_json_line(&mut self.reader, &mut self.buf)
+        let message = read_json_line(&mut self.reader, &mut self.buf)
             .await?
-            .ok_or_else(|| "Agent disconnected before completing the request.".to_owned())
+            .ok_or_else(|| "Agent disconnected before completing the request.".to_owned())?;
+        let update = &message["params"]["update"];
+        if update["sessionUpdate"] == "available_commands_update" {
+            self.announced = Some(update.clone());
+        }
+        Ok(message)
     }
 
     // Server-initiated requests have their own ID namespace. Never let one
     // impersonate an outstanding client response or hang setup indefinitely.
     pub async fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.call_within(method, params, Duration::from_secs(45)).await
+    }
+
+    /// For requests that wait for a download or for the user.
+    pub async fn call_within(&mut self, method: &str, params: Value, limit: Duration) -> Result<Value, String> {
         let mut cancel = self.cancel.clone();
         let id = self.request(method, params).await?;
-        tokio::time::timeout(Duration::from_secs(45), async {
+        tokio::time::timeout(limit, async {
             loop {
                 let mut msg = if let Some(rx) = cancel.as_mut() {
                     if *rx.borrow() {
@@ -378,6 +395,22 @@ impl<'a> Turn<'a> {
             None,
             None,
         )
+    }
+
+    /// The user corrected this turn, and the agent has it.
+    pub fn steered(&self, text: &str) {
+        if let Ok(store) = self.ctx.state.database() {
+            emit_session_event(
+                &store,
+                self.ctx.conversation_id,
+                Some(&self.ctx.run.id),
+                Some("external_harness"),
+                None,
+                "turn_steered",
+                json!({"content":text}),
+                false,
+            );
+        }
     }
 
     /// The prompt is with the agent. Until now the turn was only starting it.

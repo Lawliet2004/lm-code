@@ -100,13 +100,7 @@ pub async fn context_preflight(
         Err(error) => return Ok(unavailable_preflight(error)),
     };
     let frozen = frozen_system_for(&plan);
-    let volatile = crate::prompt::volatile_scratchpad(&plan.injections);
-    let messages = crate::prompt::build_turn_messages(
-        &frozen,
-        &plan.history,
-        volatile.as_deref(),
-        &plan.draft_message,
-    );
+    let messages = build_turn_messages(&plan);
     let without_scratchpad =
         crate::prompt::build_turn_messages(&frozen, &plan.history, None, &plan.draft_message);
     let prefix = crate::prompt::cache_prefix(&without_scratchpad);

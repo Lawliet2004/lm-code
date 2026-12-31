@@ -26,6 +26,65 @@ pub(super) fn message_text(column: &str, with_files: bool) -> String {
     )
 }
 
+/// A message as another model should read it, without attachment data.
+pub(crate) struct ThreadText {
+    pub id: String,
+    pub role: String,
+    pub text: String,
+    pub status: String,
+    pub has_files: bool,
+}
+
+impl Store {
+    /// Bound follow-up hints to visible user text in this thread. No files or tool output.
+    pub(crate) fn previous_topic(&self, conversation: &str) -> Result<Option<String>> {
+        let sql = format!("SELECT substr({}, 1, 480) FROM messages WHERE conversation_id=?1 AND role='user' ORDER BY created_at DESC,rowid DESC LIMIT 4", message_text("content", false));
+        let mut statement = self.connection.prepare(&sql).map_err(db_error)?;
+        let rows = statement
+            .query_map([conversation], |row| row.get::<_, String>(0))
+            .map_err(db_error)?;
+        for row in rows {
+            let text = row.map_err(db_error)?;
+            if !text.trim().is_empty() && !crate::retrieval::recall::follow_up(&text) {
+                return Ok(Some(text));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The messages of a thread that follow one of them, or all of them when it
+    /// is unknown.
+    pub(crate) fn thread_text_after(
+        &self,
+        conversation: &str,
+        after: Option<&str>,
+    ) -> Result<Vec<ThreadText>> {
+        let sql = format!(
+            "SELECT id, role, {}, status, role='user' AND substr(content,1,{})='{ATTACHMENTS}' FROM messages
+             WHERE conversation_id=?1 AND (created_at,rowid) > (
+               coalesce((SELECT created_at FROM messages WHERE id=?2 AND conversation_id=?1),-1),
+               coalesce((SELECT rowid FROM messages WHERE id=?2 AND conversation_id=?1),-1))
+             ORDER BY created_at, rowid",
+            message_text("content", false),
+            ATTACHMENTS.len()
+        );
+        let mut statement = self.connection.prepare(&sql).map_err(db_error)?;
+        let rows = statement
+            .query_map(params![conversation, after], |row| {
+                Ok(ThreadText {
+                    id: row.get(0)?,
+                    role: row.get(1)?,
+                    text: row.get(2)?,
+                    status: row.get(3)?,
+                    has_files: row.get(4)?,
+                })
+            })
+            .map_err(db_error)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(db_error)
+    }
+}
+
 /// Removes the index and its triggers. The next search builds them again.
 pub(crate) const DROP_INDEX: &str = "DROP TRIGGER IF EXISTS message_search_add;
     DROP TRIGGER IF EXISTS message_search_remove;

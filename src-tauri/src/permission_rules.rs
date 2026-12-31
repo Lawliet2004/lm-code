@@ -122,9 +122,11 @@ pub struct RuleSet {
 
 impl RuleSet {
     pub(crate) fn allows_unattended(&self, alias: &str) -> bool {
-        let last = self.rules.iter().rev().find(|r| {
-            r.action == Action::Tool && tool_matches(&r.resource, alias)
-        });
+        let last = self
+            .rules
+            .iter()
+            .rev()
+            .find(|r| r.action == Action::Tool && tool_matches(&r.resource, alias));
         !matches!(last.map(|r| r.effect), Some(Effect::Ask | Effect::Deny))
     }
 
@@ -492,9 +494,10 @@ pub(crate) fn decide_for_agent_tool(
             Err(reason) => return Decision::Deny(reason),
         };
         // A rule about this tool itself still counts.
-        let own = rules.rules.iter().rev().find(|rule| {
-            rule.action == Action::Tool && tool_matches(&rule.resource, &tool.alias)
-        });
+        let own =
+            rules.rules.iter().rev().find(|rule| {
+                rule.action == Action::Tool && tool_matches(&rule.resource, &tool.alias)
+            });
         let mut result = match own.map(|rule| rule.effect) {
             Some(Effect::Deny) => Decision::Deny(deny_reason(Action::Tool, &tool.alias)),
             Some(Effect::Ask) => Decision::Ask,
@@ -656,6 +659,7 @@ pub fn classify(alias: &str, args: &Value) -> (Action, String) {
         | "workspace_list_files"
         | "workspace_document_inspect"
         | "workspace_document_read"
+        | "workspace_media_inspect"
         | "workspace_view_image"
         | "workspace_create_directory"
         | "workspace_write_file_base64"
@@ -803,9 +807,36 @@ fn tool_matches(pattern: &str, alias: &str) -> bool {
     if pattern == alias {
         return true;
     }
-    match pattern.strip_suffix('*') {
+    let found = match pattern.strip_suffix('*') {
         Some(prefix) => alias.starts_with(prefix),
         None => false,
+    };
+    found || written_with_the_whole_id(pattern, alias)
+}
+
+/// Names of local servers once held the server's whole id. A rule saved then,
+/// above all a deny, has to keep working for the shorter names.
+fn written_with_the_whole_id(pattern: &str, alias: &str) -> bool {
+    const SERVER: usize = "local_01234567".len();
+    const ID: &str = "_hhhh_hhhh_hhhh_hhhhhhhhhhhh";
+    let prefix = pattern.strip_suffix('*').unwrap_or(pattern);
+    if !prefix.is_ascii() || !prefix.starts_with("local_") || prefix.len() < SERVER + 5 {
+        return false;
+    }
+    let (server, rest) = prefix.split_at(SERVER);
+    let whole = rest.bytes().zip(ID.bytes()).all(|(have, want)| match want {
+        b'h' => have.is_ascii_hexdigit(),
+        _ => have == b'_',
+    });
+    let Some(tool) = alias.strip_prefix(server).filter(|_| whole) else {
+        return false;
+    };
+    match rest.get(ID.len()..).unwrap_or_default() {
+        // An exact name ends with the same checksum of the server and tool.
+        exact if prefix.len() == pattern.len() => {
+            exact.len() > 17 && tool.ends_with(&exact[exact.len() - 17..])
+        }
+        start => tool.starts_with(start),
     }
 }
 
@@ -1178,6 +1209,37 @@ mod tests {
     }
 
     #[test]
+    fn rules_for_local_servers_survive_the_shorter_names() {
+        let id = "local-816d9dfb-0ea5-412d-bd81-88fead52bc0d";
+        let alias = crate::connectors::tool_alias(id, "generate_image");
+        let digest = alias.rsplit('_').next().unwrap();
+        for pattern in [
+            format!("local_816d9dfb_0ea5_412d_bd81_88fead52bc0d_gene_{digest}"),
+            "local_816d9dfb_0ea5_412d_bd81_88fead52bc0d_*".into(),
+            "local_816d9dfb_0ea5_412d_bd81_88fead52bc0d*".into(),
+            "local_816d9dfb_0ea5_412d_bd81_88fead52bc0d_gen*".into(),
+            "local_816d9dfb_0ea5*".into(),
+            "local_816d9dfb_*".into(),
+            alias.clone(),
+        ] {
+            assert!(tool_matches(&pattern, &alias), "{pattern}");
+        }
+        for pattern in [
+            "local_816d9dfb_0ea5_412d_bd81_88fead52bc0d_gene_0000000000000000",
+            "local_816d9dfb_0ea5_412d_bd81_88fead52bc0d_delete*",
+            "local_00000000_0ea5_412d_bd81_88fead52bc0d_*",
+            "local_816d9dfb_make*",
+            "local_execute_command",
+        ] {
+            assert!(!tool_matches(pattern, &alias), "{pattern}");
+        }
+        assert!(!tool_matches(
+            "local_816d9dfb_0ea5*",
+            "local_execute_command"
+        ));
+    }
+
+    #[test]
     fn tool_patterns_match_the_alias_or_a_trailing_wildcard() {
         assert!(tool_matches("shell_run", "shell_run"));
         assert!(!tool_matches("shell_run", "shell_run_all"));
@@ -1462,6 +1524,7 @@ mod tests {
             "workspace_list_files",
             "workspace_document_inspect",
             "workspace_document_read",
+            "workspace_media_inspect",
             "workspace_view_image",
             "file_write",
             "file_read",

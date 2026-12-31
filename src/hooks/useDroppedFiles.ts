@@ -1,5 +1,6 @@
 import { useCallback, useRef, type Dispatch, type SetStateAction } from 'react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
+import type { AttachContext } from '../lib/quotes';
 import { composeMessage, droppedItemToAttachment, readAttachment, type Attachment } from '../lib/attachments';
 import { deliverToDropTarget } from '../lib/dropTargets';
 import type { WorkspaceIndex } from '../lib/types';
@@ -26,6 +27,8 @@ interface DropActions {
   openProject: (id: string) => void;
   /** A new thread gained a folder, so its coding tools apply. */
   useWorkspaceTools: () => void;
+  /** Names a file in the draft. Returns a problem, if there is one. */
+  attachContext: AttachContext;
 }
 
 /** Files attach to the open draft. Folders open as a workspace or join the projects. */
@@ -73,10 +76,13 @@ export function useDroppedFiles(context: DropContext, actions: DropActions) {
       const directories: { path: string; name: string }[] = [];
       const attachments: Attachment[] = [];
       const errors: string[] = [];
+      const references: { path: string; name: string }[] = [];
 
       for (const item of items) {
         if (item.kind === 'directory') {
           directories.push({ path: item.path, name: item.name });
+        } else if (item.kind === 'reference') {
+          references.push({ path: item.path, name: item.name });
         } else if (item.kind === 'error') {
           errors.push(item.message);
         } else {
@@ -159,11 +165,17 @@ export function useDroppedFiles(context: DropContext, actions: DropActions) {
         if (limitErr) errors.push(limitErr);
       }
 
+      if (references.length) {
+        const problem = latest.current.actions.attachContext(references.map(item => item.path).join('\n'));
+        if (problem) errors.push(problem);
+        else notices.push(references.length === 1 ? `Added the path of ${references[0].name} to your draft.` : `Added ${references.length} file paths to your draft.`);
+      }
+
       latest.current.actions.updateRun(owner, {
         error: errors.length ? errors.join(' ') : '',
         ...(notices.length ? { notice: notices.join(' ') } : {}),
       });
-      if (attachments.length || (directories.length && target.zone !== 'sidebar') || errors.length) {
+      if (attachments.length || references.length || (directories.length && target.zone !== 'sidebar') || errors.length) {
         latest.current.actions.showChat();
       }
     } catch (e) {

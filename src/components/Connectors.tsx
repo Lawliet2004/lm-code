@@ -82,14 +82,14 @@ export function Connectors() {
     catch (e) { setError(errorMessage(e)); }
     finally { setPending(''); }
   }
-  const filtered = items.filter(item => `${item.id} ${item.description}`.toLowerCase().includes(query.toLowerCase()));
+  const filtered = items.filter(item => `${item.name ?? item.id} ${item.description}`.toLowerCase().includes(query.toLowerCase()));
   return <div className="settings-page catalog-page">
     <div className="page-heading"><h1>Connectors</h1><p>Connect your accounts and discover the tools they provide.</p></div>
     <div className="catalog-toolbar"><label className="search-field"><Search size={16} /><input type="search" aria-label="Search connectors" placeholder="Search connectors…" value={query} onChange={e => setQuery(e.target.value)} /></label><span>{filtered.length} connectors</span></div>
     <p className="catalog-notice">Credentials are encrypted on this device. Opening Tools or Connectors reconnects saved services. API threads reconnect only the services you select. Connected agents manage their own tools. Disconnect a service to keep it off. Remote services receive tool arguments when you run a tool.</p>
     {tasks.length>0 && <section aria-label="Delegated tasks"><h2>Delegated tasks</h2>
       {tasks.map(task=><div key={JSON.stringify([task.server,task.id])}>
-        <span style={{ overflowWrap: 'anywhere' }}>{items.find(item => item.id === task.server && item.authType === 'local')?.description || task.server} · {task.tool} · {task.id} </span>
+        <span style={{ overflowWrap: 'anywhere' }}>{items.find(item => item.id === task.server)?.name || items.find(item => item.id === task.server && item.authType === 'local')?.description || task.server} · {task.tool} · {task.id} </span>
         <button className="secondary" disabled={!!pending} onClick={()=>void checkTask('check',task.server,task.id)}>Check result</button>
         <button className="secondary" disabled={!!pending} onClick={()=>void checkTask('cancel',task.server,task.id)}>Cancel task</button>
       </div>)}
@@ -98,7 +98,7 @@ export function Connectors() {
     <LocalConnectorForm key={editing?.id ?? 'new'} initial={editing} onCancel={editing ? () => setEditing(undefined) : undefined} onSaved={async () => { setEditing(undefined); setItems(await api.listConnectors()); }} />
     {error && <p role="alert" className="error-banner">{error}</p>}
     <div className="catalog-list">{filtered.map(item => <details className="catalog-item" key={item.id}>
-      <summary><span className="catalog-icon"><Plug size={18} /></span><span><strong>{item.authType === 'local' ? item.description : item.id.split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ')}</strong><small>{item.authType === 'local' ? 'Local MCP server' : item.description}</small></span><small>{item.connected ? `${item.tools.length} tools` : 'Not connected'}</small></summary>
+      <summary><span className="catalog-icon"><Plug size={18} /></span><span><strong>{item.name ?? (item.authType === 'local' ? item.description : item.id.split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' '))}</strong><small>{item.authType === 'local' ? 'Local MCP server' : item.id.startsWith('custom-') ? 'Added by you' : item.description}</small></span><small>{item.connected ? `${item.tools.length} tools` : 'Not connected'}</small></summary>
       <div className="catalog-detail">{item.authType === 'local' ? <p>Connect launches this program with your account's file and network permissions. Disconnect stops its process tree.</p> : <><span>MCP service</span><code>{item.url}</code><small>{item.authType === 'oauth' ? 'OAuth sign-in with automatic registration; tokens refresh, expire, revoke, and reconnect through the same flow.' : item.authType === 'apiKey' ? 'Bearer API token stored encrypted; replace or forget it here. It is sent only to this service endpoint.' : 'Public endpoint; no account credential is stored. Arguments you approve are still sent to this service.'}</small></>}
         {item.connectionError && <p className="error-banner" role="alert">Could not reconnect: {item.connectionError}</p>}
         <form onSubmit={event => { event.preventDefault(); void connect(item, item.authType === 'oauth' && !item.hasCredential); }}>

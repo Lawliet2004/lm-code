@@ -79,6 +79,7 @@ pub fn parse_grok_models_output(raw: &str) -> (Option<ProviderAuthStatus>, Vec<P
             || lower.contains("run `grok login`")
         {
             auth = Some(ProviderAuthStatus {
+                methods: vec![],
                 status: "unauthenticated".into(),
                 usage_label: None,
                 usage_windows: Vec::new(),
@@ -99,6 +100,7 @@ pub fn parse_grok_models_output(raw: &str) -> (Option<ProviderAuthStatus>, Vec<P
                 "Grok account".to_string()
             };
             auth = Some(ProviderAuthStatus {
+                methods: vec![],
                 status: "authenticated".into(),
                 usage_label: None,
                 usage_windows: Vec::new(),
@@ -185,6 +187,7 @@ fn fallback_auth_presence(
     // A stray env var or auth.json file is NOT proof of a live login. Only the
     // official `grok` CLI status/models probe counts.
     ProviderAuthStatus {
+        methods: vec![],
         status: "unauthenticated".into(),
         hint: "Could not confirm Grok login. Click Authorize or run `grok login`.".into(),
         ..Default::default()
