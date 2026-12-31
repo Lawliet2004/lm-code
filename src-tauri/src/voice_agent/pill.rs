@@ -106,13 +106,15 @@ pub fn ensure_pill_window(app: &AppHandle, config: &PillConfig) -> Result<(), St
     .title("LM Code Voice Agent")
     .inner_size(f64::from(w), f64::from(h))
     .decorations(false)
-    .transparent(true)
     .always_on_top(true)
     .skip_taskbar(true)
     .focused(false)
     .resizable(true)
     .visible(false)
     .shadow(false);
+    // Tauri offers transparent windows on macOS only with its private API feature.
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.transparent(true);
 
     let window = builder
         .build()
