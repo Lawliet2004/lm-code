@@ -547,8 +547,9 @@ pub(crate) fn live_detection_env() -> DetectionEnv {
 
     #[allow(unused_mut)]
     let mut desktop_dirs = Vec::new();
-    #[allow(unused_mut)]
-    let mut desktop_seen = HashSet::new();
+    // Only Linux fills this set, so its type cannot be inferred elsewhere.
+    #[allow(unused_mut, unused_variables)]
+    let mut desktop_seen: HashSet<PathBuf> = HashSet::new();
     #[allow(unused_mut)]
     let mut mac_app_dirs = Vec::new();
     #[allow(unused_mut)]

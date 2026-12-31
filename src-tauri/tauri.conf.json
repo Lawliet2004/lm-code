@@ -44,6 +44,9 @@
     ],
     "resources": [
       "resources/automation/licenses/*"
-    ]
+    ],
+    "macOS": {
+      "minimumSystemVersion": "13.4"
+    }
   }
 }
