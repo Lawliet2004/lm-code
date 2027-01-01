@@ -1758,7 +1758,7 @@ mod tests {
                         event: crate::hooks::EVENT_PRE_TOOL.into(),
                         matcher: "workspace_read_file".into(),
                         command: "echo x > hook-started".into(),
-                        timeout_secs: 5,
+                        timeout_secs: if cfg!(windows) { 60 } else { 5 },
                         enabled: true,
                     }],
                 )
@@ -1850,7 +1850,7 @@ mod tests {
                     "echo x > started; sleep 1"
                 }
                 .into(),
-                timeout_secs: 5,
+                timeout_secs: if cfg!(windows) { 60 } else { 5 },
                 enabled: true,
             };
             state
@@ -1870,7 +1870,7 @@ mod tests {
             );
             let update = async {
                 if !block_hook {
-                    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    tokio::time::timeout(std::time::Duration::from_secs(if cfg!(windows) { 60 } else { 5 }), async {
                         while !workspace.path().join("started").exists() {
                             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                         }

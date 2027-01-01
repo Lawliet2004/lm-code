@@ -994,9 +994,7 @@ mod tests {
     #[tokio::test]
     async fn execution_passes_arguments_as_separate_argv_entries() {
         let directory = tempfile::tempdir().unwrap();
-        let Some(command) = shell("printf '%s\\n' \"$@\"") else {
-            return;
-        };
+        let command = if cfg!(windows) { vec!["cmd.exe".to_string(), "/C".into(), "echo".into()] } else { shell("printf '%s\\n' \"$@\"").unwrap() };
         write(
             directory.path(),
             "echoer",

@@ -54,10 +54,7 @@ impl Fixture {
                 instance.id = (*name).into();
                 instance.display_name = format!("Agent {name}");
                 instance.binary_path = cli.to_string_lossy().into_owned();
-                // Accounts of their own need the keyring of Linux.
-                if cfg!(target_os = "linux") {
-                    instance.home_path = dir.path().join(format!("home-{name}")).to_string_lossy().into_owned();
-                }
+                instance.home_path = dir.path().join(format!("home-{name}")).to_string_lossy().into_owned();
                 instance.approval_mode = (*mode).into();
                 instance
             })

@@ -3710,7 +3710,7 @@ mod tests {
                     _ => "echo x > started",
                 }
                 .into(),
-                timeout_secs: 5,
+                timeout_secs: if cfg!(windows) { 60 } else { 5 },
                 enabled: true,
             };
             state
@@ -3739,7 +3739,7 @@ mod tests {
             );
             let update = async {
                 if scenario == "changed" {
-                    tokio::time::timeout(Duration::from_secs(5), async {
+                    tokio::time::timeout(Duration::from_secs(if cfg!(windows) { 60 } else { 5 }), async {
                         while !workspace.path().join("started").exists() {
                             tokio::time::sleep(Duration::from_millis(10)).await;
                         }

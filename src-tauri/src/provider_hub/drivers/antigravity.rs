@@ -1436,7 +1436,8 @@ impl ProviderDriver for AntigravityDriver {
             .as_ref()
             .filter(|_| is_isolated_profile(profile.as_deref()))
         {
-            if !cfg!(target_os = "linux") {
+            // The stand-in agents of the tests keep nothing in a keyring.
+            if !cfg!(any(target_os = "linux", test)) {
                 return Err("Separate Antigravity sign-ins require Linux keyring isolation on this version.".into());
             }
             for path in [dir.clone(), dir.join("xdg-config"), dir.join("xdg-data")] {

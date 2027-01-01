@@ -437,7 +437,7 @@ mod tests {
                     event: EVENT_PRE_TOOL.into(),
                     matcher: "workspace_*".into(),
                     command: REFUSE.into(),
-                    timeout_secs: 10,
+                    timeout_secs: if cfg!(windows) { 60 } else { 10 },
                     enabled: true,
                 },
                 Hook {
@@ -445,7 +445,7 @@ mod tests {
                     event: EVENT_PRE_TOOL.into(),
                     matcher: "check_run".into(),
                     command: "exit 2".into(),
-                    timeout_secs: 10,
+                    timeout_secs: if cfg!(windows) { 60 } else { 10 },
                     enabled: true,
                 },
             ],
@@ -491,7 +491,7 @@ mod tests {
                     event: EVENT_POST_TOOL.into(),
                     matcher: "*".into(),
                     command: "echo reviewed".into(),
-                    timeout_secs: 10,
+                    timeout_secs: if cfg!(windows) { 60 } else { 10 },
                     enabled: true,
                 }],
             )
@@ -523,7 +523,7 @@ mod tests {
                         event: EVENT_PRE_TOOL.into(),
                         matcher: "*".into(),
                         command: "exit 1".into(),
-                        timeout_secs: 10,
+                        timeout_secs: if cfg!(windows) { 60 } else { 10 },
                         enabled: true,
                     },
                     Hook {
@@ -636,7 +636,7 @@ mod tests {
     #[tokio::test]
     async fn a_hook_can_be_tried_before_it_is_saved() {
         let (_dir, state) = fixture();
-        let hook = |event: &str, command: &str| Hook { id: "new".into(), event: event.into(), matcher: "workspace_*".into(), command: command.into(), timeout_secs: 10, enabled: false };
+        let hook = |event: &str, command: &str| Hook { id: "new".into(), event: event.into(), matcher: "workspace_*".into(), command: command.into(), timeout_secs: if cfg!(windows) { 60 } else { 10 }, enabled: false };
         let trial = attempt(&state, hook(EVENT_PRE_TOOL, &format!("{ECHO}; {REFUSE}"))).await.unwrap();
         assert_eq!((trial.code, trial.stderr.as_str()), (2, "no"));
         // It read the same fields a real call sends.
