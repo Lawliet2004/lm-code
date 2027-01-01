@@ -45,7 +45,7 @@ pub fn canonical(root: &str) -> Result<String, String> {
     if root.is_empty() {
         return Err("Choose a workspace.".into());
     }
-    std::fs::canonicalize(root)
+    dunce::canonicalize(root)
         .map(|p| p.to_string_lossy().into_owned())
         .map_err(|e| e.to_string())
 }
@@ -314,7 +314,7 @@ pub(crate) mod tests {
             )
             .unwrap();
             let observation_id = evidence["observationId"].as_str().unwrap();
-            let observation = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let observation = tokio::time::timeout(std::time::Duration::from_secs(if cfg!(windows) { 60 } else { 5 }), async {
                 loop {
                     if let Ok(value) = load(
                         &state.db_path,
@@ -333,7 +333,7 @@ pub(crate) mod tests {
             // Observation sealing precedes the final bounded pipe drain. A
             // terminal check also needs its final output, not just the source
             // observation record. Wait on process state without report polling.
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::time::timeout(std::time::Duration::from_secs(if cfg!(windows) { 60 } else { 5 }), async {
                 loop {
                     let page = state
                         .processes
@@ -398,7 +398,7 @@ pub(crate) mod tests {
         .value;
         let args = json!({"evidence_id":result["evidenceId"],"wait_ms":100});
         let mut report = Value::Null;
-        for _ in 0..20 {
+        for _ in 0..if cfg!(windows) { 400 } else { 20 } {
             report = crate::harness::execute(&ctx, "verification_report", args.clone())
                 .await
                 .unwrap()

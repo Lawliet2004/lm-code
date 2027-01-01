@@ -1438,6 +1438,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn vscode_insiders_desktop_entry_does_not_collide_with_vscode() {
         let temp = tempfile::tempdir().unwrap();

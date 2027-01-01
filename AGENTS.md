@@ -166,6 +166,8 @@ Tauri app: Rust backend in `src-tauri/`, React/TypeScript frontend in `src/`.
   fill the composer after the person saw the text. Never let one send, or change a setting.
 - Stacks are read from the branch names of open pull requests (`lib/pullStack.ts`), so they work
   on every host. Skip branches of forks. Changing a base branch needs the ability `changeBase`.
+- Programs start with an empty environment plus `execution::SYSTEM_ENV`. Add what a system
+  needs there, and nothing that can hold a key.
 - `command_line.rs` splits shell lines for permission rules. An allow rule needs every
   command of a line to match; an ask or deny rule needs one. Do not match whole lines again.
 - A key may be an `op://` reference (`secret_refs.rs`). Read it through `Vault::open`.
@@ -176,7 +178,8 @@ Tauri app: Rust backend in `src-tauri/`, React/TypeScript frontend in `src/`.
   includes it as a file. Profiles are in `browser_profiles.rs`. Guide: `docs/BROWSER.md`.
 - A guard must never be skipped quietly. Hooks that cannot be read, or cannot run in a
   moved folder, refuse the call. Rules hold for a folder under every name it has.
-- A project folder is stored resolved (`canonicalize`). Data folders may be behind a link.
+- A project folder is stored resolved. Use `dunce::canonicalize`, never the one of `std`: on
+  Windows that answers `\\?\C:\…`, which Git refuses. Data folders may be behind a link.
 - A thread window (`thread_windows.rs`, `src/lib/threadWindow.ts`) shows one
   conversation. App-wide work (saved workspace, settings, quitting, voice, pull
   request watches) stays in the main window. A thread is open for editing in one

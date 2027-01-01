@@ -731,8 +731,7 @@ impl SubagentRegistry {
         flag
     }
     fn slots_for(&self, db: &std::path::Path) -> Result<Arc<tokio::sync::Semaphore>, String> {
-        let key = db
-            .canonicalize()
+        let key = dunce::canonicalize(db)
             .map_err(|_| "Child admission needs an existing application database.".to_string())?;
         let mut slots = self
             .slots
@@ -3707,8 +3706,8 @@ mod tests {
                 matcher: "workspace_read_file".into(),
                 command: match scenario {
                     "veto" => "exit 2",
-                    "changed" => "printf x > started; sleep 1",
-                    _ => "printf x > started",
+                    "changed" => "echo x > started; sleep 1",
+                    _ => "echo x > started",
                 }
                 .into(),
                 timeout_secs: 5,

@@ -1115,7 +1115,7 @@ mod tests {
     #[test]
     fn spawn_session_starts_in_requested_directory_or_home() {
         let temp = tempfile::tempdir().unwrap();
-        let expected = std::fs::canonicalize(temp.path()).unwrap();
+        let expected = dunce::canonicalize(temp.path()).unwrap();
         let session = spawn_session(expected.to_str().unwrap(), 80, 24, Some("/bin/sh")).unwrap();
         session
             .input_tx
@@ -1194,7 +1194,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let sub = temp.path().join("nested-dir");
         std::fs::create_dir_all(&sub).unwrap();
-        let expected = std::fs::canonicalize(&sub).unwrap();
+        let expected = dunce::canonicalize(&sub).unwrap();
         let session =
             spawn_session(temp.path().to_str().unwrap(), 80, 24, Some("/bin/sh")).unwrap();
         let cmd = format!("cd '{}'\n", expected.to_str().unwrap());

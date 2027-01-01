@@ -382,8 +382,8 @@ pub async fn create(state: &AppState, conversation: &str, start: Start) -> R<Cre
     let checkout = git(&folder, &["rev-parse", "--show-toplevel"])
         .await
         .map_err(|_| "This project is not a Git repository, so it cannot have worktrees.")?;
-    let checkout = std::fs::canonicalize(checkout.trim()).map_err(|e| e.to_string())?;
-    let inside = std::fs::canonicalize(&folder)
+    let checkout = dunce::canonicalize(checkout.trim()).map_err(|e| e.to_string())?;
+    let inside = dunce::canonicalize(&folder)
         .map_err(|e| e.to_string())?
         .strip_prefix(&checkout)
         .map_err(|_| "This project's folder is outside its repository.")?
@@ -392,7 +392,7 @@ pub async fn create(state: &AppState, conversation: &str, start: Start) -> R<Cre
     // new worktree belongs to the project, not to the one it leaves.
     let from = start.base.clone().or_else(|| beside.as_ref().map(|item| item.branch.clone()));
     let repository = match &beside {
-        Some(item) => std::fs::canonicalize(&item.repository).map_err(|e| e.to_string())?,
+        Some(item) => dunce::canonicalize(&item.repository).map_err(|e| e.to_string())?,
         None => checkout,
     };
     let repository_text = repository.to_string_lossy().into_owned();
@@ -635,7 +635,7 @@ pub struct Repository {
 }
 
 fn same_place(a: &str, b: &str) -> bool {
-    a == b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(a, b)| a == b)
+    a == b || dunce::canonicalize(a).ok().zip(dunce::canonicalize(b).ok()).is_some_and(|(a, b)| a == b)
 }
 
 async fn overview(state: &AppState) -> R<Vec<Repository>> {
@@ -656,7 +656,7 @@ async fn overview(state: &AppState) -> R<Vec<Repository>> {
     .await;
     let mut seen = HashSet::new();
     let mut result: Vec<Repository> = Vec::new();
-    let resolved = |path: &str| std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+    let resolved = |path: &str| dunce::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
     let folders: Vec<(String, PathBuf)> = tasks
         .iter()
         .filter(|(_, task)| !task.side_chat && task.parent_thread.is_none() && task.trashed_at.is_none())

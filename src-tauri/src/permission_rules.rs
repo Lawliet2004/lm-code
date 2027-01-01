@@ -466,7 +466,8 @@ fn stays_in_project(part: &str, roots: Roots) -> bool {
     crate::command_line::goes_to(part).is_some_and(|folder| {
         let folder = std::path::Path::new(&folder);
         !folder.components().any(|step| matches!(step, std::path::Component::ParentDir))
-            && (folder.is_relative() && !folder.starts_with("~") || roots.is_some_and(|(selected, canonical)| folder.starts_with(selected) || folder.starts_with(canonical)))
+            // `\\folder` and `C:folder` are not inside on Windows, though they count as relative.
+            && (!folder.components().any(|step| matches!(step, std::path::Component::RootDir | std::path::Component::Prefix(_))) && !folder.starts_with("~") || roots.is_some_and(|(selected, canonical)| folder.starts_with(selected) || folder.starts_with(canonical)))
     })
 }
 
@@ -563,7 +564,7 @@ pub(crate) fn decide_for_connected_agent(rules: &RuleSet, name: &str, args: &Val
         return None;
     }
     let resources = agent_resources(args);
-    let canonical = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let canonical = dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
     let verdicts = if resources.is_empty() { judge(rules, name, &[(Action::Tool, name.to_string())], false, None) } else { judge(rules, name, &resources, true, Some((folder, &canonical))) };
     if let Some(no) = verdicts.iter().flatten().find(|verdict| verdict.effect == Effect::Deny) {
         return Some(Decision::Deny(deny_reason(no.action, &no.resource)));
@@ -639,7 +640,7 @@ pub(crate) fn check_selected_file_read(
         lmcode_enterprise_core::paths::Access::Read,
     )?;
     let rules = load_checked(store)?;
-    let canonical = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
+    let canonical = dunce::canonicalize(root).map_err(|error| error.to_string())?;
     match decide_for_call_with_roots(
         &rules,
         crate::permissions::AccessMode::FullAccess,
@@ -1019,7 +1020,7 @@ fn host_matches(pattern: &str, host: &str) -> bool {
 fn path_rule_hits(pattern: &str, resource: &str, roots: Roots) -> bool {
     let Some((selected, canonical)) = roots else { return path_matches(pattern, resource) };
     let path = std::path::Path::new(resource);
-    let inside: Vec<_> = [selected, canonical].into_iter().filter_map(|root| if path.is_absolute() { Some((root, path.strip_prefix(root).ok()?)) } else { Some((root, path)) }).collect();
+    let inside: Vec<_> = [selected, canonical].into_iter().filter_map(|root| if path.has_root() || path.is_absolute() { Some((root, path.strip_prefix(root).ok()?)) } else { Some((root, path)) }).collect();
     if inside.is_empty() { path_matches(pattern, resource) } else { inside.into_iter().any(|(root, part)| covers_inside(pattern, root, part)) }
 }
 
@@ -1144,7 +1145,7 @@ fn resolved(pattern: &str) -> Option<String> {
     let wild = pattern.find(['*', '?', '[']).unwrap_or(pattern.len());
     let fixed = if wild == pattern.len() { wild } else { pattern[..wild].rfind('/').unwrap_or(0) };
     let found = Path::new(&pattern[..fixed]).ancestors().find_map(|folder| {
-        let real = std::fs::canonicalize(folder).ok()?;
+        let real = dunce::canonicalize(folder).ok()?;
         let rest = &pattern[folder.to_str()?.len()..];
         let real = real.to_str()?.trim_end_matches('/');
         Some(format!("{real}/{}", rest.trim_start_matches('/')))
@@ -1477,7 +1478,7 @@ mod tests {
     #[test]
     fn a_rule_holds_for_a_folder_under_every_name_it_has() {
         let dir = tempfile::tempdir().unwrap();
-        let real = std::fs::canonicalize(dir.path()).unwrap();
+        let real = dunce::canonicalize(dir.path()).unwrap();
         std::fs::create_dir_all(real.join("work/src")).unwrap();
         std::os::unix::fs::symlink(real.join("work"), real.join("code")).unwrap();
         let named = |rest: &str| format!("{}/code/{rest}", real.display());

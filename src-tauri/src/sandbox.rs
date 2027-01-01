@@ -558,7 +558,7 @@ pub fn file_search_with_rules(
     const MAX_DEPTH: usize = 32;
     const READ_BUDGET: usize = 8 * 1024 * 1024;
     let canonical_root =
-        std::fs::canonicalize(root).map_err(|_| "Could not identify search workspace.")?;
+        dunce::canonicalize(root).map_err(|_| "Could not identify search workspace.")?;
     let root_dir = Dir::open_ambient_dir(&canonical_root, ambient_authority())
         .map_err(|error| format!("Could not search workspace: {error}"))?;
     let permissions = crate::permission_rules::SearchPermissions::with_canonical_root(

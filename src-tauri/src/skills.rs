@@ -519,9 +519,7 @@ impl Skills {
             return Ok(());
         }
         std::fs::create_dir_all(&self.root).map_err(|error| error.to_string())?;
-        let root = self
-            .root
-            .canonicalize()
+        let root = dunce::canonicalize(&self.root)
             .map_err(|error| error.to_string())?;
         let stage = root.join(format!("stage-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&stage).map_err(|error| error.to_string())?;
@@ -582,11 +580,9 @@ impl Skills {
         if !target.exists() {
             return Ok(());
         }
-        let root = self
-            .root
-            .canonicalize()
+        let root = dunce::canonicalize(&self.root)
             .map_err(|error| error.to_string())?;
-        let resolved = target.canonicalize().map_err(|error| error.to_string())?;
+        let resolved = dunce::canonicalize(&target).map_err(|error| error.to_string())?;
         if !resolved.starts_with(&root) || resolved == root {
             return Err("Skill directory resolves outside its storage root.".into());
         }

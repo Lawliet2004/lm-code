@@ -228,7 +228,7 @@ fn move_conversation(
     // The same store path the UI command uses, so the model and the user
     // share one workspace row instead of two competing truths.
     crate::workspace_ui::select_task_workspace(store, directory, Some(conversation_id))?;
-    let canonical = std::fs::canonicalize(path)
+    let canonical = dunce::canonicalize(path)
         .map(|resolved| resolved.to_string_lossy().into_owned())
         .unwrap_or_else(|_| directory.to_string());
     Ok(json!({"directory": canonical}))
@@ -596,7 +596,7 @@ mod tests {
             &json!({"directory": destination.to_string_lossy()}),
         )
         .unwrap();
-        let expected = std::fs::canonicalize(&destination).unwrap();
+        let expected = dunce::canonicalize(&destination).unwrap();
         assert_eq!(
             moved["directory"],
             json!(expected.to_string_lossy().as_ref())
@@ -631,8 +631,8 @@ mod tests {
         let worktrees = listed["worktrees"].as_array().unwrap();
         assert_eq!(worktrees.len(), 1);
         assert_eq!(
-            std::fs::canonicalize(worktrees[0]["path"].as_str().unwrap()).unwrap(),
-            std::fs::canonicalize(root).unwrap()
+            dunce::canonicalize(worktrees[0]["path"].as_str().unwrap()).unwrap(),
+            dunce::canonicalize(root).unwrap()
         );
         assert_eq!(worktrees[0]["branch"], "main");
         assert_eq!(worktrees[0]["locked"], false);

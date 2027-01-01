@@ -93,19 +93,7 @@ async fn connect_with_timeout(
         // Server stderr can contain credentials. Discard it without an unread
         // pipe that could block negotiation; protocol errors remain actionable.
         .stderr(Stdio::null());
-    for name in [
-        "SystemRoot",
-        "WINDIR",
-        "TEMP",
-        "TMP",
-        "PATH",
-        "PATHEXT",
-        "COMSPEC",
-        "USERPROFILE",
-        "HOME",
-        "APPDATA",
-        "LOCALAPPDATA",
-    ] {
+    for name in crate::execution::SYSTEM_ENV {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
         }

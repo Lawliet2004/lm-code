@@ -399,8 +399,8 @@ fn unpack(file: &Path, dir: &Path, command: &str) -> Result<PathBuf, String> {
 /// The program, when it is a file in this folder and not a link out of it.
 fn program(dir: &Path, command: &Path) -> Result<PathBuf, String> {
     let wrong = "The download does not contain the program the registry names.";
-    let root = dir.canonicalize().map_err(|_| wrong)?;
-    let real = dir.join(command).canonicalize().map_err(|_| wrong)?;
+    let root = dunce::canonicalize(dir).map_err(|_| wrong)?;
+    let real = dunce::canonicalize(dir.join(command)).map_err(|_| wrong)?;
     if !real.starts_with(&root) || !real.is_file() {
         return Err(wrong.into());
     }

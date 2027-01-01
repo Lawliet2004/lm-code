@@ -19,7 +19,7 @@ pub fn digest(data: impl AsRef<[u8]>) -> String {
 /// The file itself is never a link. The folders above it may be, because some
 /// people keep their data on another disk.
 pub fn connect(path: &Path, flags: rusqlite::OpenFlags) -> Result<Connection> {
-    let folder = path.parent().and_then(|folder| std::fs::canonicalize(folder).ok());
+    let folder = path.parent().and_then(|folder| dunce::canonicalize(folder).ok());
     let place = folder.zip(path.file_name()).map_or_else(|| path.to_path_buf(), |(folder, name)| folder.join(name));
     let db = Connection::open_with_flags(place, flags | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW).map_err(err)?;
     db.busy_timeout(std::time::Duration::from_secs(2)).map_err(err)?;

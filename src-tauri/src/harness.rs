@@ -1757,7 +1757,7 @@ mod tests {
                         id: "marker".into(),
                         event: crate::hooks::EVENT_PRE_TOOL.into(),
                         matcher: "workspace_read_file".into(),
-                        command: "printf x > hook-started".into(),
+                        command: "echo x > hook-started".into(),
                         timeout_secs: 5,
                         enabled: true,
                     }],
@@ -1847,7 +1847,7 @@ mod tests {
                 command: if block_hook {
                     "exit 2"
                 } else {
-                    "printf x > started; sleep 1"
+                    "echo x > started; sleep 1"
                 }
                 .into(),
                 timeout_secs: 5,

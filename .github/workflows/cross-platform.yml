@@ -44,12 +44,21 @@ jobs:
             ~/.cargo/git
             src-tauri/target
           key: ${{ runner.os }}-tests-${{ hashFiles('src-tauri/Cargo.lock') }}
+      # Windows gives a short name such as RUNNER~1, and Git would change line endings.
+      - name: Plain folders and line endings on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm run build:prompt
       - name: Frontend
         run: npx vitest run
       - name: Rust
-        if: runner.os != 'Windows'
+        # One run shows everything that is wrong.
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
         working-directory: src-tauri
         # The temporary folder of macOS is behind a link. The app resolves a
         # project folder before it uses it, and so does this.
@@ -57,7 +66,7 @@ jobs:
       # The suite was written on Unix and has not been green here yet. The step
       # shows what is left without hiding the result of the frontend.
       - name: Rust on Windows
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         continue-on-error: true
         working-directory: src-tauri
         run: cargo test --lib

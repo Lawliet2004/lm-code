@@ -114,6 +114,11 @@ pub fn decode_file_uri(uri: &str) -> Option<PathBuf> {
     if decoded.contains('\0') {
         return None;
     }
+    // file:///C:/folder
+    let drive = decoded.as_bytes();
+    if cfg!(windows) && drive.len() > 3 && drive[2] == b':' && drive[1].is_ascii_alphabetic() {
+        return Some(PathBuf::from(&decoded[1..]));
+    }
     Some(PathBuf::from(decoded))
 }
 
@@ -464,7 +469,7 @@ mod tests {
         let img_path = dir.path().join("screen shot.png");
         let png = [137u8, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4];
         std::fs::write(&img_path, png).unwrap();
-        let uri = format!("file://{}", img_path.to_str().unwrap().replace(' ', "%20"));
+        let uri = url::Url::from_file_path(&img_path).unwrap().to_string();
         let result = read_image_from_uris(&[uri])
             .unwrap()
             .expect("should read image");

@@ -16,7 +16,7 @@ struct Computer {
 }
 fn computer(server: &Path) -> Computer {
     let temp = tempfile::tempdir().unwrap();
-    let home = std::fs::canonicalize(temp.path()).unwrap();
+    let home = dunce::canonicalize(temp.path()).unwrap();
     let root = home.join("shop");
     run(&home, &["clone", "-q", "--no-local", &server.to_string_lossy(), "shop"]);
     let state = crate::test_support::app_state(&home);
@@ -107,7 +107,7 @@ async fn work_that_is_on_the_server_travels_by_name_and_other_projects_say_so() 
     run(&seed, &["add", "-A"]);
     run(&seed, &["commit", "-q", "--amend", "-m", "Another project"]);
     run(&seed, &["push", "-qf", &other.to_string_lossy(), "HEAD:main"]);
-    other = std::fs::canonicalize(other).unwrap();
+    other = dunce::canonicalize(other).unwrap();
     let stranger = computer(&other);
     let opened = bring(&stranger.state, &file, Some(&stranger.project), true).await.unwrap();
     assert!(opened.warning.unwrap().contains("same repository"));

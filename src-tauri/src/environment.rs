@@ -291,6 +291,8 @@ pub fn save_environment(state: tauri::State<'_, crate::AppState>, shell_path: bo
 mod tests {
     use super::*;
 
+    // Written with the folders and the separator of Unix.
+    #[cfg(unix)]
     #[test]
     fn folders_are_searched_in_the_order_the_user_expects() {
         let saved = Saved { shell_path: true, extra: vec!["/mine".into()], found: "/opt/homebrew/bin:/usr/bin".into() };

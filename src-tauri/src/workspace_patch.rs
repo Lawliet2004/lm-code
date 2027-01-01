@@ -48,7 +48,7 @@ type Locks = HashMap<PathBuf, Weak<RwLock<()>>>;
 /// `write()`, which still serializes against every concurrent native reader.
 pub(crate) fn root_lock(root: &Path) -> Result<Arc<RwLock<()>>, String> {
     static LOCKS: OnceLock<Mutex<Locks>> = OnceLock::new();
-    let root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
+    let root = dunce::canonicalize(root).map_err(|e| e.to_string())?;
     let mut locks = LOCKS
         .get_or_init(Default::default)
         .lock()

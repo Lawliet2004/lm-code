@@ -1202,10 +1202,10 @@ mod tests {
     fn account_folder_follows_a_renamed_data_folder() {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path().join("new-name");
-        let old = temp.path().join("old-name/accounts/agent-2");
+        let old = temp.path().join("old-name").join("accounts").join("agent-2");
         let old = old.to_str().unwrap();
         assert_eq!(relocated_account_home(old, &base), None);
-        let moved = base.join("accounts/agent-2");
+        let moved = base.join("accounts").join("agent-2");
         std::fs::create_dir_all(&moved).unwrap();
         assert_eq!(
             relocated_account_home(old, &base).as_deref(),
@@ -1245,7 +1245,7 @@ mod tests {
         .unwrap();
         assert_eq!(second.id, "codex-work");
         assert!(
-            second.home_path.contains("accounts/codex-work-"),
+            second.home_path.replace('\\', "/").contains("accounts/codex-work-"),
             "expected isolated account dir, got {}",
             second.home_path
         );
@@ -1278,7 +1278,7 @@ mod tests {
         .unwrap();
         assert_eq!(second.id, "antigravity-2");
         assert_eq!(second.display_name, "Antigravity 2");
-        assert!(second.home_path.contains("accounts/antigravity-2-"));
+        assert!(second.home_path.replace('\\', "/").contains("accounts/antigravity-2-"));
     }
 
     #[test]

@@ -391,7 +391,7 @@ pub fn format_file_detailed(
 /// in place, so a link could redirect the write outside the workspace.
 fn resolve_target(root: &Path, relative: &str) -> Result<(PathBuf, PathBuf), FormatFailure> {
     crate::workspace::valid_path(relative, false).map_err(FormatFailure::InvalidTarget)?;
-    let root = std::fs::canonicalize(root).map_err(|error| {
+    let root = dunce::canonicalize(root).map_err(|error| {
         FormatFailure::InvalidTarget(format!("The workspace is unavailable: {error}"))
     })?;
     let target = root.join(relative);

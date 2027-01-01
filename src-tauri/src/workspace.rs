@@ -1060,7 +1060,7 @@ impl Workspace {
         if path.is_empty() || !Path::new(path).is_absolute() {
             return Err("Choose an absolute workspace directory.".into());
         }
-        let root = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
+        let root = dunce::canonicalize(path).map_err(|error| error.to_string())?;
         Ok(Self {
             directory: Dir::open_ambient_dir(&root, ambient_authority())
                 .map_err(|error| format!("Could not open workspace: {error}"))?,

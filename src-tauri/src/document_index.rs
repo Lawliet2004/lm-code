@@ -19,7 +19,7 @@ pub struct DocumentHit {
     pub(crate) revision: String,
 }
 fn key(root: &str) -> Result<String, String> {
-    let path = std::fs::canonicalize(root).map_err(|e| format!("Cannot open project: {e}"))?;
+    let path = dunce::canonicalize(root).map_err(|e| format!("Cannot open project: {e}"))?;
     Ok(path.to_string_lossy().into_owned())
 }
 fn settings(store: &Store) -> Result<BTreeMap<String, DocumentIndex>, String> {

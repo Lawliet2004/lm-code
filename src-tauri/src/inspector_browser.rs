@@ -407,7 +407,7 @@ fn checked_local_file_url(raw: &str) -> Result<LocalFileTarget, String> {
     let path = url
         .to_file_path()
         .map_err(|_| "Enter a valid local file path.".to_string())?;
-    let canonical_path = std::fs::canonicalize(&path).map_err(|e| match e.kind() {
+    let canonical_path = dunce::canonicalize(&path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => "Local file not found.".to_string(),
         _ => format!("Could not open local file: {e}"),
     })?;

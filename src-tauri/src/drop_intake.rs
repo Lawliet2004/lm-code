@@ -146,7 +146,7 @@ fn inspect_single_path(raw: &str) -> DroppedPathItem {
         );
     }
 
-    let canonical: PathBuf = match std::fs::canonicalize(candidate) {
+    let canonical: PathBuf = match dunce::canonicalize(candidate) {
         Ok(path) => path,
         Err(e) => {
             return error_item(

@@ -725,7 +725,9 @@ mod tests {
                 .ok()
                 .filter(|value| !value.trim().is_empty())
                 .or_else(|| Some("cmd.exe".to_string()))?;
-            Some(vec![program, "/C".to_string(), script.to_string()])
+            // What a plugin appends ends up behind `rem`.
+            let script = script.replace("; ", "& ").replace("sleep 30", "ping -n 31 127.0.0.1 >nul");
+            Some(vec![program, "/C".to_string(), format!("{script}& rem")])
         } else {
             let program = if Path::new("/bin/sh").is_file() {
                 "/bin/sh".to_string()

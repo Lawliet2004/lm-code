@@ -183,7 +183,7 @@ fn path_forms(path: &str, root: Option<&Path>) -> Vec<String> {
     let mut forms = vec![path.to_string()];
     if let Some(root) = root {
         let absolute = root.join(path);
-        if let Ok(real) = std::fs::canonicalize(&absolute) {
+        if let Ok(real) = dunce::canonicalize(&absolute) {
             forms.push(real.to_string_lossy().into_owned());
         }
         forms.push(absolute.to_string_lossy().into_owned());
@@ -843,7 +843,7 @@ mod tests {
     fn protected_files_stay_closed_through_links_commands_and_search() {
         let _policy = policy(json!({"files":{"groups":{"envFiles":"deny"}}}));
         let folder = tempfile::tempdir().unwrap();
-        let root = folder.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(folder.path()).unwrap();
         std::fs::write(root.join(".env"), "SYNTHETIC=1").unwrap();
         std::fs::write(root.join("readme.md"), "x").unwrap();
         #[cfg(unix)]

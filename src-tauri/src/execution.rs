@@ -548,7 +548,7 @@ impl LocalExecution {
         config.validate_limits()?;
         Ok(Self {
             config,
-            directory: std::fs::canonicalize(directory).map_err(|e| e.to_string())?,
+            directory: dunce::canonicalize(directory).map_err(|e| e.to_string())?,
             workspace: crate::workspace::Workspace::open(directory)?,
         })
     }
@@ -632,7 +632,7 @@ impl LocalExecution {
         } else {
             self.directory.join(path)
         };
-        let resolved = std::fs::canonicalize(path)
+        let resolved = dunce::canonicalize(path)
             .map_err(|e| format!("Cannot open working directory: {e}"))?;
         if !resolved.starts_with(&self.directory) || !resolved.is_dir() {
             return Err("Working directory must be a directory within the authorized workspace. Native execution still runs with your account permissions; this is not OS isolation.".into());
@@ -960,27 +960,21 @@ impl LocalExecution {
     }
 }
 
+/// What a program needs of the system, and nothing else: no keys and no tokens.
+/// Compilers of Microsoft are found only through the last ones.
+pub(crate) const SYSTEM_ENV: &[&str] = &[
+    "SystemRoot", "WINDIR", "TEMP", "TMP", "PATH", "PATHEXT", "COMSPEC", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA",
+    "SystemDrive", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles", "CommonProgramFiles(x86)",
+    "CommonProgramW6432", "PUBLIC", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "HOMEDRIVE", "HOMEPATH", "USERNAME",
+];
+
 fn configure_base_env(cmd: &mut tokio::process::Command, dir: &Path) {
     cmd.current_dir(dir)
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    for name in [
-        "SystemRoot",
-        "WINDIR",
-        "TEMP",
-        "TMP",
-        "PATH",
-        "PATHEXT",
-        "COMSPEC",
-        "USERPROFILE",
-        "HOME",
-        "APPDATA",
-        "LOCALAPPDATA",
-        "TERM",
-        "COLORTERM",
-    ] {
+    for name in SYSTEM_ENV.iter().chain(&["TERM", "COLORTERM"]) {
         if let Some(value) = std::env::var_os(name) {
             cmd.env(name, value);
         }
@@ -1598,7 +1592,7 @@ mod tests {
             venv.to_string_lossy().as_ref()
         );
         assert_eq!(
-            std::fs::read_to_string(temp.path().join("result.csv")).unwrap(),
+            std::fs::read_to_string(temp.path().join("result.csv")).unwrap().replace("\r\n", "\n"),
             "value\n42\n"
         );
         assert_eq!(result["artifacts"][0]["path"], "result.csv");

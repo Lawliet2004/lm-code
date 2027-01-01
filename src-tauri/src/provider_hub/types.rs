@@ -665,7 +665,7 @@ impl ProviderHubConfig {
                 _ => None,
             };
             if let Some(path) = home {
-                let path = path.canonicalize().unwrap_or(path);
+                let path = dunce::canonicalize(&path).unwrap_or(path);
                 if !seen_paths.insert(path) {
                     return Err("The same profile is used by more than one account. Choose a separate directory.".into());
                 }

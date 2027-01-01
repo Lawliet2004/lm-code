@@ -23,7 +23,7 @@ async fn repository(root: &Path) {
 impl Fixture {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(dir.path()).unwrap().join("shop");
+        let root = dunce::canonicalize(dir.path()).unwrap().join("shop");
         repository(&root).await;
         let state = crate::test_support::app_state(dir.path());
         Self { state, root, _dir: dir }

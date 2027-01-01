@@ -154,8 +154,7 @@ async fn registered_local_model_comparison() {
     let config_path =
         std::env::var("LMCODE_COMPARISON_CONFIG").expect("explicit fixture configuration");
     let config: Value = serde_json::from_slice(&std::fs::read(config_path).unwrap()).unwrap();
-    let workspace = std::path::Path::new(config["workspace"].as_str().unwrap())
-        .canonicalize()
+    let workspace = dunce::canonicalize(config["workspace"].as_str().unwrap())
         .unwrap();
     let url = reqwest::Url::parse(config["baseUrl"].as_str().unwrap()).unwrap();
     assert_eq!(url.scheme(), "http");

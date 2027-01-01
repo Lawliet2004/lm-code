@@ -244,7 +244,7 @@ pub async fn device_do(id: String, kind: Kind, action: Action) -> R<()> {
     crate::enterprise::guard::feature(ToolCategory::Computer)?;
     let id = checked(&id)?;
     if let Action::Install { path } = &action {
-        let file = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+        let file = dunce::canonicalize(path).map_err(|e| e.to_string())?;
         let end = file.extension().and_then(|end| end.to_str()).unwrap_or_default().to_ascii_lowercase();
         let name = file.to_string_lossy().into_owned();
         return match kind {

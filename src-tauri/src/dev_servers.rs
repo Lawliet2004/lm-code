@@ -106,7 +106,7 @@ fn title(name: &str, command: &[String]) -> String {
 }
 
 fn servers(root: &Path) -> Vec<Server> {
-    let Ok(root) = std::fs::canonicalize(root) else { return Vec::new() };
+    let Ok(root) = dunce::canonicalize(root) else { return Vec::new() };
     let mut ports: BTreeMap<u16, u32> = BTreeMap::new();
     for (port, pid) in listening() {
         // Below 1024 are system services.
@@ -124,7 +124,7 @@ fn servers(root: &Path) -> Vec<Server> {
         .into_iter()
         .filter_map(|(port, pid)| {
             let process = system.process(Pid::from_u32(pid))?;
-            let folder: PathBuf = std::fs::canonicalize(process.cwd()?).ok()?;
+            let folder: PathBuf = dunce::canonicalize(process.cwd()?).ok()?;
             folder.starts_with(&root).then_some(())?;
             let command: Vec<String> = process.cmd().iter().map(|part| part.to_string_lossy().into_owned()).collect();
             Some(Server { port, name: title(&process.name().to_string_lossy(), &command), pid, url: format!("http://localhost:{port}"), folder: folder.to_string_lossy().into_owned() })

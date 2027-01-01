@@ -150,19 +150,7 @@ async fn run_hook(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    for name in [
-        "SystemRoot",
-        "WINDIR",
-        "TEMP",
-        "TMP",
-        "PATH",
-        "PATHEXT",
-        "COMSPEC",
-        "USERPROFILE",
-        "HOME",
-        "APPDATA",
-        "LOCALAPPDATA",
-    ] {
+    for name in crate::execution::SYSTEM_ENV {
         if let Some(value) = std::env::var_os(name) {
             process.env(name, value);
         }
@@ -205,7 +193,7 @@ fn hook_context(
 fn workspace_available(workspace: &str) -> bool {
     let path = std::path::Path::new(workspace);
     path.is_absolute()
-        && std::fs::canonicalize(path).is_ok_and(|canonical| {
+        && dunce::canonicalize(path).is_ok_and(|canonical| {
             crate::workspace::same_canonical_path(&canonical, path) && canonical.is_dir()
         })
 }
@@ -418,6 +406,10 @@ pub async fn try_hook(state: tauri::State<'_, crate::AppState>, hook: Hook) -> R
 mod tests {
     use super::*;
 
+    /// Hooks are written for the shell of the computer: PowerShell on Windows.
+    const ECHO: &str = if cfg!(windows) { "[Console]::Out.Write([Console]::In.ReadToEnd())" } else { "cat" };
+    const REFUSE: &str = if cfg!(windows) { "[Console]::Error.WriteLine('no'); exit 2" } else { "echo no >&2; exit 2" };
+
     fn fixture() -> (tempfile::TempDir, crate::AppState) {
         let dir = tempfile::tempdir().unwrap();
         let state = crate::test_support::app_state(dir.path());
@@ -444,7 +436,7 @@ mod tests {
                     id: "guard".into(),
                     event: EVENT_PRE_TOOL.into(),
                     matcher: "workspace_*".into(),
-                    command: "cat >/dev/null; echo no >&2; exit 2".into(),
+                    command: REFUSE.into(),
                     timeout_secs: 10,
                     enabled: true,
                 },
@@ -645,13 +637,13 @@ mod tests {
     async fn a_hook_can_be_tried_before_it_is_saved() {
         let (_dir, state) = fixture();
         let hook = |event: &str, command: &str| Hook { id: "new".into(), event: event.into(), matcher: "workspace_*".into(), command: command.into(), timeout_secs: 10, enabled: false };
-        let trial = attempt(&state, hook(EVENT_PRE_TOOL, "cat; echo no >&2; exit 2")).await.unwrap();
+        let trial = attempt(&state, hook(EVENT_PRE_TOOL, &format!("{ECHO}; {REFUSE}"))).await.unwrap();
         assert_eq!((trial.code, trial.stderr.as_str()), (2, "no"));
         // It read the same fields a real call sends.
         let seen: Value = serde_json::from_str(&trial.stdout).unwrap();
         assert_eq!(seen, trial.input);
         assert_eq!(seen["tool"], "workspace_example");
-        assert_eq!(attempt(&state, hook(EVENT_RUN_FINISHED, "cat")).await.unwrap().input["event"], EVENT_RUN_FINISHED);
+        assert_eq!(attempt(&state, hook(EVENT_RUN_FINISHED, ECHO)).await.unwrap().input["event"], EVENT_RUN_FINISHED);
         assert!(attempt(&state, hook(EVENT_PRE_TOOL, "")).await.is_err());
         assert!(state.database().unwrap().setting::<Vec<Hook>>(HOOKS_KEY).unwrap().is_empty());
     }

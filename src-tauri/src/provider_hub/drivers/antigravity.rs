@@ -68,7 +68,7 @@ fn profile_key(profile_dir: Option<&Path>) -> PathBuf {
         .map(Path::to_path_buf)
         .or_else(|| user_home_dir().map(|home| home.join(".gemini")))
         .unwrap_or_else(|| PathBuf::from(".gemini"));
-    std::fs::canonicalize(&raw).unwrap_or(raw)
+    dunce::canonicalize(&raw).unwrap_or(raw)
 }
 
 fn profile_state(profile_dir: Option<&Path>) -> Arc<ProfileState> {
@@ -224,7 +224,7 @@ fn resolved_profile_dir(instance: &ProviderInstanceConfig) -> Option<PathBuf> {
 }
 
 fn paths_match(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+    match (dunce::canonicalize(a), dunce::canonicalize(b)) {
         (Ok(ca), Ok(cb)) => ca == cb,
         _ => a == b,
     }

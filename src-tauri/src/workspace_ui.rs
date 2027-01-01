@@ -93,9 +93,9 @@ fn removal_reservations(store: &crate::store::Store) -> Result<BTreeMap<String, 
 }
 
 fn resolve_workspace_path(path: &std::path::Path) -> std::path::PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| {
+    dunce::canonicalize(path).unwrap_or_else(|_| {
         path.parent()
-            .and_then(|parent| std::fs::canonicalize(parent).ok())
+            .and_then(|parent| dunce::canonicalize(parent).ok())
             .zip(path.file_name())
             .map(|(parent, name)| parent.join(name))
             .unwrap_or_else(|| path.to_path_buf())
@@ -144,6 +144,18 @@ pub(crate) fn repair_index(store: &crate::store::Store) -> Result<WorkspaceIndex
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let mut data: WorkspaceIndex = store.setting("workspace_index_v1")?;
+    // Earlier versions for Windows saved folders as \\?\C:\…, which Git refuses.
+    let plain = |path: &str| dunce::simplified(std::path::Path::new(path)).to_string_lossy().into_owned();
+    let mut renamed = false;
+    for path in data.projects.iter_mut().map(|project| &mut project.path).chain(data.tasks.values_mut().filter_map(|task| task.workspace_path.as_mut())) {
+        let next = plain(path);
+        renamed |= next != *path;
+        *path = next;
+    }
+    if renamed {
+        store.save_setting("workspace_index_v1", &data)?;
+        store.save_workspace_path(&plain(&store.workspace_path()?))?;
+    }
     // Repair legacy associations only at startup and project changes.
     let reservations = removal_reservations(store)?;
     if let Some(project) = data
@@ -421,7 +433,7 @@ pub(crate) fn bind_background_task_workspace(
         entry.project_id = Some(pid.to_string());
         entry.workspace_path = None;
     } else if let Some(path) = workspace_path.map(str::trim).filter(|p| !p.is_empty()) {
-        if let Ok(canonical) = std::fs::canonicalize(path) {
+        if let Ok(canonical) = dunce::canonicalize(path) {
             let canonical_str = canonical.to_string_lossy().into_owned();
             if ensure_workspace_available(store, &canonical_str).is_ok()
                 && crate::workspace::Workspace::open(&canonical_str).is_ok()
@@ -491,7 +503,7 @@ pub(crate) fn reserve_worktree_removal(
 ) -> Result<(), String> {
     let data = index(store)?;
     let worktree =
-        std::fs::canonicalize(path).map_err(|e| format!("Cannot verify worktree location: {e}"))?;
+        dunce::canonicalize(path).map_err(|e| format!("Cannot verify worktree location: {e}"))?;
     for (id, task) in &data.tasks {
         if id == owner {
             continue;
@@ -501,7 +513,7 @@ pub(crate) fn reserve_worktree_removal(
             .iter()
             .find(|project| Some(&project.id) == task.project_id.as_ref());
         if let Some(project) = project {
-            let selected = match std::fs::canonicalize(&project.path) {
+            let selected = match dunce::canonicalize(&project.path) {
                 Ok(path) => path,
                 Err(_) if std::path::Path::new(&project.path).starts_with(&worktree) => {
                     return Err("Another conversation's workspace is inside this worktree but cannot be verified; no worktree was removed.".into());
@@ -666,7 +678,7 @@ fn save_project_record(
         return Err("Project name must be 1–120 characters.".into());
     }
     let path =
-        std::fs::canonicalize(&project.path).map_err(|e| format!("Cannot open project: {e}"))?;
+        dunce::canonicalize(&project.path).map_err(|e| format!("Cannot open project: {e}"))?;
     crate::workspace::Workspace::open(&path.to_string_lossy())?;
     project.path = path.to_string_lossy().into_owned();
     let mut data = index(store)?;
@@ -728,7 +740,7 @@ pub(crate) fn select_task_workspace(
     path: &str,
     conversation_id: Option<&str>,
 ) -> Result<WorkspaceSelection, String> {
-    let path = std::fs::canonicalize(path).map_err(|e| format!("Cannot open workspace: {e}"))?;
+    let path = dunce::canonicalize(path).map_err(|e| format!("Cannot open workspace: {e}"))?;
     ensure_workspace_available(store, &path.to_string_lossy())?;
     crate::workspace::Workspace::open(&path.to_string_lossy())?;
     let mut data = index(store)?;
@@ -854,7 +866,7 @@ fn recover_project_record(store: &crate::store::Store, id: &str, forget: bool) -
     let removed = data.removed_projects.remove(pos);
     if !forget {
         let project = removed.project;
-        let path = std::fs::canonicalize(&project.path).map_err(|e| format!("Cannot reopen project: {e}"))?;
+        let path = dunce::canonicalize(&project.path).map_err(|e| format!("Cannot reopen project: {e}"))?;
         if path != std::path::Path::new(&project.path) || data.projects.iter().any(|p| p.id == project.id || p.path == project.path) {
             return Err("The folder has changed or is already registered.".into());
         }
@@ -2640,8 +2652,8 @@ pub(crate) async fn perform_git_action(root: &str, request: GitAction) -> Result
                 return Err("Commit message must contain 1–10000 bytes.".into());
             }
             let repository = git(root, &["rev-parse", "--show-toplevel"]).await?;
-            if std::fs::canonicalize(root).map_err(|e| e.to_string())?
-                != std::fs::canonicalize(repository.trim()).map_err(|e| e.to_string())?
+            if dunce::canonicalize(root).map_err(|e| e.to_string())?
+                != dunce::canonicalize(repository.trim()).map_err(|e| e.to_string())?
             {
                 return Err(
                     "Open the repository root to review all staged changes before committing."
@@ -2861,13 +2873,13 @@ pub(crate) async fn perform_git_action(root: &str, request: GitAction) -> Result
                 return Err("Invalid worktree path.".into());
             }
             let existing = parse_worktrees(&git(root, &["worktree", "list", "--porcelain"]).await?);
-            let target_canon = std::fs::canonicalize(trimmed_path).ok();
+            let target_canon = dunce::canonicalize(trimmed_path).ok();
             let matched = existing.iter().find(|entry| {
                 let p = entry["path"].as_str().unwrap_or("");
                 p == trimmed_path
                     || target_canon
                         .as_ref()
-                        .zip(std::fs::canonicalize(p).ok().as_ref())
+                        .zip(dunce::canonicalize(p).ok().as_ref())
                         .is_some_and(|(a, b)| a == b)
             });
             let Some(entry) = matched else {
@@ -3349,9 +3361,9 @@ pub fn resolve_bound_workspace_target(
         crate::editor::validate_path(path)?;
         std::path::Path::new(&bound).join(requested)
     };
-    let canonical_root = std::fs::canonicalize(&bound)
+    let canonical_root = dunce::canonicalize(&bound)
         .map_err(|e| format!("Could not resolve the workspace folder: {e}"))?;
-    let canonical = std::fs::canonicalize(&absolute)
+    let canonical = dunce::canonicalize(&absolute)
         .map_err(|_| "That file is no longer available.".to_string())?;
     if !canonical.starts_with(&canonical_root) {
         return Err("Only files inside the selected workspace can be opened.".into());
@@ -4618,7 +4630,7 @@ mod tests {
         bind_background_task_workspace(&store, &conv1, None, Some(default_dir.to_str().unwrap()))
             .unwrap();
 
-        let canonical_default = std::fs::canonicalize(&default_dir)
+        let canonical_default = dunce::canonicalize(&default_dir)
             .unwrap()
             .to_string_lossy()
             .into_owned();

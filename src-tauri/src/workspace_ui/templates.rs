@@ -11,7 +11,7 @@ const ISSUES: &[&str] = &[".github/ISSUE_TEMPLATE", ".gitlab/issue_templates", "
 
 /// One file, only when it is inside the project. A link out of it is not followed.
 fn read(root: &Path, path: &Path) -> Option<String> {
-    let real = std::fs::canonicalize(path).ok().filter(|real| real.starts_with(root))?;
+    let real = dunce::canonicalize(path).ok().filter(|real| real.starts_with(root))?;
     let about = std::fs::metadata(&real).ok()?;
     if !about.is_file() || about.len() > LARGEST {
         return None;
@@ -35,7 +35,7 @@ fn title_of(path: &Path) -> String {
 }
 
 pub(super) fn find(root: &str, pulls: bool) -> Result<Value, String> {
-    let root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
+    let root = dunce::canonicalize(root).map_err(|e| e.to_string())?;
     let markdown = |path: &Path| path.extension().is_some_and(|end| end.eq_ignore_ascii_case("md") || end.eq_ignore_ascii_case("markdown") || end.eq_ignore_ascii_case("txt"));
     let named = |path: &Path| {
         let name = path.file_stem().map(|name| name.to_string_lossy().to_ascii_lowercase().replace('-', "_")).unwrap_or_default();
@@ -61,7 +61,7 @@ pub(super) fn find(root: &str, pulls: bool) -> Result<Value, String> {
     }
     let mut seen = Vec::new();
     let templates: Vec<_> = found.iter().filter_map(|path| {
-        let real = std::fs::canonicalize(path).ok()?;
+        let real = dunce::canonicalize(path).ok()?;
         if seen.contains(&real) {
             return None;
         }
@@ -82,7 +82,7 @@ mod tests {
     #[test]
     fn templates_are_found_where_hosts_look_and_links_out_are_not_followed() {
         let temp = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(temp.path()).unwrap().join("project");
+        let root = dunce::canonicalize(temp.path()).unwrap().join("project");
         let write = |path: &str, text: &str| { let path = root.join(path); std::fs::create_dir_all(path.parent().unwrap()).unwrap(); std::fs::write(path, text).unwrap(); };
         write(".github/PULL_REQUEST_TEMPLATE.md", "## What\r\n\r\n## Why\r\n");
         write(".github/PULL_REQUEST_TEMPLATE/big_change.md", "## Plan");

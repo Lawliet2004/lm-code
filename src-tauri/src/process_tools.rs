@@ -545,21 +545,7 @@ impl ProcessRegistry {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        for name in [
-            "SystemRoot",
-            "WINDIR",
-            "TEMP",
-            "TMP",
-            "PATH",
-            "PATHEXT",
-            "COMSPEC",
-            "USERPROFILE",
-            "HOME",
-            "APPDATA",
-            "LOCALAPPDATA",
-            "TERM",
-            "COLORTERM",
-        ] {
+        for name in crate::execution::SYSTEM_ENV.iter().chain(&["TERM", "COLORTERM"]) {
             if let Some(value) = std::env::var_os(name) {
                 command.env(name, value);
             }
@@ -1406,7 +1392,7 @@ mod tests {
         let mut result = Value::Null;
         let mut cursor = 0;
         let mut output = String::new();
-        for _ in 0..100 {
+        for _ in 0..if cfg!(windows) { 2000 } else { 100 } {
             result = harness_call(
                 &ctx,
                 "process_poll",
@@ -1601,7 +1587,7 @@ mod tests {
 
     async fn finished(registry: &ProcessRegistry, root: &str, id: &str) -> Value {
         let mut cursor = 0;
-        for _ in 0..100 {
+        for _ in 0..if cfg!(windows) { 2000 } else { 100 } {
             let result = registry
                 .poll("owner", root, json!({"id":id,"cursor":cursor,"wait_ms":20}))
                 .await
@@ -1626,7 +1612,7 @@ mod tests {
                 root,
                 config.clone(),
                 "shell_run",
-                json!({"command":"printf 'out'; printf 'err' >&2","timeout_secs":10}),
+                json!({"command": if cfg!(windows) { "[Console]::Out.Write('out'); [Console]::Error.Write('err')" } else { "printf 'out'; printf 'err' >&2" }, "timeout_secs":30}),
             )
             .await
             .unwrap();
@@ -1641,7 +1627,7 @@ mod tests {
                 root,
                 config.clone(),
                 "shell_run",
-                json!({"command":"exit 3","timeout_secs":10}),
+                json!({"command":"exit 3","timeout_secs":30}),
             )
             .await
             .unwrap();

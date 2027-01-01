@@ -22,9 +22,7 @@ fn project() -> Option<(tempfile::TempDir, String)> {
         .status()
         .unwrap()
         .success());
-    let root = folder
-        .path()
-        .canonicalize()
+    let root = dunce::canonicalize(folder.path())
         .unwrap()
         .to_string_lossy()
         .into_owned();
@@ -265,9 +263,7 @@ fn the_library_is_newest_first_and_folds_numbered_frames() {
 #[test]
 fn a_reply_lists_only_media_made_since_it_started() {
     let folder = tempfile::tempdir().unwrap();
-    let root = folder
-        .path()
-        .canonicalize()
+    let root = dunce::canonicalize(folder.path())
         .unwrap()
         .to_string_lossy()
         .into_owned();

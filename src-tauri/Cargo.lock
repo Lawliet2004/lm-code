@@ -3648,6 +3648,7 @@ dependencies = [
  "cap-std",
  "chrono",
  "csv",
+ "dunce",
  "enigo",
  "futures-util",
  "gdk",

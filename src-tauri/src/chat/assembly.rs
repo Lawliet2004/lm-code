@@ -628,7 +628,7 @@ pub(super) async fn assemble_turn_for_task(
     if !workspace_path.is_empty() && preset.id != crate::presets::MINIMAL {
         let mut indexes =
             crate::document_index::load_all_indexes(&*state.database()?).unwrap_or_default();
-        let index = std::fs::canonicalize(&workspace_path)
+        let index = dunce::canonicalize(&workspace_path)
             .ok()
             .and_then(|root| indexes.remove(root.to_str()?))
             .filter(|index| index.enabled)
