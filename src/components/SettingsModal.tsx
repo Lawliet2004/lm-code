@@ -36,10 +36,7 @@ export function SettingsModal({
   const [wanted, setWanted] = useState<SettingsControl>();
   const stopReveal = useRef<() => void>(undefined);
 
-  useEffect(() => {
-    stopReveal.current?.();
-    if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [page]);
+  useEffect(() => { stopReveal.current?.(); }, [page]);
   useEffect(() => {
     if (!wanted || !scrollRef.current) return;
     stopReveal.current = revealControl(scrollRef.current, wanted);

@@ -50,10 +50,10 @@ impl Repositories {
         conversation: &str,
         current: &str,
     ) -> Result<(Option<Arc<Self>>, Vec<String>), String> {
-        let current = std::fs::canonicalize(current).ok();
+        let current = dunce::canonicalize(current).ok();
         let (mut items, mut missing) = (Vec::<(String, Vec<AgentTool>, Arc<Workspace>)>::new(), vec![]);
         for path in saved(store, conversation)? {
-            let Ok(root) = std::fs::canonicalize(&path) else {
+            let Ok(root) = dunce::canonicalize(&path) else {
                 missing.push(path);
                 continue;
             };
@@ -384,7 +384,7 @@ mod tests {
         let decide = |rules: &RuleSet, args: &Value| decide_for_agent_tool(rules, mode, &f.tools[1], args);
         assert!(matches!(decide(&RuleSet::default(), &args), Decision::Allow(_)));
         // Only one repository is restricted, and that stops the whole edit.
-        let web = format!("{}/a.txt", f.web.path().canonicalize().unwrap().display());
+        let web = format!("{}/a.txt", dunce::canonicalize(f.web.path()).unwrap().display());
         assert!(matches!(decide(&rule(web.clone()), &args), Decision::Deny(_)));
         let alone = json!({"edits":[args["edits"][0]]});
         assert!(matches!(decide(&rule(web), &alone), Decision::Allow(_)));

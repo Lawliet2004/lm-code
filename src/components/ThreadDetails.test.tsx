@@ -3,7 +3,6 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThreadDetails, agentTree } from './ThreadDetails';
-import { WorktreesSettings } from './WorktreesSettings';
 import { GIT_BRANCH_CHANGED_EVENT } from '../lib/gitEvents';
 import { resetDetectedEditorsCache } from '../lib/editors';
 
@@ -12,6 +11,7 @@ const workspaceGitAction = vi.fn();
 const openWorkspacePath = vi.fn();
 const detectEditors = vi.fn();
 const openInEditor = vi.fn();
+const listSubagentRuns = vi.fn();
 
 vi.mock('../lib/api', () => ({
   nativeAvailable: true,
@@ -22,6 +22,7 @@ vi.mock('../lib/api', () => ({
     openWorkspacePath: (...args: unknown[]) => openWorkspacePath(...args),
     detectEditors: (...args: unknown[]) => detectEditors(...args),
     openInEditor: (...args: unknown[]) => openInEditor(...args),
+    listSubagentRuns: (...args: unknown[]) => listSubagentRuns(...args),
   },
 }));
 
@@ -32,6 +33,7 @@ function Harness({
   onChooseWorkspace = vi.fn(),
   onOpenReview = vi.fn(),
   onOpenEditor = vi.fn(),
+  onOpenThread,
 }: {
   workspacePath?: string;
   projectName?: string;
@@ -39,6 +41,7 @@ function Harness({
   onChooseWorkspace?: () => void;
   onOpenReview?: () => void;
   onOpenEditor?: () => void;
+  onOpenThread?: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -54,6 +57,7 @@ function Harness({
       onChooseWorkspace={onChooseWorkspace}
       onOpenReview={onOpenReview}
       onOpenEditor={onOpenEditor}
+      onOpenThread={onOpenThread}
     />
   );
 }
@@ -64,6 +68,7 @@ describe('ThreadDetails', () => {
     window.localStorage.clear();
     resetDetectedEditorsCache();
     detectEditors.mockResolvedValue([]);
+    listSubagentRuns.mockResolvedValue([]);
     openInEditor.mockResolvedValue(undefined);
   });
 
@@ -336,19 +341,17 @@ it('keeps every child in the agent tree when descendants arrive before their par
   expect(rows.slice(1).every(row => row.level === 1)).toBe(true);
 });
 
-it('compares only explicitly selected repositories without switching the chat checkout', async () => {
-  const user = userEvent.setup();
+it('opens the thread of a task on another agent, and messages only the others', async () => {
   const open = vi.fn();
-  workspaceGit.mockClear().mockImplementation(async (_commit, root) => ({
-    branch: root === '/api' ? 'backend' : 'frontend', files: [{ path: 'a.ts' }],
-  }));
-  render(<WorktreesSettings projects={[{ id: '1', name: 'API', path: '/api' }, { id: '2', name: 'Web', path: '/ui' }]} onOpen={open} />);
-  await user.click(screen.getByText('Compare project changes'));
-  expect(workspaceGit).not.toHaveBeenCalled();
-  await user.click(screen.getByLabelText('API'));
-  expect(await screen.findByText(/API · backend/)).toBeInTheDocument();
-  expect(workspaceGit).toHaveBeenCalledExactlyOnceWith(undefined, '/api');
-  await user.click(screen.getByLabelText('Web'));
-  expect(await screen.findByText(/Web · frontend/)).toBeInTheDocument();
-  expect(open).not.toHaveBeenCalled();
+  const task = { id: 'a', conversationId: 'conv-1', parentRunId: 'run', childRunId: 'c1', depth: 1, status: 'running',
+    label: 'Check the docs', prompt: 'Look', error: null, createdAt: 1, updatedAt: 2, childConversationId: 'task-thread' };
+  listSubagentRuns.mockResolvedValue([task, { ...task, id: 'b', childRunId: 'c2', label: 'Count files', childConversationId: null }]);
+  workspaceGit.mockResolvedValue({ repository: false, branch: '', branches: [] });
+  render(<Harness conversationId="conv-1" onOpenThread={open} />);
+  await userEvent.click(screen.getByRole('button', { name: 'Toggle thread details' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Open the thread of Check the docs' }));
+  expect(open).toHaveBeenCalledWith('task-thread');
+  expect(screen.queryByRole('button', { name: 'Open the thread of Count files' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('textbox', { name: 'Message Check the docs', hidden: true })).not.toBeInTheDocument();
+  expect(screen.getByRole('textbox', { name: 'Message Count files', hidden: true })).toBeInTheDocument();
 });

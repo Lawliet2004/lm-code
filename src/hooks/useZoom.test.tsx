@@ -19,7 +19,6 @@ import {
   nextZoomOut,
   saveZoom,
   ZOOM_STORAGE_KEY,
-  zoomActionFromKeyEvent,
 } from '../lib/zoom';
 
 describe('zoom helpers', () => {
@@ -42,18 +41,6 @@ describe('zoom helpers', () => {
     expect(CHROME_ZOOM_LEVELS).toContain(1);
   });
 
-  it('recognizes Chrome-compatible zoom keyboard shortcuts', () => {
-    expect(zoomActionFromKeyEvent({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, key: '=', code: 'Equal' })).toBe('in');
-    expect(zoomActionFromKeyEvent({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: true, key: '+', code: 'Equal' })).toBe('in');
-    expect(zoomActionFromKeyEvent({ ctrlKey: false, metaKey: true, altKey: false, shiftKey: false, key: '+', code: 'NumpadAdd' })).toBe('in');
-    expect(zoomActionFromKeyEvent({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, key: '-', code: 'Minus' })).toBe('out');
-    expect(zoomActionFromKeyEvent({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: true, key: '_', code: 'Minus' })).toBe('out');
-    expect(zoomActionFromKeyEvent({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, key: '-', code: 'NumpadSubtract' })).toBe('out');
-    expect(zoomActionFromKeyEvent({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, key: '0', code: 'Digit0' })).toBe('reset');
-    expect(zoomActionFromKeyEvent({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, key: '0', code: 'Numpad0' })).toBe('reset');
-    expect(zoomActionFromKeyEvent({ ctrlKey: true, metaKey: false, altKey: true, shiftKey: false, key: '=', code: 'Equal' })).toBeNull();
-    expect(zoomActionFromKeyEvent({ ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, key: '+', code: 'Equal' })).toBeNull();
-  });
 
   it('persists non-default zoom and clears default zoom in localStorage', () => {
     expect(loadZoom()).toBe(1);

@@ -1,27 +1,35 @@
 import { useState } from 'react';
-import { Plus, X } from 'lucide-react';
+import { ChevronRight, Plus, X } from 'lucide-react';
 import type {
   CreateProviderInstanceInput,
   DriverDescriptor,
   ProviderDriverKind,
+  ProviderHubSnapshot,
+  RegistryAgent,
 } from '../../lib/types';
 import { formatDriverLabel } from '../../lib/providerHub';
+import { AgentRegistry } from './AgentRegistry';
 import { ProviderIcon } from './ProviderIcon';
 
 export function AddProviderModal({
   drivers,
-  busy,
+  busy: saving,
   onClose,
   onCreate,
+  onInstalled,
 }: {
   drivers: DriverDescriptor[];
   busy: boolean;
   onClose: () => void;
   onCreate: (input: CreateProviderInstanceInput) => Promise<void>;
+  onInstalled: (snapshot: ProviderHubSnapshot, agent: RegistryAgent, updated?: string) => void;
 }) {
   const [selectedDriver, setSelectedDriver] = useState<ProviderDriverKind>(
     drivers[0]?.kind ?? 'codex',
   );
+  const [registry, setRegistry] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  const busy = saving || installing;
   const [displayName, setDisplayName] = useState('');
   const [binaryPath, setBinaryPath] = useState('');
   const [args, setArgs] = useState('');
@@ -32,13 +40,13 @@ export function AddProviderModal({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!descriptor) return;
+    if (!descriptor || registry) return;
     await onCreate({
       driver: descriptor.kind,
       displayName: displayName.trim() || descriptor.displayName,
       binaryPath: binaryPath.trim(),
       ...(descriptor.kind === 'acp' ? { launchArgs: args.split('\n').map(arg => arg.trim()).filter(Boolean) } : {}),
-      homePath: descriptor.kind === 'acp' ? '' : homePath.trim(),
+      homePath: descriptor.defaultHomeDir ? homePath.trim() : '',
       shadowHomePath: descriptor.supportsShadowHome ? shadowHomePath.trim() : '',
       enabled: true,
     });
@@ -71,6 +79,8 @@ export function AddProviderModal({
           </button>
         </div>
 
+        {registry ? <AgentRegistry onBack={() => setRegistry(false)} onBusy={setInstalling} onInstalled={onInstalled}
+          onUseBuiltIn={driver => { setSelectedDriver(driver); setRegistry(false); }} /> : <>
         <div className="ph-driver-grid" role="radiogroup" aria-label="Provider driver">
           {drivers.map(driver => {
             const active = driver.kind === selectedDriver;
@@ -87,12 +97,16 @@ export function AddProviderModal({
                 <ProviderIcon driver={driver.kind} size={18} />
                 <span className="ph-driver-card-copy">
                   <strong>{driver.displayName}</strong>
-                  <span>{driver.protocolLabel} · {driver.defaultBinary}</span>
+                  <span>{[driver.protocolLabel, driver.defaultBinary].filter(Boolean).join(' · ')}</span>
                 </span>
               </button>
             );
           })}
         </div>
+        <button type="button" className="ph-registry-open" disabled={busy} onClick={() => setRegistry(true)}>
+          <span><strong>More agents</strong><span>Gemini, Goose, Kimi, Qwen Code and others from the ACP registry</span></span>
+          <ChevronRight size={16} aria-hidden="true" />
+        </button>
 
         {descriptor && (
           <div className="ph-modal-fields">
@@ -110,13 +124,12 @@ export function AddProviderModal({
               />
             </label>
 
-            {selectedDriver === 'acp' ? <p className="ph-field-desc">{descriptor.safetyNote}</p> : <p className="ph-field-desc">
-              LM Code creates a separate profile. Sign in with{' '}
-              {selectedDriver === 'antigravity'
-                ? 'Google'
-                : formatDriverLabel(selectedDriver)}{' '}
-              after adding it.
-            </p>}
+            <p className="ph-field-desc">
+              {selectedDriver === 'acp' || selectedDriver === 'pi' ? descriptor.safetyNote
+                : descriptor.defaultHomeDir
+                  ? <>LM Code creates a separate profile. Sign in with {selectedDriver === 'antigravity' ? 'Google' : formatDriverLabel(selectedDriver)} after adding it.</>
+                  : <>{descriptor.displayName} keeps one sign-in on this computer. For a second account, add its API key after creating it.</>}
+            </p>
             <details className="ph-advanced" open={selectedDriver === 'acp' || undefined}>
             <summary>Custom CLI paths</summary>
             <label>
@@ -139,7 +152,7 @@ export function AddProviderModal({
                 placeholder="--acp" spellCheck={false} onChange={e => setArgs(e.target.value)} />
               <small className="ph-field-desc">Each line is one argument. Leave out shell quotes and credentials.</small>
             </label>}
-            {selectedDriver !== 'acp' && <label>
+            {descriptor.defaultHomeDir && <label>
               {descriptor.supportsShadowHome ? 'CODEX_HOME path (optional)' : 'Profile / home directory (optional)'}
               <input
                 type="text"
@@ -172,15 +185,16 @@ export function AddProviderModal({
             </details>
           </div>
         )}
+        </>}
 
         <div className="ph-modal-foot">
           <button type="button" className="secondary" disabled={busy} onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="primary" disabled={busy || !descriptor}>
+          {!registry && <button type="submit" className="primary" disabled={busy || !descriptor}>
             <Plus size={14} />
             {busy ? 'Adding…' : 'Add account'}
-          </button>
+          </button>}
         </div>
       </form>
     </div>

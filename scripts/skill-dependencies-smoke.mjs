@@ -1,5 +1,6 @@
 import { chromium, expect } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
+import { openSettings } from './smoke-tools.mjs';
 
 const browser = await chromium.connectOverCDP('http://127.0.0.1:9223');
 let page;
@@ -19,15 +20,11 @@ try {
     const rows = await invoke('skill_dependencies', { id });
     report.skills.push({ id, rows });
   }
-  await page.getByRole('button', { name: 'Skills', exact: true }).click();
-  const card = page.locator('details.catalog-item').filter({ has: page.locator('strong', { hasText: 'Gh Fix Ci' }) });
-  await card.locator(':scope > summary').scrollIntoViewIfNeeded();
-  await card.locator(':scope > summary').click();
-  const check = card.getByRole('button', { name: 'Check dependencies', exact: true });
-  await check.scrollIntoViewIfNeeded();
-  await check.click();
-  await expect(card.getByText('Dependencies', { exact: true })).toBeVisible();
-  await expect(card.locator('.skill-dependencies').getByText('github', { exact: true })).toBeVisible();
+  await openSettings(page, 'Plugins', 'Skills');
+  const card = page.locator('.catalog > li').filter({ has: page.locator('strong', { hasText: 'GitHub fix CI' }) });
+  await card.getByRole('button', { name: 'Actions for GitHub fix CI', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Check what it needs', exact: true }).click();
+  await expect(card.locator('.catalog-need').getByText('github', { exact: true })).toBeVisible();
   await page.screenshot({ path: 'test-results/skill-dependencies.png' });
   report.screenshot = 'test-results/skill-dependencies.png';
 

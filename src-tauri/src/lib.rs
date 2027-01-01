@@ -1,3 +1,10 @@
+/// What this crate says about its own problems also goes to the log file.
+/// It is declared before the modules, so all of them use it.
+macro_rules! eprintln {
+    ($($text:tt)*) => { $crate::log::error(&format!($($text)*)) };
+}
+
+mod log;
 pub mod agent_run;
 pub mod approval;
 pub mod artifacts;
@@ -5,17 +12,24 @@ mod attachments;
 mod authoring;
 mod automation;
 pub mod capabilities;
+mod change_text;
 mod chat;
 mod check_tools;
 mod claude_adapter;
 mod clipboard_image;
+mod command_line;
 mod commands;
 pub mod compaction;
 mod connectors;
 mod context;
 pub mod continuation;
 mod conversation_title;
+pub mod delegation;
 mod development_tools;
+mod dev_servers;
+mod environment;
+mod devices;
+mod diagnostics;
 mod document_index;
 mod retrieval;
 mod drop_intake;
@@ -38,6 +52,9 @@ mod html_preview;
 mod http_client;
 mod inference;
 mod inference_retry;
+mod browser_pick;
+mod browser_profiles;
+mod browser_recording;
 mod inspector_browser;
 mod instructions;
 pub mod knowledge;
@@ -46,15 +63,20 @@ mod live_voice;
 pub mod local_mcp_config;
 pub mod local_mcp_process;
 pub mod local_only;
+mod maintenance;
 mod mcp_http;
 mod mcp_input;
 mod mcp_protocol;
+mod media;
+mod next_prompt;
 pub mod memory;
 mod oauth;
 mod package_install;
 mod permission_rules;
+mod power;
 mod permissions;
 pub mod plans;
+mod prompt_links;
 mod plugin_bundles;
 mod plugins;
 mod presentation;
@@ -68,10 +90,15 @@ mod provider_capabilities;
 pub mod provider_hub;
 mod providers;
 mod research_tasks;
+mod remote_mcp_config;
 mod responses_adapter;
 pub mod sandbox;
 pub mod session_runs;
 mod scheduler;
+mod sharing;
+mod small_http;
+mod secret_refs;
+mod security;
 pub mod session_tools;
 pub mod sessions;
 pub mod skills;
@@ -87,6 +114,7 @@ pub mod system_tools;
 mod task_goal;
 pub mod tasks;
 pub mod taste;
+mod telemetry;
 mod terminal_ui;
 #[cfg(test)]
 mod test_support;
@@ -99,10 +127,15 @@ pub mod tool_spec;
 mod tool_validation;
 pub mod tray;
 pub mod turn_items;
+mod read_aloud;
+mod screen_capture;
+mod tunnels;
 pub mod turn_trees;
 pub mod private_values;
 pub mod repositories;
-pub mod thread_windows;
+pub mod thread_file;
+mod thread_windows;
+mod updates;
 mod vault;
 mod verification_observer;
 mod verification_progress;
@@ -111,6 +144,7 @@ pub mod voice_agent;
 mod workspace;
 mod workspace_preview;
 mod workspace_ui;
+mod worktrees;
 mod written_text;
 
 use std::sync::Mutex;
@@ -452,7 +486,10 @@ pub(crate) fn install_web_process_recovery(window: &tauri::WebviewWindow) -> tau
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub use provider_hub::agent_tools::{bridge as agent_tools_bridge, FLAG as AGENT_TOOLS_FLAG};
+
 pub fn run() {
+    environment::adopt();
     std::panic::set_hook(Box::new(|info| {
         let message = format!(
             "[LM Code PANIC] {}\nLocation: {}\nThread: {:?}\nTime: {:?}\n",
@@ -479,13 +516,29 @@ pub fn run() {
                 .state::<html_preview::HtmlPreviewStore>()
                 .handle_request(request.method(), request.uri())
         })
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .manage(media::MediaStore::default())
+        .register_asynchronous_uri_scheme_protocol(media::SCHEME, |ctx, request, responder| {
+            // Pages in the preview browser never get project media.
+            let label = ctx.webview_label();
+            if label != "main" && thread_windows::conversation(label).is_none() {
+                return responder.respond(media::refused());
+            }
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(app.state::<media::MediaStore>().respond(&request));
+            });
+        })
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
                 let _ = window.unminimize();
                 let _ = window.set_focus();
             }
+            if let Some(link) = prompt_links::among(args) {
+                prompt_links::arrived(app, link);
+            }
         }))
+        .manage(prompt_links::Waiting::default())
         .on_window_event(|window, event| {
             if window.label() == voice_agent::pill::PILL_LABEL {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -508,13 +561,20 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            if let Some(link) = prompt_links::among(std::env::args()) {
+                prompt_links::arrived(app.handle(), link);
+            }
             app.manage(live_voice::Calls::default());
+            app.manage(browser_profiles::jars(app.handle().clone()));
             app.manage(voice_agent::VoiceAgentManager::default());
             #[cfg(target_os = "linux")]
             live_voice::enable_microphone(app)?;
             sessions::initialize_activity_events(app.handle().clone());
             let data = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data)?;
+            security::make_private(&data);
+            log::start(&data.join("logs"));
+            log::info(&format!("LM Code {} started on {} {}", app.package_info().version, std::env::consts::OS, std::env::consts::ARCH));
             let store =
                 store::Store::open(&data.join("lm-code.sqlite")).map_err(std::io::Error::other)?;
             let vault = std::sync::Arc::new(vault::Vault::new(data.join("credentials")));
@@ -570,8 +630,10 @@ pub fn run() {
             }
             app.state::<voice_agent::VoiceAgentManager>()
                 .initialize(app.handle());
+            let mut interrupted = Vec::new();
             match app.state::<AppState>().database() {
                 Ok(store) => {
+                    interrupted = maintenance::interrupted(&store).unwrap_or_default();
                     // Crash recovery runs exactly once, here, on the authoritative
                     // connection. `Store::open` deliberately does not recover, so
                     // a second connection to the live database can never mark a
@@ -596,8 +658,24 @@ pub fn run() {
                     eprintln!("Could not open database for startup recovery: {error}");
                 }
             }
+            #[cfg(target_os = "linux")]
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = media::serve(handle).await {
+                        eprintln!("Could not start media playback: {error}");
+                    }
+                });
+            }
             scheduler::start(app.handle().clone())?;
+            sharing::start(app.handle().clone());
+            tunnels::start(&app.state::<AppState>());
             enterprise::sync::start(app.handle().clone());
+            maintenance::start(app.handle().clone(), interrupted);
+            updates::start(app.handle().clone());
+            diagnostics::start();
+            telemetry::start(app.handle());
+            environment::refresh(data.clone());
             // Defer recursive filesystem sweeps (Chromium user-data directories
             // and unreferenced snapshot blobs) off the synchronous startup path
             // so the main window becomes interactive immediately.
@@ -606,6 +684,9 @@ pub fn run() {
             tauri::async_runtime::spawn_blocking(move || {
                 if let Ok(store) = store::Store::open_secondary(&bg_db_path) {
                     turn_trees::sweep(&store, &bg_data);
+                    if let Ok(profiles) = browser_profiles::list(&store) {
+                        browser_profiles::sweep(&profiles, &bg_data);
+                    }
                     if let Err(error) = snapshots::retry_cleanup(&store) {
                         eprintln!("Could not clean snapshots: {error}");
                     }
@@ -635,6 +716,7 @@ pub fn run() {
                 compaction::compaction_status,
                 permission_rules::list_permission_rules,
                 permission_rules::save_permission_rules,
+                permission_rules::try_permission_rules,
                 storage::storage_usage,
                 storage::runtime_diagnostics,
                 storage::clear_search_cache,
@@ -679,7 +761,11 @@ pub fn run() {
                 commands::get_messages,
                 commands::transcript_page,
                 transcript::recover_transcript,
+                thread_file::read_thread_file,
+                thread_file::save_thread_file,
+                thread_file::open_thread_file,
                 export::export_conversation,
+                export::thread_reference,
                 export::export_project,
                 commands::get_conversation_tools,
                 commands::save_conversation_tools,
@@ -748,17 +834,32 @@ pub fn run() {
                 workspace_ui::remove_project,
                 workspace_ui::recover_project,
                 workspace_ui::save_task_meta,
-                workspace_ui::snooze_thread,
+                workspace_ui::thread_moves::move_threads,
                 workspace_ui::workspace_inspect,
                 workspace_ui::workspace_search,
                 workspace_ui::workspace_git,
                 workspace_ui::workspace_git_action,
+                workspace_ui::forge::connections::source_connections,
+                workspace_ui::forge::publish::repository_publish,
+                workspace_ui::forge::publish::repository_clone,
+                workspace_ui::forge::publish::repository_clone_cancel,
                 editor::editor_read,
                 editor::editor_read_media,
                 editor::editor_read_pdf_text,
                 editor::editor_save,
                 editor::editor_mutate,
                 file_preview::editor_preview_file,
+                media::media_open,
+                media::media_preview,
+                media::media_cancel,
+                media::media_thumbnail,
+                media::media_strip,
+                media::media_frame,
+                media::media_loudness,
+                media::media_export,
+                media::media_save_edit,
+                media::media_library,
+                media::media_lookup,
                 html_preview::register_html_preview,
                 html_preview::release_html_preview,
                 terminal_ui::terminal_open,
@@ -779,6 +880,20 @@ pub fn run() {
                 inspector_browser::browser_open_devtools,
                 inspector_browser::browser_find,
                 inspector_browser::browser_set_zoom,
+                dev_servers::dev_servers,
+                sharing::sharing,
+                sharing::sharing_outside,
+                tunnels::tunnels,
+                read_aloud::read_aloud,
+                screen_capture::capture_screen,
+                environment::environment_info,
+                environment::environment_tools,
+                environment::save_environment,
+                inspector_browser::browser_set_scheme,
+                browser_profiles::browser_profiles,
+                browser_recording::browser_record,
+                browser_pick::browser_pick,
+                inspector_browser::browser_clear_shared,
                 inspector_browser::browser_clear_cookies,
                 inspector_browser::browser_clear_cache,
                 inspector_browser::browser_open_window,
@@ -788,6 +903,9 @@ pub fn run() {
                 commands::get_artifact,
                 chat::send_message,
                 chat::generate_conversation_title,
+                next_prompt::suggest_next_prompt,
+                power::power_source,
+                next_prompt::recent_prompts,
                 presentation::get_presentation_mode,
                 presentation::set_presentation_mode,
                 presentation::get_presentations,
@@ -834,7 +952,41 @@ pub fn run() {
                 approval::resolve_ask_user,
                 hooks::get_hooks,
                 hooks::save_hooks,
+                hooks::try_hook,
                 provider_capabilities::probe_model_tools_command,
+                change_text::draft_change_text,
+                devices::device_list,
+                devices::device_power,
+                devices::device_picture,
+                devices::device_do,
+                telemetry::telemetry,
+                telemetry::telemetry_test,
+                diagnostics::about_app,
+                diagnostics::diagnostics_failures,
+                diagnostics::diagnostics_log,
+                diagnostics::diagnostics_report,
+                diagnostics::diagnostics_resources,
+                diagnostics::diagnostics_stop,
+                diagnostics::open_app_folder,
+                diagnostics::save_diagnostic_report,
+                maintenance::compact_database,
+                maintenance::maintenance,
+                maintenance::run_maintenance,
+                security::check_vault,
+                security::security_overview,
+                updates::check_for_updates,
+                updates::updates,
+                voice_agent::notify::show_notification,
+                worktrees::worktree_settings,
+                worktrees::start_thread_worktree,
+                worktrees::leave_thread_worktree,
+                worktrees::join_thread_worktree,
+                worktrees::thread_worktree,
+                worktrees::worktree_overview,
+                worktrees::worktree_details,
+                worktrees::show_worktree,
+                worktrees::remove_worktree,
+                worktrees::clean_worktrees,
                 git_tools::conversation_worktree,
                 git_tools::enter_conversation_worktree,
                 git_tools::exit_conversation_worktree,
@@ -844,6 +996,9 @@ pub fn run() {
                 connectors::read_local_connector,
                 connectors::save_local_connector,
                 connectors::remove_local_connector,
+                connectors::save_remote_connector,
+                connectors::remove_remote_connector,
+                connectors::resolve_connector_command,
                 connectors::connect_connector,
                 connectors::disconnect_connector,
                 connectors::sign_in_connector,
@@ -862,9 +1017,14 @@ pub fn run() {
                 provider_hub::get_provider_hub_snapshot,
                 provider_hub::save_provider_hub_config,
                 provider_hub::create_provider_instance,
+                provider_hub::acp_registry::acp_registry_agents,
+                provider_hub::acp_registry::acp_registry_install,
+                provider_hub::acp_registry::acp_sign_in,
+                provider_hub::acp_registry::acp_registry_cancel,
                 provider_hub::upsert_provider_instance,
                 provider_hub::remove_provider_instance,
                 provider_hub::prepare_agent,
+                provider_hub::list_agent_commands,
                 provider_hub::set_project_provider_override,
                 provider_hub::probe_provider_instance,
                 provider_hub::antigravity_usage_limits,
@@ -914,6 +1074,9 @@ pub fn run() {
                 enterprise::commands::enterprise_apply_template,
                 enterprise::commands::enterprise_share,
                 tray::finish_quit,
+                tray::quit_app,
+                prompt_links::take_prompt_link,
+                tray::restart_app,
                 tray::hide_to_tray,
             ];
             move |invoke| {
@@ -964,12 +1127,20 @@ pub fn run() {
         }
     };
     app.run(|app, event| {
+        // macOS hands addresses over as an event, not as an argument.
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Opened { urls } = &event {
+            for url in urls {
+                prompt_links::arrived(app, url.to_string());
+            }
+        }
         if let tauri::RunEvent::Exit = event {
             let state = app.state::<AppState>();
             state
                 .quitting
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             state.provider_auth.cancel_all();
+            tunnels::stop();
             app.state::<live_voice::Calls>().disconnect();
             app.state::<voice_agent::VoiceAgentManager>().shutdown(app);
             state.cancel.send_replace(true);

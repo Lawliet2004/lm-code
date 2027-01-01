@@ -9,7 +9,7 @@ const actions = () => new Proxy({} as PaletteActions, {
 });
 const state = (change: Partial<PaletteState> = {}): PaletteState => ({
   threads, workspace: { projects: [{ id: 'p', name: 'Tools', path: '/tools' }], tasks: {} }, projects: [], settings: SETTINGS_REGISTRY, bookmarks: [],
-  activeId: 't0', scope: 'p', hasPrompt: true, hasReply: true, onChatPage: true, native: true, connectedAgent: false, managed: false, threadWindow: false,
+  activeId: 't0', scope: 'p', hasPrompt: true, hasDraft: true, hasReply: true, onChatPage: true, native: true, connectedAgent: false, managed: false, threadWindow: false,
   generating: false, anyGenerating: false, loading: false, exporting: false, busy: false, navigationBusy: false, globalBusy: false,
   planMode: false, projectHasTools: false, dark: true, projectPath: '/tools', zoom: { canZoomIn: true, canZoomOut: true, isDefaultZoom: true }, ...change,
 });
@@ -26,10 +26,10 @@ it('opens with recent threads and reaches every other one by typing', () => {
   expect(act.openThread).toHaveBeenCalledWith('t39');
 });
 
-it('leaves trash and side chats out of switching and of references', () => {
-  const tasks = { t1: { ...task, archived: true, trashedAt: 5 }, t2: { ...task, sideChat: true }, t3: { ...task, archived: true, projectId: 'p' } };
+it('leaves trash, side chats and delegated tasks out of switching and of references', () => {
+  const tasks = { t1: { ...task, archived: true, trashedAt: 5 }, t2: { ...task, sideChat: true }, t4: { ...task, parentThread: 't3' }, t3: { ...task, archived: true, projectId: 'p' } };
   const commands = paletteCommands(state({ workspace: { ...state().workspace, tasks } }), actions());
-  for (const id of ['conv-t1', 'reference-t1', 'conv-t2', 'reference-t2', 'reference-t0']) expect(ids(commands, id)).not.toContain(id);
+  for (const id of ['conv-t1', 'reference-t1', 'conv-t2', 'reference-t2', 'conv-t4', 'reference-t4', 'reference-t0']) expect(ids(commands, id)).not.toContain(id);
   expect(commands.find(item => item.id === 'conv-t3')).toMatchObject({ category: 'Archived', detail: 'Tools' });
 });
 

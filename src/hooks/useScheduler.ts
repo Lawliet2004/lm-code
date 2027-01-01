@@ -1,62 +1,41 @@
-import { useEffect, useRef, useState } from 'react';
-import { api } from '../lib/api';
-import type { ScheduledTask } from '../lib/scheduledTasks';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, errorMessage } from '../lib/api';
+import { OLD_TASKS_KEY, oldTasks, type SavedTask, type ScheduledTask, type TaskRun } from '../lib/scheduledTasks';
 
-export interface SchedulerState {
-  jobs: Record<string, { name: string; steps?: string[]; next: number | null; endpoint: string | null }>;
-  runs: {
-    id: string;
-    taskId: string;
-    step?: number;
-    status: string;
-    at: number;
-    error?: string;
-    conversationId?: string;
-  }[];
-}
+export interface SchedulerState { tasks: SavedTask[]; runs: TaskRun[] }
+type Input = ScheduledTask | (ScheduledTask & { enabled: boolean }) | { step: number } | string;
 
+/** The scheduled tasks. The app's backend keeps them and starts them. */
 export function useScheduler(native: boolean) {
-  const desktop = native && typeof api.scheduledTasks === 'function';
-  const [state, setState] = useState<SchedulerState>({ jobs: {}, runs: [] });
+  const [state, setState] = useState<SchedulerState>();
   const [error, setError] = useState('');
-  const [ready, setReady] = useState(false);
   const revision = useRef(0);
-
   useEffect(() => {
-    if (!desktop) return;
-    let disposed = false;
-    const refresh = async () => {
+    if (!native) return;
+    let current = true;
+    const read = async () => {
       const request = ++revision.current;
-      try {
-        const next = await api.scheduledTasks('list');
-        if (!disposed && request === revision.current) {
-          setState(next);
-          setReady(true);
-        }
-      } catch (e) {
-        if (!disposed) setError(String(e));
-      }
+      try { const next = await api.scheduledTasks('list'); if (current && request === revision.current) setState(next); }
+      catch (e) { if (current) setError(errorMessage(e)); }
     };
-    const stop = api.onScheduler(refresh, setError);
-    void stop.then(refresh).catch((e) => {
-      if (!disposed) setError(String(e));
-    });
-    return () => {
-      disposed = true;
-      void stop.then((unlisten) => unlisten()).catch(() => {});
+    const start = async () => {
+      const old = oldTasks();
+      // Moved once, and only forgotten here after the backend has it.
+      if (old.length) try { await api.scheduledTasks('import', undefined, old); localStorage.removeItem(OLD_TASKS_KEY); } catch (e) { if (current) setError(errorMessage(e)); }
+      await read();
     };
-  }, [desktop]);
+    const stop = api.onScheduler(() => void read(), text => { if (current) setError(text); });
+    void stop.then(start, e => { if (current) setError(errorMessage(e)); });
+    return () => { current = false; void stop.then(off => off(), () => {}); };
+  }, [native]);
 
-  async function change(action: string, id: string, task?: ScheduledTask | { step: number }) {
-    setError('');
+  /** Throws when it did not work, and the list stays as it was. */
+  const change = useCallback(async (action: string, id: string, input?: Input) => {
     const request = ++revision.current;
-    try {
-      const result = await api.scheduledTasks(action, id, task);
-      if (request === revision.current) setState(result);
-    } catch (e) {
-      setError(String(e));
-    }
-  }
-
-  return { desktop, ready, ...state, error, change };
+    const next = await api.scheduledTasks(action, id, input);
+    if (request === revision.current) setState(next);
+    setError('');
+  }, []);
+  return { ready: !!state, tasks: state?.tasks ?? [], runs: state?.runs ?? [], error, setError, change };
 }
+export type Scheduler = ReturnType<typeof useScheduler>;

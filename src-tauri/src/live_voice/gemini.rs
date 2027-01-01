@@ -21,7 +21,7 @@ fn key_from_providers(providers: &[crate::providers::ProviderConnection], vault:
         {
             continue;
         }
-        if let Ok(Some(bytes)) = vault.load(&crate::providers::credential_id(&p.id)) {
+        if let Ok(Some(bytes)) = vault.open(&crate::providers::credential_id(&p.id)) {
             if let Ok(value) = String::from_utf8(bytes) {
                 if !value.trim().is_empty() {
                     return Some(value.trim().into());

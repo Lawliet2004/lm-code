@@ -4,15 +4,14 @@ import ReactDOM from "react-dom/client";
 import "./tokens.css";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { applyAppearance, loadAppearance } from "./lib/appearance";
+import { watchProblems } from "./lib/problems";
 
 if (isTauri() && navigator.userAgent.includes("Linux")) {
   document.documentElement.dataset.webkitGtk = "true";
 }
 applyAppearance(loadAppearance());
 
-window.addEventListener("unhandledrejection", (event) => {
-  console.error("Unhandled promise rejection:", event.reason);
-});
+watchProblems();
 
 const isVoicePill =
   typeof window !== "undefined" &&

@@ -10,6 +10,9 @@ import { ReasoningDisclosure } from './ReasoningDisclosure';
 import { foldHistory, groupFeed, orderFeed, type FeedBlock, type Step, type Thought } from '../lib/activityFeed';
 import { ActivityRoot } from '../lib/activityRoot';
 import { activitySegments, activityTools, sequencedTools } from '../lib/activityTools';
+import { useChatSettings } from '../lib/chatSettings';
+import { Streaming, visibleAnswer } from '../lib/responseStreaming';
+import { useStepAnnouncements } from '../hooks/useStepAnnouncements';
 import { toolRecord, toolRowKey } from '../lib/toolActivity';
 import { reduceTurnItems, type TurnItem } from '../lib/turnItems';
 export { activityTools } from '../lib/activityTools';
@@ -142,6 +145,7 @@ export const ActivityTimeline = memo(function ActivityTimeline({ searchHit, find
   const { entries, answerFrom, planning } = orderFeed({ notes: segments, thoughts, tools: toolBySeq, items: typedItems, compactions, content, liveFrom,
     conversationId: events[0]?.conversationId ?? messages[0]?.conversationId ?? '', generating, root });
   const remaining = content.slice(answerFrom);
+  const visible = visibleAnswer(remaining, useContext(Streaming), generating);
   const withdrawn = useWithdrawn(content, remaining, generating);
   // Only the newest thing on screen can still be in progress.
   const tail = entries[entries.length - 1];
@@ -157,6 +161,8 @@ export const ActivityTimeline = memo(function ActivityTimeline({ searchHit, find
   const inspecting = target ? new Set([...inspectedRows.current, toolRowKey(target)]) : inspectedRows.current;
   const grouped = groupFeed(entries);
   const blocks = collapseWork ? foldHistory(grouped, generating, inspecting) : grouped;
+  const { toolCallsInChat, screenReaderAnnouncements } = useChatSettings();
+  useStepAnnouncements(screenReaderAnnouncements, generating, entries, segments.length);
 
   // A row arrives once. Moving into a group or a fold later is not an arrival.
   const arrivals = useRef<Map<string, boolean> | null>(null);
@@ -196,13 +202,20 @@ export const ActivityTimeline = memo(function ActivityTimeline({ searchHit, find
     return <Fragment key={block.key}>{renderMessage(note, 'commentary')}</Fragment>;
   });
 
+  /** What the reader asked not to see. Failures and questions always stay, and so does everything in the folded work. */
+  const omitted = (block: FeedBlock | undefined) => {
+    if (!block || !collapseWork || toolCallsInChat === 'all' || searchHit) return false;
+    return block.type === 'group' || block.type === 'history' ? block.steps.every(step => step.quiet) : toolCallsInChat === 'zen';
+  };
   const steps = entries.flatMap(entry => entry.type === 'step' ? [entry.step] : []);
   const busy = steps.some(step => step.live);
   // What the newest row is producing, unless that row is open and shows all of it.
   const working = generating && collapseWork && !waiting && !remaining.trim();
   const newest = working && busy ? [...steps].reverse().find(step => step.live) : undefined;
-  const producing = working && thinking && tail.type === 'thought' ? { id: tail.key, block: tail.key, open: inspecting.has(String(tail.thought.seq)) }
-    : newest && { id: newest.key, block: blocks.find(block => block.type === 'group' && block.steps.includes(newest))?.key, open: inspecting.has(newest.key) };
+  const newestBlock = newest && blocks.find(block => block.type === 'group' && block.steps.includes(newest));
+  const quietly = newest ? omitted(newestBlock) : thinking && toolCallsInChat === 'zen' && collapseWork;
+  const producing = quietly ? undefined : working && thinking && tail.type === 'thought' ? { id: tail.key, block: tail.key, open: inspecting.has(String(tail.thought.seq)) }
+    : newest && { id: newest.key, block: newestBlock?.key, open: inspecting.has(newest.key) };
   // A pane folds where it stood, while the next one grows under its own row.
   const panes = useRef<{ id: string; block?: string }[]>([]);
   const lastPane = panes.current[panes.current.length - 1];
@@ -211,8 +224,6 @@ export const ActivityTimeline = memo(function ActivityTimeline({ searchHit, find
   const paneOf = (pane: { id: string }) => <LivePane key={`pane-${pane.id}`}
     thought={producing && !producing.open && pane.id === producing.id && tail.type === 'thought' && tail.key === pane.id ? tail.thought : undefined}
     step={producing && !producing.open && newest?.key === pane.id && pane.id === producing.id ? newest : undefined} />;
-  const log = panes.current.length ? blocks.flatMap((block, index) => [feed[index], ...panes.current.filter(pane => pane.block === block.key).map(paneOf)])
-    .concat(panes.current.filter(pane => !blocks.some(block => block.key === pane.block)).map(paneOf)) : feed;
   const hasActiveRequirement = tools.some(tool => {
     if (tool.status === 'streaming') return true;
     const record = toolRecord(tool);
@@ -223,6 +234,10 @@ export const ActivityTimeline = memo(function ActivityTimeline({ searchHit, find
   }) || !finished && busy;
   // Never fold the only copy of a response, even with a partial journal.
   const canCollapseTurnWork = Boolean(collapseWork && !generating && remaining.trim() && feed.length && !hasActiveRequirement);
+  // Opening the finished work shows all of it.
+  const listed = canCollapseTurnWork ? feed : feed.map((row, index) => omitted(blocks[index]) ? null : row);
+  const log = panes.current.length ? blocks.flatMap((block, index) => [listed[index], ...panes.current.filter(pane => pane.block === block.key).map(paneOf)])
+    .concat(panes.current.filter(pane => !blocks.some(block => block.key === pane.block)).map(paneOf)) : listed;
   const stepCount = `${tools.length} ${tools.length === 1 ? 'step' : 'steps'}`;
   const resolvedWorkLabel = !workLabel ? `Worked · ${stepCount}`
     : tools.length && !workLabel.includes('·') ? `${workLabel} · ${stepCount}` : workLabel;
@@ -284,8 +299,9 @@ export const ActivityTimeline = memo(function ActivityTimeline({ searchHit, find
       {assistants.map(message => <Fragment key={message.id}>{renderMessage(message === assistant && (answerFrom || withdrawn !== undefined)
         ? { ...message, content: (withdrawn ?? remaining).trimStart() } : message)}</Fragment>)}
     </div></div>
-    {generating && collapseWork && <LiveStatus {...status} label={status?.label ?? (planning ? 'Updating the plan' : undefined)}
-      covered={thinking ? 'row' : busy ? 'steps' : undefined} answer={planning ? 0 : remaining.trim().length} started={steps.length > 0} />}
+    {generating && collapseWork && <LiveStatus {...status}
+      label={status?.label ?? (planning ? 'Updating the plan' : quietly && newest ? [newest.words.live, newest.words.target].filter(Boolean).join(' ') : undefined)}
+      covered={quietly ? undefined : thinking ? 'row' : busy ? 'steps' : undefined} answer={planning || quietly ? 0 : visible.trim().length} started={steps.length > 0} />}
     <Presence show={Boolean(fileDetails)}>{fileDetails}</Presence>
   </div>;
 });

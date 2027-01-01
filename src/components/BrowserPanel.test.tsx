@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   browserOpenDevtools: vi.fn(() => Promise.resolve()),
   browserFind: vi.fn(() => Promise.resolve()),
   browserSetZoom: vi.fn((_label: string, zoom: number) => Promise.resolve(zoom)),
+  browserSetScheme: vi.fn(() => Promise.resolve()),
+  browserProfiles: vi.fn(async () => [{ id: 'work', name: 'Work' }]),
   browserClearCookies: vi.fn(() => Promise.resolve()),
   browserClearCache: vi.fn(() => Promise.resolve()),
   browserOpenWindow: vi.fn(() => Promise.resolve()),
@@ -39,6 +41,8 @@ vi.mock('../lib/api', () => ({
     browserOpenDevtools: mocks.browserOpenDevtools,
     browserFind: mocks.browserFind,
     browserSetZoom: mocks.browserSetZoom,
+    browserSetScheme: mocks.browserSetScheme,
+    browserProfiles: mocks.browserProfiles,
     browserClearCookies: mocks.browserClearCookies,
     browserClearCache: mocks.browserClearCache,
     browserOpenWindow: mocks.browserOpenWindow,
@@ -47,8 +51,8 @@ vi.mock('../lib/api', () => ({
 }));
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: mocks.openUrl }));
 vi.mock('@tauri-apps/api/event', () => ({
-  listen: vi.fn((_name: string, handler: (event: { payload: { label: string; url?: string | null; title?: string | null; favicon?: string | null; loading?: boolean } }) => void) => {
-    mocks.listeners.push(handler);
+  listen: vi.fn((name: string, handler: (event: { payload: { label: string; url?: string | null; title?: string | null; favicon?: string | null; loading?: boolean } }) => void) => {
+    if (name === 'browser-navigated') mocks.listeners.push(handler);
     return Promise.resolve(() => { mocks.listeners = mocks.listeners.filter(item => item !== handler); });
   }),
 }));
@@ -152,8 +156,8 @@ describe('BrowserPanel', () => {
     await typeAndSubmit('file:///home/papan/Downloads/snake.html');
     expect(onError).not.toHaveBeenCalled();
     expect(mocks.browserNavigate).toHaveBeenCalledWith('local-file', 'file:///home/papan/Downloads/snake.html');
-    fireEvent.click(document.querySelector<HTMLElement>('summary[aria-label="More browser actions"]')!);
-    expect(screen.getByRole('menuitem', { name: /Open in system browser/ })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'More browser actions' }));
+    expect(screen.getByRole('menuitem', { name: 'Open in the system browser' })).toBeDisabled();
   });
   it('waits for the native surface before navigating', async () => {
     let show!: () => void;
@@ -256,45 +260,81 @@ describe('BrowserPanel', () => {
       dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
     }));
 
-    // Open overflow menu (⋮) and verify T3-style controls work.
-    const openMenu = () => fireEvent.click(document.querySelector<HTMLElement>('summary[aria-label="More browser actions"]')!);
+    const openMenu = () => fireEvent.click(screen.getByRole('button', { name: 'More browser actions' }));
     openMenu();
-    fireEvent.click(screen.getByRole('menuitem', { name: /Hard reload/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Reload without cache' }));
     expect(mocks.browserHardReload).toHaveBeenCalledWith('menu-test');
-
     openMenu();
-    fireEvent.click(screen.getByRole('menuitem', { name: /Open DevTools/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Developer tools' }));
     expect(mocks.browserOpenDevtools).toHaveBeenCalledWith('menu-test');
-
     openMenu();
-    fireEvent.click(screen.getByRole('menuitem', { name: /Open separate preview window/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Open in its own window' }));
     expect(mocks.browserOpenWindow).toHaveBeenCalledWith('menu-test', 'https://example.com');
-
     openMenu();
     fireEvent.click(screen.getByRole('button', { name: 'Zoom in page' }));
     await waitFor(() => expect(mocks.browserSetZoom).toHaveBeenCalledWith('menu-test', 1.1));
-
-    fireEvent.click(screen.getByRole('menuitem', { name: /Clear cookies/ }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Dark' }));
+    expect(mocks.browserSetScheme).toHaveBeenCalledWith('menu-test', 'dark');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Clear cookies' }));
     expect(mocks.browserClearCookies).toHaveBeenCalledWith('menu-test');
-
     openMenu();
-    fireEvent.click(screen.getByRole('menuitem', { name: /Clear cache/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Clear cache' }));
     expect(mocks.browserClearCache).toHaveBeenCalledWith('menu-test');
-
-    // Device viewport toolbar constrains browser host width.
-    openMenu();
-    fireEvent.click(screen.getByRole('menuitem', { name: /Show device toolbar/ }));
-    fireEvent.click(screen.getByRole('button', { name: /Mobile 390/ }));
-    expect(document.querySelector('.browser-host')).toHaveStyle({ maxWidth: '390px' });
 
     // Find bar sends query to backend and clears on close.
     openMenu();
-    fireEvent.click(screen.getByRole('menuitem', { name: /Find on page/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Find on page' }));
     const findInput = screen.getByLabelText('Find on page');
     fireEvent.change(findInput, { target: { value: 'hello' } });
     expect(mocks.browserFind).toHaveBeenCalledWith('menu-test', 'hello', 'next');
     fireEvent.click(screen.getByRole('button', { name: 'Close find bar' }));
     expect(mocks.browserFind).toHaveBeenCalledWith('menu-test', '', 'clear');
+  });
+
+  it('gives a device its real size and draws it smaller', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(744);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(924);
+    render(<BrowserPanel tabId="device-test" onError={() => {}} />);
+    await typeAndSubmit('http://localhost:5173');
+    fireEvent.click(screen.getByRole('button', { name: 'More browser actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Show device sizes' }));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Device' }));
+    fireEvent.click(screen.getByRole('option', { name: /^Desktop/ }));
+    // 1440 pixels in 720: half the size, so the page is zoomed to half as well.
+    expect(document.querySelector('.browser-host')).toHaveStyle({ width: '720px', height: '450px' });
+    await waitFor(() => expect(mocks.browserSetZoom).toHaveBeenLastCalledWith('device-test', 0.5));
+    fireEvent.click(screen.getByRole('button', { name: 'Turn the device' }));
+    expect(screen.getByText('63%')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Hide device sizes' }));
+    await waitFor(() => expect(mocks.browserSetZoom).toHaveBeenLastCalledWith('device-test', 1));
+  });
+
+  it('opens the page again in another profile', async () => {
+    render(<BrowserPanel tabId="profile-test" onError={() => {}} />);
+    await typeAndSubmit('https://example.com');
+    expect(mocks.browserShow.mock.lastCall).toEqual(['profile-test', 100, 150, 800, 500]);
+    fireEvent.click(screen.getByRole('button', { name: 'More browser actions' }));
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Work' }));
+    await waitFor(() => expect(mocks.browserClose).toHaveBeenCalledWith('profile-test'));
+    await waitFor(() => expect(mocks.browserShow.mock.lastCall).toEqual(['profile-test', 100, 150, 800, 500, { profile: 'work', scheme: 'system' }]));
+    await waitFor(() => expect(mocks.browserNavigate).toHaveBeenCalledTimes(2));
+    expect(mocks.browserNavigate).toHaveBeenLastCalledWith('profile-test', 'https://example.com');
+  });
+
+  it('makes room for a menu only where it covers the page', async () => {
+    render(<BrowserPanel tabId="cover-test" onError={() => {}} />);
+    await typeAndSubmit('https://example.com');
+    const menu = document.createElement('div');
+    menu.className = 'ui-popover';
+    const place = new DOMRect(10, 10, 60, 60);
+    menu.getBoundingClientRect = () => place;
+    await act(async () => { document.body.append(menu); });
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(mocks.browserHide).not.toHaveBeenCalled();
+    menu.getBoundingClientRect = () => new DOMRect(300, 200, 100, 100);
+    await act(async () => { menu.style.left = '300px'; });
+    await waitFor(() => expect(mocks.browserHide).toHaveBeenCalledWith('cover-test'));
+    menu.remove();
   });
 
   it('opens annotation mode with Select, Region, Draw, Erase tools and exits on Escape', async () => {

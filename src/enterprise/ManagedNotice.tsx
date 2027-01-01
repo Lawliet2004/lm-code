@@ -6,7 +6,7 @@ import './enterprise.css';
 /** Which tool rules a settings page depends on. */
 const PAGE_TOOLS: Partial<Record<Page, string[]>> = {
   tools: ['network', 'mcp', 'skill', 'plugin', 'browser', 'computer', 'subagent', 'integration'],
-  execution: ['shell', 'code', 'packageInstall'], bash: ['shell'], python: ['code', 'packageInstall'], 'browser-use': ['browser', 'computer'],
+  execution: ['shell', 'code', 'packageInstall'], 'browser-use': ['browser', 'computer'],
   connectors: ['mcp'], skills: ['skill'], plugins: ['plugin', 'mcp'], hooks: ['hook'], 'scheduled-tasks': ['scheduledTask'],
   'voice-agent': ['liveVoice'], git: ['gitRead', 'gitWrite'], worktrees: ['gitWrite'], issues: ['integration'], 'pull-requests': ['integration'],
 };

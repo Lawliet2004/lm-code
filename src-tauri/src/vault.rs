@@ -221,6 +221,17 @@ impl Vault {
             .map_err(|error| error.to_string())?
     }
 
+    /// The key itself, also when a reference to a password manager was saved.
+    pub fn open(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
+        self.load(id)?.map(crate::secret_refs::open).transpose()
+    }
+    /// [`Vault::open`] off the async worker. It may wait for a fingerprint.
+    pub async fn open_blocking(self: &std::sync::Arc<Self>, id: &str) -> Result<Option<Vec<u8>>, String> {
+        let vault = std::sync::Arc::clone(self);
+        let id = id.to_string();
+        tokio::task::spawn_blocking(move || vault.open(&id)).await.map_err(|error| error.to_string())?
+    }
+
     /// Store a credential without blocking the async worker.
     pub async fn save_blocking(
         self: &std::sync::Arc<Self>,

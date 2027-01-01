@@ -1,0 +1,25 @@
+.device-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.device-panel > header { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 6px 12px; border-bottom: 1px solid var(--border); }
+.device-panel h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; font-size: 13.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.device-panel > .error-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 10px 12px 0; }
+.device-note { margin: 0; padding: 10px 14px; color: var(--secondary); font-size: 12.5px; text-align: center; }
+.device-list { margin: 0; padding: 8px; overflow: auto; list-style: none; }
+.device-list li { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 6px 10px; border-radius: var(--radius-md); }
+.device-list li:hover { background: var(--hover); }
+.device-list li > svg { flex: none; color: var(--muted); }
+.device-list li > span { display: grid; flex: 1; min-width: 0; }
+.device-list strong { overflow: hidden; font-size: 13px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.device-list small { color: var(--secondary); font-size: 12px; }
+.device-list button { min-height: 30px; padding: 4px 12px; font-size: 12.5px; }
+.device-empty { display: grid; justify-items: center; gap: 8px; margin: auto; padding: 24px; text-align: center; }
+.device-empty svg { color: var(--muted); }
+.device-empty h3 { margin: 4px 0 0; font-size: 14px; font-weight: 600; }
+.device-empty p { max-width: 40ch; margin: 0; color: var(--secondary); font-size: 12.5px; line-height: 1.5; }
+.device-stage { display: grid; flex: 1; place-items: center; min-height: 0; padding: 14px; overflow: hidden; background: color-mix(in srgb, var(--text) 5%, var(--background)); }
+.device-stage canvas { max-width: 100%; max-height: 100%; min-height: 0; border: 1px solid var(--border-strong); border-radius: 14px; box-shadow: var(--shadow-md); }
+.device-stage canvas[data-touch] { cursor: pointer; touch-action: none; }
+.device-stage canvas:focus-visible { outline: 2px solid var(--focus-border); outline-offset: 2px; }
+.device-panel > footer { display: flex; justify-content: center; gap: 26px; padding: 7px; border-top: 1px solid var(--border); }
+.device-address { display: flex; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+.device-address input { flex: 1; min-width: 0; min-height: 32px; padding: 4px 10px; font-size: 13px; }
+.device-address button { min-height: 32px; padding: 4px 12px; font-size: 12.5px; }

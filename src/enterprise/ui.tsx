@@ -1,12 +1,18 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp } from 'lucide-react';
 import { message, type Loaded } from './api';
 import './enterprise.css';
+import { OptionSelect } from '../components/ui/OptionSelect';
+
+const Part = createContext(false);
+/** Pages of their own that are shown as a part of another one. Their titles step back. */
+export const Parts = ({ children }: { children: ReactNode }) => <Part.Provider value={true}>{children}</Part.Provider>;
 
 export function PageHead({ title, note, children }: { title: string; note?: ReactNode; children?: ReactNode }) {
+  const part = useContext(Part);
   return (
-    <header className="ent-head">
-      <div><h1>{title}</h1>{note && <p>{note}</p>}</div>
+    <header className="ent-head" data-part={part || undefined}>
+      <div>{part ? <h2>{title}</h2> : <h1>{title}</h1>}{note && <p>{note}</p>}</div>
       {children && <div className="ent-actions">{children}</div>}
     </header>
   );
@@ -14,18 +20,20 @@ export function PageHead({ title, note, children }: { title: string; note?: Reac
 
 export function Panel({ title, note, action, children }: { title?: string; note?: ReactNode; action?: ReactNode; children: ReactNode }) {
   const id = useId();
+  if (!title) return <section className="ent-panel">{children}</section>;
   return (
-    <section className="ent-panel" aria-labelledby={title ? id : undefined}>
-      {title && (
-        <div className="ent-panel-head">
-          <div><h2 id={id}>{title}</h2>{note && <p>{note}</p>}</div>
-          {action && <div className="ent-actions">{action}</div>}
-        </div>
-      )}
-      {children}
+    <section className="ent-section" aria-labelledby={id}>
+      <div className="ent-panel-head">
+        <div><h2 id={id}>{title}</h2>{note && <p>{note}</p>}</div>
+        {action && <div className="ent-actions">{action}</div>}
+      </div>
+      <div className="ent-panel">{children}</div>
     </section>
   );
 }
+
+/** Something to know that is not a problem. */
+export const Hint = ({ children }: { children: ReactNode }) => <p className="ent-hint">{children}</p>;
 
 /** Loading, error and content of one request. An error never hides data that
  * is already on the screen. */
@@ -226,9 +234,9 @@ export function Input({ field, value, onChange }: { field: Field; value: Value; 
     <div className="ent-field">
       <label htmlFor={id}>{field.label}</label>
       {field.type === 'select' ? (
-        <select {...shared} value={text} onChange={event => onChange(event.target.value)}>
+        <OptionSelect id={id} label={field.label} describedBy={help} value={text} onChange={onChange}>
           {(field.options ?? []).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-        </select>
+        </OptionSelect>
       ) : field.type === 'area' ? (
         <textarea {...shared} rows={5} value={text} onChange={event => onChange(event.target.value)} />
       ) : field.type === 'list' ? (

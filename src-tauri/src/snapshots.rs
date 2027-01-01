@@ -40,7 +40,7 @@ pub(crate) struct WorkspacePin {
 
 impl WorkspacePin {
     pub(crate) fn open(path: &Path) -> Result<(Self, Dir), String> {
-        let path = std::fs::canonicalize(path)
+        let path = dunce::canonicalize(path)
             .map_err(|error| format!("Cannot open the workspace: {error}"))?;
         let directory = Dir::open_ambient_dir(&path, cap_std::ambient_authority())
             .map_err(|error| format!("Cannot open the workspace: {error}"))?;
@@ -937,7 +937,7 @@ pub fn commit(
     staged_id: &str,
 ) -> Result<RevertReport, String> {
     let canonical =
-        std::fs::canonicalize(root).map_err(|e| format!("Cannot open the workspace: {e}"))?;
+        dunce::canonicalize(root).map_err(|e| format!("Cannot open the workspace: {e}"))?;
     if !crate::workspace::same_canonical_path(&canonical, root) {
         return Err("The workspace path changed; the revert remains staged.".into());
     }
@@ -1317,7 +1317,7 @@ pub(crate) fn snapshot_root(
     if let Some(pin) = &snapshot.workspace {
         let linked = crate::repositories::saved(store, conversation_id)?
             .into_iter()
-            .filter_map(|path| std::fs::canonicalize(path).ok())
+            .filter_map(|path| dunce::canonicalize(path).ok())
             .find(|path| *path == pin.path);
         if let Some(path) = linked {
             return Ok(path);
@@ -1342,7 +1342,7 @@ pub fn list_snapshots(
     conversation_id: String,
 ) -> Result<Vec<SnapshotView>, String> {
     let store = state.database()?;
-    let own = std::fs::canonicalize(workspace_root(&store, &conversation_id).unwrap_or_default());
+    let own = dunce::canonicalize(workspace_root(&store, &conversation_id).unwrap_or_default());
     Ok(list(&store, &conversation_id)?
         .into_iter()
         .map(|snapshot| {

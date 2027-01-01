@@ -232,6 +232,14 @@ pub struct RememberedTools {
     pub sources: Vec<String>,
     pub tools: Vec<crate::connectors::ToolSelection>,
 }
+fn connector_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 120
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
 fn validate_tool_selection(
     sources: &[String],
     tools: &[crate::connectors::ToolSelection],
@@ -247,23 +255,22 @@ fn validate_tool_selection(
             "__execution" => 1,
             "__daytona" => 1,
             "__browser" => crate::automation::BROWSER_TOOL_COUNT,
+            "__device" => crate::devices::agent::TOOL_COUNT,
             "__computer" => crate::automation::COMPUTER_TOOL_COUNT,
+            // A connected service or server as a whole. Its tools are only
+            // known while it is connected, so the turn counts them.
+            id if connector_id(id) => 0,
             _ => return Err("Unknown local tool source.".into()),
         };
     }
     if count > crate::tool_discovery::MAX_CATALOG {
         return Err(
-            "At most4096 tools can be selected; tool discovery keeps each request bounded.".into(),
+            "At most 4096 tools can be selected; tool discovery keeps each request bounded.".into(),
         );
     }
     let mut seen = std::collections::HashSet::new();
     for tool in tools {
-        if tool.connector_id.is_empty()
-            || tool.connector_id.len() > 120
-            || !tool
-                .connector_id
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        if !connector_id(&tool.connector_id)
             || tool.tool_name.is_empty()
             || tool.tool_name.len() > 256
             || tool.tool_name.chars().any(char::is_control)
@@ -700,6 +707,8 @@ impl Store {
             ("pending_turns", "resume_task_id", "TEXT"),
             ("research_tasks", "context_json", "TEXT"),
             ("messages", "error", "TEXT"),
+            ("subagent_runs", "child_conversation_id", "TEXT"),
+            ("compaction", "context_length", "INTEGER"),
             ("conversations", "provider_id", "TEXT"),
             ("conversations", "model_id", "TEXT"),
             (
@@ -1047,11 +1056,40 @@ impl Store {
         self.connection
             .execute(
                 "INSERT INTO compaction(conversation_id, cutoff, artifact_id, created_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(conversation_id) DO UPDATE SET cutoff=excluded.cutoff, artifact_id=excluded.artifact_id, created_at=excluded.created_at",
+                 ON CONFLICT(conversation_id) DO UPDATE SET cutoff=excluded.cutoff, artifact_id=excluded.artifact_id, created_at=excluded.created_at, context_length=NULL",
                 params![checkpoint.conversation_id, checkpoint.cutoff, checkpoint.artifact_id, checkpoint.created_at],
             )
             .map_err(db_error)?;
         Ok(())
+    }
+    /// The context a checkpoint was made for, when a model ran out of it. A
+    /// checkpoint the user asked for has none, and stays.
+    pub fn compaction_window(&self, conversation_id: &str) -> Result<Option<u32>> {
+        self.connection
+            .query_row(
+                "SELECT context_length FROM compaction WHERE conversation_id=?1",
+                [conversation_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(db_error)
+    }
+    pub fn set_compaction_window(&self, conversation_id: &str, window: u32) -> Result<()> {
+        self.connection
+            .execute(
+                "UPDATE compaction SET context_length=?2 WHERE conversation_id=?1",
+                params![conversation_id, window],
+            )
+            .map(drop)
+            .map_err(db_error)
+    }
+    /// Replay the whole thread again. The archived copy stays readable.
+    pub fn reopen_compaction(&self, conversation_id: &str) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM compaction WHERE conversation_id=?1", [conversation_id])
+            .map(drop)
+            .map_err(db_error)
     }
     pub fn update_message_created_at(&self, message_id: &str, created_at: i64) -> Result<()> {
         self.connection
@@ -1563,6 +1601,24 @@ impl Store {
                     .map_err(|_| "Saved remembered tool selection is invalid.".to_string())
             })
             .transpose()
+    }
+    /// What a thread starts with when the window does not make it. The same as
+    /// there: the last selection, and files and commands once it has a folder.
+    pub fn new_thread_tools(&self, has_folder: bool) -> Result<ConversationTools> {
+        let last = self.remembered_tools()?.unwrap_or(RememberedTools {
+            access_mode: crate::permissions::AccessMode::FullAccess,
+            ..Default::default()
+        });
+        let mut sources = last.sources;
+        sources.retain(|source| source != "__workspace" && source != "__execution");
+        if has_folder {
+            sources.extend(["__workspace".to_string(), "__execution".to_string()]);
+        }
+        Ok(ConversationTools {
+            access_mode: last.access_mode,
+            sources,
+            tools: last.tools,
+        })
     }
     pub fn save_remembered_tools(&self, tools: &RememberedTools) -> Result<()> {
         tools.validate()?;
@@ -2184,6 +2240,21 @@ impl Store {
         )?;
         tx.commit().map_err(db_error)?;
         Ok(message)
+    }
+
+    /// Messages of another computer, in their order: role, text, reasoning, status, time and error.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn bring_messages(&self, conversation_id: &str, all: &[(&str, &str, &str, &str, i64, Option<&str>)]) -> Result<()> {
+        let tx = self.connection.unchecked_transaction().map_err(db_error)?;
+        let now = now();
+        let mut last = 0;
+        for (role, content, reasoning, status, at, error) in all {
+            // Times only have to be in order. A clock that is ahead must not hide the next message.
+            last = (*at).clamp(last + 1, now.max(last + 1));
+            let row = self.insert_message_row(conversation_id, role, content, status, last)?;
+            tx.execute("UPDATE messages SET reasoning=?2,error=?3 WHERE id=?1", params![row.id, reasoning, error]).map_err(db_error)?;
+        }
+        tx.commit().map_err(db_error)
     }
 
     pub(crate) fn insert_message_row(
@@ -3458,6 +3529,20 @@ mod tests {
         }
     }
     #[test]
+    fn a_new_thread_starts_with_the_last_tools_and_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("db")).unwrap();
+        // The window starts with full access until something else was chosen.
+        let first = store.new_thread_tools(true).unwrap();
+        assert_eq!(first.access_mode, crate::permissions::AccessMode::FullAccess);
+        assert_eq!(first.sources, ["__workspace", "__execution"]);
+        let last = RememberedTools { access_mode: crate::permissions::AccessMode::Ask, sources: vec!["__execution".into(), "github".into()], tools: vec![] };
+        store.save_remembered_tools(&last).unwrap();
+        let without = store.new_thread_tools(false).unwrap();
+        assert_eq!((without.access_mode, without.sources), (crate::permissions::AccessMode::Ask, vec!["github".to_string()]));
+        assert_eq!(store.new_thread_tools(true).unwrap().sources, ["github", "__workspace", "__execution"]);
+    }
+    #[test]
     fn conversation_tools_are_isolated_durable_and_deleted_with_chat() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tools.sqlite");
@@ -3480,11 +3565,25 @@ mod tests {
                 store.conversation_tools(&second).unwrap(),
                 ConversationTools::default()
             );
-            let invalid = ConversationTools {
-                sources: vec!["unknown".into()],
+            for source in ["__unknown", "Not An Id", ""] {
+                let invalid = ConversationTools {
+                    sources: vec![source.into()],
+                    ..settings.clone()
+                };
+                assert!(store.save_conversation_tools(&first, &invalid).is_err());
+            }
+            // A plugin or an added server is used as a whole.
+            let connected = ConversationTools {
+                sources: vec![
+                    "__workspace".into(),
+                    "canva".into(),
+                    format!("custom-{}", uuid::Uuid::new_v4()),
+                ],
                 ..settings.clone()
             };
-            assert!(store.save_conversation_tools(&first, &invalid).is_err());
+            store.save_conversation_tools(&first, &connected).unwrap();
+            assert_eq!(store.conversation_tools(&first).unwrap(), connected);
+            store.save_conversation_tools(&first, &settings).unwrap();
             assert_eq!(store.conversation_tools(&first).unwrap(), settings);
         }
         let store = Store::open(&path).unwrap();
@@ -3588,7 +3687,7 @@ mod tests {
         );
         // Invalid selections are rejected without touching the saved value.
         let unknown_source = RememberedTools {
-            sources: vec!["unknown".into()],
+            sources: vec!["__unknown".into()],
             ..RememberedTools::default()
         };
         assert!(store.save_remembered_tools(&unknown_source).is_err());

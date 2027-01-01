@@ -1,3 +1,4 @@
+import { choose, chosen } from '../test/choose';
 import { useState } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -11,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   removeProject: vi.fn(),
   saveProject: vi.fn(),
   saveTaskMeta: vi.fn(async () => undefined),
-  snoozeThread: vi.fn(),
+  moveThreads: vi.fn(async (ids: string[], _step: unknown): Promise<unknown> => ({ index: undefined, before: Object.fromEntries(ids.map(id => [id, {}])), busy: [] })),
   threadAgents: vi.fn(),
   confirm: vi.fn(),
   open: vi.fn(),
@@ -31,7 +32,7 @@ vi.mock('../lib/api', () => ({
     removeProject: mocks.removeProject,
     saveProject: mocks.saveProject,
     saveTaskMeta: mocks.saveTaskMeta,
-    snoozeThread: mocks.snoozeThread,
+    moveThreads: mocks.moveThreads,
     threadAgents: mocks.threadAgents,
     searchSessions: async () => [],
   },
@@ -872,16 +873,17 @@ describe('Project view options', () => {
     const user = userEvent.setup();
     const onWorkspace = vi.fn();
     const sleeping = { ...workspace, tasks: { ...workspace.tasks, b: { ...workspace.tasks.b, snoozedAt: Date.now() } } };
-    mocks.snoozeThread.mockResolvedValueOnce(sleeping).mockResolvedValueOnce(workspace);
+    mocks.moveThreads.mockClear();
+    mocks.moveThreads.mockResolvedValueOnce({ index: sleeping, before: {}, busy: [] }).mockResolvedValueOnce({ index: workspace, before: {}, busy: [] });
     const { rerender } = render(<Sidebar {...props} onWorkspace={onWorkspace} />);
     await user.click(screen.getByRole('button', { name: 'Options for Beta' }));
     await user.click(screen.getByRole('menuitem', { name: 'Snooze Beta' }));
     fireEvent.change(screen.getByLabelText('Custom time'), { target: { value: '2002-01-01T12:00' } });
     await user.click(screen.getByRole('button', { name: 'Snooze until then' }));
     expect(screen.getByRole('alert')).toHaveTextContent('Choose a future time');
-    expect(mocks.snoozeThread).not.toHaveBeenCalled();
+    expect(mocks.moveThreads).not.toHaveBeenCalled();
     await user.click(screen.getByRole('menuitem', { name: 'Indefinitely' }));
-    expect(mocks.snoozeThread).toHaveBeenCalledWith('b', null, false);
+    expect(mocks.moveThreads).toHaveBeenCalledWith(['b'], { kind: 'snooze', until: null });
     expect(onWorkspace).toHaveBeenCalledWith(sleeping);
     rerender(<Sidebar {...props} workspace={sleeping} />);
     expect(chats()).not.toContain('Beta');
@@ -889,7 +891,7 @@ describe('Project view options', () => {
     expect(screen.getByText('Snoozed indefinitely')).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'Options for Beta' }));
     await user.click(screen.getByRole('menuitem', { name: 'Wake Beta' }));
-    expect(mocks.snoozeThread).toHaveBeenLastCalledWith('b', null, true);
+    expect(mocks.moveThreads).toHaveBeenLastCalledWith(['b'], { kind: 'wake' });
     rerender(<Sidebar {...props} workspace={sleeping} pendingConversationIds={['b']} />);
     expect(screen.queryByText('Snoozed')).toBeNull();
     expect(chats()).toContain('Beta');
@@ -1218,7 +1220,7 @@ describe('Project view options', () => {
     const menu = screen.getByRole('menu', { name: 'Options for Alpha' });
     expect(menu.closest('.codex-sidebar')).toBeNull();
     await userEvent.click(within(menu).getByRole('menuitem', { name: 'Settle Alpha' }));
-    expect(mocks.saveTaskMeta).toHaveBeenCalledWith('a', expect.objectContaining({ settledAt: expect.any(Number), pinned: false }));
+    expect(mocks.moveThreads).toHaveBeenLastCalledWith(['a'], { kind: 'settle' });
     expect(screen.queryByRole('menu')).toBeNull();
   });
 
@@ -1232,7 +1234,7 @@ describe('Project view options', () => {
     expect(await screen.findByRole('button', { name: 'Alpha' })).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: 'Options for Alpha' }));
     await userEvent.click(screen.getByRole('menuitem', { name: 'Reopen Alpha' }));
-    expect(mocks.saveTaskMeta).toHaveBeenCalledWith('a', expect.objectContaining({ settledAt: null, activeAt: expect.any(Number) }));
+    expect(mocks.moveThreads).toHaveBeenLastCalledWith(['a'], { kind: 'reopen' });
     // Work in progress is never tucked away.
     rerender(<Sidebar {...props} workspace={settledWorkspace} />);
     expect(screen.queryByRole('button', { name: 'Settled' })).toBeNull();
@@ -1463,10 +1465,10 @@ describe('Single thread list', () => {
   it('settles and snoozes straight from the row', async () => {
     render(<Sidebar {...props} />);
     await userEvent.click(screen.getByRole('button', { name: 'Settle Session documentation' }));
-    expect(mocks.saveTaskMeta).toHaveBeenCalledWith('docs', expect.objectContaining({ settledAt: expect.any(Number) }));
+    expect(mocks.moveThreads).toHaveBeenLastCalledWith(['docs'], { kind: 'settle' });
     await userEvent.click(screen.getByRole('button', { name: 'Snooze Make repository public' }));
     await userEvent.click(screen.getByRole('menuitem', { name: 'Indefinitely' }));
-    expect(mocks.snoozeThread).toHaveBeenCalledWith('repo', null, false);
+    expect(mocks.moveThreads).toHaveBeenLastCalledWith(['repo'], { kind: 'snooze', until: null });
   });
 
   it('keeps Settled at the bottom, outside the thread list, with one line per thread', async () => {
@@ -1546,7 +1548,7 @@ describe('saved searches and queues', () => {
   it('saves the current filters, applies them later without text, and removes them', async () => {
     const view = render(<View />);
     fireEvent.click(screen.getByRole('button', { name: /^Search/ }));
-    fireEvent.change(screen.getByLabelText('Search project'), { target: { value: 'p' } });
+    choose('Search project', 'Tools');
     expect(row('Alpha')).toBeVisible();
     expect(row('Beta')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
@@ -1558,10 +1560,10 @@ describe('saved searches and queues', () => {
 
     render(<View />);
     fireEvent.click(screen.getByRole('button', { name: /^Search/ }));
-    expect(screen.getByLabelText('Search project')).toHaveValue('');
+    expect(chosen('Search project')).toHaveTextContent('All projects');
     fireEvent.click(screen.getByRole('button', { name: 'Tool work' }));
     expect(screen.getByRole('button', { name: 'Tool work' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByLabelText('Search project')).toHaveValue('p');
+    expect(chosen('Search project')).toHaveTextContent('Tools');
     expect(row('Beta')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Remove saved search Tool work' }));
     expect(screen.queryByRole('button', { name: 'Tool work' })).toBeNull();

@@ -394,6 +394,26 @@ pub enum Backend {
 }
 
 impl Backend {
+    /// Names the model at its address, to tell its own context from another's.
+    pub(crate) fn origin(&self) -> String {
+        match self {
+            Self::Local { .. } => "local".into(),
+            Self::OpenAi { base_url, model_id, .. }
+            | Self::Claude { base_url, model_id, .. }
+            | Self::Subscription { base_url, model_id, .. } => {
+                format!("{}|{model_id}", base_url.trim_end_matches('/'))
+            }
+        }
+    }
+    /// These models expect the reasoning of earlier steps back as plain text.
+    fn reads_reasoning(&self) -> bool {
+        let Self::OpenAi { base_url, model_id, responses: false, .. } = self else {
+            return false;
+        };
+        let name = format!("{base_url} {model_id}").to_ascii_lowercase();
+        ["moonshot", "kimi", "deepseek"].iter().any(|known| name.contains(known))
+    }
+
     /// Returns whether a native schema constraint was requested. Every caller
     /// must still validate the final answer against the full original schema.
     pub fn constrain_output(&self, payload: &mut Value, schema: &Value) -> Result<bool, String> {
@@ -726,6 +746,9 @@ impl InferenceProvider for Backend {
             && payload["max_tokens"] == 0
         {
             payload.as_object_mut().unwrap().remove("max_tokens");
+        }
+        if let Some(messages) = payload["messages"].as_array_mut() {
+            crate::history::keep_own_context(messages, &self.origin(), self.reads_reasoning());
         }
         let capabilities = self.capabilities();
         let object = payload.as_object_mut().unwrap();

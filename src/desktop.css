@@ -186,7 +186,7 @@
 
 .permission-rule-list, .plugin-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .permission-rule-list li { display: grid; grid-template-columns: 96px minmax(0, 1fr) 96px 32px; gap: 8px; align-items: center; }
-.permission-rule-list select, .permission-rule-list input { min-height: 34px; border: 1px solid var(--border); border-radius: var(--radius-md, 8px); background: var(--elevated); color: var(--text); padding: 0 10px; font-size: 12px; }
+.permission-rule-list select, .permission-rule-list input { min-height: 34px; border: 1px solid var(--border); border-radius: var(--radius-md, 8px); background-color: var(--elevated); color: var(--text); padding: 0 10px; font-size: 12px; }
 .plugin-list li { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-lg, 12px); background: var(--elevated); }
 .plugin-list li.invalid { border-color: var(--error); }
 .plugin-list strong { font-size: 13px; font-weight: 500; }
@@ -237,11 +237,12 @@
 .settings-page label.preference-radio:has(input:checked) { background: var(--accent-subtle); }
 .settings-page label.preference-radio:has(input:focus-visible) { box-shadow: inset 0 0 0 2px var(--accent); }
 /* Toggle switches for boolean preferences. */
-input[type=checkbox].switch { appearance: none; -webkit-appearance: none; position: relative; width: 40px; height: 24px; padding: 0; margin: 0; flex-shrink: 0; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--hover); cursor: pointer; transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease), opacity var(--dur) var(--ease); }
-input[type=checkbox].switch::before { content: ''; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: var(--elevated); box-shadow: 0 1px 3px rgba(31, 41, 34, .28), 0 0 0 1px rgba(31, 41, 34, .05); transition: transform var(--dur) var(--ease); }
-input[type=checkbox].switch:checked { background: var(--accent); border-color: var(--accent); }
-input[type=checkbox].switch:checked::before { transform: translateX(16px); }
-input[type=checkbox].switch:focus-visible { border-color: var(--accent); box-shadow: var(--ring); }
+input[type=checkbox].switch { appearance: none; -webkit-appearance: none; position: relative; box-sizing: border-box; flex: 0 0 auto; width: 38px; min-width: 38px; height: 22px; min-height: 22px; margin: 0; padding: 0; border: 1px solid transparent; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--text) 30%, var(--surface)); cursor: pointer; transition: background-color var(--dur) var(--ease); }
+input[type=checkbox].switch::before { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--switch-thumb); box-shadow: 0 1px 2px #0000003d; transition: transform var(--dur) var(--ease); }
+input[type=checkbox].switch:hover:enabled:not(:checked) { background: color-mix(in srgb, var(--text) 40%, var(--surface)); }
+input[type=checkbox].switch:checked { background: var(--button-bg); }
+input[type=checkbox].switch:checked::before { transform: translateX(16px); background: var(--button-text); }
+input[type=checkbox].switch:focus-visible { outline: 2px solid var(--focus-border); outline-offset: 2px; }
 input[type=checkbox].switch:disabled { opacity: .5; cursor: not-allowed; }
 .check-row input[type=checkbox].switch { order: 2; margin: 0; }
 .check-row { justify-content: space-between; }
@@ -249,7 +250,7 @@ input[type=checkbox].switch:disabled { opacity: .5; cursor: not-allowed; }
 .segmented.is-disabled { opacity: .55; }
 .segment { position: relative; flex: 1; min-width: 0; cursor: pointer; }
 .segmented.is-disabled .segment { cursor: default; }
-.segment input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; background: none; appearance: none; opacity: 0; cursor: inherit; }
+.segment input, .segment input[type=radio]:not(.switch) { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; background: none; appearance: none; opacity: 0; cursor: inherit; }
 .segment > span { display: block; padding: 6px 10px; border-radius: 7px; font-size: 12px; font-weight: 500; text-align: center; color: var(--secondary); white-space: nowrap; transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease), box-shadow var(--dur) var(--ease); }
 .segment input:checked + span { background: var(--elevated); color: var(--text); box-shadow: var(--shadow-sm); }
 .segment input:focus-visible + span { box-shadow: var(--ring); }

@@ -16,6 +16,8 @@ While you type, a debounced count runs against the same rendered payload a send 
 
 Compaction is a bounded checkpoint plus recent complete turns, never a deletion. `compact_conversation` (model tool, Composer "Compact history" button, or `compact_conversation_cmd`) copies the dropped prefix verbatim into an artifact readable back through `artifact_read`, records a cutoff in the `compaction` table, and replays only the kept suffix with a checkpoint notice. Boundaries fall only on user-message starts, so a tool audit is never separated from the turn that requested it. Full transcripts, audits, and session events stay in SQLite. Proactive 80% automatic compaction is not performed; LM Code checks input plus the response reserve against the full context capacity before each generation round and only performs emergency compaction if a provider rejects a request with a context-length-exceeded error. Trailing volatile injections stay after the frozen system and checkpoint notice.
 
+A checkpoint made because a model ran out of context is undone when a model with a larger context takes over. See [Several models in one thread](AGENTS_AND_CONTEXT.md).
+
 ## Tool profiles
 
 The Tools page offers explicit Standard, Chat, Research, and Coding profiles. Chat injects a minimal harness (no web, shell, or subagents); Research exposes selected live search/fetch connectors with repository documentation tools opt-in; Coding focuses on workspace editing and execution. Profiles are per-conversation config patches over tool visibility: switching conversations preserves each conversation's saved profile and custom connector selections, and a profile chosen for a new chat is persisted before its first turn.

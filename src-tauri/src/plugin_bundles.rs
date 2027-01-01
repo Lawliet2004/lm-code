@@ -32,6 +32,23 @@ pub struct Bundle {
     pub rules: Vec<Rule>,
     /// Example requests the user can start from.
     pub prompts: Vec<String>,
+    /// Servers of programs on this computer. The user reviews and adds them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<Suggested>,
+}
+
+/// How to reach a program's own server: by a command or by an address.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Suggested {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub note: String,
 }
 
 #[derive(Serialize)]
@@ -223,6 +240,20 @@ mod tests {
         for item in catalog() {
             assert!(ids.insert(item.id.clone()), "duplicate {}", item.id);
             assert!(!item.rules.is_empty(), "{} has no rules", item.id);
+            for server in &item.servers {
+                assert!(
+                    server.command.is_some() != server.url.is_some(),
+                    "{}",
+                    item.id
+                );
+                assert!(!server.note.is_empty(), "{} needs setup steps", item.id);
+                if let Some(url) = &server.url {
+                    assert!(
+                        url.starts_with("http://127.0.0.1:"),
+                        "a web service belongs in the catalog"
+                    );
+                }
+            }
             for connector in &item.connectors {
                 assert!(connectors.contains(connector), "{}: {connector}", item.id);
             }

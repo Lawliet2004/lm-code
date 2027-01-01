@@ -149,8 +149,11 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 8px 0 10px;
+  /* The scroll bar gets the space beside the entries, not on top of them. */
+  margin-right: -8px;
+  padding: 10px 8px 12px 0;
   scrollbar-width: thin;
+  mask-image: linear-gradient(to bottom, transparent, #000 10px, #000 calc(100% - 12px), transparent);
 }
 
 .settings-modal .settings-navigation-group + .settings-navigation-group {
@@ -247,7 +250,8 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: color-mix(in srgb, var(--surface) 60%, var(--background));
+  --settings-pane: color-mix(in srgb, var(--surface) 60%, var(--background));
+  background: var(--settings-pane);
 }
 
 .settings-topbar {
@@ -333,13 +337,6 @@
   color: var(--text);
 }
 
-.settings-modal[data-page="projects"] .settings-modal-content {
-  background: var(--surface);
-}
-
-.settings-modal[data-page="projects"] .settings-topbar {
-  border-bottom-color: transparent;
-}
 
 .settings-scroll {
   flex: 1;
@@ -354,12 +351,14 @@
 .desktop-app .settings-modal .settings-page,
 .settings-modal .settings-page {
   width: 100%;
-  max-width: 740px;
+  max-width: 780px;
   margin: 0 auto;
-  padding: 24px 28px 56px;
+  padding: 26px 32px 60px;
   flex: none;
   overflow-y: visible;
 }
+
+.settings-modal .settings-page[data-wide] { max-width: 1000px; }
 
 .desktop-app .settings-modal .settings-page.models-page,
 .settings-modal .settings-page.models-page,
@@ -373,6 +372,19 @@
   display: block;
   margin: 0 0 22px;
 }
+
+.desktop-app .settings-modal .page-heading.page-heading-row,
+.settings-modal .page-heading.page-heading-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 24px;
+}
+
+.settings-modal .page-heading-row > div:first-child { min-width: 0; }
+.settings-modal .page-heading-row p { margin: 4px 0 0; max-width: 65ch; color: var(--secondary); font-size: 13px; line-height: 1.5; }
+.settings-modal .page-heading-end { display: flex; flex: none; align-items: center; gap: 8px; min-height: 32px; }
+.project-scope { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; white-space: nowrap; }
 
 .desktop-app .settings-modal .page-heading h1,
 .settings-modal .page-heading h1 {
@@ -403,6 +415,23 @@
 .settings-page .preference-section-heading {
   margin-bottom: 10px;
 }
+
+.settings-page .preference-section-heading:has(> .preference-section-action) {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.settings-page .preference-section-heading > div > p {
+  margin: 3px 0 0;
+  max-width: 65ch;
+  color: var(--secondary);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.settings-page .preference-section-action { display: flex; flex: none; align-items: center; gap: 8px; }
 
 .settings-page .preference-section-heading h2 {
   display: flex;
@@ -517,53 +546,6 @@
 }
 
 /* Unified Controls inside Settings */
-/* Switch position and contrast carry the state even with a muted custom palette. */
-.settings-modal .settings-page input[type='checkbox'].switch {
-  appearance: none;
-  position: relative;
-  box-sizing: border-box;
-  flex: 0 0 auto;
-  width: 42px;
-  min-width: 42px;
-  height: 24px;
-  min-height: 24px;
-  padding: 0;
-  margin: 0;
-  border-radius: var(--radius-pill);
-  border: 1px solid color-mix(in srgb, var(--text) 48%, var(--surface));
-  background: color-mix(in srgb, var(--text) 12%, var(--surface));
-  cursor: pointer;
-  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
-}
-
-.settings-modal .settings-page input[type='checkbox'].switch::before {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: var(--secondary);
-  box-shadow: none;
-  transition: transform var(--dur) var(--ease);
-}
-
-.settings-modal .settings-page input[type='checkbox'].switch:checked {
-  background: var(--button-bg);
-  border-color: var(--button-bg);
-}
-
-.settings-modal .settings-page input[type='checkbox'].switch:checked::before {
-  transform: translateX(18px);
-  background: var(--button-text);
-}
-
-.settings-modal .settings-page input[type='checkbox'].switch:disabled {
-  opacity: .5;
-  cursor: not-allowed;
-}
-
 .settings-page select {
   appearance: none;
   -webkit-appearance: none;
@@ -674,48 +656,6 @@
   font-size: 12.5px;
   color: var(--secondary);
   text-align: center;
-}
-
-/* Hooks, Permission Rules, and Plugins inside Cards */
-.settings-page .hook-row {
-  display: grid;
-  grid-template-columns: auto 128px minmax(110px, 1fr) minmax(150px, 1.5fr) 74px auto;
-  gap: 8px;
-  align-items: center;
-  padding: 12px 16px;
-}
-
-.settings-page .hook-row input:not([type='checkbox']),
-.settings-page .hook-row select {
-  min-height: 34px;
-  height: 34px;
-  font-size: 12.5px;
-}
-
-.settings-page .permission-rule-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: block;
-}
-
-.settings-page .permission-rule-list li {
-  display: grid;
-  grid-template-columns: 116px minmax(0, 1fr) 104px 32px;
-  gap: 8px;
-  align-items: center;
-  padding: 11px 16px;
-}
-
-.settings-page .permission-rule-list li + li {
-  border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
-}
-
-.settings-page .permission-rule-list input,
-.settings-page .permission-rule-list select {
-  height: 34px;
-  min-height: 34px;
-  font-size: 12.5px;
 }
 
 .settings-page .plugin-list {
@@ -948,8 +888,8 @@
 }
 
 @media (forced-colors: active) {
-  .settings-modal .settings-page input[type='checkbox'].switch { appearance: auto; }
-  .settings-modal .settings-page input[type='checkbox'].switch::before { display: none; }
+  .settings-modal input[type='checkbox'].switch { appearance: auto; }
+  .settings-modal input[type='checkbox'].switch::before { display: none; }
   .settings-modal .segment input:checked + span {
     outline: 2px solid Highlight;
   }
@@ -969,10 +909,6 @@
   .desktop-app .settings-modal .settings-page,
   .settings-modal .settings-page {
     padding: 22px 22px 44px;
-  }
-
-  .settings-page .hook-row {
-    grid-template-columns: auto 1fr 1fr;
   }
 }
 
@@ -999,8 +935,10 @@
     display: flex;
     align-items: center;
     gap: 10px;
+    margin-right: 0;
     padding: 8px 0 2px;
     overflow-x: auto;
+    mask-image: none;
   }
 
   .settings-modal .settings-navigation-group {
@@ -1066,11 +1004,6 @@
   .settings-page .segmented {
     width: 100%;
   }
-
-  .settings-page .permission-rule-list li,
-  .settings-page .hook-row {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 /* Related pages share one navigation entry and switch here. */
@@ -1100,3 +1033,40 @@
 .settings-page.ph-page .ph-header-title-group { flex: 1; flex-direction: column; align-items: flex-start; gap: 2px; }
 .settings-page.ph-page .ph-header-title-group p { margin: 0; color: var(--secondary); font-size: 13px; }
 .settings-page.ph-page .ph-header-bar { margin-bottom: 14px; }
+
+/* Parts of src/settings/ui.tsx */
+.preference-control { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: 8px; max-width: 58%; }
+.settings-page .preference-group > .preference-row.preference-row-stacked { flex-direction: column; align-items: stretch; gap: 10px; }
+.settings-page .preference-row-stacked > * { min-width: 0; max-width: none; }
+.settings-pair { display: inline-flex; flex: none; align-items: center; gap: 10px; }
+.preference-row-stacked > .preference-control { justify-content: stretch; max-width: none; }
+.preference-row-stacked > .preference-control > * { flex: 1; min-width: 0; }
+.settings-foot { margin: 0; padding: 11px 18px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.settings-foot:first-child { border-top: 0; }
+.settings-more { width: 100%; padding: 11px; border-top: 1px solid var(--border); color: var(--accent); font-size: 12.5px; }
+.settings-more:hover { background: var(--hover); }
+.settings-page .icon-only { display: inline-grid; place-items: center; width: 32px; min-width: 32px; padding: 0; }
+.settings-section-error { margin: 0; padding: 11px 18px; border-bottom: 1px solid var(--border); background: var(--error-bg); color: var(--error); font-size: 13px; }
+.settings-page .preference-copy > .preference-title-line:first-child { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 7px; }
+.preference-note { padding: 1px 7px; border-radius: var(--radius-pill); background: var(--overlay); color: var(--secondary); font-size: 11px; font-weight: 500; line-height: 1.5; white-space: nowrap; box-shadow: inset 0 0 0 1px var(--border); }
+.preference-reset { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 5px; color: var(--muted); }
+.preference-reset:hover { background: var(--hover); color: var(--text); }
+.settings-empty { display: grid; justify-items: center; gap: 6px; padding: 34px 24px; color: var(--secondary); font-size: 13px; text-align: center; }
+.settings-empty > strong { color: var(--text); font-size: 14px; font-weight: 600; }
+.settings-empty > p { max-width: 46ch; margin: 0; line-height: 1.5; }
+.settings-empty > button { margin-top: 8px; }
+.settings-empty-icon { display: grid; place-items: center; width: 42px; height: 42px; margin-bottom: 4px; border-radius: 12px; background: var(--overlay); color: var(--muted); }
+.settings-page > .settings-empty { border: 1px dashed var(--border-strong); border-radius: 12px; }
+
+@media (max-width: 760px) {
+  .settings-page .preference-group > .preference-row:has(> .preference-control) { align-items: flex-start; }
+  .preference-control { max-width: 100%; }
+  .settings-modal .page-heading.page-heading-row { flex-direction: column; }
+}
+
+/* Between a phone and a desktop: a control that would squeeze its text goes below it. */
+@media (min-width: 761px) and (max-width: 1100px) {
+  .settings-page .preference-group > .preference-row:has(> .preference-control):not(.preference-row-stacked) { flex-wrap: wrap; row-gap: 10px; }
+  .settings-page .preference-row:not(.preference-row-stacked):has(> .preference-control) > .preference-copy { flex: 1 1 190px; }
+  .preference-row:not(.preference-row-stacked) > .preference-control { flex: 0 1 auto; min-width: 0; max-width: 100%; margin-left: auto; }
+}

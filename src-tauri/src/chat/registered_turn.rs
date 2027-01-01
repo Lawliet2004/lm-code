@@ -76,6 +76,8 @@ pub(crate) async fn send_registered_turn(
     let mut event = ChatEvent::progress("", "", "", "Preparing request…", None);
     event.pending_turn_id = pending.as_ref().map(|turn| turn.id.clone());
     let _ = channel.send(event);
+    // A cleaned-up worktree comes back before anything looks at the folder.
+    crate::worktrees::ensure(state, &conversation_id).await?;
     let workspace = match crate::enterprise::current() {
         Some(_) => {
             let store = state.database()?;

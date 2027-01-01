@@ -413,6 +413,7 @@
 .tool-approval form label { color: var(--secondary); font-size: 12.5px; font-weight: 500; }
 .tool-approval form .connector-actions { margin-top: 0; }
 .tool-approval form textarea { min-height: 76px; }
+.tool-approval .mcp-form-field .ui-select { width: 100%; max-width: none; height: 38px; }
 .tool-approval .mcp-form-field fieldset { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .tool-approval .mcp-form-field legend { margin-bottom: 8px; padding: 0; color: var(--secondary); font-size: 12.5px; font-weight: 500; }
 .tool-approval form .mcp-form-choice { grid-template-columns: auto minmax(0, 1fr); align-items: center; color: var(--text); font-weight: 400; }
@@ -503,3 +504,47 @@
 .diff-lines .diff-sign { color: var(--change-color, inherit); }
 .diff-lines .diff-content mark { background: var(--change-mark); color: inherit; border-radius: 2px; }
 .diff-lines .diff-context-control { padding: 2px 10px; }
+
+/* The number stays with the first row of a wrapped line. */
+.diff-lines .diff-line > .diff-gutter { align-self: flex-start; }
+
+/* Long lines wrap or scroll, as Settings → Diffs says. */
+.diff-lines[data-wrap] .diff-content { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-lines:not([data-wrap]):not([data-compact]) { overflow-x: auto; white-space: pre; }
+.diff-lines:not([data-wrap]):not([data-compact]) > .diff-line { width: max-content; min-width: 100%; }
+.diff-lines:not([data-wrap]) .diff-pair .diff-content { overflow-x: auto; white-space: pre; scrollbar-width: none; }
+.diff-only-spaces { padding: 12px 16px; color: var(--muted); font-size: 12.5px; }
+.diff-only-spaces button { color: var(--accent); font: inherit; }
+.diff-only-spaces button:hover { text-decoration: underline; }
+
+/* The files of a change, each with its own header. */
+.patch-files { display: grid; gap: 8px; min-width: 0; }
+.patch-files-bar { display: flex; align-items: center; gap: 4px; padding-inline: 2px; color: var(--muted); font-size: 12px; }
+.patch-files-bar > span { flex: 1; min-width: 0; }
+.patch-files-bar button { display: inline-flex; flex: none; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 6px; color: var(--secondary); font-size: 12px; }
+.patch-files-bar button[aria-pressed=true] { background: var(--active); color: var(--text); }
+.patch-files-bar button:hover { background: var(--hover); color: var(--text); }
+.patch-file { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--elevated); }
+.patch-file > summary { position: sticky; z-index: 2; top: 0; display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 4px 12px; border-radius: var(--radius-md); background: var(--elevated); font-size: 12.5px; list-style: none; cursor: pointer; }
+.patch-file > summary::-webkit-details-marker { display: none; }
+.patch-file > summary::before { content: ''; flex: none; width: 6px; height: 6px; margin-right: 1px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); transition: transform var(--dur) var(--ease); }
+.patch-file[open] > summary::before { transform: rotate(45deg) translate(-1px, -1px); }
+.patch-file[open] > summary { border-bottom: 1px solid var(--border); border-radius: var(--radius-md) var(--radius-md) 0 0; }
+.patch-file > summary:hover { background: var(--hover); }
+.patch-file > summary:focus-visible { outline: 2px solid var(--focus-border); outline-offset: -2px; }
+.patch-path { flex: 1; overflow: hidden; min-width: 0; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.patch-path > small { color: var(--muted); font-size: inherit; font-weight: 400; }
+.patch-counts { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
+.patch-counts .diff-added { color: var(--diff-add-fg); }
+.patch-counts .diff-removed { color: var(--diff-del-fg); }
+.patch-viewed { display: flex; flex: none; align-items: center; gap: 6px; margin: 0; padding: 3px 7px; border-radius: 6px; color: var(--secondary); font-size: 12px; font-weight: 400; cursor: pointer; }
+.patch-viewed:hover { background: var(--active); }
+.patch-file[data-viewed] .patch-path { color: var(--muted); }
+.patch-file .diff-viewport { padding-block: 6px; border-radius: 0 0 var(--radius-md) var(--radius-md); background: var(--code-bg); }
+.review-source .patch-file pre.diff-lines { max-height: none; white-space: inherit; }
+.review-source pre.diff-lines[data-wrap] { white-space: normal; }
+.review-source .diff-lines[data-wrap] > .diff-line { width: auto; }
+.review-source .patch-file .diff-layout { position: static; background: transparent; }
+.compare-with { display: inline-flex; align-items: center; gap: 8px; }
+.connector-actions > .approval-rule { margin-right: auto; padding: 6px 4px; color: var(--accent); font-weight: 500; }
+.connector-actions > .approval-rule:hover { text-decoration: underline; }

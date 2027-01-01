@@ -44,6 +44,8 @@ pub struct ActiveRun {
     state: Option<String>,
     activity: Option<String>,
     approvals: Vec<serde_json::Value>,
+    /// Started by a scheduled task, which has its own notifications.
+    scheduled: bool,
 }
 
 impl Signals {
@@ -182,9 +184,19 @@ pub fn cancellation(
 
 const DEFAULT_CONCURRENT_TURNS: usize = 4;
 
+tokio::task_local! { static BESIDE_PARENT: (); }
+
+/// Run a turn for a parent that waits for it. A parent keeps its slot, so its
+/// tasks must not need one: four waiting parents would wait forever.
+/// `subagents.rs` limits how many tasks run.
+pub async fn beside_parent<T>(future: impl std::future::Future<Output = T>) -> T {
+    BESIDE_PARENT.scope((), future).await
+}
+
 pub struct Registry {
     runs: Mutex<HashMap<String, Arc<Signals>>>,
     slots: Arc<tokio::sync::Semaphore>,
+    beside: Arc<tokio::sync::Semaphore>,
 }
 
 impl Default for Registry {
@@ -192,6 +204,7 @@ impl Default for Registry {
         Self {
             runs: Mutex::new(HashMap::new()),
             slots: Arc::new(tokio::sync::Semaphore::new(DEFAULT_CONCURRENT_TURNS)),
+            beside: Arc::new(tokio::sync::Semaphore::new(tokio::sync::Semaphore::MAX_PERMITS)),
         }
     }
 }
@@ -233,6 +246,7 @@ impl Registry {
                     state: visible.state.clone(),
                     activity: visible.activity.clone(),
                     approvals,
+                    scheduled: crate::scheduler::owns(id),
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -314,7 +328,12 @@ impl Registration<'_> {
         if *cancel.borrow() {
             return Err("Message cancelled before generation; it was not saved.".into());
         }
-        let permit = match self.registry.slots.clone().try_acquire_owned() {
+        let slots = if BESIDE_PARENT.try_with(|_| ()).is_ok() {
+            &self.registry.beside
+        } else {
+            &self.registry.slots
+        };
+        let permit = match slots.clone().try_acquire_owned() {
             Ok(permit) => permit,
             Err(tokio::sync::TryAcquireError::NoPermits) => {
                 self.signals.phase.store(1, Ordering::Release);
@@ -322,7 +341,7 @@ impl Registration<'_> {
                 tokio::select! {
                     biased;
                     _ = cancel.changed() => return Err("Message cancelled before generation; it was not saved.".into()),
-                    result = self.registry.slots.clone().acquire_owned() => result.map_err(|_| "Response slots are unavailable.")?,
+                    result = slots.clone().acquire_owned() => result.map_err(|_| "Response slots are unavailable.")?,
                 }
             }
             Err(tokio::sync::TryAcquireError::Closed) => {

@@ -144,7 +144,7 @@ pub fn get(id: &str) -> Result<Preset, String> {
     if !matches!(id, MINIMAL | CHAT) {
         preset
             .sources
-            .extend(["__browser".into(), "__computer".into()]);
+            .extend(["__browser".into(), "__computer".into(), "__device".into()]);
     }
     Ok(preset)
 }

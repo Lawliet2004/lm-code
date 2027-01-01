@@ -1,3 +1,4 @@
+import { formatDateTime } from '../lib/clock';
 import { useRef, useState } from 'react';
 import { Eye, EyeOff, Plus } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
@@ -7,6 +8,7 @@ import { isSubscriptionFormat, LOCAL_PROVIDER_PRESETS, MAX_PROVIDER_MODELS, pars
 import { withLimit } from '../lib/withLimit';
 import type { ApiFormat, ModelControls, ModelSelection, ProviderConnection, ProviderDraft, RemoteModel, ToolSupport } from '../lib/types';
 import './Providers.css';
+import { OptionSelect } from './ui/OptionSelect';
 
 const EDITABLE_FORMATS: { value: ApiFormat; label: string; hint: string }[] = [
   { value: 'openai-chat-completions', label: 'OpenAI-compatible', hint: 'POST /chat/completions — OpenAI, OpenRouter, and most hosted endpoints.' },
@@ -29,8 +31,7 @@ const TOOL_LABELS: Record<ToolSupport, string> = { unknown: 'tools unknown', sup
 
 /** The backend records seconds; older rows may hold milliseconds. */
 function testedDate(value: number): string {
-  return new Date(value < 1e11 ? value * 1000 : value)
-    .toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+  return formatDateTime(value < 1e11 ? value * 1000 : value);
 }
 function formatTokens(value: number): string {
   return value >= 1024 ? `${Math.round(value / 1024)}k` : String(value);
@@ -267,10 +268,10 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
       <fieldset disabled={busy || pending !== ''}>
         <p className="section-description">Connect a hosted API or a local OpenAI/Claude-compatible server. Choose a verified model to use this provider in chat.</p>
         {!savedId && <label>Quick setup
-          <select aria-label="Quick setup" value={preset} onChange={event => {
-            setPreset(event.target.value);
+          <OptionSelect label="Quick setup" value={preset} onChange={next => {
+            setPreset(next);
             endpointEdited();
-            const chosen = [...PROVIDER_PRESETS, ...LOCAL_PROVIDER_PRESETS].find(item => item.id === event.target.value);
+            const chosen = [...PROVIDER_PRESETS, ...LOCAL_PROVIDER_PRESETS].find(item => item.id === next);
             setName(chosen?.name ?? '');
             setBaseUrl(chosen?.baseUrl ?? '');
             setApiFormat(chosen?.apiFormat ?? 'openai-chat-completions');
@@ -280,16 +281,16 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
             <option value="custom">Custom provider</option>
             <optgroup label="Hosted APIs">{PROVIDER_PRESETS.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</optgroup>
             <optgroup label="Local servers">{LOCAL_PROVIDER_PRESETS.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</optgroup>
-          </select>
+          </OptionSelect>
           <small>Choose a shortcut or enter any compatible endpoint below.</small>
         </label>}
         <div className="field-pair">
           <label>Name<input aria-label="Provider name" required maxLength={120} autoFocus value={name} onChange={event => setName(event.target.value)} placeholder="My provider" /></label>
           <label>API format
-            <select aria-label="API format" value={apiFormat} onChange={event => { endpointEdited(); setApiFormat(event.target.value as ApiFormat); }}>
+            <OptionSelect label="API format" value={apiFormat} onChange={next => { endpointEdited(); setApiFormat(next as ApiFormat); }}>
               {EDITABLE_FORMATS.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
               {!format && <option value={apiFormat}>{FORMAT_LABELS[apiFormat] ?? apiFormat}</option>}
-            </select>
+            </OptionSelect>
             <small>{format?.hint ?? 'This provider uses a format managed elsewhere.'}</small>
           </label>
         </div>
@@ -298,10 +299,10 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
         </label>
         <label>API key
           <div className="provider-key-row">
-            <input aria-label="API key" type={revealKey ? 'text' : 'password'} spellCheck={false} autoComplete="off" value={apiKey} onChange={event => { forgetProbes(); setApiKey(event.target.value); }} placeholder={hasApiKey && !endpointChanged ? 'Saved key · enter to replace' : 'Paste your API key'} />
+            <input aria-label="API key" type={revealKey || apiKey.trimStart().startsWith('op://') ? 'text' : 'password'} spellCheck={false} autoComplete="off" value={apiKey} onChange={event => { forgetProbes(); setApiKey(event.target.value); }} placeholder={hasApiKey && !endpointChanged ? 'Saved key · enter to replace' : 'Paste your API key'} />
             <button type="button" className="secondary" aria-label={revealKey ? 'Hide API key' : 'Show API key'} aria-pressed={revealKey} onClick={() => setRevealKey(value => !value)}>{revealKey ? <EyeOff size={14} /> : <Eye size={14} />}{revealKey ? 'Hide' : 'Show'}</button>
           </div>
-          <small>{keyHelper}</small>
+          <small>{keyHelper} A 1Password reference such as op://Private/OpenAI/credential works too.</small>
         </label>
         <fieldset className="provider-models-edit"><legend>Models</legend>
           <p className="section-description">Fetch models asks the endpoint for its model IDs and limits — Test connection does the same. Add a model manually if needed; set its context tokens if the provider does not report them.</p>
@@ -314,11 +315,11 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
             <div className="provider-model-grid">
               <label>Context tokens<input aria-label={`Model ${index + 1} context tokens`} inputMode="numeric" value={row.context} placeholder="required to select" onChange={event => updateRow(row.key, { context: event.target.value })} /></label>
               <label>Max output<input aria-label={`Model ${index + 1} maximum output tokens`} inputMode="numeric" value={row.maxOutput} placeholder="optional" onChange={event => updateRow(row.key, { maxOutput: event.target.value })} /></label>
-              <label>Tools<select aria-label={`Model ${index + 1} tool support`} value={row.toolSupport} onChange={event => updateRow(row.key, { toolSupport: event.target.value as ToolSupport })}>
+              <label>Tools<OptionSelect label={`Model ${index + 1} tool support`} value={row.toolSupport} onChange={next => updateRow(row.key, { toolSupport: next as ToolSupport })}>
                 <option value="unknown">Unknown</option>
                 <option value="supported">Supported</option>
                 <option value="unsupported">Unsupported</option>
-              </select></label>
+              </OptionSelect></label>
               <label className="check-row"><input className="switch" aria-label={`Model ${index + 1} image support`} type="checkbox" checked={row.supportsImages} onChange={event => updateRow(row.key, { supportsImages: event.target.checked })} />Images</label>
               <div>
                 <button type="button" className="secondary" aria-label={`Test model ${index + 1} tool calling`} title="Ask this model for one tool call with the details above. Nothing is saved." disabled={!nativeAvailable || !row.id.trim() || probes[row.key]?.pending} onClick={() => void testTools(row, index)}>{probes[row.key]?.pending ? 'Testing…' : 'Test tool calling'}</button>
@@ -330,15 +331,15 @@ function ProviderEditor({ provider, busy = false, onClose, onSaved, onRefresh }:
               <p className="provider-hint">{row.controls ? row.controls.source === 'provider-reported' ? 'Reported by the endpoint; these capabilities have not been independently tested.' : 'Your saved controls. Supported capabilities have not been independently tested.' : 'Automatic model defaults are in use. Configure controls when your endpoint needs specific options.'}</p>
               {!row.controls ? <button type="button" className="secondary" aria-label={`Configure model ${index + 1} inference controls`} onClick={() => updateRow(row.key, { controls: { ...UNKNOWN_CONTROLS } })}>Configure controls</button> : <>
                 <div className="provider-model-grid">
-                  {CONTROL_FIELDS.map(([field, label]) => <label key={field}>{label}<select aria-label={`Model ${index + 1} ${label.toLowerCase()} support`} value={row.controls![field]} onChange={event => updateRow(row.key, { controls: { ...row.controls!, source: 'configured', [field]: event.target.value as ToolSupport } })}>
+                  {CONTROL_FIELDS.map(([field, label]) => <label key={field}>{label}<OptionSelect label={`Model ${index + 1} ${label.toLowerCase()} support`} value={row.controls![field]} onChange={next => updateRow(row.key, { controls: { ...row.controls!, source: 'configured', [field]: next as ToolSupport } })}>
                     <option value="unknown">Unknown</option><option value="supported">Supported</option><option value="unsupported">Unsupported</option>
-                  </select></label>)}
-                  <label>Output-token field<select aria-label={`Model ${index + 1} output-token field`} value={row.controls.tokenLimitField} onChange={event => updateRow(row.key, { controls: { ...row.controls!, source: 'configured', tokenLimitField: event.target.value as ModelControls['tokenLimitField'] } })}>
+                  </OptionSelect></label>)}
+                  <label>Output-token field<OptionSelect label={`Model ${index + 1} output-token field`} value={row.controls.tokenLimitField} onChange={next => updateRow(row.key, { controls: { ...row.controls!, source: 'configured', tokenLimitField: next as ModelControls['tokenLimitField'] } })}>
                     <option value="protocol-default">Protocol default</option>
                     <option value="max-tokens" disabled={apiFormat === 'openai-responses'}>max_tokens</option>
                     <option value="max-completion-tokens" disabled={apiFormat === 'openai-responses' || apiFormat === 'claude-messages'}>max_completion_tokens</option>
                     <option value="max-output-tokens" disabled={apiFormat !== 'openai-responses'}>max_output_tokens</option>
-                  </select></label>
+                  </OptionSelect></label>
                 </div>
                 <button type="button" className="secondary" aria-label={`Reset model ${index + 1} inference controls`} onClick={() => updateRow(row.key, { controls: undefined })}>Use automatic mapping</button>
               </>}

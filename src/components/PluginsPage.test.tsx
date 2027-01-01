@@ -7,6 +7,7 @@ import catalog from '../lib/catalog.json';
 const mocks = vi.hoisted(() => ({
   listPluginBundles: vi.fn(), installPluginBundle: vi.fn(), removePluginBundle: vi.fn(), listSkills: vi.fn(), listConnectors: vi.fn(),
   connectConnector: vi.fn(), signInConnector: vi.fn(), setSkillActive: vi.fn(), installSkill: vi.fn(), readSkillFile: vi.fn(), listPlugins: vi.fn(), cancelConnectorSignIn: vi.fn(),
+  resolveConnectorCommand: vi.fn(), saveLocalConnector: vi.fn(), removeLocalConnector: vi.fn(),
 }));
 vi.mock('../lib/api', () => ({ nativeAvailable: true, api: mocks, errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)) }));
 import { PluginsPage } from './PluginsPage';
@@ -68,4 +69,33 @@ it('reports a failed install and leaves the plugin not added', async () => {
   await user.click(await screen.findByRole('button', { name: 'Add DeepWiki' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('Offline mode is on.');
   expect(within(document.body).getByRole('button', { name: 'Add DeepWiki' })).toBeEnabled();
+});
+
+it('groups the creative plugins and never promises a service the catalog lacks', async () => {
+  const { user } = setup();
+  await screen.findByRole('button', { name: 'Add Canva' });
+  await user.click(screen.getByRole('button', { name: 'Creative' }));
+  for (const name of ['Video editing', 'HyperFrames', 'Canva', 'Runway', 'ElevenLabs', 'Blender', 'Figma']) expect(screen.getByRole('button', { name: `Add ${name}` })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Add Linear' })).toBeNull();
+  for (const plugin of pluginCatalog.plugins.filter(item => item.category === 'Creative')) {
+    expect(plugin.prompts.length, plugin.id).toBeGreaterThan(0);
+    expect(plugin.rules.length, plugin.id).toBeGreaterThan(0);
+  }
+});
+
+it('sets up a program on this computer from its plugin', async () => {
+  mocks.resolveConnectorCommand.mockResolvedValue({ executable: '/usr/bin/uvx', home: '/home/me' });
+  mocks.connectConnector.mockImplementation(async (id: string) => ({ ...connector(id), name: 'Blender', authType: 'local' }));
+  const { props, user } = setup();
+  await user.click(await screen.findByRole('button', { name: 'Add Blender' }));
+  expect(await screen.findByText(/Set up its server below/)).toBeVisible();
+  await user.click(screen.getByRole('button', { name: 'Set up' }));
+  await user.click(screen.getByRole('button', { name: 'Set up' }));
+  // Nothing starts before the person has seen the command.
+  expect(mocks.saveLocalConnector).not.toHaveBeenCalled();
+  expect(screen.getByText(/with your access to files/)).toHaveTextContent('uvx mcp-for-blender');
+  await user.click(screen.getByRole('button', { name: 'Add and connect' }));
+  await waitFor(() => expect(props.onSelectConnectors).toHaveBeenCalledWith(['mine', expect.stringMatching(/^local-/)]));
+  await user.click(screen.getByRole('button', { name: 'Done' }));
+  expect(screen.getByText('Connected')).toBeInTheDocument();
 });

@@ -118,7 +118,7 @@ describe('appearance preferences', () => {
 
 it('uses safe fallback values for corrupt appearance settings', () => {
   expect(normalizeAppearance({ accent: 'lime', finish: 'glass', tint: 'none', thinking: 'bounce',
-    syntax: 'unknown', codeFont: 'bad', boldKeywords: 'true', italicComments: 0 }))
+    syntax: 'unknown', codeFont: 'x\'; } * {', chatFont: '', terminalFontSize: 400, contrast: 'max', customCss: 7, darkLook: 'yes', boldKeywords: 'true', italicComments: 0 }))
     .toEqual({ ...defaultAppearance, accent: 'lime' });
 });
 

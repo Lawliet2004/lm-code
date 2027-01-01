@@ -1,6 +1,6 @@
-import type { Ref } from 'react';
-import { BarChart3, Brain, FileSearch, FileText, GitFork, HelpCircle, History, Layers, LineChart, ListTodo, Minimize2, Network, Palette, PenTool, Play, Shapes, Sparkles, Target, Workflow } from 'lucide-react';
-import { formatMentionPath } from '../lib/mentions';
+import { Fragment, type Ref } from 'react';
+import { BarChart3, Brain, CircleDot, FileSearch, FileText, GitFork, GitPullRequest, Hash, HelpCircle, History, Layers, LineChart, ListTodo, MessageCircle, Minimize2, Network, Palette, PenTool, Play, Shapes, Sparkles, SquareSlash, Target, Workflow } from 'lucide-react';
+import type { MentionItem } from '../hooks/useComposerSuggestions';
 import { FileTypeIcon } from './FileTypeIcon';
 
 const SLASH_COMMAND_ICONS: Record<string, typeof FileText> = {
@@ -33,47 +33,56 @@ interface ListProps<Item> {
   onPick: (item: Item) => void;
 }
 
-/** Workspace files for @, skills for $. */
-export function MentionSuggestions({ ref, trigger, items, active, onHover, onPick }: ListProps<{ label: string; detail?: string; inChat?: boolean }> & { trigger: string }) {
+const LISTS = { '@': 'Files and threads', $: 'Skills', '#': 'Issues and pull requests' };
+const GROUPS: Partial<Record<MentionItem['kind'], string>> = { file: 'Files', thread: 'Threads', pull: 'Pull requests', issue: 'Issues' };
+
+function MentionIcon({ item }: { item: MentionItem }) {
+  if (item.kind === 'file') return <FileTypeIcon path={item.key} size={14} />;
+  const Icon = { skill: Sparkles, thread: MessageCircle, pull: GitPullRequest, issue: CircleDot, number: Hash }[item.kind];
+  return <span className="kw-slash-icon" aria-hidden="true"><Icon size={14} strokeWidth={1.75} /></span>;
+}
+
+/** Files and threads for @, skills for $, issues and pull requests for #. */
+export function MentionSuggestions({ ref, trigger, items, active, onHover, onPick }: ListProps<MentionItem> & { trigger: keyof typeof LISTS }) {
+  const mixed = new Set(items.map(item => item.kind)).size > 1;
   return (
-    <div ref={ref} className="kw-slash-popover" role="listbox" aria-label={trigger === '@' ? 'Workspace files' : 'Skills'}>
-      {items.map((item, idx) => {
-        const isFile = trigger === '@';
-        const { name } = isFile ? formatMentionPath(item.label) : { name: `${trigger}${item.label}` };
-        return (
-          <button
-            key={item.label}
-            id={`mention-opt-${idx}`}
-            type="button"
-            role="option"
-            aria-selected={idx === active}
-            className={`kw-slash-option${idx === active ? ' is-active' : ''}`}
-            onMouseDown={e => e.preventDefault()}
-            onMouseEnter={() => onHover(idx)}
-            onClick={() => onPick(item)}
-            title={isFile ? item.label : item.detail || item.label}
-          >
-            {isFile
-              ? <FileTypeIcon path={item.label} size={14} />
-              : <span className="kw-slash-icon" aria-hidden="true"><Sparkles size={14} strokeWidth={1.75} /></span>}
-            <span className="kw-slash-cmd">{isFile ? name : `${trigger}${item.label}`}</span>
-            {item.detail && <span className="kw-slash-desc">{item.detail}</span>}
-            {isFile && item.inChat && <span className="kw-slash-tag">In chat</span>}
-          </button>
-        );
-      })}
+    <div ref={ref} className="kw-slash-popover" role="listbox" aria-label={LISTS[trigger]}>
+      {items.map((item, idx) => <Fragment key={item.key}>
+        {mixed && GROUPS[item.kind] && item.kind !== items[idx - 1]?.kind && <div className="kw-slash-group" role="presentation">{GROUPS[item.kind]}</div>}
+        <button
+          id={`mention-opt-${idx}`}
+          type="button"
+          role="option"
+          aria-selected={idx === active}
+          className={`kw-slash-option${idx === active ? ' is-active' : ''}`}
+          onMouseDown={e => e.preventDefault()}
+          onMouseEnter={() => onHover(idx)}
+          onClick={() => onPick(item)}
+          title={item.kind === 'file' ? item.key : [item.label, item.detail].filter(Boolean).join(' · ')}
+        >
+          <MentionIcon item={item} />
+          <span className="kw-slash-cmd">{item.label}</span>
+          {item.detail && <span className="kw-slash-desc">{item.detail}</span>}
+          {item.inChat && <span className="kw-slash-tag">In chat</span>}
+        </button>
+      </Fragment>)}
     </div>
   );
 }
 
-export function SlashSuggestions<Item extends { kind: string; key: string; label: string; description?: string; tag?: string }>({ ref, items, active, onHover, onPick }: ListProps<Item>) {
+export function SlashSuggestions<Item extends { kind: string; key: string; label: string; description?: string; tag?: string; group?: string }>({ ref, items, active, note, onHover, onPick }: ListProps<Item> & {
+  /** Why the list is not complete. */
+  note?: string;
+}) {
   return (
     <div ref={ref} className="kw-slash-popover" role="listbox" aria-label="Chat shortcuts">
       {items.map((item, idx) => {
-        const Icon = item.kind === 'skill' ? Sparkles : (SLASH_COMMAND_ICONS[item.label] ?? FileText);
+        const Icon = item.kind === 'skill' || item.tag === 'Skill' ? Sparkles
+          : SLASH_COMMAND_ICONS[item.label] ?? (item.kind === 'agent' ? SquareSlash : FileText);
         return (
+          <Fragment key={item.key}>
+          {item.group && item.group !== items[idx - 1]?.group && <div className="kw-slash-group" role="presentation">{item.group}</div>}
           <button
-            key={item.key}
             id={`kw-slash-opt-${idx}`}
             type="button"
             role="option"
@@ -89,8 +98,10 @@ export function SlashSuggestions<Item extends { kind: string; key: string; label
             {item.description && <span className="kw-slash-desc">{item.description}</span>}
             {item.tag && <span className="kw-slash-tag">{item.tag}</span>}
           </button>
+          </Fragment>
         );
       })}
+      {note && <div className="kw-slash-empty" role="status">{note}</div>}
     </div>
   );
 }

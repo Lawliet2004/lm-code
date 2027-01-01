@@ -1,4 +1,8 @@
+import { mayMove } from '../lib/threadQuestions';
 import { historyTitle } from '../lib/threadTitle';
+import { bindingsFor, useOverrides, withShortcut } from '../lib/keybindings';
+import { useCommands } from '../hooks/useKeybindings';
+import { useHeldModifier } from '../hooks/useHeldModifier';
 import { queueStatus } from '../lib/queueStatus';
 import { formatRelativeTime, formatSidebarTooltipDate, MRU_STORAGE_KEY, newProjectId, readCollapsedFolders, readProjectMru } from '../lib/sidebarState';
 import { useSidebarSearch } from '../hooks/useSidebarSearch';
@@ -11,11 +15,15 @@ import { useConversationSearch } from '../hooks/useConversationSearch';
 import { useProjectBranches, useProjectRepositories } from '../hooks/useProjectCheckouts';
 import { useRowPreview } from '../hooks/useRowPreview';
 import { useThreadAgents } from '../hooks/useThreadAgents';
+import { useThreadSelection } from '../hooks/useThreadSelection';
+import { moveThreads } from '../lib/threadMoves';
 import { ThreadOptions } from './ThreadOptions';
+import type { Picked } from './ThreadSelection';
+import { onDemand } from '../lib/onDemand';
 import { removeProject, type DeleteChats } from '../lib/removeProject';
 import { ChatMark } from './ChatMark';
 import { ProjectViewMenu, useProjectView } from './ProjectViewMenu';
-import { memo, useState, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
+import { memo, Suspense, useState, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { SessionRunIndicator } from './SessionRunIndicator';
 import './Sidebar.css';
@@ -51,14 +59,21 @@ import { allProjects, conversationProjectId, groupByProject } from '../lib/proje
 import { useProjectSettings } from '../lib/projectSettings';
 import { computeAccountBadges, formatDriverLabel, resolveApiProviderBrand } from '../lib/providerHub';
 import { ProviderIcon } from '../settings/providers/ProviderIcon';
-import { isSettled, isSnoozed, settleMeta } from '../lib/settledThreads';
+import { isSettled, isSnoozed } from '../lib/settledThreads';
 import { resolveThreadSettings, useThreadSettings } from '../lib/threadSettings';
-import type { Conversation, Project, ProviderConnection, ProviderHubSnapshot, WorkspaceIndex } from '../lib/types';
+import type { Conversation, Project, ProviderConnection, ProviderHubSnapshot, TaskMeta, ThreadStep, WorkspaceIndex } from '../lib/types';
 import { ProjectIconBadge } from './ProjectIconBadge';
+
+const selectionCode = onDemand(() => import('./ThreadSelection'));
+const ThreadSelectionBar = selectionCode.component('ThreadSelectionBar'), ThreadBulkOptions = selectionCode.component('ThreadBulkOptions');
+/** Stands in for the marker of a row while threads are being picked. */
+function PickMark({ on }: { on: boolean }) {
+  return <span className="thread-pick" data-on={on || undefined} aria-hidden="true" />;
+}
 
 /** Pages of the organization that manages this device. */
 export type OrganizationPage = 'organization' | 'org-members' | 'org-policies' | 'org-ai' | 'org-tools' | 'org-devices' | 'org-sync' | 'org-security' | 'org-shared';
-export type Page = 'chat' | 'general' | 'knowledge' | 'appearance' | 'api-providers' | 'harnesses' | 'threads' | 'voice-agent' | 'scheduled-tasks' | 'connectors' | 'skills' | 'execution' | 'bash' | 'python' | 'inference' | 'diagnostics' | 'security' | 'git' | 'issues' | 'pull-requests' | 'usage' | 'browser-use' | 'tools' | 'hooks' | 'permission-rules' | 'plugins' | 'snapshots' | 'keybindings' | 'projects' | 'worktrees' | 'maintenance' | 'storage' | 'about' | 'archive' | OrganizationPage;
+export type Page = 'chat' | 'general' | 'context' | 'diffs' | 'knowledge' | 'appearance' | 'api-providers' | 'harnesses' | 'threads' | 'voice-agent' | 'scheduled-tasks' | 'connectors' | 'skills' | 'execution' | 'inference' | 'diagnostics' | 'security' | 'git' | 'issues' | 'pull-requests' | 'usage' | 'browser-use' | 'tools' | 'hooks' | 'permission-rules' | 'plugins' | 'snapshots' | 'keybindings' | 'projects' | 'worktrees' | 'environments' | 'sharing' | 'maintenance' | 'storage' | 'about' | 'archive' | OrganizationPage;
 
 interface Props {
   page: Page;
@@ -69,7 +84,8 @@ interface Props {
   onNew: (projectId?: string | null) => void;
   busy: boolean;
   navigationBusy?: boolean;
-  onMarkAllRead?: () => void;
+  /** All of them, or only these. */
+  onMarkAllRead?: (ids?: readonly string[]) => void;
   providers?: readonly (Pick<ProviderConnection, 'id' | 'name'> & Partial<Pick<ProviderConnection, 'baseUrl' | 'apiFormat'>>)[];
   providerHub?: ProviderHubSnapshot | null;
   sessionRuns?: Record<string, import('../hooks/useSessionRuns').SessionRun>;
@@ -81,10 +97,13 @@ interface Props {
   workspace?: WorkspaceIndex;
   onWorkspace?: (index: WorkspaceIndex) => void;
   onProject?: (id: string | null) => void;
-  onTrash?: (id: string) => Promise<void>;
+  onTrash?: (ids: readonly string[]) => Promise<void>;
   onDeleteConversations?: DeleteChats;
   onRenameConversation?: (id: string, title: string) => Promise<void> | void;
   onOpenWindow?: (id: string) => void;
+  /** Saves a thread to a file for another computer. */
+  onMoveAway?: (id: string) => void;
+  onGuest?: (id: string) => void;
   /** Threads another window owns. Their queues cannot be told apart from paused ones here. */
   openWindows?: ReadonlySet<string>;
   projectId?: string | null;
@@ -100,6 +119,9 @@ interface Props {
 }
 
 const EMPTY_WORKSPACE: WorkspaceIndex = { projects: [], tasks: {} };
+/** The menu of all picked threads. */
+const PICKED = 'picked';
+const JUMPS = Array.from({ length: 9 }, (_, index) => `thread.jump${index + 1}`);
 
 export const Sidebar = memo(function Sidebar(props: Props) {
   const [sidebarDragging, setSidebarDragging] = useState(false);
@@ -139,10 +161,12 @@ export const Sidebar = memo(function Sidebar(props: Props) {
       return Object.fromEntries(Object.entries(data).filter(([, name]) => typeof name === 'string' && name.trim())) as Record<string, string>;
     } catch { return {}; }
   });
-  function assignGroup(id: string, name: string) {
+  function assignGroup(ids: readonly string[], name: string) {
     const next = { ...threadGroups };
-    if (name.trim()) next[id] = name.trim();
-    else delete next[id];
+    for (const id of ids) {
+      if (name.trim()) next[id] = name.trim();
+      else delete next[id];
+    }
     try { localStorage.setItem('lmcode.threadGroups.v1', JSON.stringify(next)); }
     catch (e) { setError(errorMessage(e)); return; }
     setThreadGroups(next);
@@ -186,6 +210,7 @@ export const Sidebar = memo(function Sidebar(props: Props) {
     setOpenMenu(id);
   }
   const [projectMenuOpenId, setProjectMenuOpenId] = useState<string | null>(null);
+  const leaveSelection = useRef<(() => void) | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const projectMenuRef = useRef<HTMLDivElement>(null);
   const menuAnchorRef = useRef<HTMLElement | null>(null);
@@ -232,6 +257,7 @@ export const Sidebar = memo(function Sidebar(props: Props) {
       const menu = menuRef.current ?? projectMenuRef.current;
       if (e.key === 'Escape') {
         if (menu) menuAnchorRef.current?.focus();
+        else if (!document.querySelector('dialog[open]')) leaveSelection.current?.();
         setMenuOpenId(null);
         setProjectMenuOpenId(null);
         hideConversationPreview();
@@ -304,6 +330,18 @@ export const Sidebar = memo(function Sidebar(props: Props) {
     }
   }
 
+  /** Archives, settles, snoozes or pins, after asking when Settings say so. */
+  async function step(all: readonly string[], what: ThreadStep) {
+    setMenuOpenId(null);
+    // What waits for the person must not be put away unseen.
+    const waits = (id: string) => what.kind === 'settle' || what.kind === 'snooze' ? ['Input needed', 'Not sent'].includes(status(id)) || what.kind === 'snooze' && !!(props.sessionRuns?.[id]?.error || props.sessionRuns?.[id]?.unread) : false;
+    const ids = all.filter(id => !waits(id)), waiting = all.length - ids.length;
+    if (!ids.length) return setError(all.length === 1 ? 'This thread waits for you. Look at it first.' : 'These threads wait for you. Look at them first.');
+    const title = historyTitle(props.conversations.find(c => c.id === ids[0])?.title ?? '');
+    if (what.kind === 'trash' && props.onTrash) return props.onTrash(ids);
+    if (await mayMove(what.kind, title, ids.length)) await change(() => moveThreads(ids, what, { title, waiting }));
+  }
+
   async function addProject(): Promise<string | null> {
     if (!nativeAvailable) return null;
     try {
@@ -370,7 +408,7 @@ export const Sidebar = memo(function Sidebar(props: Props) {
     return !!workspace.tasks[id]?.pinned || autoPinned(id);
   }
   function matches(id: string) {
-    if (workspace.tasks[id]?.sideChat || workspace.tasks[id]?.trashedAt) return false;
+    if (workspace.tasks[id]?.sideChat || workspace.tasks[id]?.parentThread || workspace.tasks[id]?.trashedAt) return false;
     if (search.active && searchFilters.project && workspace.tasks[id]?.projectId !== searchFilters.project) return false;
     if (view.archived && !workspace.tasks[id]?.archived) return false;
     switch (view.Filters) {
@@ -645,6 +683,64 @@ export const Sidebar = memo(function Sidebar(props: Props) {
 
   const navBusy = props.navigationBusy ?? props.busy;
 
+  /** The threads as they are listed, each once. Folded folders are left out. */
+  function listed(): Conversation[] {
+    const rows = searchingTitles ? matchingTitleConversations : [
+      ...(pinnedCollapsed ? [] : pinnedConversations),
+      ...groups.flatMap(group => collapsedFolders[group.id] ? [] : conversationsByProject.get(group.id) ?? []),
+      ...unfiledConversations,
+    ];
+    return [...new Map(rows.map(c => [c.id, c])).values()];
+  }
+  function openListed(pick: (rows: Conversation[], current: number) => Conversation | undefined) {
+    if (navBusy) return false;
+    const rows = listed();
+    const next = pick(rows, rows.findIndex(c => c.id === props.activeId));
+    if (!next) return false;
+    if (next.id !== props.activeId) props.onSelect(next.id);
+  }
+  useCommands({
+    'thread.next': () => openListed((rows, at) => rows[at < 0 ? 0 : (at + 1) % rows.length]),
+    'thread.previous': () => openListed((rows, at) => rows[at <= 0 ? rows.length - 1 : at - 1]),
+    ...Object.fromEntries(JUMPS.map((id, index) => [id, () => openListed(rows => rows[index])])),
+  });
+  const shortcuts = useOverrides();
+  const numbered = useHeldModifier() && !props.collapsed && props.page === 'chat';
+  const jumpKeys = new Map(numbered ? listed().slice(0, JUMPS.length).flatMap((c, index): [string, string][] => {
+    const parts = bindingsFor(JUMPS[index], shortcuts).map(binding => /^mod\+(.)$/.exec(binding.key)?.[1]).filter(Boolean);
+    return parts[0] ? [[c.id, parts[0].toUpperCase()]] : [];
+  }) : []);
+
+  /** The rows as they stand on the page, with the open shelves. */
+  function rowsShown() {
+    return [...new Set([...(aside.current?.querySelectorAll<HTMLElement>('[data-thread]') ?? [])].map(row => row.dataset.thread!))];
+  }
+  const aside = useRef<HTMLElement>(null);
+  const knownThreads = useMemo(() => new Set(props.conversations.map(c => c.id)), [props.conversations]);
+  const selection = useThreadSelection(knownThreads, rowsShown, props.activeId);
+  leaveSelection.current = selection.active ? selection.clear : null;
+  const pickedThreads = useMemo((): Picked | null => {
+    const list = props.conversations.filter(c => selection.picked.has(c.id));
+    if (!list.length) return null;
+    const every = (test: (c: Conversation, meta: TaskMeta | undefined) => boolean) => list.every(c => test(c, workspace.tasks[c.id]));
+    return { count: list.length, archived: every((_, meta) => !!meta?.archived), pinned: every((_, meta) => !!meta?.pinned),
+      settled: every((c, meta) => !!meta?.settledAt && c.updatedAt <= meta.settledAt), snoozed: every((c, meta) => isSnoozed(c, meta, now)),
+      unread: list.some(c => props.sessionRuns?.[c.id]?.unread) };
+  }, [props.conversations, selection.picked, workspace.tasks, props.sessionRuns, now]);
+  async function stepPicked(what: ThreadStep) {
+    const ids = [...selection.picked];
+    await step(ids, what);
+    selection.clear();
+  }
+  useCommands(props.page === 'chat' ? {
+    'thread.select': () => {
+      if (props.collapsed) return false;
+      if (selection.active) selection.clear();
+      else if (props.activeId) selection.toggle(props.activeId);
+      else return false;
+    },
+  } : {});
+
   function handleNewChat() {
     if (newChatTarget) touchProjectMru(newChatTarget);
     props.onNew(newChatTarget);
@@ -672,7 +768,7 @@ export const Sidebar = memo(function Sidebar(props: Props) {
 
   async function handleDeleteChat(c: Conversation) {
     if (props.onTrash) {
-      await props.onTrash(c.id);
+      await props.onTrash([c.id]);
       return;
     }
     const message = `Delete "${c.title}"? This cannot be undone.`;
@@ -729,9 +825,9 @@ export const Sidebar = memo(function Sidebar(props: Props) {
     const snoozed = isSnoozed(c, meta, now);
     const snoozeLabel = meta.snoozedUntil ? `Until ${formatSidebarTooltipDate(meta.snoozedUntil)}` : 'Snoozed indefinitely';
     const canDefer = state !== 'Input needed' && state !== 'Not sent' && !props.sessionRuns?.[c.id]?.error && !props.sessionRuns?.[c.id]?.unread;
+    const picked = selection.picked.has(c.id);
     function snooze(until: number | null, wake = false) {
-      setMenuOpenId(null);
-      void change(() => api.snoozeThread(c.id, until, wake));
+      void step([c.id], wake ? { kind: 'wake' } : { kind: 'snooze', until });
     }
     const isRunning = !!props.sessionRuns?.[c.id]?.generating;
     const queue = queueStatus(props.sessionRuns?.[c.id], props.openWindows?.has(c.id));
@@ -770,8 +866,7 @@ export const Sidebar = memo(function Sidebar(props: Props) {
     const canSettle = !meta.archived && !itemBusy && !needsAttention && state !== 'Not sent';
     const canSnooze = !meta.archived && !itemBusy && canDefer;
     function settle() {
-      setMenuOpenId(null);
-      void change(() => api.saveTaskMeta(c.id, settleMeta(meta, !options.settled, Date.now())));
+      void step([c.id], { kind: options.settled ? 'reopen' : 'settle' });
     }
     const previewTime = formatRelativeTime(c.updatedAt, now);
     const previewId = `conversation-hover-preview-${c.id}`;
@@ -812,19 +907,22 @@ export const Sidebar = memo(function Sidebar(props: Props) {
     return (
       <div
         key={rowKey}
-        className={`sidebar-task codex-chat-item ${isDetailed ? 'is-detailed' : 'is-compact'} ${active ? 'active-conversation' : ''} ${isRunning ? 'is-running' : ''} ${needsAttention ? 'is-attention' : ''} ${state === 'New response' ? 'is-unread' : ''} ${menuOpenId === rowKey ? 'menu-open' : ''}`}
+        data-jump={jumpKeys.get(c.id)}
+        data-thread={c.id}
+        className={`sidebar-task codex-chat-item ${isDetailed ? 'is-detailed' : 'is-compact'} ${active ? 'active-conversation' : ''} ${isRunning ? 'is-running' : ''} ${needsAttention ? 'is-attention' : ''} ${state === 'New response' ? 'is-unread' : ''} ${picked ? 'is-picked' : ''} ${menuOpenId === rowKey ? 'menu-open' : ''}`}
         onContextMenu={e => {
           e.preventDefault();
           if (navBusy || (e.target instanceof Element && e.target.closest('.task-dropdown-menu'))) return;
           hideConversationPreview();
           menuAnchorRef.current = e.currentTarget.querySelector('.codex-chat-more-btn');
-          setMenuOpenId(rowKey);
+          setMenuOpenId(picked && selection.picked.size > 1 ? PICKED : rowKey);
         }}
       >
         <button
           className="codex-chat-btn"
           aria-label={c.title}
           aria-current={active ? 'page' : undefined}
+          aria-pressed={selection.active ? picked : undefined}
           aria-describedby={hoverPreview?.id === c.id ? previewId : undefined}
           aria-description={[projectName, previewTime, pullSummary, state === 'Idle' ? '' : state, queue?.label].filter(Boolean).join(', ') || undefined}
           disabled={navBusy}
@@ -832,8 +930,9 @@ export const Sidebar = memo(function Sidebar(props: Props) {
           onMouseLeave={hideConversationPreview}
           onFocus={e => scheduleConversationPreview(c.id, e.currentTarget)}
           onBlur={hideConversationPreview}
-          onClick={() => {
+          onClick={event => {
             hideConversationPreview();
+            if (selection.click(event, c.id)) return;
             const pid = conversationProjectId(workspace, c.id);
             if (pid) touchProjectMru(pid);
             props.onSelect(c.id);
@@ -841,7 +940,7 @@ export const Sidebar = memo(function Sidebar(props: Props) {
         >
           {isDetailed ? <>
             <span className="thread-project">
-              {badge}
+              {selection.active ? <PickMark on={picked} /> : badge}
               <span className="thread-project-name">{projectName}</span>
               <span className="thread-state" data-state={state}>
                 {needsAttention || state === 'Not sent' ? <><CircleAlert size={14} aria-hidden="true" />{state}</>
@@ -863,8 +962,10 @@ export const Sidebar = memo(function Sidebar(props: Props) {
               </span>}
             </span>
           </> : <>
-            {options.shelf && badge}
-            {indicator && <span className="chat-marker" aria-hidden="true">{indicator}</span>}
+            {selection.active ? <PickMark on={picked} /> : <>
+              {options.shelf && badge}
+              {indicator && <span className="chat-marker" aria-hidden="true">{indicator}</span>}
+            </>}
             <span className="codex-chat-copy">
               <span className="codex-chat-title">{c.title}</span>
               {detail && <small className={needsAttention ? 'chat-attention' : ''}>{detail}</small>}
@@ -928,18 +1029,18 @@ export const Sidebar = memo(function Sidebar(props: Props) {
             <ThreadOptions title={c.title} meta={meta} settled={!!options.settled} snoozed={snoozed} canDefer={canDefer}
               saving={saving} busy={itemBusy} navigationBusy={navBusy}
               group={threadGroups[c.id] ?? ''} groups={threadGroups} groupDraft={groupDraft} onGroupDraft={setGroupDraft}
-              onGroup={name => assignGroup(c.id, name)} snoozing={snoozeMenu} onSnoozing={setSnoozeMenu}
+              onGroup={name => assignGroup([c.id], name)} snoozing={snoozeMenu} onSnoozing={setSnoozeMenu}
               onSnooze={snooze} onSettle={settle} onClose={() => setMenuOpenId(null)}
               onRename={() => {
                 setMenuOpenId(null);
                 setRenameDraft(c.title);
                 setRenamingRow(rowKey);
               }}
-              onMeta={patch => {
-                void change(() => api.saveTaskMeta(c.id, { ...meta, ...patch }));
-                setMenuOpenId(null);
-              }}
+              onStep={kind => void step([c.id], { kind })}
+              onSelect={() => { setMenuOpenId(null); selection.toggle(c.id); }}
               onOpenWindow={props.onOpenWindow && (() => { setMenuOpenId(null); props.onOpenWindow?.(c.id); })}
+              onGuest={props.onGuest && (() => { setMenuOpenId(null); props.onGuest?.(c.id); })}
+              onMoveAway={props.onMoveAway && (() => { setMenuOpenId(null); props.onMoveAway?.(c.id); })}
               trash={!!props.onTrash}
               onDelete={props.onDeleteConversations && (() => {
                 setMenuOpenId(null);
@@ -987,6 +1088,7 @@ export const Sidebar = memo(function Sidebar(props: Props) {
 
   return (
     <aside
+      ref={aside}
       className={`sidebar codex-sidebar${props.collapsed ? ' is-collapsed' : ''}`}
       aria-label="Threads"
       aria-hidden={props.collapsed || undefined}
@@ -1062,7 +1164,7 @@ export const Sidebar = memo(function Sidebar(props: Props) {
           <button
             className="icon-button sidebar-search-toggle"
             aria-label={search.visible ? 'Close search' : 'Search threads'}
-            title={search.visible ? 'Close search' : 'Search (Ctrl+K)'}
+            title={search.visible ? 'Close search' : withShortcut('Search', 'threads.search', shortcuts)}
             aria-expanded={search.visible}
             onClick={search.visible ? search.close : search.open}
           >
@@ -1383,6 +1485,18 @@ export const Sidebar = memo(function Sidebar(props: Props) {
         : <ThreadHoverPreview at={hoverPreview} thread={props.conversations.find(item => item.id === hoverPreview.id)}
             project={projects.get(conversationProjectId(workspace, hoverPreview.id) ?? '')} icons={projectSettings} host={threadAgents.host}
             agentOf={threadAgent} queue={queueStatus(props.sessionRuns?.[hoverPreview.id], props.openWindows?.has(hoverPreview.id))} />)}
+      {pickedThreads && <Suspense fallback={null}><ThreadSelectionBar picked={pickedThreads} saving={saving || !nativeAvailable} onStep={kind => void stepPicked({ kind })} onClose={selection.clear}
+        onSnooze={event => { menuAnchorRef.current = event.currentTarget; setMenuOpenId(PICKED); setSnoozeMenu(true); }}
+        onMenu={event => { menuAnchorRef.current = event.currentTarget; setMenuOpenId(menuOpenId === PICKED ? null : PICKED); }} /></Suspense>}
+      {pickedThreads && menuOpenId === PICKED && createPortal(
+        <div className="task-dropdown-menu" role="menu" aria-label="Options for the selected threads" ref={menuRef}>
+          <Suspense fallback={null}><ThreadBulkOptions picked={pickedThreads} saving={saving || !nativeAvailable} snoozing={snoozeMenu} onSnoozing={setSnoozeMenu}
+            groups={[...new Set(Object.values(threadGroups))].sort()} groupDraft={groupDraft} onGroupDraft={setGroupDraft}
+            onGroup={name => { assignGroup([...selection.picked], name); selection.clear(); }}
+            onSnooze={until => void stepPicked({ kind: 'snooze', until })} onStep={kind => void stepPicked({ kind })}
+            onRead={props.onMarkAllRead && (() => { setMenuOpenId(null); props.onMarkAllRead?.([...selection.picked]); selection.clear(); })}
+            onAll={() => { setMenuOpenId(null); selection.all(); }} onClose={() => setMenuOpenId(null)} /></Suspense>
+        </div>, document.body)}
       {props.footer}
     </aside>
   );

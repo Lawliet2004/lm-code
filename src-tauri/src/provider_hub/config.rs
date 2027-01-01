@@ -149,8 +149,10 @@ fn migrate_from_legacy(legacy: LegacyExternalHarnessConfig) -> ProviderHubConfig
     let mut instances = Vec::new();
     for driver in ProviderDriverKind::ALL_EXTERNAL {
         let id = driver.id().to_string();
-        if driver == ProviderDriverKind::Acp { continue; }
-        if matches!(driver, ProviderDriverKind::OpenCode | ProviderDriverKind::Copilot)
+        // Pi is connected through a package from npm, so the user adds it.
+        if matches!(driver, ProviderDriverKind::Acp | ProviderDriverKind::Pi) { continue; }
+        // The older settings knew only the first four.
+        if !matches!(driver, ProviderDriverKind::Codex | ProviderDriverKind::Claude | ProviderDriverKind::Grok | ProviderDriverKind::Antigravity)
             && !legacy.connectors.contains_key(&id)
             && resolve_binary(driver.default_binary(), "").is_none()
         {
@@ -183,6 +185,7 @@ fn migrate_from_legacy(legacy: LegacyExternalHarnessConfig) -> ProviderHubConfig
                 },
                 custom_models: old.custom_models.clone(),
                 hidden_models: old.hidden_models.clone(),
+                sign_in: String::new(),
             });
         } else {
             let installed = resolve_binary(driver.default_binary(), "").is_some();
@@ -487,6 +490,7 @@ pub async fn create_instance_async(
         let mut home_path = input.home_path.trim().to_string();
         if home_path.is_empty()
             && input.shadow_home_path.trim().is_empty()
+            && input.driver.separate_sign_ins()
             && cfg.instances.iter().any(|i| i.driver == input.driver)
         {
             home_path = isolated_account_home(&store, &id)?;
@@ -508,6 +512,7 @@ pub async fn create_instance_async(
         approval_mode: input.driver.default_approval_mode().into(),
         custom_models: Vec::new(),
         hidden_models: Vec::new(),
+        sign_in: String::new(),
     };
     cfg.instances.push(inst.clone());
     let saved = save_config_async(state, &cfg).await?;
@@ -567,12 +572,17 @@ pub fn resolve_instance_env(
                 out.push((var.name.clone(), var.value.clone()));
             } else if let Some(v) = vault {
                 let key = env_vault_key(&instance.id, &var.name);
-                if let Ok(Some(bytes)) = v.load(&key) {
-                    if let Ok(secret) = String::from_utf8(bytes) {
-                        if !secret.is_empty() {
-                            out.push((var.name.clone(), secret));
+                match v.open(&key) {
+                    Ok(Some(bytes)) => {
+                        if let Ok(secret) = String::from_utf8(bytes) {
+                            if !secret.is_empty() {
+                                out.push((var.name.clone(), secret));
+                            }
                         }
                     }
+                    Ok(None) => {}
+                    // The agent then says that its key is missing. The log says why.
+                    Err(error) => eprintln!("{} for {}: {error}", var.name, instance.id),
                 }
             }
         } else if !var.value.is_empty() {
@@ -719,6 +729,7 @@ pub fn create_instance(
     let mut home_path = input.home_path.trim().to_string();
     if home_path.is_empty()
         && input.shadow_home_path.trim().is_empty()
+        && input.driver.separate_sign_ins()
         && cfg.instances.iter().any(|i| i.driver == input.driver)
     {
         home_path = isolated_account_home(store, &id)?;
@@ -738,6 +749,7 @@ pub fn create_instance(
         approval_mode: input.driver.default_approval_mode().into(),
         custom_models: Vec::new(),
         hidden_models: Vec::new(),
+        sign_in: String::new(),
     };
     cfg.instances.push(inst.clone());
     let saved = save_config(store, vault, &cfg)?;
@@ -1190,10 +1202,10 @@ mod tests {
     fn account_folder_follows_a_renamed_data_folder() {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path().join("new-name");
-        let old = temp.path().join("old-name/accounts/agent-2");
+        let old = temp.path().join("old-name").join("accounts").join("agent-2");
         let old = old.to_str().unwrap();
         assert_eq!(relocated_account_home(old, &base), None);
-        let moved = base.join("accounts/agent-2");
+        let moved = base.join("accounts").join("agent-2");
         std::fs::create_dir_all(&moved).unwrap();
         assert_eq!(
             relocated_account_home(old, &base).as_deref(),
@@ -1233,7 +1245,7 @@ mod tests {
         .unwrap();
         assert_eq!(second.id, "codex-work");
         assert!(
-            second.home_path.contains("accounts/codex-work-"),
+            second.home_path.replace('\\', "/").contains("accounts/codex-work-"),
             "expected isolated account dir, got {}",
             second.home_path
         );
@@ -1266,7 +1278,7 @@ mod tests {
         .unwrap();
         assert_eq!(second.id, "antigravity-2");
         assert_eq!(second.display_name, "Antigravity 2");
-        assert!(second.home_path.contains("accounts/antigravity-2-"));
+        assert!(second.home_path.replace('\\', "/").contains("accounts/antigravity-2-"));
     }
 
     #[test]

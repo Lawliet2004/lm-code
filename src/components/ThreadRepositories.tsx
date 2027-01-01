@@ -1,8 +1,10 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { api, errorMessage } from '../lib/api';
 import { allProjects } from '../lib/projects';
 import { splitDiffByFile } from '../lib/splitDiff';
+import { shortPath } from '../lib/shortPath';
 import type { GitReview, LinkedRepository } from '../lib/types';
+import { Select } from './ui/Select';
 
 // The diff viewer brings the code highlighter, so it loads when a diff opens.
 const PatchFiles = lazy(() => import('./BranchCompare').then(m => ({ default: m.PatchFiles })));
@@ -10,8 +12,8 @@ const PatchFiles = lazy(() => import('./BranchCompare').then(m => ({ default: m.
 const MAX = 4;
 
 /** Other repositories this thread may read and edit. Only the user adds them. */
-export function ThreadRepositories({ conversationId, workspacePath, busy, revision }: {
-  conversationId: string; workspacePath: string; busy: boolean; revision: string;
+export function ThreadRepositories({ conversationId, workspacePath, projectPath, busy, revision }: {
+  conversationId: string; workspacePath: string; projectPath?: string; busy: boolean; revision: string;
 }) {
   const [items, setItems] = useState<LinkedRepository[]>([]);
   const [projects, setProjects] = useState<{ name: string; path: string }[]>([]);
@@ -46,10 +48,10 @@ export function ThreadRepositories({ conversationId, workspacePath, busy, revisi
     } catch (e) { setShown(null); setError(errorMessage(e)); }
   }
 
+  const files = useMemo(() => shown?.review ? splitDiffByFile(shown.review.diff) : [], [shown?.review]);
   const paths = items.map(item => item.path);
-  const available = projects.filter(project => project.path !== workspacePath && !paths.includes(project.path));
+  const available = projects.filter(project => project.path !== workspacePath && project.path !== projectPath && !paths.includes(project.path));
   if (!items.length && !available.length && !error) return null;
-  const files = shown?.review ? splitDiffByFile(shown.review.diff) : [];
   return <section className="thread-details-section thread-repository" aria-label="Other repositories">
     <div className="thread-details-section-head"><span>Other repositories</span></div>
     {items.map(item => <div key={item.path} className="thread-repository">
@@ -62,14 +64,12 @@ export function ThreadRepositories({ conversationId, workspacePath, busy, revisi
           onClick={() => void load(paths.filter(path => path !== item.path))}>Remove</button>
       </div>
       {shown?.path === item.path && (shown.review
-        ? files.length ? <Suspense fallback={<p role="status">Reading changes…</p>}><PatchFiles files={files} split={false} /></Suspense> : <p className="thread-details-muted">There is no text difference to show. New files may be untracked.</p>
+        ? files.length ? <Suspense fallback={<p role="status">Reading changes…</p>}><PatchFiles files={files} /></Suspense> : <p className="thread-details-muted">There is no text difference to show. New files may be untracked.</p>
         : <p role="status">Reading changes…</p>)}
     </div>)}
-    {available.length > 0 && items.length < MAX && <select aria-label="Add a repository to this thread" value="" disabled={busy || saving}
-      onChange={event => { if (event.target.value) void load([...paths, event.target.value]); }}>
-      <option value="">Add a repository…</option>
-      {available.map(project => <option key={project.path} value={project.path}>{project.name}</option>)}
-    </select>}
+    {available.length > 0 && items.length < MAX && <Select label="Add a repository to this thread" value="" placeholder="Add a repository…" align="start"
+      className="thread-repository-add" disabled={busy || saving} searchable={available.length > 8} onChange={path => void load([...paths, path])}
+      options={available.map(project => ({ value: project.path, label: project.name, hint: shortPath(project.path) }))} />}
     {items.length > 0 && <p className="thread-details-muted">API models can read and edit these with this thread&apos;s permissions. Connected agents such as Claude Code cannot see them.</p>}
     {error && <p role="alert">{error}</p>}
   </section>;

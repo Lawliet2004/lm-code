@@ -45,12 +45,12 @@ pub fn all(store: &Store) -> Result<Vec<(String, Folder)>> {
         .collect())
 }
 pub fn connect(store: &Store, root: &str, path: &Path) -> Result<Folder> {
-    let path = std::fs::canonicalize(path).map_err(err)?;
+    let path = dunce::canonicalize(path).map_err(err)?;
     let text = path.to_str().ok_or("Choose a folder with a UTF-8 path.")?;
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
-        .and_then(|h| std::fs::canonicalize(h).ok());
-    let data = std::fs::canonicalize(store.data_dir()).ok();
+        .and_then(|h| dunce::canonicalize(h).ok());
+    let data = dunce::canonicalize(store.data_dir()).ok();
     if path.parent().is_none()
         || home.is_some_and(|h| h.starts_with(&path))
         || data.is_some_and(|d| d.starts_with(&path) || path.starts_with(d))

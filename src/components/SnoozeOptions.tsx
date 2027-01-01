@@ -1,24 +1,24 @@
 import { useState } from 'react';
 import { ArrowLeft, CalendarDays, Clock3, Moon, Sunrise } from 'lucide-react';
-import { morningAfter } from '../lib/settledThreads';
+import { snoozeLabel, snoozeUntil, useSnoozes, type Snooze } from '../lib/snooze';
+
+const ICONS = { after: Clock3, time: Clock3, days: Sunrise, weekday: CalendarDays } satisfies Record<Snooze['kind'], typeof Clock3>;
 
 export function SnoozeOptions({ onPick, onBack }: {
   onPick: (until: number | null) => void;
   onBack: () => void;
 }) {
+  const choices = useSnoozes();
   const [custom, setCustom] = useState('');
   const [error, setError] = useState('');
   return <div className="thread-snooze-options">
-    <button type="button" role="menuitem" onClick={onBack}><ArrowLeft size={14} />Back</button>
-    <button type="button" role="menuitem" autoFocus onClick={() => onPick(Date.now() + 3_600_000)}>
-      <Clock3 size={14} />In one hour
-    </button>
-    <button type="button" role="menuitem" onClick={() => onPick(morningAfter(Date.now(), 1))}>
-      <Sunrise size={14} />Tomorrow at 9 AM
-    </button>
-    <button type="button" role="menuitem" onClick={() => onPick(morningAfter(Date.now(), 7))}>
-      <CalendarDays size={14} />In a week at 9 AM
-    </button>
+    <button type="button" role="menuitem" autoFocus={!choices.length} onClick={onBack}><ArrowLeft size={14} />Back</button>
+    {choices.map((choice, index) => {
+      const Icon = choice.kind === 'days' && choice.days > 1 ? CalendarDays : ICONS[choice.kind];
+      return <button key={index} type="button" role="menuitem" autoFocus={index === 0} onClick={() => onPick(snoozeUntil(choice, Date.now()))}>
+        <Icon size={14} />{snoozeLabel(choice)}
+      </button>;
+    })}
     <button type="button" role="menuitem" onClick={() => onPick(null)}>
       <Moon size={14} />Indefinitely
     </button>

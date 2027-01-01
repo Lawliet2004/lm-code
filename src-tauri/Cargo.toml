@@ -34,6 +34,9 @@ reqwest = { version = "0.13.4", default-features = false, features = ["json", "s
 httparse = "1.10.1"
 tokio = { version = "1.53.3", features = ["process", "io-util", "time", "sync", "macros", "net", "fs"] }
 uuid = { version = "1.26.0", features = ["v4"] }
+# Resolved folders without the \\?\ form of Windows, which Git and other programs refuse.
+dunce = "1.0.5"
+url = "2"
 futures-util = "0.3.34"
 notify = "8.2"
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake", "native-tls"] }
@@ -47,8 +50,12 @@ tauri-plugin-dialog = "2.7.3"
 rmcp = { version = "3.2.0", default-features = false, features = ["client", "transport-async-rw", "transport-streamable-http-client-reqwest", "reqwest-native-tls", "auth"] }
 keyring = { version = "3", default-features = false }
 aes-gcm = "0.10"
+# Messages to the browser of a paired phone, which only that browser can read.
+p256 = { version = "0.13", features = ["ecdh", "ecdsa"] }
+hkdf = "0.12"
 async-trait = "0.1.92"
 sha2 = "0.10"
+hmac = "0.12"
 base64 = "=0.23.1"
 cap-std = "4"
 portable-pty = "0.9"
@@ -66,13 +73,18 @@ jsonschema = { version = "=0.58.6", default-features = false }
 regex = "=1.13.1"
 glob = "=0.3.4"
 lopdf = { version = "=0.44.0", default-features = false }
+sysinfo = { version = "=0.40.0", default-features = false, features = ["network", "system"] }
 # Policy, data-protection and audit rules shared with the enterprise server. It
 # performs no I/O and stays idle until this device joins an organization.
 lmcode-enterprise-core = { path = "../enterprise/crates/core" }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
+
+# The versions Tauri's own web view uses, for screenshots, DevTools and clearing data.
+webview2-com = "0.38"
+windows-webview = { package = "windows", version = "0.61", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["fs", "process"] }
@@ -88,6 +100,12 @@ webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
+# The versions Tauri's own web view uses, for screenshots, DevTools and clearing data.
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDate", "NSDictionary", "NSError", "NSKeyValueCoding", "NSObject", "NSSet", "NSString", "NSValue"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSBitmapImageRep", "NSGraphics", "NSImage", "NSImageRep"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKPreferences", "WKSnapshotConfiguration", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataRecord", "WKWebsiteDataStore"] }
 
 [profile.dev]
 debug = 0

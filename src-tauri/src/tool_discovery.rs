@@ -334,6 +334,14 @@ pub fn search<'a>(
         .ok_or("Missing tool search query.")?
         .to_lowercase();
     let terms = query.split_whitespace().collect::<Vec<_>>();
+    let authorized = authorized_tools(tools, policy);
+    search_ranked(authorized, args, &query, &terms, None)
+}
+
+fn authorized_tools<'a>(
+    tools: impl IntoIterator<Item = &'a AgentTool>,
+    policy: &SearchPolicy,
+) -> Vec<&'a AgentTool> {
     let mut authorized = tools
         .into_iter()
         .filter(|tool| {
@@ -344,6 +352,121 @@ pub fn search<'a>(
         })
         .collect::<Vec<_>>();
     authorized.sort_by(|a, b| a.alias.cmp(&b.alias));
+    authorized
+}
+
+fn descriptions(tools: &[&AgentTool]) -> Vec<String> {
+    tools
+        .iter()
+        .map(|tool| {
+            format!(
+                "{} {} {} {}",
+                tool.alias,
+                tool.connector,
+                tool.tool.name,
+                tool.tool.description.chars().take(384).collect::<String>()
+            )
+        })
+        .collect()
+}
+
+pub(crate) fn warm(state: &crate::AppState, tools: &[AgentTool]) {
+    let Ok(policy) = state
+        .database()
+        .and_then(|store| SearchPolicy::load(&store))
+    else {
+        return;
+    };
+    let authorized = authorized_tools(tools, &policy);
+    if authorized.len() <= 256 {
+        crate::retrieval::recall::warm_tools(state, descriptions(&authorized));
+    }
+}
+
+pub(crate) async fn search_for_turn(
+    ctx: &crate::harness::HarnessCtx<'_>,
+    args: &Value,
+) -> Result<Value, String> {
+    crate::tool_validation::validate(&registry().remove(0).input, args)?;
+    let query = args["query"]
+        .as_str()
+        .ok_or("Missing query.")?
+        .to_lowercase();
+    let terms = query.split_whitespace().collect::<Vec<_>>();
+    let load = || state_policy(ctx.state);
+    let mut authorized = authorized_tools(ctx.inherit_tools, &load()?);
+    let mut semantic = None;
+    if terms.len() > 1
+        && authorized.len() <= 256
+        && crate::retrieval::tool::shared(ctx).is_ok_and(|s| s.code)
+    {
+        let docs = descriptions(&authorized);
+        let scores = crate::retrieval::recall::tool_scores(ctx.state, &query, &docs).await;
+        authorized = authorized_tools(ctx.inherit_tools, &load()?);
+        if descriptions(&authorized) == docs
+            && crate::retrieval::tool::shared(ctx).is_ok_and(|s| s.code)
+        {
+            semantic = scores;
+        }
+    }
+    search_ranked(authorized, args, &query, &terms, semantic.as_deref())
+}
+
+fn state_policy(state: &crate::AppState) -> Result<SearchPolicy, String> {
+    SearchPolicy::load(&*state.database()?)
+}
+
+fn search_ranked(
+    authorized: Vec<&AgentTool>,
+    args: &Value,
+    query: &str,
+    terms: &[&str],
+    semantic: Option<&[f32]>,
+) -> Result<Value, String> {
+    let docs = descriptions(&authorized);
+    let lexical = if terms.len() > 1 {
+        crate::retrieval::recall::word_scores(
+            query,
+            &docs.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    } else {
+        vec![0.; authorized.len()]
+    };
+    let read_only = terms
+        .iter()
+        .any(|t| matches!(*t, "without" | "read-only" | "readonly"))
+        || query.contains("do not run");
+    let mut ranked = Vec::new();
+    for (i, tool) in authorized.iter().enumerate() {
+        let exact = tool.alias.eq_ignore_ascii_case(query.trim())
+            || tool.tool.name.eq_ignore_ascii_case(query.trim());
+        let haystack = format!(
+            "{} {} {} {}",
+            tool.alias, tool.connector, tool.tool.name, tool.tool.description
+        )
+        .to_lowercase();
+        let literal = terms.iter().all(|term| haystack.contains(term));
+        let similarity = semantic.map_or(0., |v| v[i]);
+        let meaning = similarity >= 0.38;
+        if !literal && lexical[i] <= 0. && !meaning {
+            continue;
+        }
+        // Alias searches and browsing stay deterministic. Semantic scores can
+        // suggest a schema, never invoke one or expand the authorized set.
+        let score = if meaning {
+            similarity + lexical[i].min(8.) * 0.012
+        } else {
+            lexical[i].min(8.) * 0.04
+        };
+        ranked.push((i, exact, read_only && tool.trusted_read(), literal, score));
+    }
+    ranked.sort_by(|a, b| {
+        (b.1, b.2, b.3)
+            .cmp(&(a.1, a.2, a.3))
+            .then(b.4.total_cmp(&a.4))
+    });
+    let matched = ranked.iter().map(|r| authorized[r.0]).collect::<Vec<_>>();
+    let order = ranked.iter().map(|r| r.0).collect::<Vec<_>>();
     let definitions = authorized
         .iter()
         .map(|t| t.definition())
@@ -351,8 +474,10 @@ pub fn search<'a>(
     let pin = format!(
         "{:x}",
         Sha256::digest(
-            serde_json::to_vec(&json!({"query":terms,"tools":definitions}))
-                .map_err(|e| e.to_string())?
+            serde_json::to_vec(
+                &json!({"query":terms,"tools":definitions,"order":order,"ranker":1})
+            )
+            .map_err(|e| e.to_string())?
         )
     );
     if args["expected_catalog_sha256"]
@@ -363,21 +488,10 @@ pub fn search<'a>(
             "Authorized tool catalog changed; restart discovery with a fresh catalog hash.".into(),
         );
     }
-    let matched = authorized
-        .into_iter()
-        .filter(|tool| {
-            let haystack = format!(
-                "{} {} {} {}",
-                tool.alias, tool.connector, tool.tool.name, tool.tool.description
-            )
-            .to_lowercase();
-            terms.iter().all(|term| haystack.contains(term))
-        })
-        .collect::<Vec<_>>();
     let offset = args["offset"].as_u64().unwrap_or(0) as usize;
     let limit = args["limit"].as_u64().unwrap_or(5) as usize;
     let total = matched.len();
-    let page=matched.into_iter().skip(offset).take(limit).map(|t|json!({"name":t.alias,"connector":t.connector,"description":t.tool.description,"input_schema":t.tool.input_schema,"invocation":if matches!(t.alias.as_str(),"finish"|"update_context"|"ptc_run"){"direct"}else{INVOKE}})).collect::<Vec<_>>();
+    let page=matched.into_iter().skip(offset).take(limit).map(|t|json!({"name":t.alias,"connector":t.connector,"trustedRead":t.trusted_read(),"description":t.tool.description,"input_schema":t.tool.input_schema,"invocation":if matches!(t.alias.as_str(),"finish"|"update_context"|"ptc_run"){"direct"}else{INVOKE}})).collect::<Vec<_>>();
     Ok(
         json!({"tools":page,"total":total,"offset":offset,"limit":limit,"hasMore":offset+limit<total,"nextOffset":if offset+limit<total{Some(offset+limit)}else{None},"catalogSha256":pin,"authorization":"Current turn selected sources and tools only; capabilities are rechecked for every invocation.","isError":false}),
     )
@@ -1061,4 +1175,39 @@ mod protocol_tests {
             0
         );
     }
+}
+
+#[test]
+fn ranks_only_permitted_tools_and_pins_the_result_order() {
+    let tools = [
+        AgentTool::harness("check_run").unwrap(),
+        AgentTool::harness("check_report").unwrap(),
+        AgentTool::harness("memory_teach").unwrap(),
+    ];
+    let policy = SearchPolicy::load(&crate::store::Store::open_memory().unwrap()).unwrap();
+    let query = "which tests failed without running them again";
+    let first = search(&tools, &json!({"query":query}), &policy).unwrap();
+    assert_eq!(first["tools"][0]["name"], "check_report");
+    assert_eq!(first["tools"][0]["trustedRead"], true);
+    let query = "remember decisions";
+    let rank = |args: &Value, v: &[f32]| {
+        search_ranked(
+            authorized_tools(&tools, &policy),
+            args,
+            query,
+            &["remember", "decisions"],
+            Some(v),
+        )
+    };
+    let result = rank(&json!({}), &[0.1, 0.1, 0.6]).unwrap();
+    assert_eq!(result["tools"][0]["name"], "memory_teach");
+    assert!(rank(
+        &json!({"expected_catalog_sha256":result["catalogSha256"]}),
+        &[0.5, 0.1, 0.6]
+    )
+    .is_err());
+    assert_eq!(
+        search(&tools, &json!({"query":"check_run"}), &policy).unwrap()["tools"][0]["name"],
+        "check_run"
+    );
 }

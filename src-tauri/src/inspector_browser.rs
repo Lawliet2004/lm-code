@@ -35,6 +35,41 @@ const PREVIEWABLE_FILE_EXTENSIONS: &[&str] = &[
 #[cfg(target_os = "linux")]
 #[path = "inspector_browser_linux.rs"]
 mod linux;
+#[cfg(target_os = "linux")]
+use linux as native;
+#[cfg(target_os = "windows")]
+#[path = "inspector_browser_windows.rs"]
+mod native;
+#[cfg(target_os = "macos")]
+#[path = "inspector_browser_macos.rs"]
+mod native;
+
+/// Cookies and site data of a tab: shared with the app, kept in a folder of their own, or forgotten.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Jar {
+    Shared,
+    Private,
+    Own { folder: PathBuf, id: [u8; 16] },
+}
+/// Finds the jar of a profile. The app provides it, so this file knows nothing of its settings.
+pub struct Jars(pub Box<JarOf>);
+type JarOf = dyn Fn(&str) -> Result<Jar, String> + Send + Sync;
+fn jar_of(app: &AppHandle, profile: &str) -> Result<Jar, String> {
+    app.try_state::<Jars>().map_or(Ok(Jar::Shared), |jars| (jars.0)(profile))
+}
+
+/// `system`, `light` or `dark`, for one tab.
+fn checked_scheme(raw: &str) -> Result<&'static str, String> {
+    match raw {
+        "" | "system" => Ok("system"),
+        "light" => Ok("light"),
+        "dark" => Ok("dark"),
+        _ => Err("Invalid page appearance.".into()),
+    }
+}
+fn scheme_script(scheme: &str) -> String {
+    format!("{}(\"{scheme}\");", include_str!("inspector_browser_scheme.js").trim_end())
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -104,6 +139,9 @@ pub struct BrowserNavState {
     allowed_file_dirs: Mutex<HashMap<String, PathBuf>>,
     page_meta: Mutex<HashMap<String, BrowserPageMeta>>,
     watched_views: Mutex<HashSet<String>>,
+    /// What each open tab was made with.
+    profiles: Mutex<HashMap<String, String>>,
+    schemes: Mutex<HashMap<String, &'static str>>,
 }
 
 impl BrowserNavState {
@@ -127,6 +165,18 @@ impl BrowserNavState {
         if let Ok(mut watched) = self.watched_views.lock() {
             watched.remove(label);
         }
+        if let Ok(mut profiles) = self.profiles.lock() {
+            profiles.remove(label);
+        }
+        if let Ok(mut schemes) = self.schemes.lock() {
+            schemes.remove(label);
+        }
+    }
+    fn profile(&self, label: &str) -> String {
+        self.profiles.lock().ok().and_then(|profiles| profiles.get(label).cloned()).unwrap_or_default()
+    }
+    fn scheme(&self, label: &str) -> &'static str {
+        self.schemes.lock().ok().and_then(|schemes| schemes.get(label).copied()).unwrap_or("system")
     }
 
     #[cfg(target_os = "linux")]
@@ -357,7 +407,7 @@ fn checked_local_file_url(raw: &str) -> Result<LocalFileTarget, String> {
     let path = url
         .to_file_path()
         .map_err(|_| "Enter a valid local file path.".to_string())?;
-    let canonical_path = std::fs::canonicalize(&path).map_err(|e| match e.kind() {
+    let canonical_path = dunce::canonicalize(&path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => "Local file not found.".to_string(),
         _ => format!("Could not open local file: {e}"),
     })?;
@@ -434,17 +484,28 @@ fn allow_popup_navigation<R: tauri::Runtime>(app: &AppHandle<R>, label: &str, ur
     }
 }
 
+/// What a new tab starts with. An open tab keeps what it has.
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Opening {
+    profile: String,
+    scheme: String,
+}
+
 /// Create-or-move the browser surface over the host rect (logical pixels,
 /// window-relative — the same space getBoundingClientRect reports).
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn browser_show(
     app: AppHandle,
     window: tauri::Window,
+    state: tauri::State<'_, BrowserNavState>,
     label: String,
     x: f64,
     y: f64,
     width: f64,
     height: f64,
+    opening: Option<Opening>,
 ) -> Result<(), String> {
     if ![x, y, width, height].iter().all(|value| value.is_finite()) {
         return Err("Invalid browser dimensions.".into());
@@ -476,7 +537,10 @@ pub async fn browser_show(
         let title_label = label.clone();
         let load_app = app.clone();
         let load_label = label.clone();
-        let builder = tauri::webview::WebviewBuilder::new(
+        let opening = opening.unwrap_or_default();
+        let scheme = checked_scheme(&opening.scheme)?;
+        let jar = jar_of(&app, &opening.profile)?;
+        let mut builder = tauri::webview::WebviewBuilder::new(
             label.clone(),
             tauri::WebviewUrl::External(checked_url(HOME)?),
         )
@@ -491,9 +555,13 @@ pub async fn browser_show(
             }
         })
         // Track top-level page load events cross-platform.
-        .on_page_load(move |_webview, payload| {
+        .on_page_load(move |webview, payload| {
             if let Some(state) = load_app.try_state::<BrowserNavState>() {
                 let loading = matches!(payload.event(), tauri::webview::PageLoadEvent::Started);
+                let scheme = state.scheme(&load_label);
+                if scheme != "system" {
+                    let _ = webview.eval(scheme_script(scheme));
+                }
                 if let Some(meta) =
                     state.update_url(&load_label, payload.url().as_str(), Some(loading))
                 {
@@ -507,6 +575,19 @@ pub async fn browser_show(
             allow_popup_navigation(&popup_router, &popup_label, url);
             tauri::webview::NewWindowResponse::Deny
         });
+        // Also for `system`, so a page that is already open can follow a later choice.
+        builder = builder.initialization_script(scheme_script(scheme));
+        builder = match &jar {
+            Jar::Shared => builder,
+            Jar::Private => builder.incognito(true),
+            Jar::Own { folder, id } => builder.data_directory(folder.clone()).data_store_identifier(*id),
+        };
+        if let Ok(mut profiles) = state.profiles.lock() {
+            profiles.insert(label.clone(), if jar == Jar::Shared { String::new() } else { opening.profile });
+        }
+        if let Ok(mut schemes) = state.schemes.lock() {
+            schemes.insert(label.clone(), scheme);
+        }
         window
             .add_child(builder, position, size)
             .map_err(|e| e.to_string())?
@@ -545,7 +626,8 @@ fn checked_zoom(raw: f64) -> Result<f64, String> {
     if !raw.is_finite() {
         return Err("Invalid zoom level.".into());
     }
-    Ok(raw.clamp(0.25, 3.0))
+    // A wide device shown in a narrow panel is drawn smaller than a person would choose.
+    Ok(raw.clamp(0.1, 3.0))
 }
 
 fn checked_find_direction(raw: &str) -> Result<&'static str, String> {
@@ -590,7 +672,7 @@ mod tests {
     #[test]
     fn browser_zoom_direction_and_preview_label_are_validated() {
         assert_eq!(checked_zoom(1.0).unwrap(), 1.0);
-        assert_eq!(checked_zoom(0.05).unwrap(), 0.25);
+        assert_eq!(checked_zoom(0.05).unwrap(), 0.1);
         assert_eq!(checked_zoom(9.0).unwrap(), 3.0);
         assert!(checked_zoom(f64::NAN).is_err());
         assert!(checked_zoom(f64::INFINITY).is_err());
@@ -923,6 +1005,7 @@ pub fn browser_url(
             let url = view.url().map_err(|e| e.to_string())?;
             let meta = state.current_meta(&label, Some(url.as_str()));
             Ok(serde_json::json!({
+                "profile": state.profile(&label),
                 "url": meta.url,
                 "title": meta.title,
                 "favicon": meta.favicon,
@@ -938,35 +1021,96 @@ pub fn browser_url(
     }
 }
 
+/// One picture of a page, four bytes a pixel, without gaps between the rows.
+pub(crate) struct Frame {
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Vec<u8>,
+}
+/// The order of the four bytes, as FFmpeg names it.
+#[allow(dead_code)]
+pub(crate) const PIXELS: &str = if cfg!(target_os = "linux") { "bgra" } else { "rgba" };
+#[cfg(not(target_os = "linux"))]
+async fn pixels(png: Vec<u8>) -> Result<Frame, String> {
+    tokio::task::spawn_blocking(move || {
+        let picture = image::load_from_memory_with_format(&png, image::ImageFormat::Png).map_err(|e| e.to_string())?.into_rgba8();
+        Ok(Frame { width: picture.width() as usize, height: picture.height() as usize, pixels: picture.into_raw() })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[allow(dead_code)]
+pub(crate) fn view_of(app: &AppHandle, label: &str) -> Option<tauri::Webview> {
+    app.get_webview(&checked_label(label).ok()?)
+}
+/// What a page shows now. `None` when its tab is gone.
+#[allow(dead_code)]
+pub(crate) async fn frame(app: &AppHandle, label: &str) -> Result<Option<Frame>, String> {
+    match view_of(app, label) {
+        Some(view) => native::frame(&view).await.map(Some),
+        None => Ok(None),
+    }
+}
+/// Runs a script in a page. Its result comes back as JSON.
+#[allow(dead_code)]
+pub(crate) async fn ask_page(app: &AppHandle, label: &str, script: &str) -> Result<Value, String> {
+    let view = open_view(app, label)?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let tx = Mutex::new(Some(tx));
+    view.eval_with_callback(script, move |answer| {
+        if let Some(tx) = tx.lock().ok().and_then(|mut tx| tx.take()) {
+            let _ = tx.send(answer);
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    let answer = tokio::time::timeout(std::time::Duration::from_secs(4), rx).await.map_err(|_| "The page did not answer.")?.map_err(|_| "The page was closed.")?;
+    Ok(serde_json::from_str(&answer).unwrap_or(Value::Null))
+}
+
+fn open_view(app: &AppHandle, label: &str) -> Result<tauri::Webview, String> {
+    app.get_webview(&checked_label(label)?).ok_or_else(|| "The browser is closed.".into())
+}
+
 #[tauri::command]
 pub async fn browser_hard_reload(app: AppHandle, label: String) -> Result<(), String> {
-    let view = app
-        .get_webview(&checked_label(&label)?)
-        .ok_or("The browser is closed.")?;
-    #[cfg(target_os = "linux")]
-    {
-        return linux::hard_reload(&view).await;
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        view.eval("location.reload()").map_err(|e| e.to_string())
-    }
+    native::hard_reload(&open_view(&app, &label)?).await
 }
 
 #[tauri::command]
 pub async fn browser_open_devtools(app: AppHandle, label: String) -> Result<(), String> {
-    let view = app
-        .get_webview(&checked_label(&label)?)
-        .ok_or("The browser is closed.")?;
-    #[cfg(target_os = "linux")]
-    {
-        return linux::open_devtools(&view).await;
+    native::open_devtools(&open_view(&app, &label)?).await
+}
+
+/// Shows the page as in a light or a dark system.
+#[tauri::command]
+pub fn browser_set_scheme(app: AppHandle, state: tauri::State<'_, BrowserNavState>, label: String, scheme: String) -> Result<(), String> {
+    let scheme = checked_scheme(&scheme)?;
+    let label = checked_label(&label)?;
+    let Some(view) = app.get_webview(&label) else { return Ok(()) };
+    if let Ok(mut schemes) = state.schemes.lock() {
+        schemes.insert(label, scheme);
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = view;
-        Err("Developer tools are currently supported on Linux only.".into())
+    view.eval(scheme_script(scheme)).map_err(|e| e.to_string())
+}
+
+/// Closes the tabs of a profile and tells the window to open them again.
+pub(crate) fn close_tabs_of(app: &AppHandle, nav: &BrowserNavState, id: &str) {
+    let open: Vec<_> = nav.profiles.lock().map(|open| open.iter().filter(|(_, profile)| **profile == id).map(|(label, _)| label.clone()).collect()).unwrap_or_default();
+    for label in &open {
+        nav.clear_view(label);
+        if let Some(view) = app.get_webview(label) {
+            let _ = view.close();
+        }
+        let _ = app.emit("browser-reset", label);
     }
+}
+
+/// Cookies or stored files of websites in the shared profile. It works without an open tab.
+#[tauri::command]
+pub async fn browser_clear_shared(app: AppHandle, cookies: bool, cache: bool) -> Result<(), String> {
+    // The app's own view uses the same store. Its settings are neither cookies nor cached files.
+    let view = app.get_webview("main").ok_or("The application view is closed.")?;
+    native::clear_data(&view, cookies, cache).await
 }
 
 #[tauri::command]
@@ -1010,34 +1154,12 @@ pub fn browser_set_zoom(app: AppHandle, label: String, zoom: f64) -> Result<f64,
 
 #[tauri::command]
 pub async fn browser_clear_cookies(app: AppHandle, label: String) -> Result<(), String> {
-    let view = app
-        .get_webview(&checked_label(&label)?)
-        .ok_or("The browser is closed.")?;
-    #[cfg(target_os = "linux")]
-    {
-        return linux::clear_data(&view, true, false).await;
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = view;
-        Err("Clearing cookies individually is currently supported on Linux only.".into())
-    }
+    native::clear_data(&open_view(&app, &label)?, true, false).await
 }
 
 #[tauri::command]
 pub async fn browser_clear_cache(app: AppHandle, label: String) -> Result<(), String> {
-    let view = app
-        .get_webview(&checked_label(&label)?)
-        .ok_or("The browser is closed.")?;
-    #[cfg(target_os = "linux")]
-    {
-        return linux::clear_data(&view, false, true).await;
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = view;
-        Err("Clearing cache individually is currently supported on Linux only.".into())
-    }
+    native::clear_data(&open_view(&app, &label)?, false, true).await
 }
 
 #[tauri::command]
@@ -1081,7 +1203,8 @@ pub async fn browser_open_window(
     let cleanup_app = app.clone();
     let cleanup_label = window_label.clone();
     let fallback_title = title.clone();
-    let window = tauri::WebviewWindowBuilder::new(
+    let jar = jar_of(&app, &state.profile(&base_label))?;
+    let mut builder = tauri::WebviewWindowBuilder::new(
         &app,
         window_label.clone(),
         tauri::WebviewUrl::External(nav_url),
@@ -1097,9 +1220,13 @@ pub async fn browser_open_window(
     .on_new_window(move |url, _features| {
         allow_popup_navigation(&popup_app, &popup_label, url);
         tauri::webview::NewWindowResponse::Deny
-    })
-    .build()
-    .map_err(|e| {
+    });
+    builder = match jar {
+        Jar::Shared => builder,
+        Jar::Private => builder.incognito(true),
+        Jar::Own { folder, id } => builder.data_directory(folder).data_store_identifier(id),
+    };
+    let window = builder.build().map_err(|e| {
         state.clear_view(&window_label);
         e.to_string()
     })?;
@@ -1115,17 +1242,6 @@ pub async fn browser_open_window(
 
 #[tauri::command]
 pub async fn browser_screenshot(app: AppHandle, label: String) -> Result<Value, String> {
-    let view = app
-        .get_webview(&checked_label(&label)?)
-        .ok_or("The browser is closed.")?;
-    #[cfg(target_os = "linux")]
-    {
-        let data_url = linux::screenshot(&view).await?;
-        Ok(serde_json::json!({ "dataUrl": data_url }))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = view;
-        Err("Page screenshots are currently supported on Linux only.".into())
-    }
+    let data_url = native::screenshot(&open_view(&app, &label)?).await?;
+    Ok(serde_json::json!({ "dataUrl": data_url }))
 }

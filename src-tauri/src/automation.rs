@@ -61,7 +61,7 @@ impl Config {
     }
     fn browser_entry(&self) -> Result<PathBuf, String> {
         let root = Path::new(&self.browser_package_path);
-        let bytes = std::fs::read(root.join("package.json")).map_err(|_| "Set up the browser engine in Execution → Browser & computer, or choose its @playwright/mcp package folder.")?;
+        let bytes = std::fs::read(root.join("package.json")).map_err(|_| "Set up the engine first.")?;
         if bytes.len() > 65536 {
             return Err("Browser package manifest exceeds 64 KiB.".into());
         }
@@ -282,12 +282,19 @@ impl Executor {
             if !self.config.browser_enabled {
                 return Err("Browser use is disabled in Browser settings.".into());
             }
-            if let Ok(store) = crate::store::Store::open_secondary(&self.data_dir.join("lm-code.sqlite")) {
+            if let Ok(store) =
+                crate::store::Store::open_secondary(&self.data_dir.join("lm-code.sqlite"))
+            {
                 if store.setting::<bool>("offline_mode").unwrap_or(false) {
                     return Err("Offline mode is enabled. Turn off Offline mode in Security settings to use browser automation.".into());
                 }
             }
             return self.manager.browser(self, name, args).await;
+        }
+        if name.starts_with("device_") {
+            let known = crate::devices::agent::tools().into_iter().find(|tool| tool.name == name).ok_or("Unknown device tool.")?;
+            validate_input(&args, &known.input_schema)?;
+            return crate::devices::agent::call(name, args).await;
         }
         if !self.config.computer_enabled {
             return Err("Desktop computer-use automation is not enabled in this build.".into());
@@ -440,10 +447,8 @@ pub(crate) fn sniff_image(bytes: &[u8]) -> Result<(&'static str, u64, u64), Stri
         limits.max_image_width = Some(16_384);
         limits.max_image_height = Some(16_384);
         limits.max_alloc = Some(64 * 1024 * 1024);
-        let mut reader = image::ImageReader::with_format(
-            std::io::Cursor::new(bytes),
-            image::ImageFormat::Png,
-        );
+        let mut reader =
+            image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
         reader.limits(limits);
         reader
             .decode()
@@ -576,6 +581,69 @@ pub fn capture_images(
         result["_screenshotArtifactIds"] = json!(image_ids);
     }
     Ok(())
+}
+
+/// Pictures from a connector. A service may send any format or size, and its
+/// work may have been paid for, so one bad picture never loses the result.
+pub fn capture_connector_images(
+    result: &mut Value,
+    store: &crate::store::Store,
+    conversation: &str,
+    run: &str,
+    tool: &str,
+) {
+    use base64::Engine;
+    let engine = base64::engine::general_purpose::STANDARD;
+    // The envelope keeps the service's own answer under `data`.
+    const PLACES: [&str; 2] = ["/data/content", "/content"];
+    let found = PLACES
+        .iter()
+        .find_map(|place| result.pointer(place)?.as_array().cloned());
+    let Some(mut content) = found else {
+        return;
+    };
+    let mut ids = Vec::new();
+    for part in content.iter_mut().filter(|part| part["type"] == "image") {
+        let mut picture = std::mem::take(part);
+        let bytes = picture["data"]
+            .as_str()
+            .and_then(|data| engine.decode(data).ok());
+        if let Some(bytes) = bytes {
+            let known = crate::file_preview::sniff_media_mime(&bytes);
+            let small = bytes.len() <= 4 * 1024 * 1024
+                && matches!(known, Some("image/png" | "image/jpeg" | "image/webp"))
+                && sniff_image(&bytes).is_ok_and(|(_, w, h)| w * h <= 16_000_000);
+            if small {
+                picture["mimeType"] = json!(known);
+            } else if let Ok(copy) = crate::media::shrink(&bytes) {
+                picture["mimeType"] = json!("image/jpeg");
+                picture["data"] = json!(engine.encode(copy));
+            }
+        }
+        let mut one = json!({"content":[picture]});
+        *part = match capture_images(&mut one, store, conversation, run, tool) {
+            Ok(()) => {
+                ids.extend(
+                    one["_screenshotArtifactIds"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default(),
+                );
+                one["content"][0].take()
+            }
+            Err(_) => {
+                json!({"type":"text","text":"The tool returned a picture that could not be read."})
+            }
+        };
+    }
+    for place in PLACES {
+        if let Some(old) = result.pointer_mut(place).filter(|old| old.is_array()) {
+            *old = json!(content);
+        }
+    }
+    if !ids.is_empty() {
+        result["_screenshotArtifactIds"] = json!(ids);
+    }
 }
 
 /// Rehydrate only the two most recent screenshots, after complete tool batches.
@@ -928,6 +996,56 @@ mod tests {
         );
     }
     #[test]
+    fn pictures_from_a_connector_are_kept_even_beside_a_broken_one() {
+        use base64::Engine;
+        let store = crate::store::Store::open_memory().unwrap();
+        let conversation = store.create_conversation().unwrap();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(2, 2)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let png = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+        // Services mislabel formats; the bytes decide.
+        let mut result = json!({"content":[
+            {"type":"text","text":"Seed 42"},
+            {"type":"image","mimeType":"image/webp","data":png},
+            {"type":"image","mimeType":"image/png","data":"not base64"}]});
+        capture_connector_images(&mut result, &store, &conversation.id, "run", "generate");
+        let ids = result["_screenshotArtifactIds"].as_array().unwrap();
+        assert_eq!(ids.len(), 1);
+        let saved = store.artifact(ids[0].as_str().unwrap()).unwrap().unwrap();
+        assert_eq!(saved.mime_type, "image/png");
+        assert_eq!(result["content"][0]["text"], "Seed 42");
+        assert!(!result.to_string().contains("iVBOR"));
+        assert!(result["content"][2]["text"]
+            .as_str()
+            .unwrap()
+            .contains("could not be read"));
+
+        // The turn loop sees the wrapped form, and only small text may remain.
+        let answer = json!({"content":[{"type":"text","text":"Seed 7"},{"type":"image","mimeType":"image/png","data":png}],"isError":false});
+        let mut wrapped =
+            crate::tool_envelope::normalize(answer, crate::tool_envelope::Family::Mcp);
+        capture_connector_images(&mut wrapped, &store, &conversation.id, "run", "generate");
+        assert_eq!(
+            wrapped["_screenshotArtifactIds"].as_array().unwrap().len(),
+            1
+        );
+        assert!(!wrapped.to_string().contains("iVBOR"));
+        assert!(wrapped.to_string().contains("Seed 7"));
+        let mut messages = vec![json!({"role":"tool","content":wrapped.to_string()})];
+        add_model_images(&mut messages, &store, &conversation.id).unwrap();
+        assert_eq!(messages.len(), 2, "a model that sees gets the picture");
+
+        let large = json!({"content":[{"type":"image","data":"A".repeat(900_000)},{"type":"text","text":"ok"}]});
+        assert!(crate::connectors::text_size(&large) < 1000);
+        assert!(
+            crate::connectors::text_size(
+                &json!({"content":[{"type":"text","text":"A".repeat(900_000)}]})
+            ) > 262_144
+        );
+    }
+    #[test]
     fn jpeg_and_webp_parts_are_artifacts_with_checked_declared_mime() {
         use base64::Engine;
         let store = crate::store::Store::open_memory().unwrap();
@@ -979,10 +1097,10 @@ mod tests {
         });
         for view in browser_tools()
             .into_iter()
-            .chain(std::iter::empty::<ToolView>())
+            .chain(crate::devices::agent::tools())
         {
-            let computer = view.name.starts_with("computer_");
-            let tool = crate::connectors::AgentTool::automation(executor.clone(), view, computer);
+            let connector = if view.name.starts_with("device_") { "Device" } else { "Browser" };
+            let tool = crate::connectors::AgentTool::automation(executor.clone(), view, connector);
             assert!(!tool.trusted_read());
             for mode in [
                 crate::permissions::AccessMode::Ask,

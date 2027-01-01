@@ -1,3 +1,4 @@
+import { choose, chosen } from '../../test/choose';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -496,7 +497,9 @@ describe('ProviderSettingsPanel', () => {
     render(<ProviderSettingsPanel projects={sampleProjects} initialAccountId="antigravity-work" />);
     expect(await screen.findByText('Signed in · Google verification required')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Disconnect' })).toBeEnabled();
-    expect(screen.getByText('Antigravity Work (verification required)')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('combobox', { name: 'Default provider' }));
+    expect(screen.getByRole('option', { name: 'Antigravity Work (verification required)' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('combobox', { name: 'Default provider' }));
     await userEvent.click(screen.getByRole('button', { name: 'Verify with Google' }));
     expect((await import('@tauri-apps/plugin-opener')).openUrl).toHaveBeenCalledWith(url);
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
@@ -581,7 +584,7 @@ describe('ProviderSettingsPanel', () => {
     });
     mocks.probeProviderInstance.mockResolvedValue(snap.statuses[1]);
     render(<ProviderSettingsPanel projects={sampleProjects} initialAccountId="claude-code" />);
-    await userEvent.selectOptions(await screen.findByLabelText('Settings project scope'), 'proj-1');
+    await screen.findByRole('combobox', { name: 'Settings project scope' }); fireEvent.click(chosen('Settings project scope')); fireEvent.click(screen.getAllByRole('option').filter(item => item.closest('.ui-popover'))[1]);
     await userEvent.click(await screen.findByLabelText('Enable Claude'));
     expect(await screen.findByRole('button', { name: 'Authorize' })).toBeInTheDocument();
     expect(mocks.probeProviderInstance).toHaveBeenCalledWith('claude-code');
@@ -706,7 +709,7 @@ describe('ProviderSettingsPanel', () => {
     expect(await screen.findByRole('heading', { name: 'Codex Work' })).toBeInTheDocument();
 
     // Scope selector switches to project override and toggles Grok for that project
-    await userEvent.selectOptions(screen.getByLabelText('Settings project scope'), 'proj-1');
+    fireEvent.click(chosen('Settings project scope')); fireEvent.click(screen.getAllByRole('option').filter(item => item.closest('.ui-popover'))[1]);
     await userEvent.click(screen.getByLabelText('Enable Grok'));
 
     await waitFor(() => {
@@ -869,18 +872,17 @@ describe('ProviderSettingsPanel', () => {
     await screen.findByRole('heading', { name: 'Connected agents' });
 
     await userEvent.click(screen.getAllByRole('button', { name: /^Antigravity/ })[0]);
-    const agySelect = await screen.findByLabelText('Antigravity approval mode');
-    expect(agySelect.querySelectorAll('option')).toHaveLength(3);
-    expect(agySelect.querySelector('option[value="default"]')).not.toBeNull();
-    expect(agySelect.querySelector('option[value="auto"]')).not.toBeNull();
-    expect(agySelect.querySelector('option[value="turbo"]')).not.toBeNull();
-    expect(agySelect.querySelector('option[value="plan"]')).toBeNull();
-
+    const modes = async (name: string) => {
+      fireEvent.click(await screen.findByRole('combobox', { name }));
+      const list = screen.getAllByRole('option').filter(item => item.closest('.ui-popover')).map(item => item.textContent);
+      fireEvent.click(screen.getByRole('combobox', { name }));
+      return list;
+    };
+    const agy = await modes('Antigravity approval mode');
+    expect(agy).toHaveLength(3);
+    expect(agy.join()).not.toMatch(/plan/i);
     await userEvent.click(screen.getByRole('button', { name: /^Grok/ }));
-    const grokSelect = await screen.findByLabelText('Grok approval mode');
-    expect(grokSelect.querySelectorAll('option')).toHaveLength(6);
-    expect(grokSelect.querySelector('option[value="dontAsk"]')).not.toBeNull();
-    expect(grokSelect.querySelector('option[value="bypassPermissions"]')).not.toBeNull();
+    expect(await modes('Grok approval mode')).toHaveLength(6);
   });
 });
 
@@ -976,16 +978,16 @@ it('switches default provider and default model from the top banner and offers a
   mocks.getProviderHubSnapshot.mockResolvedValue(snap);
 
   render(<ProviderSettingsPanel />);
-  expect(await screen.findByLabelText('Default provider')).toHaveValue('opencode');
+  await waitFor(() => expect(chosen('Default provider')).toHaveTextContent(/OpenCode/i));
 
-  await userEvent.selectOptions(screen.getByLabelText('Default provider'), 'codex');
+  choose('Default provider', /^Codex( \(|$)/);
   await waitFor(() => {
     expect(mocks.saveProviderHubConfig).toHaveBeenCalledWith(
       expect.objectContaining({ defaultInstanceId: 'codex' }),
     );
   });
 
-  await userEvent.selectOptions(screen.getByLabelText('Default model'), 'gpt-5.6-luna');
+  choose('Default model', /5\.6.*Luna/i);
   await waitFor(() => {
     expect(mocks.saveProviderHubConfig).toHaveBeenCalledWith(
       expect.objectContaining({

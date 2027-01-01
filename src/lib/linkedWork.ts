@@ -8,6 +8,8 @@ export interface WorkLink {
   root: string;
   url: string;
   number: number;
+  /** What the service calls it, when that is not "PR #5" or "Issue #5". */
+  name?: string;
   pull: boolean;
   watching: boolean;
   state: string;
@@ -47,6 +49,8 @@ export function setLink(link: WorkLink, remove = false) {
   save(remove ? rest : [...rest, link]);
 }
 
+export const linkName = (link: Pick<WorkLink, 'name' | 'pull' | 'number'>) => link.name || `${link.pull ? 'PR' : 'Issue'} #${link.number}`;
+
 type StatusCheck = GitPullRequestDetail['statusCheckRollup'][number];
 export function checkState(check: StatusCheck): 'passed' | 'failed' | 'pending' | 'skipped' {
   const result = (check.conclusion || check.state || '').toUpperCase();
@@ -84,8 +88,8 @@ export async function refreshWatchedPulls(notify: (conversation: string, message
       const next = pullSnapshot(pr);
       if (next.fingerprint === item.fingerprint) continue;
       setLink({ ...item, ...next, watching: next.state === 'OPEN' });
-      notify(item.conversation, 'PR #' + item.number + ' updated · ' + next.summary);
-    } catch { /* Keep the last verified state during transient GitHub errors. */ }
+      notify(item.conversation, linkName(item) + ' updated · ' + next.summary);
+    } catch { /* Keep the last verified state during transient errors. */ }
   }
 }
 

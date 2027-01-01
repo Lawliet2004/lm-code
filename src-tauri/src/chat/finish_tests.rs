@@ -1322,10 +1322,117 @@ async fn detached_turn_and_preflight_omit_global_and_project_instructions() {
         store.save_setting("workspace_index_v1", &index).unwrap();
         crate::workspace_ui::repair_index(&store).unwrap();
     }
-    let wt_turn = assemble_turn(&state, &id, "Inspect worktree", vec!["__workspace".into()], None, None, None)
+    let wt_turn = assemble_turn(
+        &state,
+        &id,
+        "Inspect worktree",
+        vec!["__workspace".into()],
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(wt_turn.workspace_path, wt_path);
+    assert!(wt_turn
+        .project_instructions
+        .contains("INSTRUCTIONS-worktree"));
+    assert!(wt_turn
+        .tools
+        .iter()
+        .any(|tool| tool.tool.name == "read_file"));
+}
+
+#[tokio::test]
+async fn optional_context_is_counted_on_wire_only_and_rechecked() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    let state = crate::test_support::app_state(dir.path());
+    crate::test_support::select_fixture_model(&state, dir.path());
+    let (id, fact) = {
+        let store = state.database().unwrap();
+        let id = store.create_conversation().unwrap().id;
+        let fact = store
+            .teach_fact(root, "Budget from FACT_CANARY", "ui")
+            .unwrap();
+        crate::retrieval::sharing::save(
+            &store,
+            root,
+            "fixture-loopback",
+            crate::retrieval::sharing::Shares {
+                facts: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        (id, fact)
+    };
+    let plan = assemble_turn(&state, &id, "Budget?", vec![], None, None, None)
         .await
         .unwrap();
-    assert_eq!(wt_turn.workspace_path, wt_path);
-    assert!(wt_turn.project_instructions.contains("INSTRUCTIONS-worktree"));
-    assert!(wt_turn.tools.iter().any(|tool| tool.tool.name == "read_file"));
+    let mut messages = build_turn_messages(&plan);
+    let wire = request_payload(
+        &messages,
+        &plan.tool_definitions,
+        &plan.preferences,
+        false,
+        false,
+    );
+    assert!(wire.to_string().contains("FACT_CANARY"));
+    assert!(!wire.to_string().contains("_lmcode_turn_recall"));
+    assert!(!messages.last().unwrap()["content"]
+        .to_string()
+        .contains("FACT_CANARY"));
+    assert!(crate::retrieval::recall::current(
+        &state,
+        root,
+        Some("fixture-loopback"),
+        true,
+        &plan.recalled
+    ));
+    state
+        .database()
+        .unwrap()
+        .retire_fact(&fact.id, true)
+        .unwrap();
+    assert!(!crate::retrieval::recall::current(
+        &state,
+        root,
+        Some("fixture-loopback"),
+        true,
+        &plan.recalled
+    ));
+    crate::retrieval::recall::forget_turn(&mut messages);
+    assert!(!messages
+        .iter()
+        .any(|m| m.to_string().contains("FACT_CANARY")));
+}
+#[test]
+fn read_reuse_requires_visible_matching_lines_and_repository() {
+    let body = format!("2: {}", "x".repeat(400));
+    let read = |id: &str, root: &str, hash: &str, lines: &str| {
+        let data = json!({"path":"a.rs","sha256":hash.repeat(64),"content":lines});
+        let result = crate::tool_envelope::normalize(data, crate::tool_envelope::Family::Workspace);
+        json!({"role":"tool","tool_call_id":id,"content":result.to_string(),"_lmcode_read_root":root})
+    };
+    let rows = vec![
+        read("one", "a", "2", &format!("1: intro\n{body}\n3: end")),
+        read("two", "a", "2", &body),
+        read("three", "b", "2", &body),
+        read("four", "a", "3", &body),
+    ];
+    let wire = |data: &[Value]| request_payload(data, &[], &Default::default(), false, false);
+    let first = wire(&rows);
+    assert!(first["messages"][1]["content"]
+        .as_str()
+        .unwrap()
+        .contains("tool call one"));
+    assert!(!first.to_string().contains("_lmcode_read_root"));
+    for row in &first["messages"].as_array().unwrap()[2..] {
+        assert!(row["content"].as_str().unwrap().contains(&body));
+    }
+    assert!(wire(&rows[1..])["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains(&body));
 }

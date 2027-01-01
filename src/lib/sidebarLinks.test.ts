@@ -47,6 +47,17 @@ describe('sidebarLinks', () => {
     });
   });
 
+  it('knows the pages of the other hosts and trackers', () => {
+    expect(classifyExternalLink('https://codeberg.org/forgejo/forgejo/pulls/8/files')).toMatchObject({ kind: 'pr', title: 'PR #8', repo: 'forgejo/forgejo' });
+    expect(classifyExternalLink('https://dev.azure.com/acme/Web%20app/_git/site/pullrequest/31')).toMatchObject({ kind: 'pr', number: 31 });
+    expect(classifyExternalLink('https://dev.azure.com/acme/web/_workitems/edit/77')).toMatchObject({ kind: 'issue', title: 'Issue #77', repo: 'acme/web' });
+    expect(classifyExternalLink('https://linear.app/acme/issue/eng-123/fix-search')).toMatchObject({ kind: 'issue', title: 'ENG-123', number: 123 });
+    expect(classifyExternalLink('https://acme.atlassian.net/browse/WEB-9')).toMatchObject({ kind: 'issue', title: 'WEB-9', number: 9 });
+    // The same words on another site are not an issue.
+    expect(classifyExternalLink('https://example.com/browse/WEB-9')).toMatchObject({ kind: 'browser' });
+    expect(classifyExternalLink('https://codeberg.org/forgejo/forgejo/pulls')).toMatchObject({ kind: 'browser' });
+  });
+
   it('rejects unsafe schemes and credential-bearing URLs', () => {
     expect(classifyExternalLink('javascript:alert(1)')).toBeNull();
     expect(classifyExternalLink('file:///etc/passwd')).toBeNull();

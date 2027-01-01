@@ -1509,3 +1509,151 @@ async fn stale_agent_selection_cannot_stage_an_api_turn() {
     assert!(store.pending_turn(&owner).unwrap().is_none());
     assert!(store.messages(&owner).unwrap().is_empty());
 }
+
+async fn say(state: &AppState, owner: &str, message: &str, channel: Channel<tauri::ipc::InvokeResponseBody>) {
+    send_registered_message(
+        state,
+        owner.into(),
+        message.into(),
+        Some(vec![]),
+        Some(vec![]),
+        None,
+        None,
+        channel,
+        None,
+    )
+    .await
+    .unwrap();
+}
+
+/// Two models of one provider: the small fixture and a large one.
+fn two_models(state: &AppState, small: u32) {
+    let store = state.database().unwrap();
+    let mut provider = store.provider("fixture-loopback").unwrap().unwrap();
+    provider.models[0].context_length = Some(small);
+    provider.models[0].max_output_tokens = Some(512);
+    let mut large = provider.models[0].clone();
+    large.id = "large-model".into();
+    large.context_length = Some(200_000);
+    provider.models.push(large);
+    store.save_provider(&provider).unwrap();
+}
+
+fn choose(state: &AppState, owner: &str, model: &str) {
+    state
+        .database()
+        .unwrap()
+        .save_conversation_model(
+            owner,
+            &crate::providers::ModelSelection {
+                provider_id: Some("fixture-loopback".into()),
+                model_id: model.into(),
+            },
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn private_context_of_a_model_is_not_replayed_to_another() {
+    let root = tempfile::tempdir().unwrap();
+    let state = crate::test_support::app_state(root.path());
+    crate::test_support::select_fixture_model(&state, root.path());
+    let first = format!(
+        "data: {}\r\n\r\ndata: {}\r\n\r\ndata: [DONE]\r\n\r\n",
+        json!({"choices":[{"delta":{"reasoning_content":"thoughts of the first"}}]}),
+        json!({"choices":[{"delta":{"content":"First answer"},"finish_reason":"stop"}]})
+    );
+    let (base, requests, server) =
+        crate::test_support::scripted_sse(vec![first, text("Second answer"), text("Third answer")]).await;
+    let owner = conversation(&state, base);
+    two_models(&state, 32_768);
+    for (model, message) in [("fixture-model", "One"), ("large-model", "Two"), ("fixture-model", "Three")] {
+        choose(&state, &owner, model);
+        say(&state, &owner, message, Channel::new(|_| Ok(()))).await;
+    }
+    server.await.unwrap();
+    let sent: Vec<String> = requests.lock().unwrap().iter().map(|r| r.body["messages"].to_string()).collect();
+    assert!(sent[1].contains("First answer") && !sent[1].contains("thoughts of the first"), "{}", sent[1]);
+    // The model that wrote them gets them back.
+    assert!(sent[2].contains("Second answer") && sent[2].contains("thoughts of the first"), "{}", sent[2]);
+    assert!(sent.iter().all(|body| !body.contains("lmcode_origin")));
+}
+
+#[tokio::test]
+async fn a_larger_model_gets_back_what_a_smaller_one_left_out() {
+    let root = tempfile::tempdir().unwrap();
+    let state = crate::test_support::app_state(root.path());
+    crate::test_support::select_fixture_model(&state, root.path());
+    let (base, requests, server) =
+        crate::test_support::scripted_sse(vec![text("Small"), text("Large"), text("Kept")]).await;
+    let owner = conversation(&state, base);
+    two_models(&state, 8192);
+    {
+        let store = state.database().unwrap();
+        for n in 0..6 {
+            store.append_message(&owner, "user", &format!("Request {n}."), "complete").unwrap();
+            store.append_message(&owner, "assistant", &format!("{}Ending {n}.", "earlier context ".repeat(500)), "complete").unwrap();
+        }
+    }
+    choose(&state, &owner, "fixture-model");
+    say(&state, &owner, "With little room", Channel::new(|_| Ok(()))).await;
+    assert_eq!(state.database().unwrap().compaction_window(&owner).unwrap(), Some(8192));
+    choose(&state, &owner, "large-model");
+    say(&state, &owner, "With much room", Channel::new(|_| Ok(()))).await;
+    {
+        let sent: Vec<String> = requests.lock().unwrap().iter().map(|r| r.body["messages"].to_string()).collect();
+        assert!(!sent[0].contains("Ending 0."));
+        // Not down to the last turn: as much as fits stays.
+        assert!(sent[0].contains("Ending 5."), "the latest turns are kept");
+        assert!(sent[1].contains("Ending 0.") && sent[1].contains("With little room"));
+    }
+    // What the user summarized stays summarized, whatever the model.
+    crate::compaction::compact_now(&state.database().unwrap(), &owner, 1).unwrap();
+    say(&state, &owner, "Still short", Channel::new(|_| Ok(()))).await;
+    server.await.unwrap();
+    let last = requests.lock().unwrap()[2].body["messages"].to_string();
+    assert!(!last.contains("Ending 5."), "{}", &last[..last.len().min(2000)]);
+}
+
+#[tokio::test]
+async fn a_correction_reaches_an_api_model_before_the_turn_can_end() {
+    let root = tempfile::tempdir().unwrap();
+    let state = crate::test_support::app_state(root.path());
+    crate::test_support::select_fixture_model(&state, root.path());
+    let (base, requests, server) =
+        crate::test_support::scripted_sse(vec![text("In French."), text("In Spanish."), text("Noted.")]).await;
+    let owner = conversation(&state, base);
+    let (thread, asked) = (owner.clone(), std::sync::Once::new());
+    let channel = Channel::new(move |body| {
+        let tauri::ipc::InvokeResponseBody::Json(raw) = body else { return Ok(()) };
+        let event: Value = serde_json::from_str(&raw)?;
+        if event["activity"] == "Generating response…" {
+            asked.call_once(|| {
+                let (thread, run) = (thread.clone(), event["runId"].as_str().unwrap().to_owned());
+                std::thread::spawn(move || {
+                    tauri::async_runtime::block_on(crate::provider_hub::steering::steer_generation(
+                        thread, run, "Spanish, please".into(),
+                    ))
+                })
+                .join()
+                .unwrap()
+                .unwrap();
+            });
+        }
+        Ok(())
+    });
+    say(&state, &owner, "Translate it", channel).await;
+    say(&state, &owner, "Thanks", Channel::new(|_| Ok(()))).await;
+    server.await.unwrap();
+    let sent: Vec<String> = requests.lock().unwrap().iter().map(|r| r.body["messages"].to_string()).collect();
+    assert!(!sent[0].contains("Spanish, please"));
+    assert!(sent[1].contains("In French.") && sent[1].contains("Spanish, please"), "{}", sent[1]);
+    assert!(sent[2].contains("Spanish, please"), "later turns know it: {}", sent[2]);
+    let store = state.database().unwrap();
+    let answer = store.messages(&owner).unwrap().into_iter().find(|m| m.role == "assistant").unwrap();
+    assert!(answer.content.contains("In French.") && answer.content.contains("In Spanish."), "{}", answer.content);
+    let events = store.session_events(&owner, None, None).unwrap();
+    let corrections: Vec<_> = events.iter().filter(|e| e.event_type == "turn_steered").collect();
+    assert_eq!(corrections.len(), 1);
+    assert!(corrections[0].payload.get("unread").is_none());
+}

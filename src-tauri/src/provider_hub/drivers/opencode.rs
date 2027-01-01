@@ -4,6 +4,7 @@
 //! via `opencode run --format json`, and authorizes via `opencode auth login`.
 //! Zero hardcoded model catalogs.
 
+use crate::provider_hub::commands::AgentCommand;
 use crate::provider_hub::{
     process::{
         non_empty_str, plain_prompt, probe_cli_version, probe_models_command, probe_models_command_with_args,
@@ -475,6 +476,16 @@ impl ProviderDriver for OpenCodeDriver {
 
     fn parse_stream_line(&self, line: &str) -> Vec<ExternalEvent> {
         parse_opencode_json_event(line)
+    }
+
+    fn list_commands<'a>(
+        &'a self,
+        instance: &'a ProviderInstanceConfig,
+        invocation: &'a CliInvocation,
+        _resume: Option<&'a str>,
+        _tools: bool,
+    ) -> Option<BoxFuture<'a, Result<Vec<AgentCommand>, String>>> {
+        Some(Box::pin(crate::provider_hub::commands::opencode(instance, invocation)))
     }
 
     fn build_login_command(

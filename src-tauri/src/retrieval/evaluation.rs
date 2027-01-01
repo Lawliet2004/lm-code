@@ -277,7 +277,7 @@ async fn token_comparison() {
     let dir = tempfile::tempdir().unwrap();
     let state = crate::test_support::app_state(dir.path());
     fixture::install(&state);
-    let root = fs::canonicalize(folder().join("corpus")).unwrap();
+    let root = dunce::canonicalize(folder().join("corpus")).unwrap();
     crate::test_support::select_fixture_model(&state, &root);
     let root = root.to_str().unwrap().to_owned();
     let slot: Arc<Mutex<Option<Agent>>> = Default::default();

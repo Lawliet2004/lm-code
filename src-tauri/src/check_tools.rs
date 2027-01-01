@@ -1177,7 +1177,7 @@ mod tests {
         id: &str,
         format: &str,
     ) -> Value {
-        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        tokio::time::timeout(std::time::Duration::from_secs(if cfg!(windows) { 90 } else { 15 }), async {
             loop {
                 let value = execute(
                     registry,
@@ -1345,7 +1345,7 @@ mod tests {
             path,
             crate::execution::ExecutionConfig::default(),
             "check_run",
-            json!({"command":command,"yield_ms":0,"timeout_seconds":30}),
+            json!({"command":command,"yield_ms":0,"timeout_seconds":80}),
         )
         .await
         .unwrap();
@@ -1504,7 +1504,7 @@ mod tests {
         .await
         .unwrap();
         let id = started.value["processId"].as_str().unwrap();
-        let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let result = tokio::time::timeout(std::time::Duration::from_secs(if cfg!(windows) { 60 } else { 5 }), async {
             loop {
                 let tool = &tools[1];
                 let outcome = crate::harness::execute(

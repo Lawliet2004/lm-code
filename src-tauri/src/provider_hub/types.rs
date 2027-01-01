@@ -46,18 +46,33 @@ pub enum ProviderDriverKind {
     OpenCode,
     #[serde(rename = "copilot")]
     Copilot,
+    #[serde(rename = "cursor")]
+    Cursor,
+    #[serde(rename = "kiro")]
+    Kiro,
+    #[serde(rename = "fx")]
+    Fx,
+    #[serde(rename = "muse")]
+    Muse,
+    #[serde(rename = "pi")]
+    Pi,
     #[serde(rename = "acp")]
     Acp,
 }
 
 impl ProviderDriverKind {
-    pub const ALL_EXTERNAL: [ProviderDriverKind; 7] = [
+    pub const ALL_EXTERNAL: [ProviderDriverKind; 12] = [
         ProviderDriverKind::Codex,
         ProviderDriverKind::Claude,
         ProviderDriverKind::Grok,
         ProviderDriverKind::Antigravity,
         ProviderDriverKind::OpenCode,
         ProviderDriverKind::Copilot,
+        ProviderDriverKind::Cursor,
+        ProviderDriverKind::Kiro,
+        ProviderDriverKind::Fx,
+        ProviderDriverKind::Muse,
+        ProviderDriverKind::Pi,
         ProviderDriverKind::Acp,
     ];
 
@@ -72,6 +87,11 @@ impl ProviderDriverKind {
             ProviderDriverKind::Antigravity => "antigravity",
             ProviderDriverKind::OpenCode => "opencode",
             ProviderDriverKind::Copilot => "copilot",
+            ProviderDriverKind::Cursor => "cursor",
+            ProviderDriverKind::Kiro => "kiro",
+            ProviderDriverKind::Fx => "fx",
+            ProviderDriverKind::Muse => "muse",
+            ProviderDriverKind::Pi => "pi",
             ProviderDriverKind::Acp => "acp",
         }
     }
@@ -85,6 +105,11 @@ impl ProviderDriverKind {
             ProviderDriverKind::Antigravity => "Antigravity",
             ProviderDriverKind::OpenCode => "OpenCode",
             ProviderDriverKind::Copilot => "GitHub Copilot",
+            ProviderDriverKind::Cursor => "Cursor",
+            ProviderDriverKind::Kiro => "Kiro",
+            ProviderDriverKind::Fx => "fx",
+            ProviderDriverKind::Muse => "Muse Code",
+            ProviderDriverKind::Pi => "Pi",
             ProviderDriverKind::Acp => "Custom ACP",
         }
     }
@@ -98,6 +123,11 @@ impl ProviderDriverKind {
             ProviderDriverKind::Antigravity => "ACP",
             ProviderDriverKind::OpenCode => "CLI JSON",
             ProviderDriverKind::Copilot => "ACP",
+            ProviderDriverKind::Cursor => "ACP",
+            ProviderDriverKind::Kiro => "ACP",
+            ProviderDriverKind::Fx => "ACP",
+            ProviderDriverKind::Muse => "ACP",
+            ProviderDriverKind::Pi => "ACP",
             ProviderDriverKind::Acp => "ACP",
         }
     }
@@ -111,6 +141,11 @@ impl ProviderDriverKind {
             ProviderDriverKind::Antigravity => Some("agy"),
             ProviderDriverKind::OpenCode => Some("opencode"),
             ProviderDriverKind::Copilot => Some("copilot"),
+            ProviderDriverKind::Cursor => Some("cursor-agent"),
+            ProviderDriverKind::Kiro => Some("kiro-cli"),
+            ProviderDriverKind::Fx => Some("fx"),
+            ProviderDriverKind::Muse => Some("muse"),
+            ProviderDriverKind::Pi => Some("pi"),
             ProviderDriverKind::Acp => None,
         }
     }
@@ -127,10 +162,28 @@ impl ProviderDriverKind {
                 Some(ProviderDriverKind::Antigravity)
             }
             "acp" => Some(ProviderDriverKind::Acp),
+            "cursor" | "cursor-agent" => Some(ProviderDriverKind::Cursor),
+            "kiro" | "kiro-cli" => Some(ProviderDriverKind::Kiro),
+            "fx" => Some(ProviderDriverKind::Fx),
+            "muse" | "muse-code" => Some(ProviderDriverKind::Muse),
+            "pi" => Some(ProviderDriverKind::Pi),
             "copilot" | "github-copilot" => Some(ProviderDriverKind::Copilot),
             "opencode" | "open-code" => Some(ProviderDriverKind::OpenCode),
             _ => None,
         }
+    }
+
+    /// Whether a second account can have a sign-in of its own. The others keep
+    /// one per computer, so only an API key tells two accounts apart.
+    pub fn separate_sign_ins(self) -> bool {
+        use ProviderDriverKind::*;
+        !matches!(self, Cursor | Kiro | Muse | Acp)
+    }
+
+    /// Agents that talk the Agent Client Protocol through the shared turn.
+    pub fn speaks_acp(self) -> bool {
+        use ProviderDriverKind::*;
+        matches!(self, Antigravity | Copilot | Cursor | Kiro | Fx | Muse | Pi | Acp)
     }
 
     pub fn is_external(self) -> bool {
@@ -147,6 +200,11 @@ impl ProviderDriverKind {
             ProviderDriverKind::Antigravity => "turbo",
             ProviderDriverKind::OpenCode => "auto",
             ProviderDriverKind::Copilot => "bypassPermissions",
+            ProviderDriverKind::Cursor => "bypassPermissions",
+            ProviderDriverKind::Kiro => "bypassPermissions",
+            ProviderDriverKind::Fx => "bypassPermissions",
+            ProviderDriverKind::Muse => "bypassPermissions",
+            ProviderDriverKind::Pi => "bypassPermissions",
             ProviderDriverKind::Acp => "default",
         }
     }
@@ -287,6 +345,10 @@ pub struct ProviderInstanceConfig {
     pub custom_models: Vec<CustomModelEntry>,
     #[serde(default)]
     pub hidden_models: Vec<String>,
+    /// The way to sign in that worked for this account, for agents that want to
+    /// be told in each new process.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sign_in: String,
 }
 
 fn default_approval_mode() -> String {
@@ -310,6 +372,7 @@ impl ProviderInstanceConfig {
             approval_mode: driver.default_approval_mode().into(),
             custom_models: Vec::new(),
             hidden_models: Vec::new(),
+            sign_in: String::new(),
         }
     }
 
@@ -602,7 +665,7 @@ impl ProviderHubConfig {
                 _ => None,
             };
             if let Some(path) = home {
-                let path = path.canonicalize().unwrap_or(path);
+                let path = dunce::canonicalize(&path).unwrap_or(path);
                 if !seen_paths.insert(path) {
                     return Err("The same profile is used by more than one account. Choose a separate directory.".into());
                 }
@@ -731,6 +794,27 @@ pub struct ProviderAuthStatus {
     pub method: Option<String>,
     #[serde(default)]
     pub hint: String,
+    /// The ways to sign in that an ACP agent offers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub methods: Vec<SignInMethod>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SignInMethod {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// `"agent"` signs in by itself, `"terminal"` needs a terminal, and `"key"`
+    /// reads the variables in `vars`.
+    pub kind: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub vars: Vec<String>,
 }
 
 impl ProviderAuthStatus {

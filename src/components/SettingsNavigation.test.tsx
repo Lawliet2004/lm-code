@@ -14,14 +14,14 @@ it('renders all grouped settings flat without accordions and filters by search',
   expect(screen.getAllByRole('button', { name: /^Settings: / })).toHaveLength(entries);
   expect(screen.getByRole('button', { name: 'Settings: General' })).toHaveAttribute('aria-current', 'page');
   expect(screen.getByRole('button', { name: 'Settings: Source control & Git' })).toBeVisible();
-  expect(screen.queryByRole('button', { name: 'Settings: Worktrees' })).toBeNull();
-  expect(screen.getByRole('button', { name: 'Settings: Saved data' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Settings: Storage' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Settings: Archive' })).toBeVisible();
 
   const search = screen.getByRole('searchbox');
-  await user.type(search, 'terminal bash');
+  await user.type(search, 'venv interpreters');
   expect(screen.getAllByRole('button', { name: /^Settings: / })).toHaveLength(1);
-  await user.click(screen.getByRole('button', { name: 'Settings: Bash' }));
-  expect(onPage).toHaveBeenCalledWith('bash');
+  await user.click(screen.getByRole('button', { name: 'Settings: Code execution' }));
+  expect(onPage).toHaveBeenCalledWith('execution');
 
   await user.clear(search);
   expect(screen.getAllByRole('button', { name: /^Settings: / })).toHaveLength(entries);
@@ -32,10 +32,10 @@ it('keeps every grouped page reachable as a tab of a real entry', () => {
     expect(getSettingsNavItem(item.parent!)?.parent).toBeUndefined();
     expect(getSettingsTabs(item.page).map(tab => tab.page)).toContain(item.page);
   }
-  expect(getSettingsTabs('bash').map(tab => tab.page)).toEqual(['execution', 'bash', 'python']);
+  expect(getSettingsTabs('hooks').map(tab => tab.page)).toEqual(['tools', 'hooks', 'permission-rules']);
   expect(getSettingsTabs('general')).toEqual([]);
-  render(<SettingsNavigation page="bash" onPage={vi.fn()} />);
-  expect(screen.getByRole('button', { name: 'Settings: Code execution' })).toHaveAttribute('aria-current', 'page');
+  render(<SettingsNavigation page="hooks" onPage={vi.fn()} />);
+  expect(screen.getByRole('button', { name: 'Settings: Tools & permissions' })).toHaveAttribute('aria-current', 'page');
 });
 
 it('searches from the keyboard: Enter opens the first match, arrows move, Escape clears before closing', async () => {

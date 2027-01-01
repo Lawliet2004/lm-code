@@ -53,6 +53,33 @@ impl std::fmt::Display for DictationError {
     }
 }
 
+/// Writes names the way the person writes them. A line is a word, or `heard = written`.
+fn with_own_words(text: String, dictionary: &str) -> String {
+    let mut text = text;
+    for line in dictionary.lines().take(500) {
+        let (heard, written) = line.split_once('=').unwrap_or((line, line));
+        let (heard, written) = (heard.trim(), written.trim());
+        if heard.is_empty() || written.is_empty() || heard.len() > 100 || written.len() > 200 {
+            continue;
+        }
+        // Spaces may be heard anywhere between the parts of a name.
+        let parts: Vec<_> = heard.split_whitespace().map(regex::escape).collect();
+        let Ok(find) = regex::RegexBuilder::new(&parts.join(r"\s+")).case_insensitive(true).build() else { continue };
+        let mut next = String::with_capacity(text.len());
+        let mut done = 0;
+        for found in find.find_iter(&text) {
+            // Only whole words: `code` stays as it is in `encode`.
+            let inside = text[..found.start()].chars().next_back().is_some_and(char::is_alphanumeric) || text[found.end()..].chars().next().is_some_and(char::is_alphanumeric);
+            next.push_str(&text[done..found.start()]);
+            next.push_str(if inside { found.as_str() } else { written });
+            done = found.end();
+        }
+        next.push_str(&text[done..]);
+        text = next;
+    }
+    text
+}
+
 /// Conservative opt-in cleanup for filler words and extra spaces.
 pub fn clean_transcript(text: &str) -> String {
     static RE_FILLERS: std::sync::LazyLock<regex::Regex> =
@@ -291,6 +318,7 @@ async fn next_audio_chunk(
 pub struct DictationOptions {
     pub language: String,
     pub remove_filler_words: bool,
+    pub dictionary: String,
     pub cancelled: Arc<AtomicBool>,
 }
 
@@ -759,6 +787,7 @@ where
     .map_err(DictationError::Message)?;
     let cancelled = &options.cancelled;
     let remove_filler_words = options.remove_filler_words;
+    let dictionary = options.dictionary.clone();
     let mut replay: VecDeque<Option<Vec<u8>>> = VecDeque::new();
     let mut total_bytes: usize = 0;
 
@@ -920,7 +949,7 @@ where
     } else {
         joined
     };
-    Ok(result)
+    Ok(with_own_words(result, &dictionary))
 }
 
 #[cfg(test)]
@@ -983,6 +1012,14 @@ mod tests {
     }
 
     #[test]
+    fn own_words_are_written_as_the_person_writes_them() {
+        let list = "LM Code\nteam speak = T3's\nPostgreSQL\n= x\nc++ = C++";
+        assert_eq!(with_own_words("Open lm  code, postgresql postgresql and c++.".into(), list), "Open LM Code, PostgreSQL PostgreSQL and C++.");
+        assert_eq!(with_own_words("Team speak $1 teams".into(), list), "T3's $1 teams");
+        assert_eq!(with_own_words("encode".into(), "code = CODE"), "encode");
+    }
+
+    #[test]
     fn clean_transcript_removes_fillers_conservatively() {
         assert_eq!(
             clean_transcript("Um, check my, uh, LM Code PRs please."),
@@ -1005,7 +1042,7 @@ mod tests {
             rx,
             Some(confirm_rx),
             "unused".into(),
-            DictationOptions { language: String::new(), remove_filler_words: false, cancelled },
+            DictationOptions { language: String::new(), remove_filler_words: false, dictionary: String::new(), cancelled },
             Box::new(|_| Box::pin(async { Ok(String::new()) })),
             |_| {},
         )

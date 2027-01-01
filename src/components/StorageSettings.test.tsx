@@ -1,75 +1,85 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import StorageSettings from './StorageSettings';
 import { getSettingsTabs } from '../settings/registry';
 
 const api = vi.hoisted(() => ({
-  storageUsage: vi.fn(), saveArtifactRetention: vi.fn(), cleanSnapshots: vi.fn(), saveSnapshotRetention: vi.fn(), retrySnapshotCleanup: vi.fn(),
+  storageUsage: vi.fn(), saveArtifactRetention: vi.fn(), cleanSnapshots: vi.fn(), saveSnapshotRetention: vi.fn(), retrySnapshotCleanup: vi.fn(), clearSearchCache: vi.fn(),
 }));
-vi.mock('../lib/api', () => ({ api, errorMessage: (error: unknown) => String(error) }));
+vi.mock('../lib/api', () => ({ api, errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)) }));
 
+let keep = 32;
 beforeEach(() => {
   vi.resetAllMocks();
+  keep = 32;
+  api.saveSnapshotRetention.mockImplementation(async (next: number) => { keep = next; });
   api.storageUsage.mockImplementation(async (limit?: number) => ({
-    keep: 32, pending: 1, artifactLimitMib: 256,
-    conversations: [{ id: 'chat', title: 'Notes', messages: 1024, artifacts: 2048, snapshots: 1024,
-      count: 3, removable: limit === 1 ? ['a', 'b'] : [] }],
+    keep, pending: 1, artifactLimitMib: 256,
+    conversations: [
+      { id: 'small', title: 'Notes', messages: 1024, artifacts: 2048, snapshots: 1024, count: 3, removable: (limit ?? keep) === 1 ? ['a', 'b'] : [] },
+      { id: 'large', title: 'Big one', messages: 1024, artifacts: 100 * 1_048_576, snapshots: 0, count: 0, removable: [] },
+    ],
   }));
 });
+const pick = async (user: ReturnType<typeof userEvent.setup>, name: string, option: string) => {
+  await user.click(await screen.findByRole('combobox', { name }));
+  await user.click(screen.getByRole('option', { name: option }));
+};
 
-it('previews only after a change and requires confirmation with the reviewed checkpoint ids', async () => {
+it('shows the largest threads first and what takes the space', async () => {
   expect(getSettingsTabs('maintenance').some(tab => tab.page === 'storage')).toBe(true);
+  render(<StorageSettings />);
+  const total = within(await screen.findByRole('region', { name: 'Total' }));
+  expect(total.getByText('100.0 MB', { selector: 'p strong' })).toBeInTheDocument();
+  expect(total.getAllByRole('listitem').map(item => item.textContent)).toEqual(['Messages 2.0 KB', 'Tool output 100.0 MB', 'File versions 1.0 KB']);
+  expect(screen.getAllByRole('group').map(row => row.getAttribute('aria-label'))).toEqual(['Big one', 'Notes']);
+});
+
+it('removes old versions only after a yes, and only the ones that were shown', async () => {
+  const user = userEvent.setup();
   api.cleanSnapshots.mockResolvedValue(2);
   render(<StorageSettings />);
-  expect(await screen.findByText('Threads · 4.0 KB')).toBeInTheDocument();
-  expect(screen.queryByText('Review 2')).toBeNull();
-  fireEvent.change(screen.getByLabelText('Keep newest per thread'), { target: { value: '1' } });
-  fireEvent.click(await screen.findByText('Review 2'));
-  fireEvent.click(screen.getByText('Cancel'));
-  expect(api.cleanSnapshots).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByText('Review 2'));
-  fireEvent.click(screen.getByText('Confirm removal'));
-  expect(api.cleanSnapshots).toHaveBeenCalledWith('chat', 1, ['a', 'b']);
+  await pick(user, 'File versions per thread', 'The newest one');
+  expect(await screen.findByText(/2 older versions go/)).toBeInTheDocument();
   expect(api.saveSnapshotRetention).not.toHaveBeenCalled();
-  expect(await screen.findByText('Removed 2 checkpoints from Notes.')).toBeInTheDocument();
-});
-
-it('requires a fresh preview after a stale cleanup and retries pending files separately', async () => {
-  api.cleanSnapshots.mockRejectedValue(new Error('Checkpoints changed.'));
-  api.retrySnapshotCleanup.mockResolvedValueOnce(0);
-  render(<StorageSettings />);
-  fireEvent.change(await screen.findByLabelText('Keep newest per thread'), { target: { value: '1' } });
-  fireEvent.click(await screen.findByText('Review 2'));
-  fireEvent.click(screen.getByText('Confirm removal'));
-  expect(await screen.findByRole('alert')).toHaveTextContent('Checkpoints changed.');
-  expect(screen.getByText('Review 2')).toBeDisabled();
-  fireEvent.click(screen.getByText('Reload preview'));
-  await waitFor(() => expect(screen.getByText('Retry cleanup')).toBeEnabled());
-  fireEvent.click(screen.getByText('Retry cleanup'));
-  expect(await screen.findByText('File cleanup complete.')).toBeVisible();
-  expect(api.cleanSnapshots).toHaveBeenCalledTimes(1);
-});
-
-it('saves the future retention limit without a cleanup and filters conversation names', async () => {
-  render(<StorageSettings />);
-  fireEvent.change(await screen.findByLabelText('Keep newest per thread'), { target: { value: '64' } });
-  await waitFor(() => expect(screen.getByText('Save limit')).toBeEnabled());
-  fireEvent.click(screen.getByText('Save limit'));
-  expect(api.saveSnapshotRetention).toHaveBeenCalledWith(64);
-  expect(await screen.findByText('Checkpoint limit saved.')).toBeVisible();
+  await user.click(await screen.findByRole('button', { name: 'Remove 2 old versions' }));
   expect(api.cleanSnapshots).not.toHaveBeenCalled();
-  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'other' } });
-  expect(screen.queryByText('Notes')).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Remove for good' }));
+  expect(api.cleanSnapshots).toHaveBeenCalledWith('small', 1, ['a', 'b']);
+  expect(await screen.findByText('Removed 2 old versions from Notes.')).toBeInTheDocument();
+  await user.click(await screen.findByRole('button', { name: 'Use this limit' }));
+  expect(api.saveSnapshotRetention).toHaveBeenCalledExactlyOnceWith(1);
+  await waitFor(() => expect(screen.queryByRole('group', { name: 'Confirm the new limit' })).toBeNull());
 });
 
-it('saves tool retention only on explicit confirmation independently of checkpoints', async () => {
+it('asks before a smaller limit for tool output, and saves a larger one at once', async () => {
+  const user = userEvent.setup();
   render(<StorageSettings />);
-  const limit = await screen.findByLabelText('Tool artifacts per thread');
-  expect(limit).toHaveValue('256');
-  fireEvent.change(limit, { target: { value: '64' } });
+  await pick(user, 'Tool output per thread', '64 MB');
+  expect(screen.getByText(/1 thread holds more than that/)).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Cancel' }));
   expect(api.saveArtifactRetention).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByText('Save artifact limit'));
-  expect(await screen.findByText('Artifact limit saved.')).toBeVisible();
-  expect(api.saveArtifactRetention).toHaveBeenCalledExactlyOnceWith(64);
-  expect(api.saveSnapshotRetention).not.toHaveBeenCalled();
+  await pick(user, 'Tool output per thread', '64 MB');
+  await user.click(screen.getByRole('button', { name: 'Use this limit' }));
+  await waitFor(() => expect(api.saveArtifactRetention).toHaveBeenCalledExactlyOnceWith(64));
+  await waitFor(() => expect(screen.getByRole('combobox', { name: 'Tool output per thread' })).toBeEnabled());
+  await pick(user, 'Tool output per thread', '1 GB');
+  await waitFor(() => expect(api.saveArtifactRetention).toHaveBeenLastCalledWith(1024));
+});
+
+it('stops after a failure until the sizes are read again', async () => {
+  const user = userEvent.setup();
+  api.retrySnapshotCleanup.mockRejectedValueOnce(new Error('The versions changed.')).mockResolvedValue(0);
+  render(<StorageSettings />);
+  const row = () => screen.getByText('Files that could not be removed').closest<HTMLElement>('.preference-row')!;
+  await screen.findByText('Files that could not be removed');
+  await user.click(within(row()).getByRole('button', { name: 'Try again' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent('The versions changed.');
+  expect(within(row()).getByRole('button', { name: 'Try again' })).toBeDisabled();
+  await user.click(within(alert).getByRole('button', { name: 'Try again' }));
+  await waitFor(() => expect(within(row()).getByRole('button', { name: 'Try again' })).toBeEnabled());
+  await user.click(within(row()).getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText('All of them are gone.')).toBeInTheDocument();
 });

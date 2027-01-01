@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Pin, Plus, Trash2 } from 'lucide-react';
 import { api, errorMessage, type FactAction, type FactRecord, type MemorySummary, type NoteFolder } from '../lib/api';
+import { Switch } from './ui/Fields';
+import { Select } from './ui/Select';
 import './semantic-search.css';
 
 type Draft = { id: string; action: 'edit' | 'supersede'; text: string };
@@ -74,9 +76,7 @@ export function MemorySettings({ root, disabled, nativeAvailable }: { root?: str
     void preview(exporting);
   }}>
     <label>Note title<input value={exporting.title} maxLength={80} onChange={e => setExporting({ ...exporting, title: e.target.value, preview: undefined })} /></label>
-    <label>Folder<select value={exporting.folder} onChange={e => setExporting({ ...exporting, folder: e.target.value, preview: undefined })}>
-      {folders.map(folder => <option key={folder.id} value={folder.id}>{folder.label}</option>)}
-    </select></label>
+    <span className="memory-folder">Folder <Select label="Folder" value={exporting.folder} align="start" options={folders.map(folder => ({ value: folder.id, label: folder.label }))} onChange={folder => setExporting({ ...exporting, folder, preview: undefined })} /></span>
     {exporting.preview && <><p>{exporting.preview.file}</p><pre className="note-text">{exporting.preview.content}</pre></>}
     <div className="semantic-actions">
       {exporting.preview
@@ -107,7 +107,7 @@ export function MemorySettings({ root, disabled, nativeAvailable }: { root?: str
       <div className="preference-row memory-add-row">
         <input type="search" aria-label="Search memory" placeholder="Search memory…" value={query} disabled={!ready}
           onChange={e => { setQuery(e.target.value); setOffset(0); }} />
-        <label className="preference-desc"><input type="checkbox" checked={inactive} disabled={!ready} onChange={e => { setInactive(e.target.checked); setOffset(0); }} /> Show retired</label>
+        <label className="memory-retired">Show retired <Switch label="Show retired" checked={inactive} disabled={!ready} onChange={on => { setInactive(on); setOffset(0); }} /></label>
       </div>
       {facts.length === 0 && <div className="preference-row"><span className="preference-desc">
         {query ? 'No matching facts.' : `No saved facts for ${root ? 'this workspace' : 'global scope'} yet.`}

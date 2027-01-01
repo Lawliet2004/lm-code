@@ -1,3 +1,4 @@
+import { formatDateTime } from '../lib/clock';
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 
 /** Sends one request to the organization's server. The desktop app sends it
@@ -96,8 +97,7 @@ export const count = (value: number | null | undefined) =>
 
 export function when(value: string | number | null | undefined): string {
   if (!value) return 'Never';
-  const date = new Date(typeof value === 'number' ? value * 1000 : value);
-  return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  return formatDateTime(new Date(typeof value === 'number' ? value * 1000 : value));
 }
 
 /** `camelCase` and `dotted.names` as words, for values the server names. */

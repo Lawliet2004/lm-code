@@ -33,6 +33,9 @@ import type {
 } from '../lib/types';
 import { PillVisual } from './VoicePill';
 import './VoiceAgentSettings.css';
+import { OptionSelect } from './ui/OptionSelect';
+import { TextArea } from './ui/Fields';
+import { SettingsRow } from '../settings/ui';
 
 const DEFAULT_CONFIG: VoiceAgentConfig = {
   enabled: true,
@@ -676,11 +679,11 @@ export function VoiceAgentSettings({
               <span className="preference-title">Sign-in source</span>
               <p>Which Codex sign-in the Voice Agent uses for ChatGPT.</p>
             </div>
-            <select
-              aria-label="ChatGPT sign-in source"
+            <OptionSelect
+              label="ChatGPT sign-in source"
               value={config.authSource}
               disabled={controlsLocked}
-              onChange={e => void patchConfig({ authSource: e.target.value })}
+              onChange={e => void patchConfig({ authSource: e })}
             >
               <option value="auto">Automatic</option>
               <option value="voice-codex">Dedicated Voice Agent sign-in</option>
@@ -691,7 +694,7 @@ export function VoiceAgentSettings({
               ))}
               <option value="default-codex">System Codex (~/.codex)</option>
               <option value="custom">Custom auth.json…</option>
-            </select>
+            </OptionSelect>
           </div>
 
           {config.authSource === 'custom' && (
@@ -988,11 +991,11 @@ export function VoiceAgentSettings({
               <span className="preference-title">Microphone</span>
             </div>
             <div className="va-path-field">
-              <select
-                aria-label="Microphone"
+              <OptionSelect
+                label="Microphone"
                 value={config.microphone}
                 disabled={controlsLocked}
-                onChange={e => void patchConfig({ microphone: e.target.value })}
+                onChange={e => void patchConfig({ microphone: e })}
               >
                 {mics.length === 0 ? (
                   <option value="">System default microphone</option>
@@ -1003,7 +1006,7 @@ export function VoiceAgentSettings({
                     </option>
                   ))
                 )}
-              </select>
+              </OptionSelect>
               <button
                 type="button"
                 className="button secondary"
@@ -1032,18 +1035,18 @@ export function VoiceAgentSettings({
             <div className="preference-copy">
               <span className="preference-title">Language</span>
             </div>
-            <select
-              aria-label="Dictation language"
+            <OptionSelect
+              label="Dictation language"
               value={config.language}
               disabled={controlsLocked}
-              onChange={e => void patchConfig({ language: e.target.value })}
+              onChange={e => void patchConfig({ language: e })}
             >
               {LANGUAGES.map(lang => (
                 <option key={lang.value} value={lang.value}>
                   {lang.label}
                 </option>
               ))}
-            </select>
+            </OptionSelect>
           </div>
 
           <div className="preference-row">
@@ -1060,6 +1063,8 @@ export function VoiceAgentSettings({
               onChange={e => void patchConfig({ removeFillerWords: e.target.checked })}
             />
           </div>
+          <SettingsRow title="Your words" stacked description={<>Names dictation gets wrong, one on each line. Write <code>heard = written</code> when it hears something else.</>}
+            control={id => <TextArea id={id} label="Your words" mono value={config.dictionary ?? ''} maxLength={20000} disabled={controlsLocked} placeholder={'PostgreSQL\nteam speak = T3 speed'} onCommit={dictionary => patchConfig({ dictionary })} />} />
         </div>
       </section>
 
@@ -1074,13 +1079,13 @@ export function VoiceAgentSettings({
             <div className="preference-copy">
               <span className="preference-title">Agent account</span>
             </div>
-            <select
-              aria-label="Target agent account"
+            <OptionSelect
+              label="Target agent account"
               value={config.targetInstanceId}
               disabled={controlsLocked}
               onChange={e =>
                 void patchConfig({
-                  targetInstanceId: e.target.value,
+                  targetInstanceId: e,
                   targetModel: '',
                   targetReasoningEffort: '',
                 })
@@ -1093,18 +1098,18 @@ export function VoiceAgentSettings({
                 </option>
               ))}
               <option value="lmcode">LM Code built-in (API / local)</option>
-            </select>
+            </OptionSelect>
           </div>
 
           <div className="preference-row">
             <div className="preference-copy">
               <span className="preference-title">Model</span>
             </div>
-            <select
-              aria-label="Target model"
+            <OptionSelect
+              label="Target model"
               value={config.targetModel}
               disabled={controlsLocked}
-              onChange={e => void patchConfig({ targetModel: e.target.value })}
+              onChange={e => void patchConfig({ targetModel: e })}
             >
               <option value="">
                 Account default
@@ -1118,18 +1123,18 @@ export function VoiceAgentSettings({
               {config.targetModel && !availableModels.some(m => m.id === config.targetModel) && (
                 <option value={config.targetModel}>{config.targetModel}</option>
               )}
-            </select>
+            </OptionSelect>
           </div>
 
           <div className="preference-row">
             <div className="preference-copy">
               <span className="preference-title">Reasoning effort</span>
             </div>
-            <select
-              aria-label="Reasoning effort"
+            <OptionSelect
+              label="Reasoning effort"
               value={config.targetReasoningEffort}
               disabled={controlsLocked}
-              onChange={e => void patchConfig({ targetReasoningEffort: e.target.value })}
+              onChange={e => void patchConfig({ targetReasoningEffort: e })}
             >
               <option value="">Model default</option>
               {supportedEfforts.map(eff => (
@@ -1137,7 +1142,7 @@ export function VoiceAgentSettings({
                   {eff.charAt(0).toUpperCase() + eff.slice(1)}
                 </option>
               ))}
-            </select>
+            </OptionSelect>
           </div>
 
           <div className="preference-row">
@@ -1145,18 +1150,18 @@ export function VoiceAgentSettings({
               <span className="preference-title">Approvals</span>
               <p>{APPROVAL_LABELS[config.targetApprovalMode]?.detail ?? ''}</p>
             </div>
-            <select
-              aria-label="Background approval mode"
+            <OptionSelect
+              label="Background approval mode"
               value={config.targetApprovalMode}
               disabled={controlsLocked}
-              onChange={e => void patchConfig({ targetApprovalMode: e.target.value })}
+              onChange={e => void patchConfig({ targetApprovalMode: e })}
             >
               {supportedModes.map(mode => (
                 <option key={mode} value={mode}>
                   {APPROVAL_LABELS[mode]?.label ?? mode}
                 </option>
               ))}
-            </select>
+            </OptionSelect>
           </div>
 
           <div className="preference-row va-stack-row">

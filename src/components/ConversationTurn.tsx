@@ -1,7 +1,11 @@
+import { reportProblem } from '../lib/problems';
+import { useAppSettings } from '../lib/appSettings';
 import { MessageBookmark } from './MessageBookmark';
+import { ReadAloud } from './ReadAloud';
 import { SaveToMemory } from './SaveToMemory';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { useFlow } from '../hooks/useFlow';
+import { Streaming, visibleAnswer } from '../lib/responseStreaming';
 import { useStableList } from '../hooks/useStableList';
 import { processOfStep, useOwnedProcess } from '../lib/ownedProcess';
 import { useToolOutput } from '../lib/toolOutput';
@@ -15,6 +19,7 @@ import { plainResult } from './ToolResultViews';
 import { reduceTurnItems, type TurnItem } from '../lib/turnItems';
 import { FileResult } from './FileResult';
 import { WorkSummary } from './WorkSummary';
+import { TurnMedia } from './media/TurnMedia';
 import { AnswerSources, useAnswerEvidence, answerSourceLinks } from './AnswerSources';
 import { MessageCopyIcon, UserMessageCopyIcon, UserMessageEditIcon } from './MessageCopyIcon';
 import { ScreenshotPreview } from './ScreenshotPreview';
@@ -190,7 +195,8 @@ export const ToolMessage = memo(function ToolMessage({ message, reveal }: { mess
         originalBytes={originalBytes}
         authorization={authorization}
       />
-      {imageArtifactIds(message).map(id => <ScreenshotPreview key={id} id={id} conversationId={message.conversationId} />)}
+      {imageArtifactIds(message).map(id => <ScreenshotPreview key={id} id={id} conversationId={message.conversationId}
+        {...(connector && !['Browser', 'Computer', 'Workspace'].includes(connector) ? { thumbnail: true, name: `Picture from ${localName ?? connector}` } : {})} />)}
     </article>
   );
 });
@@ -207,6 +213,7 @@ class MessageErrorBoundary extends Component<
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('Message render error:', error, info.componentStack);
+    reportProblem('A message', error, info.componentStack ?? '');
     this.setState({ failedKey: this.props.resetKey });
   }
 
@@ -236,7 +243,10 @@ export const MessageBody = memo(function MessageBody({ message, endSaid = false,
     : { text: message.content, attachments: [] }, [message.role, message.content]);
   const streaming = message.status === 'streaming';
   const fresh = useRef(Date.now() - message.createdAt < 1500);
-  const flowed = useFlow(displayContent, streaming && message.role === 'assistant', fresh.current);
+  const mode = useContext(Streaming);
+  const shownContent = visibleAnswer(displayContent, mode, streaming && message.role === 'assistant');
+  // Whole paragraphs appear at once. Only text shown as it arrives flows.
+  const flowed = useFlow(shownContent, streaming && message.role === 'assistant' && mode === 'token', fresh.current);
   const displayMessage = useMemo(
     () => (flowed === message.content ? message : { ...message, content: flowed }),
     [message, flowed],
@@ -265,7 +275,7 @@ export const MessageBody = memo(function MessageBody({ message, endSaid = false,
       <MessageRenderer
         message={displayMessage}
         assistant={message.role === 'assistant'}
-        streaming={streaming || flowed !== displayContent}
+        streaming={streaming || flowed !== shownContent}
         sourceLinks={sourceLinks}
         onSendPrompt={onSendPrompt}
         onOpenCanvas={onOpenCanvas}
@@ -451,6 +461,7 @@ export const MessageBody = memo(function MessageBody({ message, endSaid = false,
           >
             <MessageCopyIcon copied={Boolean(copied)} />
           </button>
+          {message.role === 'assistant' && <ReadAloud id={message.id} text={displayContent} />}
           {message.role === 'assistant' && <MessageBookmark message={message} />}
           {message.role === 'assistant' && message.status === 'complete' && <SaveToMemory message={message} />}
           {message.role === 'assistant' && onForkMessage && (
@@ -489,6 +500,22 @@ const RUN_OUTCOMES: Record<string, string> = {
   paused: 'This run is paused.',
   outcome_unknown: 'This run ended without a recorded result. Check the steps above before trying again.',
 };
+
+interface Handoff { agent?: string; messages?: number; included?: number }
+
+/** Earlier messages an agent had not seen went along with this one. */
+export function handoffText({ agent = 'The agent', messages = 0, included = messages }: Handoff) {
+  const all = `${messages} earlier message${messages === 1 ? '' : 's'}`;
+  return included < messages
+    ? `${agent} had not seen ${all}. The ${included} that fit went along.`
+    : `${agent} had not seen ${all}. ${messages === 1 ? 'It' : 'They'} went along.`;
+}
+
+/** Turns are drawn once, so the time follows its setting by itself. */
+function TurnTime({ at }: { at: number }) {
+  useAppSettings();
+  return <time dateTime={new Date(at).toISOString()}>{formatTurnTimestamp(at)}</time>;
+}
 
 export const ConversationTurn = memo(function ConversationTurn({ searchHit, findText, messages, events, liveItems, liveTools, run, latest, generating, waiting, status, isFollowing, canAct, canFork, forkBusy, workspacePath, knownFiles, previousUserCreatedAt, onSendPrompt, onOpenCanvas, onOpenFile, onOpenReview, onForkMessage, onResume }: {
   searchHit?: string;
@@ -550,12 +577,16 @@ export const ConversationTurn = memo(function ConversationTurn({ searchHit, find
   return <div className="conversation-turn" data-search-turn={searchHit} data-latest={latest}>
     {showTurnTimestamp && user && userEpochMs !== null && (
       <div className="turn-timestamp">
-        <time dateTime={new Date(userEpochMs).toISOString()}>{formatTurnTimestamp(userEpochMs)}</time>
+        <TurnTime at={userEpochMs} />
       </div>
     )}
     {user && <MessageBody message={user} onSendPrompt={onSendPrompt} onOpenFile={onOpenFile} workspacePath={workspacePath} knownFiles={knownFiles} canAct={canAct} onForkMessage={onForkMessage} canFork={canFork} forkBusy={forkBusy} />}
-    {events.filter(event => event.eventType === 'turn_steered').map(event =>
-      <p className="turn-correction" key={event.id}><strong>Correction</strong> {String((event.payload as { content?: string }).content ?? '')}</p>)}
+    {events.filter(event => event.eventType === 'context_handoff').map(event =>
+      <p className="turn-correction" key={event.id}>{handoffText(event.payload as Handoff)}</p>)}
+    {events.filter(event => event.eventType === 'turn_steered').map(event => {
+      const { content = '', unread } = event.payload as { content?: string; unread?: boolean };
+      return <p className="turn-correction" key={event.id}><strong>Correction</strong> {content}{unread && ' (arrived after the answer; the next message includes it)'}</p>;
+    })}
     <ResearchContext.Provider value={research}>
       <ActivityRoot.Provider value={workspacePath}>
       <WorkSummary
@@ -589,6 +620,7 @@ export const ConversationTurn = memo(function ConversationTurn({ searchHit, find
       </WorkSummary>
       </ActivityRoot.Provider>
     </ResearchContext.Provider>
+    {!generating && workspacePath && onOpenFile && <TurnMedia root={workspacePath} messages={messages} tools={turnTools ?? activityTools(events, messages)} onOpenFile={onOpenFile} />}
     {!generating && <AnswerSources messages={messages} events={events} evidence={evidence} />}
     {run && !workMeta.outcome && !settledByMessage && RUN_OUTCOMES[run.status] && <p role="status" className="run-outcome">{RUN_OUTCOMES[run.status]}</p>}
     {!generating && onOpenReview && nativeAvailable && (settledByMessage || run?.status === 'outcome_unknown') &&

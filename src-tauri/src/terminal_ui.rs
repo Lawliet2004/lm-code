@@ -243,6 +243,17 @@ struct MetaWake {
     exited: bool,
 }
 
+/// Folders with an open terminal, so nothing removes them.
+pub(crate) fn folders(state: &crate::AppState) -> Vec<std::path::PathBuf> {
+    let Ok(sessions) = state.pty_sessions.lock() else { return Vec::new() };
+    sessions
+        .values()
+        .filter(|session| session.exit_code.lock().is_ok_and(|code| code.is_none()))
+        .filter_map(|session| session.meta.lock().ok()?.current.cwd.clone())
+        .map(std::path::PathBuf::from)
+        .collect()
+}
+
 pub struct PtySession {
     id: String,
     // MasterPty is Send but not Sync; the mutex makes the session shareable.
@@ -1104,7 +1115,7 @@ mod tests {
     #[test]
     fn spawn_session_starts_in_requested_directory_or_home() {
         let temp = tempfile::tempdir().unwrap();
-        let expected = std::fs::canonicalize(temp.path()).unwrap();
+        let expected = dunce::canonicalize(temp.path()).unwrap();
         let session = spawn_session(expected.to_str().unwrap(), 80, 24, Some("/bin/sh")).unwrap();
         session
             .input_tx
@@ -1183,7 +1194,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let sub = temp.path().join("nested-dir");
         std::fs::create_dir_all(&sub).unwrap();
-        let expected = std::fs::canonicalize(&sub).unwrap();
+        let expected = dunce::canonicalize(&sub).unwrap();
         let session =
             spawn_session(temp.path().to_str().unwrap(), 80, 24, Some("/bin/sh")).unwrap();
         let cmd = format!("cd '{}'\n", expected.to_str().unwrap());

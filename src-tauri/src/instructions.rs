@@ -183,7 +183,7 @@ pub fn discover(root: &Path, file: &Path) -> InstructionChain {
     if !file.starts_with(&root) {
         return InstructionChain::empty();
     }
-    let Some(real_root) = std::fs::canonicalize(&root).ok() else {
+    let Some(real_root) = dunce::canonicalize(&root).ok() else {
         return InstructionChain::empty();
     };
     let mut directories: Vec<PathBuf> = Vec::new();
@@ -203,7 +203,7 @@ pub fn discover(root: &Path, file: &Path) -> InstructionChain {
     let mut inside: Vec<PathBuf> = Vec::new();
     for directory in directories {
         // A directory that resolves outside the workspace is not part of it.
-        match std::fs::canonicalize(&directory) {
+        match dunce::canonicalize(&directory) {
             Ok(real) if real.starts_with(&real_root) => inside.push(directory),
             _ => continue,
         }
@@ -226,7 +226,7 @@ pub fn discover(root: &Path, file: &Path) -> InstructionChain {
 /// The resolved identity of a path, used to recognize one file reached
 /// through two directories.
 fn resolved(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Diff two chains by fingerprint.
@@ -419,7 +419,7 @@ fn clip(text: &str, limit: usize, chain_bound: bool) -> Option<String> {
 /// An ancestor is kept only when it really contains the workspace root: the
 /// ancestor's resolved path must be a prefix of the root's resolved path.
 fn ancestor_directories(root: &Path) -> Option<Vec<PathBuf>> {
-    let real_root = std::fs::canonicalize(root).ok()?;
+    let real_root = dunce::canonicalize(root).ok()?;
     let mut chain: Vec<PathBuf> = Vec::new();
     let mut current = Some(root.to_path_buf());
     while let Some(directory) = current.clone() {
@@ -430,7 +430,7 @@ fn ancestor_directories(root: &Path) -> Option<Vec<PathBuf>> {
     chain.reverse();
     let mut kept: Vec<PathBuf> = Vec::new();
     for directory in chain {
-        match std::fs::canonicalize(&directory) {
+        match dunce::canonicalize(&directory) {
             Ok(real) if real_root.starts_with(&real) => kept.push(directory),
             _ => continue,
         }

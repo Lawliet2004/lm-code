@@ -1,0 +1,69 @@
+name: Windows and macOS
+# The main pipeline runs on Linux. This one runs the same tests where the app is
+# used too. Paths, line endings, processes and permissions differ there.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'src-tauri/**'
+      - 'enterprise/crates/core/**'
+      - 'package-lock.json'
+      - '.github/workflows/cross-platform.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cross-platform-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests on ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows, os: windows-latest }
+          - { name: macOS, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: ${{ runner.os }}-tests-${{ hashFiles('src-tauri/Cargo.lock') }}
+      # Windows gives a short name such as RUNNER~1, and Git would change line endings.
+      - name: Plain folders and line endings on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - run: npm ci
+      - run: npm run build:prompt
+      - name: Frontend
+        run: npx vitest run
+      - name: Rust
+        # One run shows everything that is wrong.
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        working-directory: src-tauri
+        # The temporary folder of macOS is behind a link. The app resolves a
+        # project folder before it uses it, and so does this.
+        run: TMPDIR="$(cd "${TMPDIR:-/tmp}" && pwd -P)" cargo test --lib
+      - name: Rust on Windows
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        working-directory: src-tauri
+        run: cargo test --lib

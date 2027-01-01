@@ -14,6 +14,7 @@ import {
 } from '../lib/liveVoice';
 import type { HarnessDetectionStatus } from '../lib/types';
 import './LiveVoice.css';
+import { OptionSelect } from './ui/OptionSelect';
 
 const AgentConsole = lazy(() => import('./TerminalPanel').then((m) => ({ default: m.TerminalPanel })));
 
@@ -312,13 +313,13 @@ export function LiveVoice({
         {!running ? (
           <>
             <strong>Live voice</strong>
-            <select
-              aria-label="Voice connector"
+            <OptionSelect
+              label="Voice connector"
               disabled={busy}
               value={instanceId ?? ''}
               onChange={(e) => {
                 userPickedInstance.current = true;
-                const id = e.target.value;
+                const id = e;
                 void reset().then(() => setInstance(id || null));
               }}
             >
@@ -328,13 +329,13 @@ export function LiveVoice({
                 </option>
               ))}
               <option value="">Gemini Live</option>
-            </select>
+            </OptionSelect>
             {!cli && (
-              <select
-                aria-label="Voice"
+              <OptionSelect
+                label="Voice"
                 disabled={busy || !options?.voices.length}
                 value={voice}
-                onChange={(e) => setVoice(e.target.value)}
+                onChange={(e) => setVoice(e)}
               >
                 {!options?.voices.length && <option>Default voice</option>}
                 {options?.voices.map((v) => (
@@ -342,7 +343,7 @@ export function LiveVoice({
                     {v.name}
                   </option>
                 ))}
-              </select>
+              </OptionSelect>
             )}
             <button className="live-primary" disabled={busy || (!options && !error)} onClick={() => void start()}>
               <AudioLines size={15} />

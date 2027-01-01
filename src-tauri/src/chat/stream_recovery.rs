@@ -3,7 +3,7 @@ use super::*;
 
 /// True when a provider error indicates the request exceeded the model's
 /// context window so emergency compaction can recover instead of aborting.
-pub(super) fn is_context_overflow_error(message: &str) -> bool {
+pub(crate) fn is_context_overflow_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     [
         "context_length_exceeded",
@@ -117,14 +117,16 @@ pub(super) fn retry_backoff_ms(attempt: usize) -> u64 {
     }
 }
 
-/// Emergency compaction invoked only after a provider rejects a request with
-/// a context-length-exceeded error. Archives bulky stale tool outputs first,
-/// then compacts older turns down to the smallest useful window.
+/// Make room in a full context window. Archives bulky stale tool outputs first.
+/// If that is not enough, it keeps as many recent turns as fit `share` of the
+/// present size, so a switch to a smaller model does not forget more than it must.
 pub(super) fn force_compact_messages(
     state: &AppState,
     conversation_id: &str,
     messages: &mut Vec<Value>,
     draft_saved: bool,
+    share: f64,
+    context_length: u32,
 ) -> Result<Option<String>, String> {
     let store = state.database()?;
     if !crate::compaction::capability_enabled(&store) {
@@ -148,14 +150,22 @@ pub(super) fn force_compact_messages(
     let current_bytes = serde_json::to_vec(messages)
         .map(|v| v.len())
         .unwrap_or(before_bytes);
-    for window in [2usize, 1, 0] {
+    let target = (before_bytes as f64 * share.clamp(0.0, 1.0)) as usize;
+    if last_artifact.is_some() && current_bytes <= target {
+        return Ok(last_artifact);
+    }
+    // Only a checkpoint made for want of room is undone by a larger model.
+    let chosen_by_user = store.compaction(conversation_id)?.is_some()
+        && store.compaction_window(conversation_id)?.is_none();
+    for window in [24usize, 16, 12, 8, 5, 3, 2, 1, 0] {
         let Some(plan) = crate::compaction::plan_compaction(messages, window) else {
             continue;
         };
         let candidate_bytes = serde_json::to_vec(&plan.kept)
             .map(|v| v.len())
             .unwrap_or(current_bytes);
-        if candidate_bytes < current_bytes {
+        let enough = candidate_bytes <= target || window <= 2;
+        if enough && candidate_bytes < current_bytes {
             last_artifact = Some(crate::compaction::commit_plan(
                 &store,
                 conversation_id,
@@ -164,14 +174,17 @@ pub(super) fn force_compact_messages(
                 window,
                 draft_saved,
             )?);
+            if !chosen_by_user {
+                store.set_compaction_window(conversation_id, context_length)?;
+            }
             break;
         }
     }
     Ok(last_artifact)
 }
 
-/// Count tokens before every generation round and check against the context window.
-pub(super) async fn prepare_context(
+/// Count tokens before every generation round.
+async fn count_context(
     plan: &TurnPlan,
     preferences: &crate::store::Preferences,
     messages: &[Value],
@@ -185,9 +198,7 @@ pub(super) async fn prepare_context(
         denied,
         finalizing,
     ))?;
-    let tokens = plan.backend.count_tokens(&payload).await?;
-    crate::context::validate_budget(tokens, preferences.max_tokens, plan.context_length)?;
-    Ok(tokens)
+    plan.backend.count_tokens(&payload).await
 }
 
 /// Keep long API runs moving across context boundaries by compacting older
@@ -207,14 +218,25 @@ pub(super) async fn prepare_context_or_compact(
 ) -> Result<u64, String> {
     let mut attempts = 0u32;
     loop {
-        match prepare_context(plan, preferences, messages, denied, finalizing).await {
-            Ok(tokens) => return Ok(tokens),
+        let counted = count_context(plan, preferences, messages, denied, finalizing).await?;
+        let reserve = preferences.max_tokens;
+        match crate::context::validate_budget(counted, reserve, plan.context_length) {
+            Ok(()) => return Ok(counted),
             Err(error)
                 if is_context_overflow_error(&error)
                     && attempts < crate::continuation::LoopState::MAX_CONSECUTIVE_COMPACTIONS =>
             {
                 let Some(artifact) =
-                    force_compact_messages(state, conversation_id, messages, draft_saved)?
+                    force_compact_messages(
+                        state,
+                        conversation_id,
+                        messages,
+                        draft_saved,
+                        // Leave a quarter free, or the next round is full again.
+                        f64::from(plan.context_length.saturating_sub(reserve)) * 0.75
+                            / counted.max(1) as f64,
+                        plan.context_length,
+                    )?
                 else {
                     return Err(error);
                 };

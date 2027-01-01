@@ -6,9 +6,12 @@
 //! resubmitted through a noninteractive CLI with different permissions.
 
 use crate::{
+    delegation::Host,
     agent_run::{RunRecord, RunState},
     chat::ChatEvent,
     provider_hub::{
+        agent_tools::{self, Caller},
+        commands::AgentCommand,
         config::{
             conversation_override, load_config, load_external_session, resolve_instance_env,
             save_external_session, set_conversation_override,
@@ -18,9 +21,10 @@ use crate::{
             native::{flush_due, Turn},
             registry,
         },
+        handoff,
         registry::{NativeTurnContext, ProtocolTurnResult, ProviderDriver},
         types::{
-            ConversationProviderOverride, ExternalEvent, ProviderDriverKind,
+            CliInvocation, ConversationProviderOverride, ExternalEvent, ProviderDriverKind,
             ProviderInstanceConfig,
         },
     },
@@ -58,7 +62,34 @@ fn looks_like_stale_session_error(message: &str) -> bool {
             || lower.contains("expired")
             || lower.contains("invalid")
             || lower.contains("unknown")
-            || lower.contains("does not exist"))
+            || lower.contains("does not exist")
+            || lower.contains("no rollout"))
+        || lower.contains("cannot reopen saved sessions")
+}
+
+/// What an agent reads: the part of the thread it missed, then the message.
+fn with_handoff(content: &str, hint: Option<&str>, missed: Option<&handoff::Handoff>) -> String {
+    let before: Vec<&str> = missed
+        .map(|missed| missed.text.as_str())
+        .into_iter()
+        .chain(hint)
+        .collect();
+    let before = (!before.is_empty()).then(|| before.join("\n\n"));
+    crate::knowledge::provider_prompt(content, before.as_deref()).into_owned()
+}
+
+/// Whether the agent did anything in this run. Then it must not start over.
+fn has_steps(state: &AppState, run: &str) -> bool {
+    state.database().map_or(true, |store| {
+        store
+            .connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_events WHERE run_id=?1 AND event_type='tool_call')",
+                [run],
+                |row| row.get(0),
+            )
+            .unwrap_or(true)
+    })
 }
 
 /// Owns the agent's stdin: the prompt first, then one JSON line per reply for
@@ -164,7 +195,9 @@ async fn answer_control_request(
     let mut input = request["input"].clone();
     let deny = |text: &str| json!({"behavior":"deny","message":text});
     let plan_mode = matches!(turn.ctx.approval_mode, "plan" | "read-only");
-    let decision = if name == "AskUserQuestion" {
+    let decision = if agent_tools::is_harmless(name) {
+        json!({"behavior":"allow","updatedInput":input})
+    } else if name == "AskUserQuestion" {
         let mut answers = serde_json::Map::new();
         for question in input["questions"].as_array().into_iter().flatten() {
             let Some(text) = question["question"].as_str() else {
@@ -337,7 +370,15 @@ async fn execute_cli_attempt(
     const MAX_FALLBACK_BYTES: usize = 256 * 1024;
     const IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 
+    // Claude reads a message that arrives while it works before its next step.
+    let mut corrections = replies.as_ref().map(|_| {
+        crate::provider_hub::steering::Route::new(turn.ctx.conversation_id, &turn.ctx.run.id)
+    });
+
     'output: loop {
+        if replies.is_none() {
+            corrections = None;
+        }
         if *turn.ctx.cancellation.borrow() {
             turn.result.cancelled = true;
             break;
@@ -359,6 +400,17 @@ async fn execute_cli_attempt(
                         break 'output;
                     }
                     _ = flush_due(flush) => turn.flush_deltas(),
+                    Some(correction) = async { corrections.as_mut().unwrap().inbox.recv().await }, if corrections.is_some() => {
+                        if correction.receipt.is_closed() { continue; }
+                        let message = json!({"type":"user","message":{"role":"user","content":correction.text}});
+                        let sent = replies.as_ref().is_some_and(|sender| sender.send(message.to_string()).is_ok());
+                        if sent {
+                            turn.steered(&correction.text);
+                        }
+                        let _ = correction.receipt.send(if sent { Ok(()) } else {
+                            Err("The agent is no longer accepting live corrections.".into())
+                        });
+                    }
                     _ = tokio::time::sleep_until(idle_deadline) => {
                         last_error = Some(format!("{label} stopped responding for 10 minutes."));
                         break 'output;
@@ -622,6 +674,85 @@ pub async fn prepare_provider_turn(
             return Ok(());
         }
     }
+    let Some(agent) = thread_agent(state, conversation_id, project_id, chosen, false).await? else {
+        return Ok(());
+    };
+    if agent.speaks_acp() {
+        let invocation = agent.invocation(agent.session.as_deref())?;
+        prepare_acp_session(
+            &agent.instance,
+            &invocation,
+            agent.session.as_deref(),
+            agent.tools,
+        );
+    }
+    Ok(())
+}
+
+/// The commands and skills the agent of a thread offers. Without a project the
+/// list holds what the agent has everywhere.
+pub async fn list_agent_commands(
+    state: &AppState,
+    conversation_id: Option<&str>,
+    project_id: Option<&str>,
+    chosen: &ConversationProviderOverride,
+) -> Result<Vec<AgentCommand>, String> {
+    // Asking an agent starts it, which an organization's rules decide with the message.
+    if crate::enterprise::current().is_some() {
+        return Ok(Vec::new());
+    }
+    let Some(mut agent) = thread_agent(state, conversation_id, project_id, chosen, true).await?
+    else {
+        return Ok(Vec::new());
+    };
+    // ACP agents list the commands of a session, so it is the one the message will use.
+    let session = agent.session.take().filter(|_| agent.speaks_acp());
+    if agent.instance.driver == ProviderDriverKind::Claude {
+        // Its answers are only structured in a mode that can ask.
+        agent.instance.approval_mode = "default".into();
+    }
+    let invocation = agent.invocation(session.as_deref())?;
+    let list = agent
+        .driver
+        .list_commands(&agent.instance, &invocation, session.as_deref(), agent.tools);
+    let found = match list {
+        Some(list) => list.await,
+        None => Ok(Vec::new()),
+    };
+    found
+}
+
+/// The agent of a thread and where it works, before there is a message.
+struct ThreadAgent {
+    driver: &'static dyn ProviderDriver,
+    instance: ProviderInstanceConfig,
+    env: Vec<(String, String)>,
+    cwd: PathBuf,
+    session: Option<String>,
+    /// Whether its turn will offer LM Code's own tools.
+    tools: bool,
+}
+
+impl ThreadAgent {
+    fn speaks_acp(&self) -> bool {
+        self.instance.driver.speaks_acp()
+    }
+
+    fn invocation(&self, session: Option<&str>) -> Result<CliInvocation, String> {
+        self.driver
+            .build_cli_invocation(&self.instance, &self.env, "", &self.cwd, session)
+    }
+}
+
+/// `anywhere` also serves a new thread without a project, whose own folder does
+/// not exist yet.
+async fn thread_agent(
+    state: &AppState,
+    conversation_id: Option<&str>,
+    project_id: Option<&str>,
+    chosen: &ConversationProviderOverride,
+    anywhere: bool,
+) -> Result<Option<ThreadAgent>, String> {
     let (config, session, folder) = {
         let store = state.database()?;
         let config = load_config(&store, Some(&state.vault))?;
@@ -636,12 +767,15 @@ pub async fn prepare_provider_turn(
                 .unwrap_or_default(),
             (None, None) => String::new(),
         };
-        let project = crate::workspace_ui::project_at_path(&store, &folder)?;
+        let project = match conversation_id {
+            Some(id) => crate::workspace_ui::thread_project(&store, id, &folder)?,
+            None => crate::workspace_ui::project_at_path(&store, &folder)?,
+        };
         if !config.is_instance_enabled_for_project(
             &chosen.instance_id,
             project.as_ref().map(|p| p.id.as_str()),
         ) {
-            return Ok(());
+            return Ok(None);
         }
         let session = conversation_id
             .map(|id| load_external_session(&store, id, &chosen.instance_id))
@@ -652,31 +786,65 @@ pub async fn prepare_provider_turn(
     let cwd = match (folder.trim(), conversation_id) {
         ("", Some(id)) => own_folder(state, id)?,
         // The folder of a thread without a project is named after the thread.
-        ("", None) => return Ok(()),
+        ("", None) if anywhere => {
+            let shared = state.data_dir.join("agent-workspaces");
+            std::fs::create_dir_all(&shared)
+                .map_err(|e| format!("Could not create chat workspace: {e}"))?;
+            shared
+        }
+        ("", None) => return Ok(None),
         (path, _) => PathBuf::from(path),
     };
     let Some(mut instance) = config.instance(&chosen.instance_id).cloned() else {
-        return Ok(());
+        return Ok(None);
     };
-    let slow = matches!(
-        instance.driver,
-        ProviderDriverKind::Antigravity | ProviderDriverKind::Copilot | ProviderDriverKind::Acp
-    );
-    let Some(driver) = registry().get(instance.driver).filter(|_| slow && cwd.is_dir()) else {
-        return Ok(());
+    let Some(driver) = registry().get(instance.driver).filter(|_| cwd.is_dir()) else {
+        return Ok(None);
     };
     instance.enabled = true;
     apply_choice(&mut instance, chosen);
+    let tools = agent_tools::offered(&*state.database()?, instance.driver);
     let env = {
         let (instance, vault) = (instance.clone(), state.vault.clone());
         tokio::task::spawn_blocking(move || resolve_instance_env(&instance, Some(&vault)))
             .await
             .map_err(|e| format!("Failed resolving provider environment: {e}"))?
     };
-    let invocation =
-        driver.build_cli_invocation(&instance, &env, "", &cwd, session.as_deref())?;
-    prepare_acp_session(&instance, &invocation, session.as_deref());
-    Ok(())
+    Ok(Some(ThreadAgent {
+        driver,
+        instance,
+        env,
+        cwd,
+        session,
+        tools,
+    }))
+}
+
+/// The user can see in the turn that earlier messages went to this agent.
+fn record_handoff(
+    store: &crate::store::Store,
+    conversation_id: &str,
+    run: &str,
+    agent: &str,
+    missed: &handoff::Handoff,
+) -> Result<(), String> {
+    store
+        .append_session_event(&crate::sessions::SessionEvent {
+            id: uuid::Uuid::new_v4().to_string(),
+            conversation_id: conversation_id.to_string(),
+            run_id: Some(run.to_string()),
+            seq: 0,
+            step_id: Some("turn_start".into()),
+            tool_call_id: None,
+            event_type: "context_handoff".into(),
+            payload: json!({
+                "agent":agent,"messages":missed.missed,"included":missed.included,
+                "bytes":missed.text.len()
+            }),
+            ignorable: true,
+            created_at: crate::store::now(),
+        })
+        .map(drop)
 }
 
 /// Execute a chat turn against the resolved provider instance (`instance_id`).
@@ -696,14 +864,14 @@ pub async fn run_provider_turn(
     }
 
     let started = Instant::now();
-    let (config, conv_override, resume_session_id, workspace_path, inline_hint) = {
+    let (config, conv_override, mut resume_session_id, workspace_path, inline_hint, tools, mut missed) = {
         let store = state.database()?;
         let config = load_config(&store, Some(&state.vault))?;
         let conv_override = conversation_override(&store, conversation_id)?;
         let session = load_external_session(&store, conversation_id, instance_id)?;
         let ws = crate::workspace_ui::task_workspace(&store, conversation_id)?
             .unwrap_or(store.workspace_path()?);
-        let project = crate::workspace_ui::project_at_path(&store, &ws)?;
+        let project = crate::workspace_ui::thread_project(&store, conversation_id, &ws)?;
         if !config
             .is_instance_enabled_for_project(instance_id, project.as_ref().map(|p| p.id.as_str()))
         {
@@ -715,9 +883,28 @@ pub async fn run_provider_turn(
         // Agents receive exactly what was typed. Workflow prompts, inlined files
         // and LM Code tool names belong to API models only.
         let hint = crate::knowledge::connected_agent_guidance(&store, conversation_id, content);
-        (config, conv_override, session, ws, hint)
+        let tools = config
+            .instance(instance_id)
+            .is_some_and(|instance| agent_tools::offered(&store, instance.driver));
+        let missed = handoff::build(
+            &store,
+            conversation_id,
+            instance_id,
+            session.as_deref(),
+            None,
+            handoff::FULL,
+            tools,
+            content,
+        )?;
+        (config, conv_override, session, ws, hint, tools, missed)
     };
-    let prompt = crate::knowledge::provider_prompt(content, inline_hint.as_deref());
+    // A command must stay first. What the agent missed then waits for the next message.
+    let mut postponed = false;
+    if missed.is_some() && handoff::is_command(content) {
+        missed = None;
+        postponed = true;
+    }
+    let mut prompt = with_handoff(content, inline_hint.as_deref(), missed.as_ref());
 
     let mut instance = config.instance(instance_id).cloned().ok_or_else(|| {
         format!("Provider instance '{instance_id}' is not configured. Open Settings → Connected agents.")
@@ -760,14 +947,14 @@ pub async fn run_provider_turn(
             .map_err(|e| format!("Failed resolving provider environment: {e}"))?
     };
     super::drivers::codex::select_cli(&mut instance).await;
-    let invocation = driver.build_cli_invocation(
+    let mut invocation = driver.build_cli_invocation(
         &instance,
         &resolved_env,
         &prompt,
         &cwd,
         resume_session_id.as_deref(),
     )?;
-    let _temp_files = TempFiles(invocation.temp_files.clone());
+    let mut temp_files = vec![TempFiles(invocation.temp_files.clone())];
 
     let run_id = format!("run-{}", uuid::Uuid::new_v4());
     if let Some(managed) = &mut managed {
@@ -824,7 +1011,7 @@ pub async fn run_provider_turn(
         // Name the chat from the first request without a second provider call.
         if let Ok(Some(first)) = store.title_generation_prompt(conversation_id, "New conversation") {
             if let Some(title) = crate::conversation_title::normalize_title_prompt(&first)
-                .and_then(|prompt| crate::conversation_title::clean_title(&prompt))
+                .and_then(|prompt| crate::conversation_title::clean_title(&prompt, crate::conversation_title::TITLE_LIMIT))
             {
                 let _ = store.rename_conversation_if_title(conversation_id, "New conversation", &title);
             }
@@ -868,6 +1055,9 @@ pub async fn run_provider_turn(
             ignorable: false,
             created_at: crate::store::now(),
         })?;
+        if let Some(missed) = &missed {
+            record_handoff(&store, conversation_id, &run.id, &label, missed)?;
+        }
         tx.commit().map_err(|error| error.to_string())?;
         (assistant, start_seq)
     };
@@ -892,47 +1082,139 @@ pub async fn run_provider_turn(
     let eff_effort =
         (!instance.reasoning_effort.trim().is_empty()).then_some(instance.reasoning_effort.trim());
 
-    macro_rules! context {
-        ($invocation:expr, $session:expr) => {
-            NativeTurnContext {
-                state,
-                instance: &instance,
-                invocation: $invocation,
-                cwd: &cwd,
-                conversation_id,
-                prompt: &prompt,
-                model: eff_model,
-                effort: eff_effort,
-                approval_mode: &instance.approval_mode,
-                resume_session_id: $session,
-                run: &run,
-                assistant_id: &assistant.id,
-                channel,
-                cancellation: &mut *cancellation,
-                seq: &mut seq,
-            }
-        };
-    }
+    let caller = Host::current().filter(|_| tools).map(|host| Caller {
+        host,
+        parent: crate::delegation::parent_for_agent(conversation_id, &run.id, &cwd, &instance),
+    });
+    // ACP agents get the tools with their session. Others get them at launch.
+    let ticket = match (&caller, instance.driver) {
+        (Some(_), ProviderDriverKind::Claude | ProviderDriverKind::Codex) => agent_tools::issue().await,
+        _ => None,
+    };
+    let _seat = ticket
+        .as_ref()
+        .zip(caller.clone())
+        .map(|(ticket, caller)| ticket.seat(caller));
+    let equip = |invocation: &mut CliInvocation| {
+        if let Some(ticket) = &ticket {
+            invocation.env_vars.extend(ticket.environment());
+            invocation.args.extend(match instance.driver {
+                ProviderDriverKind::Claude => ticket.claude(),
+                _ => ticket.codex(),
+            });
+        }
+    };
+    equip(&mut invocation);
 
-    let native_result = {
-        let native = driver.run_native_turn(context!(&invocation, resume_session_id.as_deref()));
-        match native {
+    let mut restarted = false;
+    let result = loop {
+        macro_rules! context {
+            () => {
+                NativeTurnContext {
+                    state,
+                    instance: &instance,
+                    invocation: &invocation,
+                    cwd: &cwd,
+                    conversation_id,
+                    prompt: &prompt,
+                    model: eff_model,
+                    effort: eff_effort,
+                    approval_mode: &instance.approval_mode,
+                    resume_session_id: resume_session_id.as_deref(),
+                    run: &run,
+                    assistant_id: &assistant.id,
+                    channel,
+                    cancellation: &mut *cancellation,
+                    seq: &mut seq,
+                    caller: caller.clone(),
+                }
+            };
+        }
+        let native = match driver.run_native_turn(context!()) {
             Some(turn) => Some(turn.await),
             None => None,
+        };
+        let result = match native {
+            Some(result) => result,
+            None => execute_cli_attempt(driver, context!()).await,
+        };
+
+        // A session that expired or is full cannot take the message. A new one
+        // can, because the thread goes with it. This happens once, and only
+        // while the agent has not done anything.
+        let failure = match &result {
+            Err(message) => Some(message.as_str()),
+            Ok(turn) if !turn.cancelled && turn.answer.trim().is_empty() => turn.error.as_deref(),
+            Ok(_) => None,
+        };
+        let stale = failure.is_some_and(looks_like_stale_session_error);
+        let full = failure.is_some_and(crate::chat::is_context_overflow_error);
+        if restarted
+            || !(stale || full)
+            || resume_session_id.is_none()
+            || postponed
+            || handoff::is_command(content)
+            || *cancellation.borrow()
+            || has_steps(state, &run.id)
+        {
+            break result;
         }
-    };
-    let jsonl_agent = native_result.is_none();
-    let result = match native_result {
-        Some(result) => result,
-        None => {
-            execute_cli_attempt(
-                driver,
-                context!(&invocation, resume_session_id.as_deref()),
+        restarted = true;
+        let fresh = {
+            let store = state.database()?;
+            let sent = store.turn_user_message_id(&assistant.id).ok();
+            handoff::build(
+                &store,
+                conversation_id,
+                &instance.id,
+                None,
+                sent.as_deref(),
+                if full { handoff::TIGHT } else { handoff::FULL },
+                tools,
+                content,
             )
-            .await
+        };
+        let fresh = match fresh {
+            Ok(fresh) => fresh,
+            Err(_) => break result,
+        };
+        let fresh_prompt = with_handoff(content, inline_hint.as_deref(), fresh.as_ref());
+        // An organization's rules apply to everything that is sent.
+        if crate::enterprise::agent::correction(&run.id, &fresh_prompt).await.is_err() {
+            break result;
+        }
+        let Ok(mut next) = driver.build_cli_invocation(&instance, &resolved_env, &fresh_prompt, &cwd, None)
+        else {
+            break result;
+        };
+        equip(&mut next);
+        temp_files.push(TempFiles(next.temp_files.clone()));
+        if stale {
+            if let Ok(store) = state.database() {
+                let _ = save_external_session(&store, conversation_id, &instance.id, None);
+            }
+        }
+        invocation = next;
+        prompt = fresh_prompt;
+        resume_session_id = None;
+        let mut notice = ChatEvent::progress(
+            &run.id,
+            "external_harness",
+            &assistant.id,
+            &format!("Starting fresh {label} session…"),
+            None,
+        );
+        notice.notice = Some(if full {
+            format!("{label} ran out of context. It continues in a new session with a shorter history of this thread.")
+        } else {
+            format!("Previous {label} session expired; started a fresh session with this thread's history.")
+        });
+        let _ = channel.send(notice);
+        if let (Some(fresh), Ok(store)) = (&fresh, state.database()) {
+            let _ = record_handoff(&store, conversation_id, &run.id, &label, fresh);
         }
     };
-    let mut attempt = match result {
+    let attempt = match result {
         Ok(result) => result,
         Err(_) if *cancellation.borrow() => ProtocolTurnResult {
             usage: Vec::new(),
@@ -944,51 +1226,30 @@ pub async fn run_provider_turn(
         },
         Err(message) => {
             turn_guard.disarm();
+            crate::delegation::parent_ended(state, &run.id, false);
             finalize_external_failure(state, &mut run, &assistant.id, "", "", &message);
             return Err(message);
         }
     };
-
-    // Automatic stale-session recovery: clear expired external session ID and retry once fresh.
-    if jsonl_agent
-        && !attempt.cancelled
-        && attempt.answer.trim().is_empty()
-        && resume_session_id.is_some()
-        && attempt
-            .error
-            .as_deref()
-            .is_some_and(looks_like_stale_session_error)
-    {
+    // The session now knows the thread up to here. When it is unclear whether the
+    // message arrived, the next turn repeats it instead of losing it.
+    let arrived = (!attempt.cancelled && attempt.error.is_none())
+        || !attempt.answer.trim().is_empty()
+        || !attempt.reasoning.trim().is_empty()
+        || has_steps(state, &run.id);
+    if let Some(session) = attempt.session_id.as_deref().filter(|_| arrived && !postponed) {
         if let Ok(store) = state.database() {
-            let _ = save_external_session(&store, conversation_id, &instance.id, None);
-        }
-        if let Ok(fresh_invocation) =
-            driver.build_cli_invocation(&instance, &resolved_env, &prompt, &cwd, None)
-        {
-            let _temp_files = TempFiles(fresh_invocation.temp_files.clone());
-            let mut notice = ChatEvent::progress(
-                &run.id,
-                "external_harness",
-                &assistant.id,
-                &format!("Starting fresh {label} session…"),
-                None,
-            );
-            notice.notice = Some(format!(
-                "Previous {label} session expired; started a fresh session."
-            ));
-            let _ = channel.send(notice);
-            match execute_cli_attempt(driver, context!(&fresh_invocation, None)).await {
-                Ok(retry) => attempt = retry,
-                Err(error) => attempt.error = Some(error),
-            }
+            let _ = handoff::mark_seen(&store, conversation_id, &instance.id, session, &assistant.id);
         }
     }
+    crate::delegation::parent_ended(state, &run.id, attempt.cancelled);
 
     if let Some(managed) = managed {
         let ok = !attempt.cancelled && attempt.error.is_none();
         managed.finish(&attempt.usage, ok);
     }
-    if !attempt.usage.is_empty() {
+    let had_usage = !attempt.usage.is_empty();
+    {
         let metrics = crate::inference::ResponseMetrics {
             model: model_label,
             total_ms: started.elapsed().as_secs_f64() * 1000.0,
@@ -1003,10 +1264,9 @@ pub async fn run_provider_turn(
                 .collect(),
             ..Default::default()
         };
-        if let Err(error) = state
-            .database()
-            .and_then(|db| db.save_message_metrics(&assistant.id, &metrics))
-        {
+        crate::telemetry::answered(instance.driver.id(), !attempt.cancelled && attempt.error.is_none(), &metrics);
+        let saved = if had_usage { state.database().and_then(|db| db.save_message_metrics(&assistant.id, &metrics)) } else { Ok(()) };
+        if let Err(error) = saved {
             eprintln!("Failed saving external usage: {error}");
         }
     }
@@ -1150,6 +1410,7 @@ impl Drop for ProviderTurnGuard<'_> {
         if !self.armed {
             return;
         }
+        crate::delegation::parent_ended(self.state, &self.run.id, true);
         self.run.status = RunState::Cancelled;
         self.run.updated_at = crate::store::now();
         self.run.error = Some("Provider turn interrupted before settlement.".into());

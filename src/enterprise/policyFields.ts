@@ -66,7 +66,7 @@ export const SECTIONS: Section[] = [
     { path: 'attachments.files', label: 'File attachments', kind: 'choice', options: EFFECTS },
   ] },
   { id: 'agents', title: 'Connected agents', note: 'Agents such as Claude Code and Codex talk to their own service. LM Code can choose their mode but cannot read their traffic.', settings: [
-    { path: 'agents.allowed', label: 'Approved agents', kind: 'allowlist', help: 'Such as claude, codex, grok, copilot or opencode.' },
+    { path: 'agents.allowed', label: 'Approved agents', kind: 'allowlist', help: 'Such as claude, codex, grok, copilot, cursor, opencode or acp.' },
     { path: 'agents.blocked', label: 'Blocked agents', kind: 'list' },
     { path: 'agents.maxApprovalMode', label: 'Highest approval mode', kind: 'choice', options: AGENT_MODES },
     { path: 'agents.acceptUnenforced', label: 'Agents allowed without content inspection', kind: 'list', help: 'Only needed when this or another policy inspects content. Your organization accepts that LM Code cannot check what these agents send.' },

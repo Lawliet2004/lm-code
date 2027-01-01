@@ -11,6 +11,7 @@ import type {
   ProviderHubConfig,
   ProviderInstanceStatus,
 } from '../../lib/types';
+import { OptionSelect } from '../../components/ui/OptionSelect';
 
 export interface DefaultProviderControlProps {
   config: ProviderHubConfig;
@@ -72,12 +73,12 @@ export function DefaultProviderControl({
   const builtInValue = encodeBuiltInModelOption(preferredModel);
 
   const providerSelect = (
-    <select
+    <OptionSelect
       id="default-provider-select"
-      aria-label="Default provider"
+      label="Default provider"
       value={summary.instanceId}
       disabled={disabled}
-      onChange={e => void onSelectDefaultProvider(e.target.value)}
+      onChange={e => void onSelectDefaultProvider(e)}
     >
       {config.instances.map(inst => {
         const st = statuses.find(s => s.instanceId === inst.id);
@@ -102,18 +103,18 @@ export function DefaultProviderControl({
         );
       })}
       <option value="lmcode">LM Code (API providers)</option>
-    </select>
+    </OptionSelect>
   );
 
   const modelSelect = summary.isBuiltIn ? (
     onSelectDefaultBuiltInModel ? (
-      <select
+      <OptionSelect
         id="default-model-select"
-        aria-label="Default model"
+        label="Default model"
         value={builtInValue}
         disabled={disabled}
         onChange={e =>
-          void onSelectDefaultBuiltInModel(decodeBuiltInModelOption(e.target.value))
+          void onSelectDefaultBuiltInModel(decodeBuiltInModelOption(e))
         }
       >
         {!preferredModel?.providerId && <option disabled value={builtInValue}>Choose a model</option>}
@@ -122,16 +123,16 @@ export function DefaultProviderControl({
             {opt.label}
           </option>
         ))}
-      </select>
+      </OptionSelect>
     ) : null
   ) : (
-    <select
+    <OptionSelect
       id="default-model-select"
-      aria-label="Default model"
+      label="Default model"
       value={configuredExternalModel}
       disabled={disabled || !!activeExternalStatus?.verification || (externalModels.length === 0 && !configuredExternalModel)}
       onChange={e =>
-        void onSelectDefaultExternalModel(summary.instanceId, e.target.value)
+        void onSelectDefaultExternalModel(summary.instanceId, e)
       }
     >
       <option value="">
@@ -147,7 +148,7 @@ export function DefaultProviderControl({
       {hasMissingConfiguredExternal && (
         <option value={configuredExternalModel}>{configuredExternalModel}</option>
       )}
-    </select>
+    </OptionSelect>
   );
 
   if (variant === 'banner') {

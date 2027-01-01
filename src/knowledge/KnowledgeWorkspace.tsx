@@ -1,3 +1,4 @@
+import { formatDateTime } from '../lib/clock';
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { Bookmark, GraduationCap, Trash2 } from 'lucide-react';
 import { api, nativeAvailable } from '../lib/api';
@@ -151,7 +152,7 @@ export function KnowledgeWorkspace({ onStartInChat }: { onStartInChat: (prompt: 
                         <strong>{art.title}</strong>
                         <span className="kw-badge">v{art.version ?? 1}</span>
                       </div>
-                      <small>Updated {new Date(art.updatedAt).toLocaleString()}</small>
+                      <small>Updated {formatDateTime(art.updatedAt)}</small>
                     </div>
                     <div className="kw-subtoolbar-group">
                       <button
@@ -234,7 +235,7 @@ export function KnowledgeWorkspace({ onStartInChat }: { onStartInChat: (prompt: 
                         : row.score !== null
                           ? `Score: ${Math.round(row.score)}% (${row.mastered}/${row.total ?? 0})`
                           : 'In progress'}{' '}
-                      {row.updatedAt > 0 && `· Updated ${new Date(row.updatedAt).toLocaleString()}`}
+                      {row.updatedAt > 0 && `· Updated ${formatDateTime(row.updatedAt)}`}
                     </small>
                   </div>
                 </div>

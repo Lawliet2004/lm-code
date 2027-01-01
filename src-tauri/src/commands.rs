@@ -151,6 +151,9 @@ pub async fn save_provider(
     if saved_key && !same_endpoint && draft.api_key.is_none() {
         return Err(providers::NEW_ENDPOINT_KEY.into());
     }
+    if let Some(key) = &draft.api_key {
+        crate::secret_refs::check(key)?;
+    }
     let has_api_key = draft.api_key.is_some() || saved_key;
     if providers::requires_api_key(&draft.api_format, &base_url) && !has_api_key {
         return Err(
@@ -266,7 +269,7 @@ async fn resolve_provider_key(
             provider,
             state
                 .vault
-                .load_blocking(&providers::credential_id(&provider.id))
+                .open_blocking(&providers::credential_id(&provider.id))
                 .await?,
         )
     }
@@ -334,7 +337,7 @@ async fn draft_connection(
             let saved_key = if draft.api_key.is_none() {
                 state
                     .vault
-                    .load_blocking(&providers::credential_id(id))
+                    .open_blocking(&providers::credential_id(id))
                     .await?
             } else {
                 None
@@ -343,6 +346,7 @@ async fn draft_connection(
         }
         None => draft.api_key.clone().unwrap_or_default(),
     };
+    let key = crate::secret_refs::open_typed(&key).await?;
     let mut provider = providers::connection_from_draft(draft)?;
     provider.has_api_key = !key.is_empty();
     Ok((provider, key))
@@ -582,6 +586,15 @@ pub async fn delete_conversations(
     delete_selected(&app, &state, ids).await
 }
 
+/// Upkeep deletes threads the same way a person does. Returns how many are gone.
+pub(crate) async fn delete_quietly(app: &AppHandle, ids: Vec<String>) -> Result<usize, String> {
+    let result = delete_selected(app, &app.state::<AppState>(), ids).await?;
+    match result.error {
+        Some(error) if result.deleted.is_empty() => Err(error),
+        _ => Ok(result.deleted.len()),
+    }
+}
+
 // Keep the existing stop-at-first-blocked-chat behavior. Hold every guard
 // through the shared commit, without holding SQLite across an await.
 async fn delete_selected(
@@ -593,7 +606,16 @@ async fn delete_selected(
     let mut guards = Vec::new();
     let mut deleted = Vec::new();
     let mut error = None;
-    for id in ids {
+    // Threads of delegated tasks belong to the thread that gave them away.
+    let mut all = Vec::new();
+    {
+        let store = state.database()?;
+        for id in ids {
+            all.extend(store.delegated_threads(&id)?);
+            all.push(id);
+        }
+    }
+    for id in all {
         if !seen.insert(id.clone()) {
             continue;
         }
@@ -626,6 +648,16 @@ async fn delete_selected(
         tokio::task::spawn_blocking(move || {
             if let Ok(store) = crate::store::Store::open_secondary(&db_path) {
                 store.cleanup_deleted_chats();
+            }
+        });
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let state = app.state::<AppState>();
+            let wanted = state.database().and_then(|store| crate::worktrees::settings(&store)).is_ok_and(|s| s.cleanup.deleted_threads);
+            if wanted {
+                if let Err(error) = crate::worktrees::sweep(&state, true).await {
+                    eprintln!("Could not clean up worktrees: {error}");
+                }
             }
         });
     }

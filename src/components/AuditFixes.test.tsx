@@ -43,7 +43,9 @@ import { PluginSettings } from './PluginSettings';
 import { Skills } from './Skills';
 import { ThreadDetails } from './ThreadDetails';
 import { CanvasPanel } from './CanvasPanel';
-import { KeybindingsSettings, MaintenanceSettings, SnapshotsSettings } from './WorkspaceFeatureSettings';
+import { MaintenanceSettings } from './MaintenanceSettings';
+import { SnapshotsSettings } from './SnapshotsSettings';
+import { KeybindingsSettings } from './KeybindingsSettings';
 
 describe('audit remediation regressions', () => {
   beforeEach(() => {
@@ -121,9 +123,9 @@ describe('audit remediation regressions', () => {
     );
     expect(await screen.findByText('Response presentation')).toBeInTheDocument();
     const select = screen.getByRole('combobox', { name: 'Response presentation' });
-    expect(select).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: 'Visual' })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: 'Text' })).toBeInTheDocument();
+    await userEvent.click(select);
+    expect(screen.getByRole('option', { name: /^Visual/ })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /^Text only/ })).toBeInTheDocument();
   });
 
   it('exposes Apply revert and Discard when a snapshot revert is staged', async () => {
@@ -154,8 +156,8 @@ describe('audit remediation regressions', () => {
     });
 
     render(<SnapshotsSettings conversationId="conv-1" />);
-    const applyButton = await screen.findByRole('button', { name: 'Apply revert' });
-    expect(screen.getByRole('button', { name: 'Discard' })).toBeInTheDocument();
+    const applyButton = await screen.findByRole('button', { name: 'Restore' });
+    expect(screen.getByRole('button', { name: 'Keep the files' })).toBeInTheDocument();
     await userEvent.click(applyButton);
     await waitFor(() => expect(apiMocks.commitRevert).toHaveBeenCalledWith('stage-1'));
   });
@@ -172,21 +174,23 @@ describe('audit remediation regressions', () => {
         />
       </>,
     );
-    expect(screen.getByText('Ctrl / ⌘ + Shift + P')).toBeInTheDocument();
-    expect(screen.getByText('Alt + Shift + V')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Clear cache' }));
+    expect(screen.getByRole('button', { name: 'Change Ctrl+Shift+P for Open the command palette' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Change Alt+Shift+V for Start or stop Live Voice' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Reset layout' }));
+    expect(window.localStorage.getItem('lmcode-git-settings')).not.toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Reset it' }));
     expect(window.localStorage.getItem('lmcode-git-settings')).toBeNull();
   });
 
   it('describes Enter by the send and follow-up settings in use', async () => {
     render(<KeybindingsSettings />);
-    const enter = () => screen.getByText('Enter', { selector: 'kbd' }).closest('.preference-row')!;
-    const modified = () => screen.getByText('Ctrl / ⌘ + Enter', { selector: 'kbd' }).closest('.preference-row')!;
-    expect(enter()).toHaveTextContent('Send message, or steer a running response');
-    expect(modified()).toHaveTextContent('Send message, or queue a follow-up while a response runs');
+    const enter = () => screen.getByRole('img', { name: 'Enter' }).closest('.preference-row')!;
+    const modified = () => screen.getByRole('img', { name: 'Ctrl+Enter' }).closest('.preference-row')!;
+    expect(enter()).toHaveTextContent('Send, or steer a running response');
+    expect(modified()).toHaveTextContent('Send, or queue a follow-up');
     act(() => { updateChatSettings({ sendShortcut: 'modEnter', followUpBehavior: 'queue' }); });
-    expect(enter()).toHaveTextContent('Insert newline, or queue a follow-up while a response runs');
-    expect(modified()).toHaveTextContent('Send message, or steer a running response');
+    expect(enter()).toHaveTextContent('New line, or queue a follow-up');
+    expect(modified()).toHaveTextContent('Send, or steer a running response');
   });
 
   it('allows deleting broken plugins and preserves quoted command arguments with spaces', async () => {
@@ -240,8 +244,8 @@ describe('audit remediation regressions', () => {
     apiMocks.removeLocalConnector.mockResolvedValue(undefined);
 
     render(<Connectors />);
-    const summary = await screen.findByText('My Local MCP');
-    await userEvent.click(summary);
+    await userEvent.click(await screen.findByRole('button', { name: 'Actions for My Local MCP' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Remove' }));
     await userEvent.click(screen.getByRole('button', { name: 'Remove server' }));
     expect(apiMocks.removeLocalConnector).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole('button', { name: 'Confirm remove' }));
@@ -256,9 +260,7 @@ describe('audit remediation regressions', () => {
     apiMocks.skillUpdateStatus.mockResolvedValue({ catalogRevision: 'abc', installedRevision: 'abc', intact: true, updateAvailable: false });
 
     render(<Skills />);
-    const summary = await screen.findByText('Demo Skill');
-    await userEvent.click(summary);
-    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Install Demo skill' }));
     await waitFor(() => expect(apiMocks.skillUpdateStatus).toHaveBeenCalledWith('demo-skill'));
   });
 

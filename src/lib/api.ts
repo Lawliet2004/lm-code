@@ -5,7 +5,7 @@ import { notifyThreadAgentChanged } from './threadAgentEvents';
 import { listen } from '@tauri-apps/api/event';
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import type {
-  Project, TaskMeta, WorkspaceIndex, ProviderHubSnapshot, ProviderInstanceStatus,
+  AgentCommand, Project, TaskMeta, WorkspaceIndex, ProviderHubSnapshot, ProviderInstanceStatus,
   ArtifactRecord,
   Bootstrap,
   ChatEvent,
@@ -34,6 +34,7 @@ import type {
   RemoteModel,
   ProviderTestResult,
   PermissionRuleView,
+  AccessMode,
   SnapshotView,
   StagedRevertView,
   RevertReportView,
@@ -133,9 +134,29 @@ export type DroppedPathItem =
   | { kind: 'image'; path: string; name: string; size: number; mimeType: string; imageUrl: string }
   | { kind: 'media'; path: string; name: string; size: number; mimeType: string; mediaUrl: string }
   | { kind: 'text'; path: string; name: string; size: number; content: string }
+  | { kind: 'reference'; path: string; name: string; size: number; mediaKind: MediaKind }
   | { kind: 'error'; path: string; name: string; message: string };
 export interface EditorDocument { content: string; sha256: string }
 export interface MediaDocument { mimeType: string; base64: string; sizeBytes: number; sha256: string; totalPages?: number; encrypted?: boolean }
+export type MediaKind = 'image' | 'video' | 'audio';
+export interface MediaDetails {
+  duration?: number | null; width?: number | null; height?: number | null; fps?: number | null;
+  videoCodec?: string | null; audioCodec?: string | null; channels?: number | null; sampleRate?: number | null; bitRate?: number | null;
+}
+export interface OpenedMedia { url: string; kind: MediaKind; mimeType: string; format: string; sizeBytes: number; details: MediaDetails; /** FFmpeg is available for frames, exports and preview copies. */ tools: boolean }
+export interface MediaItem { path: string; kind: MediaKind; size: number; modified: number; sequence?: number }
+export interface MediaSpan { start: number; end: number }
+export type MediaFill = 'crop' | 'blur' | 'fit';
+export type MediaExport =
+  | { action: 'clip'; span: MediaSpan; exact: boolean }
+  | { action: 'frame'; time: number }
+  | { action: 'audio'; format: 'wav' | 'mp3' | 'm4a'; span?: MediaSpan }
+  | { action: 'gif'; span: MediaSpan; width: number }
+  | { action: 'compress'; height: number; span?: MediaSpan }
+  | { action: 'reframe'; width: number; height: number; fill: MediaFill; span?: MediaSpan }
+  | { action: 'loudness' }
+  | { action: 'image'; width?: number; height?: number; fill: MediaFill; format: 'png' | 'jpg' | 'webp' };
+export interface MediaLoudness { integrated: number; peak: number; range: number }
 export interface PreviewTextRun { text: string; bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean; code?: boolean }
 export type PreviewDocBlock =
   | { kind: 'heading'; level: number; text: string; runs?: PreviewTextRun[] }
@@ -172,6 +193,24 @@ export interface LocalServerConfig {
   workingDirectory: string;
   environment: Record<string, string>;
 }
+export interface RemoteServerConfig { id: string; name: string; url: string; auth: import('./mcpImport').McpAuth }
+/** What a paired device may do. Each one includes the ones before it. */
+export type SharingScope = 'read' | 'suggest' | 'write' | 'approve';
+/** What a guest would like to see sent into a thread. */
+export interface GuestSuggestion { id: string; thread: string; from: string; text: string; at: number }
+export interface TailscaleState { installed: boolean; running?: boolean; address?: string | null }
+export interface SharingState {
+  on: boolean; network: boolean; port: number; listening: boolean; error: string | null;
+  /** New devices wait for a yes on this computer. */
+  confirm?: boolean;
+  addresses: { url: string; kind: 'https' | 'here' | 'network' | 'tailscale' }[];
+  /** A guest sees `only` one thread, `until` a time. */
+  sessions: { id: string; name: string; scope: SharingScope; createdAt: number; lastSeen: number; only?: string | null; until?: number | null; title?: string | null; waiting?: boolean; app?: boolean }[];
+  push?: { address: string; always: boolean; devices: string[]; problem: string | null };
+}
+
+/** A page being recorded has `seconds`. When it is over there is a video, or a reason. */
+export interface BrowserRecording { label: string; seconds?: number; saved?: { path: string; seconds: number; bytes: number }; error?: string }
 export const api = {
   stashPrompt: (prompt: PromptDraft) => invoke<void>('stash_prompt', { prompt }),
   listStashedPrompts: () => invoke<PromptSummary[]>('list_stashed_prompts'),
@@ -179,16 +218,41 @@ export const api = {
   deleteStashedPrompt: (id: string) => invoke<void>('delete_stashed_prompt', { id }),
   connectorTask: (action:string,server?:string,id?:string) =>
     invoke<unknown>('connector_task',{action,server,id}),
-  scheduledTasks: (action:string,id?:string,task?:import('./scheduledTasks').ScheduledTask | { step: number }) =>
-    invoke<import('../hooks/useScheduler').SchedulerState>('scheduled_tasks',{action,id,task}),
+  scheduledTasks: (action: string, id?: string, task?: unknown) =>
+    invoke<import('../hooks/useScheduler').SchedulerState>('scheduled_tasks', { action, id, task }),
+  /** The next times of a schedule, or why it cannot be used. */
+  previewSchedule: (schedule: import('./scheduledTasks').TaskSchedule) => invoke<number[]>('scheduled_tasks', { action: 'preview', task: schedule }),
+  taskDeliveries: (id: string) => invoke<import('./scheduledTasks').TaskDelivery[]>('scheduled_tasks', { action: 'deliveries', id }),
   onScheduler: async (refresh:()=>void, fail:(error:string)=>void) => {
     const off=await listen('scheduler-changed',refresh);
     const error=await listen<string>('scheduler-error',e=>fail(e.payload));
     return ()=>{off();error();};
   },
-  onQuitRequested: (handler: () => void) => listen('lmcode://quit-requested', handler),
-  finishQuit: () => invoke<void>('finish_quit'),
-  hideToTray: () => invoke<boolean>('hide_to_tray'),
+  onQuitRequested: (handler: (restart: boolean) => void) => listen<boolean | null>('lmcode://quit-requested', event => handler(event?.payload === true)),
+  finishQuit: (restart?: boolean) => invoke<void>('finish_quit', restart ? { restart } : undefined),
+  quitApp: () => invoke<void>('quit_app'),
+  takePromptLink: () => invoke<string | null>('take_prompt_link'),
+  onPromptLink: (handler: () => void) => listen('lmcode://prompt-link', () => handler()),
+  restartApp: () => invoke<void>('restart_app'),
+  sharing: (action: string, input?: Record<string, unknown>) => invoke<SharingState>('sharing', { action, input }),
+  /** The code of a pairing link. It is shown once and works once. */
+  /** With a thread the link is for a guest, who sees only that. */
+  sharingInvite: (scope: SharingScope, guest?: { thread: string; hours: number; name: string }) => invoke<{ code: string; until: number }>('sharing', { action: 'invite', input: { scope, ...guest } }),
+  guestSuggestions: () => invoke<GuestSuggestion[]>('sharing', { action: 'suggestions' }),
+  tailscale: (action: 'tailscale' | 'tailscaleOn' | 'tailscaleOff') => invoke<TailscaleState>('sharing_outside', { action }),
+  /** Ends when everything was read. Without a text it stops. */
+  readAloud: (text?: string) => invoke<void>('read_aloud', { text }),
+  tunnels: (action: string, id?: string, wish?: import('./tunnels').TunnelWish) => invoke<import('./tunnels').Tunnel[]>('tunnels', { action, id, wish }),
+  onTunnelsChanged: (handler: () => void) => listen('tunnels-changed', handler),
+  testMessage: () => invoke<void>('sharing_outside', { action: 'testMessage' }),
+  onSharingChanged: (handler: () => void) => listen('sharing-changed', handler),
+  onThreadsChanged: (handler: () => void) => listen('threads-changed', handler),
+  openExternal: async (url: string) => (await import('@tauri-apps/plugin-opener')).openUrl(url),
+  environmentInfo: () => invoke<import('./types').EnvironmentInfo>('environment_info'),
+  environmentTools: () => invoke<import('./types').EnvironmentTool[]>('environment_tools'),
+  saveEnvironment: (shellPath: boolean, extra: string[]) => invoke<import('./types').EnvironmentInfo>('save_environment', { shellPath, extra }),
+  /** Without `asked` this follows the settings. Returns whether the window went to the tray. */
+  hideToTray: (asked = false) => invoke<boolean>('hide_to_tray', { asked }),
   getOwnedProcess: (conversationId: string, id: string, cursor: number) => invoke<import('./ownedProcess').ProcessSnapshot>('get_owned_process', { conversationId, id, cursor }),
   stopOwnedProcess: (conversationId: string, id: string) => invoke<import('./ownedProcess').ProcessSnapshot>('stop_owned_process', { conversationId, id }),
   rejectPresentation: (conversationId:string,messageId:string,program:string) => invoke<void>('reject_presentation',{conversationId,messageId,program}),
@@ -210,17 +274,45 @@ export const api = {
     if (deleteIds?.length) clearConversationCache(deleteIds);
     return index;
   },
-  snoozeThread: (id: string, until: number | null, wake = false) =>
-    invoke<WorkspaceIndex>('snooze_thread', { id, until, wake }),
+  /** Archive, settle, snooze, pin or trash any number of threads at once. */
+  moveThreads: (ids: readonly string[], step: import('./types').ThreadStep) => invoke<import('./types').ThreadsMoved>('move_threads', { ids, step }),
   saveTaskMeta: (id: string, meta: TaskMeta) => invoke<WorkspaceIndex>('save_task_meta', { id, meta }),
   workspaceInspect: (path: string, directory: boolean, root?: string) => invoke<{ entries?: {name: string; kind: string}[]; content?: string; truncated?: boolean; totalLines?: number; workspaceId?: string; root?: string }>('workspace_inspect', { path, directory, root }),
   workspaceSearch: (query: string, root?: string) => invoke<{ results: { path: string; kind: string }[]; truncated: boolean; truncation?: 'result' | 'scan' | 'depth' | null; workspaceId?: string; root?: string }>('workspace_search', { query, root }),
   workspaceGit: (branch?: string, root?: string) => invoke<import('./types').GitReview>('workspace_git', { branch, root }),
-  workspaceGitAction: <T = import('./types').GitReview>(root: string, request: import('./types').GitAction) => invoke<T>('workspace_git_action', { root, request }),
+  /** `tracker` sends an issue action to a connected Linear team or Jira project instead of the repository's host. */
+  workspaceGitAction: <T = import('./types').GitReview>(root: string, request: import('./types').GitAction, tracker?: string) => invoke<T>('workspace_git_action', { root, request, tracker }),
+  sourceConnections: <T = import('./types').HostConnections>(request:
+    | { action: 'list' }
+    | { action: 'connect'; kind: string; url: string; login: string; token: string }
+    | { action: 'disconnect' | 'check' | 'scopes'; id: string }
+    | { action: 'bind'; root: string; id: string; scope: string }
+    | { action: 'unbind'; root: string; id: string }
+    | { action: 'owners'; kind: string; id?: string }) => invoke<T>('source_connections', { request }),
+  repositoryPublish: (root: string, request: { kind: string; connection?: string; owner: string; name: string; private: boolean; ssh?: boolean }) =>
+    invoke<{ url: string; remote: string }>('repository_publish', { root, request }),
+  repositoryClone: (id: string, url: string, parent: string, name?: string, hostFolders?: boolean) => invoke<{ path: string }>('repository_clone', { id, url, parent, name, hostFolders }),
+  onCloneProgress: (handler: (event: { id: string; phase: string; percent?: number | null }) => void) =>
+    listen<{ id: string; phase: string; percent?: number | null }>('repository-clone', event => handler(event.payload)),
+  repositoryCloneCancel: (id: string) => invoke<void>('repository_clone_cancel', { id }),
   editorRead: (root: string, path: string) => invoke<EditorDocument>('editor_read', { root, path }),
   editorReadMedia: (root: string, path: string) => invoke<MediaDocument>('editor_read_media', { root, path }),
   editorReadPdfText: (root: string, path: string, page?: number, count?: number) => invoke<PdfTextResult>('editor_read_pdf_text', { root, path, page, count }),
   editorPreviewFile: (root: string, path: string, allowConverter?: boolean) => invoke<FilePreviewPayload>('editor_preview_file', { root, path, allowConverter }),
+  mediaOpen: (root: string, path: string) => invoke<OpenedMedia>('media_open', { root, path }),
+  mediaPreview: (root: string, path: string, jobId: string) => invoke<string>('media_preview', { root, path, jobId }),
+  mediaCancel: (jobId: string) => invoke<void>('media_cancel', { jobId }),
+  mediaThumbnail: (root: string, path: string, size: number) => invoke<string>('media_thumbnail', { root, path, size }),
+  mediaStrip: (root: string, path: string) => invoke<{ image: string; frames: number }>('media_strip', { root, path }),
+  mediaFrame: (root: string, path: string, time: number) => invoke<string>('media_frame', { root, path, time }),
+  mediaLoudness: (root: string, path: string, jobId: string) => invoke<MediaLoudness>('media_loudness', { root, path, jobId }),
+  mediaExport: (root: string, path: string, jobId: string, request: MediaExport) => invoke<string>('media_export', { root, path, jobId, request }),
+  mediaSaveEdit: (root: string, path: string, dataUrl: string) => invoke<string>('media_save_edit', { root, path, dataUrl }),
+  mediaLibrary: (root: string) => invoke<{ items: MediaItem[]; truncated: boolean }>('media_library', { root }),
+  mediaLookup: (root: string, paths: string[], since: number) => invoke<MediaItem[]>('media_lookup', { root, paths, since }),
+  /** Progress of a preview, measurement or export, from 0 to 1. */
+  onMediaProgress: (jobId: string, handler: (done: number) => void) =>
+    listen<{ job: string; done: number }>('media-progress', event => { if (event.payload.job === jobId) handler(event.payload.done); }),
   editorSave: (root: string, path: string, content: string, expectedSha256: string) => invoke<EditorDocument>('editor_save', { root, path, content, expectedSha256 }),
   editorMutate: (root: string, mutation: EditorMutation) => invoke<string>('editor_mutate', { root, mutation }),
   registerHtmlPreview: (html: string) => invoke<{ id: string; url: string }>('register_html_preview', { html }),
@@ -241,7 +333,13 @@ export const api = {
   terminalInput,
   terminalResize: (id: string, cols: number, rows: number) => invoke<void>('terminal_resize', { id, cols, rows }),
   terminalClose: (id: string) => invoke<void>('terminal_close', { id }),
-  browserShow: (label: string, x: number, y: number, width: number, height: number) => invoke<void>('browser_show', { label, x, y, width, height }),
+  browserShow: (label: string, x: number, y: number, width: number, height: number, opening?: { profile: string; scheme: string }) =>
+    invoke<void>('browser_show', { label, x, y, width, height, opening }),
+  browserSetScheme: (label: string, scheme: string) => invoke<void>('browser_set_scheme', { label, scheme }),
+  browserProfiles: (action: 'list' | 'add' | 'rename' | 'clear' | 'delete', id?: string, name?: string) =>
+    invoke<import('./types').BrowserProfile[]>('browser_profiles', { action, id, name }),
+  browserClearShared: (cookies: boolean, cache: boolean) => invoke<void>('browser_clear_shared', { cookies, cache }),
+  devServers: (root?: string) => invoke<import('./types').DevServer[]>('dev_servers', { root }),
   browserHide: (label: string) => invoke<void>('browser_hide', { label }),
   browserClose: (label: string) => invoke<void>('browser_close', { label }),
   browserNavigate: (label: string, url: string) => invoke<void>('browser_navigate', { label, url }),
@@ -249,6 +347,7 @@ export const api = {
   browserGoBack: (label: string) => invoke<void>('browser_go_back', { label }),
   browserGoForward: (label: string) => invoke<void>('browser_go_forward', { label }),
   browserUrl: (label: string) => invoke<{
+    profile?: string;
     url: string | null;
     title?: string | null;
     favicon?: string | null;
@@ -261,6 +360,10 @@ export const api = {
   browserClearCookies: (label: string) => invoke<void>('browser_clear_cookies', { label }),
   browserClearCache: (label: string) => invoke<void>('browser_clear_cache', { label }),
   browserOpenWindow: (label: string, url: string) => invoke<void>('browser_open_window', { label, url }),
+  /** Waits until elements of the page are chosen. Nothing chosen is an empty list. */
+  browserPick: (label: string, cancel = false) => invoke<import('./pickedElement').PickedElement[]>('browser_pick', { label, cancel }),
+  browserRecord: (action: 'state' | 'start' | 'stop' | 'show' | 'play' | 'pictures', label?: string, wish?: { rate?: number; marks?: boolean; path?: string }) => invoke<BrowserRecording | string | null>('browser_record', { action, label, wish }),
+  onBrowserRecording: (handler: (state: BrowserRecording) => void) => listen<BrowserRecording>('browser-recording', event => handler(event.payload)),
   browserScreenshot: (label: string) => invoke<{ dataUrl: string }>('browser_screenshot', { label }),
   saveProvider: (draft: ProviderDraft) => invoke<ProviderConnection>('save_provider', { draft }),
   deleteProvider: (id: string) => invoke<void>('delete_provider', { id }),
@@ -270,6 +373,7 @@ export const api = {
   testProviderDraft: (draft: ProviderDraft) => invoke<ProviderTestResult>('test_provider_draft', { draft }),
   getHooks: () => invoke<import('./types').Hook[]>('get_hooks'),
   saveHooks: (hooks: import('./types').Hook[]) => invoke<void>('save_hooks', { hooks }),
+  tryHook: (hook: import('./types').Hook) => invoke<{ code: number; stdout: string; stderr: string; millis: number; input: unknown }>('try_hook', { hook }),
   probeModelTools: (providerId: string, modelId: string) => invoke<{ verified: boolean; supported: boolean; detail: string; probedAt: string }>('probe_model_tools_command', { providerId, modelId }),
   /** The same check against an unsaved draft. Nothing is recorded. */
   probeModelToolsDraft: (draft: ProviderDraft, modelId: string) => invoke<{ verified: boolean; supported: boolean; detail: string; probedAt: string }>('probe_model_tools_draft', { draft, modelId }),
@@ -278,6 +382,9 @@ export const api = {
   testProviderInference: (id: string, modelId: string) => invoke<ProviderTestResult>('test_provider_inference', { id, modelId }),
   readLocalConnector: (id: string) => invoke<LocalServerConfig>('read_local_connector', { id }),
   saveLocalConnector: (server: LocalServerConfig) => invoke<void>('save_local_connector', { server }),
+  saveRemoteConnector: (server: RemoteServerConfig) => invoke<void>('save_remote_connector', { server }),
+  removeRemoteConnector: (id: string) => invoke<void>('remove_remote_connector', { id }),
+  resolveConnectorCommand: (command: string) => invoke<{ executable?: string | null; home: string }>('resolve_connector_command', { command }),
   removeLocalConnector: (id: string) => invoke<void>('remove_local_connector', { id }),
   getExecutionConfig: () => invoke<ExecutionConfig>('get_execution_config'),
   saveExecutionConfig: (config: ExecutionConfig) => invoke<void>('save_execution_config', { config }),
@@ -303,10 +410,13 @@ export const api = {
     invoke<Conversation>('create_conversation', { projectId, agent, detached: projectId === null }),
   prepareAgent: (conversationId: string | null, projectId: string | null, agent: { harness: string; model?: string | null; reasoningEffort?: string | null; approvalMode?: string | null }) =>
     invoke<void>('prepare_agent', { conversationId, projectId, agent }),
+  listAgentCommands: (conversationId: string | null, projectId: string | null, agent: { harness: string; model?: string | null; reasoningEffort?: string | null; approvalMode?: string | null }) =>
+    invoke<AgentCommand[]>('list_agent_commands', { conversationId, projectId, agent }),
   forkConversation: (conversationId: string, throughMessageId: string) =>
     invoke<{ conversation: Conversation; workspace: WorkspaceIndex }>('fork_conversation', { conversationId, throughMessageId }),
   renameConversation: (id: string, title: string) => invoke<void>('rename_conversation', { id, title }),
-  generateConversationTitle: (id: string, expectedTitle: string) => invoke<string | null>('generate_conversation_title', { id, expectedTitle }),
+  generateConversationTitle: (id: string, expectedTitle: string, options?: import('./types').TitleOptions) =>
+    invoke<string | null>('generate_conversation_title', { id, expectedTitle, options }),
   deleteConversations: async (ids: string[]) => {
     const result = await invoke<{ deleted: string[]; error: string | null }>('delete_conversations', { ids });
     if (result.deleted.length) clearConversationCache(result.deleted);
@@ -323,7 +433,17 @@ export const api = {
   preferredModel: () => invoke<ModelSelection>('preferred_model'),
   savePreferredModel: (selection: ModelSelection) => invoke<void>('save_preferred_model', { selection }),
   saveConversationModel: (id: string, selection: ModelSelection) => invoke<void>('save_conversation_model', { id, selection }),
+  /** What may come next after the last answer, or null when nothing is obvious. */
+  suggestNextPrompt: (id: string, model?: ModelSelection) => invoke<string | null>('suggest_next_prompt', { id, model }),
+  /** What was sent before, the newest first: in one thread, or in all of them. */
+  recentPrompts: (id: string | null) => invoke<string[]>('recent_prompts', { id }),
+  /** A thread as text, to attach to a message in another one. */
+  threadReference: (id: string) => invoke<string>('thread_reference', { id }),
   exportConversation: (id: string, path: string, messageIds?: string[]) => invoke<void>('export_conversation', { id, path, messageIds }),
+  readThreadFile: (path: string) => invoke<import('./types').ThreadFile>('read_thread_file', { path }),
+  /** `code` adds commits that are not pushed and edits that are not committed. */
+  saveThreadFile: (id: string, path: string, code: boolean) => invoke<void>('save_thread_file', { id, path, code }),
+  openThreadFile: (path: string, projectId: string | null, code: boolean) => invoke<{ id: string; warning: string | null }>('open_thread_file', { path, projectId, code }),
   exportProject: (id: string, path: string) => invoke<void>('export_project', { id, path }),
   usageHistory: (since: number) => invoke<import('./usage').UsageRow[]>('usage_history', { since }),
   antigravityUsageLimits: (instanceId: string) =>
@@ -349,6 +469,24 @@ export const api = {
   listActiveRuns: () => invoke<import('./types').ActiveRunSnapshot[]>('list_active_runs'),
   getPendingTurn: (conversationId: string) => invoke<import('./types').PendingTurn | null>('get_pending_turn', { conversationId }),
   discardPendingTurn: (conversationId: string, id: string) => invoke<void>('discard_pending_turn', { conversationId, id }),
+  /** Text for a commit or a pull request, written from the changes. Nothing is committed. */
+  draftChangeText: (root: string, kind: 'commit' | 'pull', options: { instructions?: string; hint?: string; base?: string; template?: string; model?: ModelSelection }) =>
+    invoke<{ title: string; body: string }>('draft_change_text', { root, kind, options }),
+  worktreeSettings: (settings?: import('./types').WorktreeSettings) => invoke<import('./types').WorktreeSettingsView>('worktree_settings', { settings }),
+  startThreadWorktree: (conversationId: string, start: { message: string; base?: string; branch?: string; setup?: string }) =>
+    invoke<import('./types').StartedWorktree>('start_thread_worktree', { conversationId, start }),
+  /** Works in the worktree of another thread: same files, same branch. */
+  joinThreadWorktree: (conversationId: string, other: string) => invoke<WorkspaceIndex>('join_thread_worktree', { conversationId, with: other }),
+  leaveThreadWorktree: (conversationId: string, removeFiles: boolean, force = false) =>
+    invoke<WorkspaceIndex>('leave_thread_worktree', { conversationId, removeFiles, force }),
+  threadWorktree: (conversationId: string) => invoke<import('./types').ThreadWorktree | null>('thread_worktree', { conversationId }),
+  worktreeOverview: () => invoke<import('./types').WorktreeRepository[]>('worktree_overview'),
+  worktreeDetails: (path: string) => invoke<import('./types').WorktreeDetails>('worktree_details', { path }),
+  showWorktree: (path: string) => invoke<void>('show_worktree', { path }),
+  removeWorktree: (path: string, force: boolean, deleteBranch: boolean) =>
+    invoke<import('./types').WorktreeRepository[]>('remove_worktree', { path, force, deleteBranch }),
+  /** Without `apply` this only reports what would go. */
+  cleanWorktrees: (apply: boolean) => invoke<import('./types').WorktreeReport>('clean_worktrees', { apply }),
   conversationWorktree: (conversationId: string) => invoke<{ original: string; path: string; branch: string; state?: 'creating' | 'active' | 'detached' } | null>('conversation_worktree', { conversationId }),
   enterConversationWorktree: (conversationId: string, name: string) => invoke<unknown>('enter_conversation_worktree', { conversationId, name }),
   exitConversationWorktree: (conversationId: string, action: 'keep' | 'remove') => invoke<unknown>('exit_conversation_worktree', { conversationId, action }),
@@ -474,8 +612,37 @@ export const api = {
     invoke<void>('open_in_editor', { editorId, path, root: root ?? null }),
   listPermissionRules: () => invoke<PermissionRuleView[]>('list_permission_rules'),
   savePermissionRules: (rules: PermissionRuleView[]) => invoke<void>('save_permission_rules', { rules }),
+  /** What the saved rules decide about something. Nothing runs. */
+  tryPermissionRules: (action: PermissionRuleView['action'], resource: string, mode: AccessMode) =>
+    invoke<{ effect: PermissionRuleView['effect']; rule?: number | null; reason?: string | null }>('try_permission_rules', { action, resource, mode }),
   runtimeDiagnostics: () => invoke<import('./types').RuntimeDiagnostics>('runtime_diagnostics'),
   clearSearchCache: () => invoke<void>('clear_search_cache'),
+  /** Whether the computer runs on its battery. Null without one. */
+  powerSource: () => invoke<boolean | null>('power_source'),
+  maintenance: (settings?: import('./types').MaintenanceSettings) => invoke<import('./types').MaintenanceView>('maintenance', { settings }),
+  runMaintenance: () => invoke<import('./types').MaintenanceReport>('run_maintenance'),
+  /** Returns the bytes this gave back. */
+  compactDatabase: () => invoke<number>('compact_database'),
+  onMaintenanceDone: (handler: (report: import('./types').MaintenanceReport) => void) =>
+    listen<import('./types').MaintenanceReport>('maintenance-done', event => handler(event.payload)),
+  appResources: () => invoke<import('./types').AppResources>('diagnostics_resources'),
+  stopAppProcess: (pid: number, started: number, force: boolean) => invoke<void>('diagnostics_stop', { pid, started, force }),
+  failedResponses: () => invoke<import('./types').FailedResponse[]>('diagnostics_failures'),
+  appLog: () => invoke<{ text: string; folder: string }>('diagnostics_log'),
+  reportProblem: (message: string) => invoke<void>('diagnostics_report', { message }),
+  saveDiagnosticReport: (path: string, parts: { log: boolean; failures: boolean; notes: string[] }) => invoke<void>('save_diagnostic_report', { path, parts }),
+  openAppFolder: (kind: 'data' | 'logs') => invoke<void>('open_app_folder', { kind }),
+  securityOverview: () => invoke<{ vault: string; savedSecrets: number; private?: boolean | null }>('security_overview'),
+  /** Stores and reads a value that means nothing. The system may ask for the keyring's password. */
+  checkVault: () => invoke<void>('check_vault'),
+  aboutApp: () => invoke<import('./types').AboutApp>('about_app'),
+  updates: (change?: { automatic?: boolean; skip?: string }) => invoke<import('./types').UpdatesView>('updates', { change }),
+  checkForUpdates: () => invoke<import('./types').UpdatesView>('check_for_updates'),
+  onUpdateAvailable: (handler: (view: import('./types').UpdatesView) => void) =>
+    listen<import('./types').UpdatesView>('update-available', event => handler(event.payload)),
+  /** A notification of the operating system. Clicking it opens the thread. */
+  showNotification: (title: string, body: string, conversationId?: string, urgent = false) =>
+    invoke<void>('show_notification', { title, body, conversationId, urgent }),
   storageUsage: (preview?: number) => invoke<import('./types').StorageReport>('storage_usage', { preview }),
   saveSnapshotRetention: (keep: number) => invoke<void>('save_snapshot_retention', { keep }),
   saveArtifactRetention: (mib: number) => invoke<void>('save_artifact_retention', { mib }),
@@ -539,6 +706,13 @@ export const api = {
     invoke<import('./types').ProviderHubSnapshot>('create_provider_instance', { input }),
   upsertProviderInstance: (instance: import('./types').ProviderInstanceConfig) =>
     invoke<import('./types').ProviderHubSnapshot>('upsert_provider_instance', { instance }),
+  acpRegistryAgents: () => invoke<import('./types').RegistryAgent[]>('acp_registry_agents'),
+  acpRegistryInstall: (task: string, agentId: string, instanceId?: string) =>
+    invoke<import('./types').ProviderHubSnapshot>('acp_registry_install', { task, agentId, instanceId }),
+  acpRegistryCancel: (id: string) => invoke<void>('acp_registry_cancel', { id }),
+  onAcpRegistryProgress: (handler: (event: { id: string; phase: string; percent?: number | null }) => void) =>
+    listen<{ id: string; phase: string; percent?: number | null }>('acp-registry', event => handler(event.payload)),
+  acpSignIn: (task: string, instanceId: string, method: string) => invoke<string>('acp_sign_in', { task, instanceId, method }),
   removeProviderInstance: (instanceId: string) =>
     invoke<import('./types').ProviderHubSnapshot>('remove_provider_instance', { instanceId }),
   setProjectProviderOverride: (projectId: string, instanceId: string, enabled: boolean | null) =>
@@ -570,6 +744,8 @@ export const api = {
     listen<import('./types').ProviderAuthFlowState>('lmcode://provider-auth', event => {
       onState(event.payload);
     }),
+  /** The person chooses what is in the picture. Nothing comes back when they stop. */
+  captureScreen: () => invoke<ClipboardImage | null>('capture_screen'),
   readClipboardImage: () => invoke<ClipboardImage | null>('read_clipboard_image'),
   readDroppedPaths: (paths: string[]) => invoke<DroppedPathItem[]>('read_dropped_paths', { paths }),
   voiceAgentGetConfig: () => invoke<import('./types').VoiceAgentConfig>('voice_agent_get_config'),

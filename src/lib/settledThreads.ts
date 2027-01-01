@@ -40,10 +40,3 @@ export function isSnoozed(
   return !!meta?.snoozedAt && !meta.archived && item.updatedAt <= meta.snoozedAt &&
     (meta.snoozedUntil == null || meta.snoozedUntil > now);
 }
-
-/** Use calendar days so the morning presets stay at 09:00 across DST. */
-export function morningAfter(now: number, days: number) {
-  const date = new Date(now);
-  date.setDate(date.getDate() + days);
-  return date.setHours(9, 0, 0, 0);
-}

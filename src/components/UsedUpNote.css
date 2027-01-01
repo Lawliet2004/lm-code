@@ -1,0 +1,4 @@
+.used-up-note { display: flex; align-items: center; justify-content: center; gap: 7px; margin: 0 auto 8px; max-width: 100%; color: var(--secondary); font-size: 12.5px; line-height: 1.4; }
+.used-up-note > svg { flex: none; color: var(--warn); }
+.used-up-note > button { flex: none; padding: 3px 8px; border-radius: 6px; color: var(--accent); font-weight: 550; }
+.used-up-note > button:hover { background: var(--hover); }

@@ -16,14 +16,18 @@ pub fn digest(data: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(data.as_ref()))
 }
 
+/// The file itself is never a link. The folders above it may be, because some
+/// people keep their data on another disk.
+pub fn connect(path: &Path, flags: rusqlite::OpenFlags) -> Result<Connection> {
+    let folder = path.parent().and_then(|folder| dunce::canonicalize(folder).ok());
+    let place = folder.zip(path.file_name()).map_or_else(|| path.to_path_buf(), |(folder, name)| folder.join(name));
+    let db = Connection::open_with_flags(place, flags | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW).map_err(err)?;
+    db.busy_timeout(std::time::Duration::from_secs(2)).map_err(err)?;
+    Ok(db)
+}
+
 pub fn open(path: &Path) -> Result<Connection> {
-    let db = Connection::open_with_flags(
-        path,
-        rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .map_err(err)?;
-    db.busy_timeout(std::time::Duration::from_secs(2))
-        .map_err(err)?;
+    let db = connect(path, rusqlite::OpenFlags::default())?;
     db.execute_batch("PRAGMA foreign_keys=ON;
         PRAGMA max_page_count=131072;
         PRAGMA cache_size=-4096;
@@ -551,4 +555,103 @@ pub fn query_in(
         }
     }
     Ok(result)
+}
+
+/// Watcher hints are untrusted paths. Only scoped live reads can contribute
+/// text while the indexer yields to generation. Never reuse a stale vector.
+pub(super) fn include_changes(
+    db: &Connection,
+    scope: &mut Scope,
+    result: &mut Results,
+    paths: &[String],
+    query: &str,
+    within: &str,
+    limit: usize,
+) -> Result<()> {
+    if scope.is_notes() || paths.is_empty() {
+        return Ok(());
+    }
+    let terms = keywords(query);
+    if terms.is_empty() {
+        return Ok(());
+    }
+    let mut remaining = 1024 * 1024usize;
+    for path in paths.iter().take(8) {
+        if !within.is_empty()
+            && path != within
+            && !path
+                .strip_prefix(within)
+                .is_some_and(|s| s.starts_with('/'))
+        {
+            continue;
+        }
+        let Ok(Some(body)) = scope.read(path) else {
+            continue;
+        };
+        let sha = digest(&body);
+        let old: Option<String> = db
+            .query_row("SELECT sha FROM sources WHERE path=?1", [path], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(err)?;
+        if old.as_deref() == Some(&sha) {
+            continue;
+        }
+        result.partial = true;
+        result.hits.retain(|h| h.path != *path);
+        if body.len() > remaining {
+            break;
+        }
+        remaining -= body.len();
+        let Some((score, n, line)) = body
+            .lines()
+            .enumerate()
+            .filter_map(|(n, line)| {
+                let words = words(line);
+                let hits = terms.iter().filter(|term| words.contains(term)).count();
+                let score = if line.contains(query) {
+                    1.
+                } else {
+                    0.032 * hits as f32 / terms.len() as f32
+                };
+                (score > 0.).then_some((score, n, line))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
+        else {
+            continue;
+        };
+        let excerpt: String = line.trim().chars().take(180).collect();
+        result.hits.push(Hit {
+            path: path.clone(),
+            sha256: sha,
+            line: n + 1,
+            last: n + 1,
+            symbol: String::new(),
+            text: excerpt.clone(),
+            excerpt,
+            source: "text",
+            score,
+        });
+    }
+    result.hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+    result.hits.truncate(limit.clamp(1, 8));
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_may_live_behind_a_link_but_the_file_may_not_be_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (real, link) = (dir.path().join("disk"), dir.path().join("data"));
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        drop(open(&link.join("index.sqlite")).unwrap());
+        assert!(real.join("index.sqlite").is_file());
+        std::os::unix::fs::symlink(real.join("index.sqlite"), real.join("other.sqlite")).unwrap();
+        assert!(open(&real.join("other.sqlite")).is_err());
+    }
 }

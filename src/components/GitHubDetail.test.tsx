@@ -1,5 +1,6 @@
 import { refreshWatchedPulls } from '../lib/linkedWork';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { choose, chosen } from '../test/choose';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { GitHubSettings } from './GitHubSettings';
 
@@ -60,6 +61,58 @@ it('merges the reviewed commit only after confirmation', async () => {
   fireEvent.click(merge);
   await waitFor(() => expect(mocks.action).toHaveBeenCalledWith('/repo', { action: 'ghPullRequestMerge', number: 9, method: 'squash', headOid: 'abc1234def', confirmed: true }));
   expect(await screen.findByText('Pull request merged.')).toBeVisible();
+});
+
+it('starts a pull request with the template of the repository', async () => {
+  const usual = mocks.action.getMockImplementation()!;
+  mocks.action.mockImplementation(async (root: string, request: { action: string; pulls?: boolean }) => request.action === 'templates'
+    ? { templates: request.pulls ? [{ name: 'Default', labels: [], body: '## What' }, { name: 'Big change', labels: [], body: '## Plan' }] : [{ name: 'Bug', about: 'Something broke', title: 'Bug: ', labels: ['bug', 'triage'], body: '**Steps**' }, { name: 'Idea', labels: [], body: 'Idea' }] }
+    : usual(root, request));
+  const view = render(<GitHubSettings pulls root="/repo" projects={[]} />);
+  fireEvent.click(await screen.findByRole('button', { name: /New pull request/ }));
+  const text = () => screen.getByRole('textbox', { name: 'Description' });
+  await waitFor(() => expect(text()).toHaveValue('## What'));
+  await choose('Template', 'Big change');
+  expect(text()).toHaveValue('## Plan');
+  // What the person wrote is not replaced.
+  fireEvent.change(text(), { target: { value: '## Plan and more' } });
+  await choose('Template', 'None');
+  expect(text()).toHaveValue('## Plan and more');
+  view.unmount();
+
+  render(<GitHubSettings pulls={false} root="/repo" projects={[]} />);
+  fireEvent.click(await screen.findByRole('button', { name: /New issue/ }));
+  await waitFor(() => expect(screen.getByRole('combobox', { name: 'Template' })).toBeVisible());
+  expect(text()).toHaveValue('');
+  await choose('Template', 'Bug');
+  expect([(text() as HTMLTextAreaElement).value, (screen.getByRole('textbox', { name: 'Title' }) as HTMLInputElement).value]).toEqual(['**Steps**', 'Bug: ']);
+  fireEvent.click(screen.getByRole('button', { name: 'Leave out the label triage' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Title' }), { target: { value: 'Bug: it broke' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Create issue' }));
+  await waitFor(() => expect(mocks.action).toHaveBeenCalledWith('/repo', { action: 'ghIssueCreate', title: 'Bug: it broke', body: '**Steps**', labels: ['bug'] }));
+});
+
+it('merges the way the Git settings say', async () => {
+  localStorage.setItem('lmcode-git-prefs', JSON.stringify({ mergeMethod: 'rebase', withoutAgents: true }));
+  mocks.confirm.mockResolvedValueOnce(true);
+  await openPull();
+  expect(chosen('Merge method')).toHaveTextContent('Rebase and merge');
+  fireEvent.click(screen.getByRole('button', { name: 'Merge' }));
+  await waitFor(() => expect(mocks.action).toHaveBeenCalledWith('/repo', { action: 'ghPullRequestMerge', number: 9, method: 'rebase', headOid: 'abc1234def', confirmed: true, withoutAgents: true }));
+  localStorage.removeItem('lmcode-git-prefs');
+});
+
+it('says how to sign in instead of showing what the program printed', async () => {
+  mocks.action.mockRejectedValue(new Error('To get started with GitHub CLI, please run: gh auth login Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.'));
+  const run = vi.fn();
+  render(<GitHubSettings pulls root="/signed-out" projects={[]} onRunCommand={run} />);
+  expect(await screen.findByText('Sign in to GitHub')).toBeVisible();
+  expect(screen.queryByText(/GH_TOKEN/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in in the terminal' }));
+  expect(run).toHaveBeenCalledWith('gh auth login --web');
+  const asked = mocks.action.mock.calls.length;
+  fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+  await waitFor(() => expect(mocks.action.mock.calls.length).toBeGreaterThan(asked));
 });
 
 it('keeps the draft comment when GitHub rejects it', async () => {

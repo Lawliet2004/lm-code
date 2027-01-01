@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { reportProblem } from '../lib/problems';
 
 interface State {
   error: Error | null;
@@ -13,6 +14,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('Unhandled application render error:', error, info.componentStack);
+    reportProblem('The window', error, info.componentStack ?? '');
   }
 
   render() {

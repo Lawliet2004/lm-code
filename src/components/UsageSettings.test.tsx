@@ -1,3 +1,4 @@
+import { choose } from '../test/choose';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { api } from '../lib/api';
@@ -78,9 +79,7 @@ it('shows unmetered Gemini under the original account and limits prices to measu
   fireEvent.click(screen.getByText('Model prices'));
   expect(screen.getByRole('group', { name: 'Kimi · River AI' })).toBeVisible();
   expect(screen.queryByText(/gemini-helium · River/)).toBeNull();
-  const provider = screen.getByRole('combobox', { name: 'Provider' });
-  const option = screen.getByRole('option', { name: 'Antigravity 3' }) as HTMLOptionElement;
-  fireEvent.change(provider, { target: { value: option.value } });
+  choose('Provider', 'Antigravity 3');
   expect(screen.queryByText('Model prices')).toBeNull();
   expect(screen.queryByText('Kimi')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Tokens' }));
@@ -100,12 +99,12 @@ it('does not merge an account with a same-named API model or leak a price outsid
   render(<UsageSettings providers={[{ ...river, id: older.provider! }]} hub={hub} />);
   await screen.findByRole('table');
   expect(screen.queryByText('Model prices')).toBeNull();
-  fireEvent.change(screen.getByLabelText('Date range'), { target: { value: '30 days' } });
+  choose('Date range', '30 days');
   const table = within(screen.getByRole('table'));
   expect(table.getAllByText(gemini.model)).toHaveLength(2);
   expect(table.getByRole('row', { name: /Antigravity 3/ })).not.toHaveTextContent('$');
   expect(table.getByRole('row', { name: /River AI/ })).toHaveTextContent('$1.00');
-  fireEvent.change(screen.getByLabelText('Group by'), { target: { value: 'Provider' } });
+  choose('Group by', 'By provider');
   expect(screen.getByRole('table', { name: 'Usage by provider' })).toBeVisible();
   expect(screen.getByText('Model prices')).toBeVisible();
 });

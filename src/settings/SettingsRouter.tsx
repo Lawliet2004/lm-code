@@ -1,12 +1,10 @@
 import type { DeleteChats } from '../lib/removeProject';
-import { lazy, useEffect, useState } from 'react';
+import { lazy, useDeferredValue, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ProviderHub } from '../hooks/useProviderHub';
 import type { Page } from '../components/Sidebar';
 import type {
   AccessMode,
   Bootstrap,
-  HarnessDetectionStatus,
-  HarnessKind,
   ModelSelection,
   Preferences,
   Project,
@@ -31,19 +29,22 @@ const Providers = lazy(() => import('../components/Providers').then(m => ({ defa
 const SecuritySettings = lazy(() => import('../components/SecuritySettings').then(m => ({ default: m.SecuritySettings })));
 const GitSettings = lazy(() => import('../components/GitSettings').then(m => ({ default: m.GitSettings })));
 const WorktreesSettings = lazy(() => import('../components/WorktreesSettings').then(m => ({ default: m.WorktreesSettings })));
-const AboutSettings = lazy(() => import('../components/WorkspaceFeatureSettings').then(m => ({ default: m.AboutSettings })));
+const ContextSettings = lazy(() => import('../components/ContextSettings').then(m => ({ default: m.ContextSettings })));
+const DiffSettings = lazy(() => import('../components/DiffSettings').then(m => ({ default: m.DiffSettings })));
+const AboutSettings = lazy(() => import('../components/AboutSettings').then(m => ({ default: m.AboutSettings })));
 const ArchiveSettings = lazy(() => import('../components/ArchiveSettings').then(m => ({ default: m.ArchiveSettings })));
-const DiagnosticsSettings = lazy(() => import('../components/WorkspaceFeatureSettings').then(m => ({ default: m.DiagnosticsSettings })));
-const KeybindingsSettings = lazy(() => import('../components/WorkspaceFeatureSettings').then(m => ({ default: m.KeybindingsSettings })));
-const MaintenanceSettings = lazy(() => import('../components/WorkspaceFeatureSettings').then(m => ({ default: m.MaintenanceSettings })));
+const DiagnosticsSettings = lazy(() => import('../components/DiagnosticsSettings').then(m => ({ default: m.DiagnosticsSettings })));
+const KeybindingsSettings = lazy(() => import('../components/KeybindingsSettings').then(m => ({ default: m.KeybindingsSettings })));
+const MaintenanceSettings = lazy(() => import('../components/MaintenanceSettings').then(m => ({ default: m.MaintenanceSettings })));
 const ProjectsSettings = lazy(() => import('../components/ProjectsSettings').then(m => ({ default: m.ProjectsSettings })));
 const ThreadsSettings = lazy(() => import('../components/ThreadsSettings').then(m => ({ default: m.ThreadsSettings })));
-const SnapshotsSettings = lazy(() => import('../components/WorkspaceFeatureSettings').then(m => ({ default: m.SnapshotsSettings })));
+const SnapshotsSettings = lazy(() => import('../components/SnapshotsSettings').then(m => ({ default: m.SnapshotsSettings })));
 const ChatSettings = lazy(() => import('../components/ChatSettings').then(m => ({ default: m.ChatSettings })));
-const Execution = lazy(() => import('../components/Execution').then(m => ({ default: m.Execution })));
+const ExecutionSettings = lazy(() => import('../components/ExecutionSettings').then(m => ({ default: m.ExecutionSettings })));
 const HooksSettings = lazy(() => import('../components/HooksSettings').then(m => ({ default: m.HooksSettings })));
-const NativeExecutionSettings = lazy(() => import('../components/NativeExecutionSettings').then(m => ({ default: m.NativeExecutionSettings })));
-const AutomationSettings = lazy(() => import('../components/AutomationSettings').then(m => ({ default: m.AutomationSettings })));
+const EnvironmentsSettings = lazy(() => import('../components/EnvironmentsSettings').then(m => ({ default: m.EnvironmentsSettings })));
+const SharingSettings = lazy(() => import('../components/SharingSettings').then(m => ({ default: m.SharingSettings })));
+const BrowserSettings = lazy(() => import('../components/BrowserSettings').then(m => ({ default: m.BrowserSettings })));
 const ScheduledTasksSettings = lazy(() => import('../components/ScheduledTasksSettings').then(m => ({ default: m.ScheduledTasksSettings })));
 const Connectors = lazy(() => import('../components/Connectors').then(m => ({ default: m.Connectors })));
 const PermissionRulesSettings = lazy(() => import('../components/PermissionRulesSettings').then(m => ({ default: m.PermissionRulesSettings })));
@@ -72,9 +73,6 @@ export interface SettingsRouterProps {
   activeProjectPath?: string;
   activeConversationId: string | null;
   activeConversationTitle?: string;
-  modelLabel: string;
-  activeHarness: HarnessKind;
-  externalHarnesses: HarnessDetectionStatus[];
   voiceState: VoiceStateSnapshot | null;
   providerHub: ProviderHub;
   onStartInChat: (prompt: string) => void;
@@ -86,7 +84,6 @@ export interface SettingsRouterProps {
   onChooseWorkspace: (path: string) => Promise<string>;
   /** Start a new thread in this folder, leaving the current one where it is. */
   onOpenWorktree: (path: string) => Promise<void>;
-  runningConversations: string[];
   data: Bootstrap;
   modelSelection: ModelSelection;
   requestedModel?: string;
@@ -104,6 +101,11 @@ export interface SettingsRouterProps {
   onWorkspaceChange?: (index: import('../lib/types').WorkspaceIndex) => void;
   sessionRuns?: Record<string, import('../hooks/useSessionRuns').SessionRun>;
   onOpenRun?: (id: string) => void;
+  onOpenLink?: (url: string, title: string) => void;
+  /** Opens a thread that was saved on another computer. */
+  onOpenThreadFile?: () => void;
+  /** Opens the terminal beside the thread with this command. */
+  onRunCommand?: (command: string) => void;
   onUnarchiveConversation?: (conversationId: string) => Promise<void>;
   onTrashConversation?: (conversationId: string) => Promise<void>;
   onDeleteConversations?: DeleteChats;
@@ -111,7 +113,7 @@ export interface SettingsRouterProps {
 
 /** Modular router for all Settings modal views. */
 export function SettingsRouter({
-  page,
+  page: wanted,
   navigate,
   accessMode,
   onAccessMode,
@@ -130,9 +132,6 @@ export function SettingsRouter({
   activeProjectPath,
   activeConversationId,
   activeConversationTitle,
-  modelLabel,
-  activeHarness,
-  externalHarnesses,
   voiceState,
   providerHub,
   onStartInChat,
@@ -143,7 +142,6 @@ export function SettingsRouter({
   appearanceSaveError,
   onChooseWorkspace,
   onOpenWorktree,
-  runningConversations,
   data,
   onRefreshBootstrap,
   onSavePreferredModel,
@@ -152,33 +150,21 @@ export function SettingsRouter({
   onOpenGitReview,
   workspaceIndex,
   onWorkspaceChange,
-  onUnarchiveConversation, sessionRuns, onOpenRun,
+  onUnarchiveConversation, sessionRuns, onOpenRun, onOpenLink, onOpenThreadFile, onRunCommand,
   onTrashConversation, onDeleteConversations,
 }: SettingsRouterProps) {
+  // Each page is code of its own. The last one stays until the next is ready,
+  // or React would show a note for 300 ms, however fast the code arrives.
+  const page = useDeferredValue(wanted);
+  const top = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => { const scroll = top.current?.closest('.settings-scroll'); if (scroll) scroll.scrollTop = 0; }, [page]);
   // The Projects page can open the Git pages for a folder other than the active one.
   const [pickedRoot, setPickedRoot] = useState<string>();
   const gitPage = page === 'git' || page === 'issues' || page === 'pull-requests' || page === 'worktrees';
   useEffect(() => { if (!gitPage) setPickedRoot(undefined); }, [gitPage]);
   const gitRoot = pickedRoot ?? activeProjectPath;
-  const renderGeneral = () => (
-    <GeneralSettings
-      accessMode={accessMode}
-      onAccessMode={onAccessMode}
-      busy={busy}
-      nativeAvailable={nativeAvailable}
-      projectPath={activeProjectPath}
-      modelLabel={modelLabel}
-      scopeLabel={activeConversationTitle}
-      activeHarness={activeHarness}
-      externalHarnesses={externalHarnesses}
-      providerHub={providerHub}
-      providers={data.providers}
-      preferredModel={data.preferredModel}
-      onSetDefaultProvider={onSetDefaultProvider}
-      onChooseWorkspace={onChooseWorkspace}
-      onPage={navigate}
-    />
-  );
+  const sources = { hub: providerHub, providers: data.providers, preferredModel: data.preferredModel };
+  const renderGeneral = () => <GeneralSettings onPage={navigate} />;
 
   const content = (() => {
     switch (page) {
@@ -197,18 +183,10 @@ export function SettingsRouter({
           onOpenApiProviders={() => navigate('api-providers')}
         />
       );
+    case 'context':
+      return <ContextSettings projects={projects} activeProjectId={activeProjectId} activeProjectPath={activeProjectPath} busy={busy} />;
     case 'threads':
-      return (
-        <ThreadsSettings
-          projects={projects}
-          activeProjectId={activeProjectId}
-          activeProjectPath={activeProjectPath}
-          accessMode={accessMode}
-          providerHub={providerHub}
-          providers={data.providers}
-          preferredModel={data.preferredModel}
-        />
-      );
+      return <ThreadsSettings projects={projects} sources={sources} onSetDefault={onSetDefaultProvider} />;
     case 'voice-agent':
       return (
         <VoiceAgentSettings
@@ -222,13 +200,13 @@ export function SettingsRouter({
         <ScheduledTasksSettings
           projects={projects}
           activeProjectId={activeProjectId}
-          activeProjectPath={activeProjectPath}
           nativeAvailable={nativeAvailable}
           providerHub={providerHub}
           providers={data.providers}
           preferredModel={data.preferredModel}
           onOpenRun={onOpenRun}
           onStartInChat={onStartInChat}
+          onNavigate={navigate}
         />
       );
     case 'api-providers':
@@ -287,29 +265,16 @@ export function SettingsRouter({
       );
     case 'diagnostics':
       return (
-        <DiagnosticsSettings sessionRuns={sessionRuns} onOpenRun={onOpenRun}
-          data={data}
-          providerHub={providerHub}
-          activeProjectPath={activeProjectPath}
-          runningCount={runningConversations.length}
-          onRefresh={onRefreshBootstrap}
-          onNavigate={navigate}
+        <DiagnosticsSettings data={data} sessionRuns={sessionRuns} onOpenRun={onOpenRun} providerHub={providerHub} onNavigate={navigate}
         />
       );
     case 'security':
-      return (
-        <SecuritySettings
-          accessMode={accessMode}
-          onAccessMode={onAccessMode}
-          busy={busy}
-          scope={activeConversationTitle}
-        />
-      );
+      return <SecuritySettings accessMode={accessMode} onAccessMode={onAccessMode} busy={busy} scope={activeConversationTitle} providers={data.providers} hub={providerHub} onNavigate={navigate} />;
     case 'usage':
       return <UsageSettings providers={data.providers} hub={providerHub} />;
     case 'issues':
     case 'pull-requests':
-      return <GitHubSettings conversation={activeConversationId} key={page} pulls={page === 'pull-requests'} root={gitRoot} chatRoot={activeProjectPath} projects={projects} onStartInChat={onStartInChat} />;
+      return <GitHubSettings conversation={activeConversationId} key={page} pulls={page === 'pull-requests'} root={gitRoot} chatRoot={activeProjectPath} projects={projects} onStartInChat={onStartInChat} onOpenAccounts={() => navigate('git')} onRunCommand={onRunCommand} />;
     case 'git':
       return (
         <GitSettings
@@ -317,10 +282,13 @@ export function SettingsRouter({
           onOpenReview={gitRoot === activeProjectPath ? onOpenGitReview : undefined}
           onOpenWorktrees={() => navigate('worktrees')}
           onOpenPulls={() => navigate('pull-requests')}
+          onOpenIssues={() => navigate('issues')}
         />
       );
+    case 'diffs':
+      return <DiffSettings />;
     case 'worktrees':
-      return <WorktreesSettings projects={projects} root={gitRoot} onOpen={onOpenWorktree} />;
+      return <WorktreesSettings projects={projects} root={gitRoot} onOpen={onOpenWorktree} onOpenThread={onOpenRun} />;
     case 'snapshots':
       return (
         <SnapshotsSettings
@@ -329,7 +297,7 @@ export function SettingsRouter({
         />
       );
     case 'keybindings':
-      return <KeybindingsSettings />;
+      return <KeybindingsSettings projectPath={activeProjectPath} onNavigate={navigate} />;
     case 'projects':
       return (
         <ProjectsSettings
@@ -341,13 +309,16 @@ export function SettingsRouter({
           onDeleteConversations={onDeleteConversations}
           onChooseWorkspace={onChooseWorkspace}
           onOpenGit={(target, root) => { setPickedRoot(root); navigate(target); }}
-          providerHub={providerHub}
-          providers={data.providers}
-          preferredModel={data.preferredModel}
+          sources={sources}
+          onSetDefault={onSetDefaultProvider}
         />
       );
     case 'storage':
       return <StorageSettings />;
+    case 'environments':
+      return <EnvironmentsSettings onNavigate={navigate} onOpenLink={onOpenLink} onOpenThreadFile={onOpenThreadFile} />;
+    case 'sharing':
+      return <SharingSettings onNavigate={navigate} />;
     case 'maintenance':
       return (
         <MaintenanceSettings
@@ -367,33 +338,27 @@ export function SettingsRouter({
           onWorkspaceChange={onWorkspaceChange}
           onTrash={onTrashConversation}
           onDelete={onDeleteConversations}
+          onOpen={onOpenRun}
+          onNavigate={navigate}
         />
       );
     case 'execution':
-      return <Execution key={page} />;
+      return <ExecutionSettings onNavigate={navigate} />;
     case 'hooks':
-      return <HooksSettings />;
-    case 'bash':
-    case 'python':
-      return <NativeExecutionSettings key={page} kind={page} />;
+      return <HooksSettings onNavigate={navigate} />;
     case 'browser-use':
-      return (
-        <AutomationSettings
-          key={page}
-          mode="browser"
-          onConfigureExecution={() => navigate('execution')}
-        />
-      );
+      return <BrowserSettings onNavigate={navigate} />;
     case 'connectors':
       return <Connectors />;
     case 'permission-rules':
-      return <PermissionRulesSettings />;
+      return <PermissionRulesSettings accessMode={accessMode} />;
     case 'plugins':
       return (
         <PluginsPage
           selectedConnectors={selectedConnectors}
           onSelectConnectors={ids => onChangeTools(ids, selectedTools)}
           busy={busy || savingTools}
+          directory={activeProjectPath}
           onNavigate={navigate}
           onStartInChat={onStartInChat}
         />
@@ -415,5 +380,5 @@ export function SettingsRouter({
     }
   })();
 
-  return <Section key={page} name={getSettingsNavItem(page)?.label ?? 'Settings'}><ManagedNotice page={page} />{content}</Section>;
+  return <><span ref={top} hidden /><Section shows={page} name={getSettingsNavItem(page)?.label ?? 'Settings'}><ManagedNotice page={page} />{content}</Section></>;
 }

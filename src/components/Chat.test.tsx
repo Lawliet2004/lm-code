@@ -2,6 +2,7 @@ import { render, screen, fireEvent, act, waitFor, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Chat } from './Chat';
 import { notifyGitBranchChanged } from '../lib/gitEvents';
+import { draftPlace, forgetPlace, plannedPlace } from '../lib/newThreadPlace';
 import type { Message, ProviderConnection } from '../lib/types';
 
 const apiMocks = vi.hoisted(() => ({
@@ -184,7 +185,7 @@ describe('home composer surface', () => {
     fireEvent.change(input, { target: { value: 'Check' } });
     fireEvent.click(trigger);
     expect(screen.queryByRole('button', { name: 'Commands' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Mention a file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Mention a file or thread' }));
     expect(input).toHaveFocus();
     expect(input).toHaveValue('Check @');
     expect(screen.queryByRole('dialog', { name: 'Files and tools' })).toBeNull();
@@ -232,74 +233,35 @@ describe('home composer surface', () => {
     expect(container.querySelector('.composer-meta-bar')).toBeNull();
   });
 
-  it('shows the Git branch only before the conversation starts and removes the footer bar afterward', async () => {
-    apiMocks.workspaceGitAction.mockResolvedValue({
-      repository: true,
-      branch: 'main',
-      branches: ['main', 'feature/ui'],
-      upstream: 'origin/main',
-      status: '',
-      diff: '',
-      files: [],
-    });
+  it('asks where a new thread works until it starts, and starts it on the chosen branch', async () => {
+    apiMocks.workspaceGitAction.mockResolvedValue({ repository: true, branch: 'main', branches: ['main', 'feature/ui'], upstream: 'origin/main' });
+    const place = { projectName: 'lm-code', projectPath: '/work/lm-code', projects: [{ id: 'p1', name: 'lm-code', path: '/work/lm-code' }], draftProjectId: 'p1' };
+    const { container, rerender } = render(<Chat {...props} {...place} conversationKey="new" messages={[]} />);
+    const where = await screen.findByRole('combobox', { name: 'Where this thread works' });
+    expect(where).toHaveTextContent('Current checkout');
+    expect(screen.getByRole('combobox', { name: 'Branch' })).toHaveTextContent('main');
+    expect(apiMocks.workspaceGitAction).toHaveBeenCalledWith('/work/lm-code', { action: 'branchInfo' });
+
+    fireEvent.click(where);
+    fireEvent.click(screen.getByRole('option', { name: /New worktree/ }));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Start the worktree from' }));
+    fireEvent.click(screen.getByRole('option', { name: /feature\/ui/ }));
+    expect(plannedPlace(draftPlace('p1'), 'p1')).toEqual({ mode: 'worktree', base: 'feature/ui' });
+    forgetPlace(draftPlace('p1'));
+
     const msg: Message = { id: 'm1', conversationId: 'c1', role: 'user', content: 'Inspect files', reasoning: '', status: 'complete', createdAt: 1 };
-    const { container, rerender } = render(
-      <Chat
-        {...props}
-        conversationKey="new"
-        messages={[]}
-        projectName="lm-code"
-        projectPath="/work/lm-code"
-      />,
-    );
-
-    const branchEl = await waitFor(() => {
-      const el = container.querySelector('.composer-branch-meta');
-      expect(el).not.toBeNull();
-      return el!;
-    });
-    expect(within(branchEl as HTMLElement).getByText('main')).toBeInTheDocument();
-    expect(apiMocks.workspaceGitAction).toHaveBeenCalledWith('/work/lm-code', { action: 'currentBranch' });
-
-    apiMocks.workspaceGitAction.mockResolvedValueOnce({
-      repository: true,
-      branch: 'feature/ui',
-      branches: ['main', 'feature/ui'],
-      upstream: null,
-      status: '',
-      diff: '',
-      files: [],
-    });
-    act(() => {
-      notifyGitBranchChanged();
-    });
-    await waitFor(() => expect(within(container.querySelector('.composer-branch-meta') as HTMLElement).getByText('feature/ui')).toBeInTheDocument());
-
-    rerender(
-      <Chat
-        {...props}
-        conversationKey="c1"
-        messages={[msg]}
-        projectName="lm-code"
-        projectPath="/work/lm-code"
-      />,
-    );
-    expect(container.querySelector('.composer-branch-meta')).toBeNull();
-    expect(container.querySelector('.composer-footer-bar')).toBeNull();
+    rerender(<Chat {...props} {...place} conversationKey="c1" messages={[msg]} />);
+    expect(container.querySelector('.workspace-choice')).toBeNull();
     expect(container.querySelector('.composer-meta-bar')).toBeNull();
-
-    rerender(
-      <Chat
-        {...props}
-        conversationKey="new"
-        messages={[]}
-        generating
-        projectName="lm-code"
-        projectPath="/work/lm-code"
-      />,
-    );
-    expect(container.querySelector('.composer-branch-meta')).toBeNull();
+    rerender(<Chat {...props} {...place} conversationKey="new" messages={[]} generating />);
     expect(container.querySelector('.composer-footer-bar')).toBeNull();
+  });
+  it('offers no choice for a folder without a repository', async () => {
+    apiMocks.workspaceGitAction.mockRejectedValue(new Error('not a git repository'));
+    const { container } = render(<Chat {...props} conversationKey="new" messages={[]} projectName="notes" projectPath="/work/notes" projects={[{ id: 'n', name: 'notes', path: '/work/notes' }]} />);
+    await waitFor(() => expect(apiMocks.workspaceGitAction).toHaveBeenCalled());
+    expect(container.querySelector('.workspace-choice')).toBeNull();
+    expect(container.querySelector('.composer-footer-bar')).not.toBeNull();
   });
 });
 describe('chat action reporting and submission', () => {
@@ -307,7 +269,7 @@ describe('chat action reporting and submission', () => {
     let resolve!: (info: { branch: string }) => void;
     apiMocks.workspaceGitAction.mockReturnValueOnce(new Promise(done => { resolve = done; }))
       .mockResolvedValueOnce({ branch: 'new/branch' });
-    render(<Chat {...props} conversationKey="new" messages={[]} projectName="repo" projectPath="/repo" />);
+    render(<Chat {...props} conversationKey="new" messages={[]} projectName="repo" projectPath="/repo" draftProjectId="p" />);
     act(() => notifyGitBranchChanged());
     expect(await screen.findByText('new/branch')).toBeVisible();
     await act(async () => resolve({ branch: 'old' }));
@@ -529,8 +491,8 @@ describe('chat action reporting and submission', () => {
     fireEvent.paste(input, { clipboardData: { files: [], items: [], getData: () => '' } });
     const previewButton = await screen.findByRole('button', { name: 'Preview preview-me.png' });
     fireEvent.click(previewButton);
+    expect(await screen.findByRole('button', { name: 'Edit image' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /back/i })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Edit image' })).toBeInTheDocument();
     const stage = document.querySelector('.image-lightbox-stage')!;
     expect(stage).toHaveAttribute('data-zoom-state', 'fit');
     fireEvent.click(document.querySelector('.lightbox-img')!);
@@ -1473,7 +1435,7 @@ describe('prompt stash', () => {
     const send = vi.fn();
     render(<Chat {...props} messages={[]} onSend={send} />);
     expect(apiMocks.listStashedPrompts).not.toHaveBeenCalled();
-    fireEvent.keyDown(input(), { key: 's', metaKey: true });
+    shortcut();
     await screen.findByDisplayValue(entry.preview);
     expect(screen.getByText('item.txt')).toBeInTheDocument();
     expect(screen.getByText(/quoted code/)).toBeInTheDocument();
@@ -1719,4 +1681,28 @@ it('holds the end of a long thread in place, and lets go of it on the home page'
     view.rerender(<Chat {...props} messages={[user]} />);
     expect(floor.style.height).toBe('0px');
   } finally { spies.forEach(spy => spy.mockRestore()); }
+});
+
+it('opens a thread at its last question when told to, and lets go once the reader moves', async () => {
+  const { updateAppSettings } = await import('../lib/appSettings');
+  const message = (id: string, role: 'user' | 'assistant', createdAt: number): Message => ({ id, conversationId: 'chat', role, status: 'complete', content: id, reasoning: '', createdAt });
+  const messages = [message('u1', 'user', 0), message('a1', 'assistant', 1), message('u2', 'user', 2), message('a2', 'assistant', 3)];
+  let scrolled = 0;
+  const spies = [
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(3000), vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(500),
+    vi.spyOn(Element.prototype, 'scrollTop', 'get').mockImplementation(() => scrolled), vi.spyOn(Element.prototype, 'scrollTop', 'set').mockImplementation(value => { scrolled = value; }),
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) { return { top: this.matches('[data-message-id="u2"]') ? 1220 - scrolled : 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => '' }; }),
+  ];
+  try {
+    updateAppSettings({ openAt: 'question' });
+    const view = render(<Chat {...props} conversationKey="one" messages={messages} />);
+    expect(scrolled).toBe(1200);
+    expect(screen.getByRole('button', { name: 'Jump to latest message' })).toBeVisible();
+    // A thread that is working opens at its end.
+    view.rerender(<Chat {...props} conversationKey="two" messages={messages} generating />);
+    expect(scrolled).toBe(2500);
+    updateAppSettings({ openAt: 'end' });
+    view.rerender(<Chat {...props} conversationKey="three" messages={messages} />);
+    expect(scrolled).toBe(2500);
+  } finally { spies.forEach(spy => spy.mockRestore()); updateAppSettings({ openAt: 'end' }); }
 });

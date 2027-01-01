@@ -8,23 +8,34 @@ import {
 } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 import { readGitPreferences, saveGitPreferences, type GitUiPreferences } from '../lib/gitPreferences';
+import { SettingsRow, SettingsSection } from '../settings/ui';
+import { Switch, TextArea } from './ui/Fields';
+import { Select } from './ui/Select';
 import { useGitSync } from '../lib/gitSync';
 import type { GitAction, GitReview } from '../lib/types';
+import { requestClone } from '../lib/cloneRepository';
+import { capital, pullWord, useHostInfo } from '../lib/repositoryHost';
 import { SyncStatus } from './GitHubParts';
+import { HostAccounts } from './HostAccounts';
+import { PublishRepository } from './PublishRepository';
 import './GitHub.css';
 import './SourceControl.css';
+
+const MERGE_METHODS = [{ value: '', label: 'As the host suggests' }, { value: 'squash', label: 'Squash and merge' }, { value: 'merge', label: 'Merge commit' }, { value: 'rebase', label: 'Rebase and merge' }] as const;
 
 export function GitSettings({
   root,
   onOpenReview,
   onOpenWorktrees,
   onOpenPulls,
+  onOpenIssues,
 }: {
   root?: string;
   /** Absent for a repository the current chat is not working in. */
   onOpenReview?: () => void;
   onOpenWorktrees?: () => void;
   onOpenPulls?: () => void;
+  onOpenIssues?: () => void;
 }) {
   const [git, setGit] = useState<GitReview | null>(null);
   const [error, setError] = useState('');
@@ -95,12 +106,15 @@ export function GitSettings({
   }
 
   const isRepo = git && git.repository !== false;
+  const { info } = useHostInfo(nativeAvailable && isRepo && git.remotes?.length ? root : undefined);
+  const host = info?.host;
+  const pulls = pullWord(host?.kind).many;
   const files = git?.files ?? [];
   const staged = files.filter(file => file.status !== '??' && file.status[0] !== ' ').length;
 
   return (
     <div className="settings-page">
-      <div className="page-heading gh-heading">
+      <div className="page-heading page-heading-row">
         <div>
           <h1>Source control &amp; Git</h1>
           <p>See where your repository stands, sync it, and choose how Git behaves here.</p>
@@ -180,8 +194,8 @@ export function GitSettings({
                     <span className="preference-title">Manage worktrees</span>
                     <span className="preference-desc">
                       {isRepo
-                        ? `${git.worktrees?.length ?? 1} worktree(s) registered in this repository.`
-                        : 'Work on multiple branches in parallel isolated folders.'}
+                        ? (git.worktrees?.length ?? 1) > 1 ? `${git.worktrees!.length - 1} besides the project folder.` : 'Work on several branches at once, each in a folder of its own.'
+                        : 'Work on several branches at once, each in a folder of its own.'}
                     </span>
                   </span>
                   <ChevronRight size={17} className="preference-nav-chevron" />
@@ -190,16 +204,27 @@ export function GitSettings({
               {onOpenPulls && isRepo && (
                 <button type="button" className="preference-row preference-nav" onClick={onOpenPulls}>
                   <span className="preference-copy">
-                    <span className="preference-title">Pull requests</span>
+                    <span className="preference-title">{capital(pulls)}</span>
                     <span className="preference-desc">
-                      {git.ghAvailable ? 'Review, comment on, and merge pull requests.' : 'Install GitHub CLI (gh) and sign in to see pull requests and issues.'}
+                      {host && host.kind !== 'github' ? `Review, comment on, and merge ${pulls} on ${host.label}.`
+                        : git.ghAvailable ? 'Review, comment on, and merge pull requests.' : 'Install GitHub CLI (gh) and sign in to see pull requests and issues.'}
                     </span>
                   </span>
                   <ChevronRight size={17} className="preference-nav-chevron" />
                 </button>
               )}
+              {root && isRepo && !git.remotes?.length && <PublishRepository key={root} root={root} ghAvailable={git.ghAvailable}
+                onPublished={url => { setNotice(url ? `Published to ${url}` : 'Published.'); void loadRepo(true); }} />}
+              <button type="button" className="preference-row preference-nav" onClick={() => requestClone()}>
+                <span className="preference-copy">
+                  <span className="preference-title">Clone repository</span>
+                  <span className="preference-desc">Copy a repository from any Git server and open it as a project.</span>
+                </span>
+              </button>
             </div>
           </section>
+
+          <HostAccounts onOpenIssues={onOpenIssues} />
 
           {isRepo && (
             <section className="preference-section" aria-labelledby="git-identity-heading">
@@ -255,51 +280,26 @@ export function GitSettings({
             </section>
           )}
 
-          <section className="preference-section" aria-labelledby="git-prefs-heading">
-            <div className="preference-section-heading">
-              <h2 id="git-prefs-heading">Behavior</h2>
-            </div>
-            <div className="preference-group">
-              <label className="preference-row">
-                <span className="preference-copy">
-                  <span className="preference-title">Check remotes automatically</span>
-                  <span className="preference-desc">Fetches every few minutes while a Git view is open, so incoming commits show up. It never changes your files, and stops in Offline mode.</span>
-                </span>
-                <input
-                  type="checkbox"
-                  className="switch"
-                  checked={prefs.autoFetch}
-                  onChange={e => updatePrefs({ autoFetch: e.target.checked })}
-                />
-              </label>
-              <div className="preference-row">
-                <div className="preference-copy">
-                  <span className="preference-title">Default diff layout</span>
-                  <span className="preference-desc">Choose how file diffs render in repository review.</span>
-                </div>
-                <select
-                  aria-label="Default diff layout"
-                  value={prefs.diffLayout}
-                  onChange={e => updatePrefs({ diffLayout: e.target.value === 'split' ? 'split' : 'unified' })}
-                >
-                  <option value="unified">Unified</option>
-                  <option value="split">Split</option>
-                </select>
-              </div>
-              <label className="preference-row">
-                <span className="preference-copy">
-                  <span className="preference-title">Include untracked files when stashing</span>
-                  <span className="preference-desc">Pass -u when creating a new Git stash entry.</span>
-                </span>
-                <input
-                  type="checkbox"
-                  className="switch"
-                  checked={prefs.stashIncludeUntracked}
-                  onChange={e => updatePrefs({ stashIncludeUntracked: e.target.checked })}
-                />
-              </label>
-            </div>
-          </section>
+          <SettingsSection title="Behavior">
+            <SettingsRow title="Check remotes automatically" description="Fetches every few minutes while a Git view is open, so incoming commits show up. It never changes your files, and stops in Offline mode."
+              control={id => <Switch id={id} label="Check remotes automatically" checked={prefs.autoFetch} onChange={autoFetch => updatePrefs({ autoFetch })} />} />
+            <SettingsRow title="Keep the default branch current" description="Pulls new commits by itself while the default branch is checked out, has nothing uncommitted and no commits of its own. It never merges."
+              control={id => <Switch id={id} label="Keep the default branch current" checked={prefs.autoPull} disabled={!prefs.autoFetch} onChange={autoPull => updatePrefs({ autoPull })} />} />
+            <SettingsRow title="Include untracked files when stashing" description="New files that Git does not know yet are put away too."
+              control={id => <Switch id={id} label="Include untracked files when stashing" checked={prefs.stashIncludeUntracked} onChange={stashIncludeUntracked => updatePrefs({ stashIncludeUntracked })} />} />
+          </SettingsSection>
+          <SettingsSection title="Merging pull requests">
+            <SettingsRow title="Merge with" description="You can still choose for a single pull request." onReset={prefs.mergeMethod ? () => updatePrefs({ mergeMethod: '' }) : undefined}
+              control={id => <Select id={id} label="Merge with" value={prefs.mergeMethod} options={MERGE_METHODS} onChange={mergeMethod => updatePrefs({ mergeMethod })} />} />
+            <SettingsRow title="Leave agents out of the credits" description="Takes lines such as “Co-authored-by: Claude” out of the message when GitHub squashes a pull request. People keep their credit."
+              control={id => <Switch id={id} label="Leave agents out of the credits" checked={prefs.withoutAgents} onChange={withoutAgents => updatePrefs({ withoutAgents })} />} />
+          </SettingsSection>
+          <SettingsSection title="Written for you" description="Write in the changes panel and in a new pull request drafts the text from your changes. It uses the model for names from the Threads page.">
+            <SettingsRow title="Commit messages" stacked control={id => <TextArea id={id} label="Commit messages" rows={2} maxLength={2000} value={prefs.commitInstructions}
+              placeholder="Conventional commits, such as feat: or fix:. British spelling." onCommit={commitInstructions => updatePrefs({ commitInstructions })} />} />
+            <SettingsRow title="Pull requests" stacked control={id => <TextArea id={id} label="Pull requests" rows={2} maxLength={2000} value={prefs.pullInstructions}
+              placeholder="Start with the reason. End with how to test it." onCommit={pullInstructions => updatePrefs({ pullInstructions })} />} />
+          </SettingsSection>
         </>
       )}
 

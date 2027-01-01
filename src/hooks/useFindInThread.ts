@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 import { api, errorMessage } from '../lib/api';
 import { indexMessages, messageRanges, paintMatches } from '../lib/findRanges';
 import type { Message } from '../lib/types';
+import { useCommands } from './useKeybindings';
 
 interface Match { messageId: string; count: number }
 
@@ -72,17 +73,12 @@ export function useFindInThread({ conversationKey, turns, busy, paging, viewport
     if (available) show();
   }, [request, available, show]);
 
-  useEffect(() => {
-    if (!available) return;
-    const keydown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey || event.key.toLowerCase() !== 'f') return;
-      if (document.querySelector('dialog[open]') || (event.target instanceof Element && event.target.closest(OUTSIDE))) return;
-      event.preventDefault();
+  useCommands({
+    'thread.find': () => {
+      if (!available || document.activeElement?.closest(OUTSIDE)) return false;
       show();
-    };
-    window.addEventListener('keydown', keydown);
-    return () => window.removeEventListener('keydown', keydown);
-  }, [available, show]);
+    },
+  });
 
   // A finished reply may contain the text, so search again when it is saved.
   const latest = useRef({ turns, index, matches });

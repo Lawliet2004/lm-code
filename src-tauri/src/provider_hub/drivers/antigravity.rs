@@ -8,6 +8,8 @@
 //!   `--gemini-dir` profile directory to keep separate Google accounts isolated
 //! - Zero hardcoded model catalogs.
 
+use crate::provider_hub::{agent_tools::Ticket, commands::AgentCommand};
+use super::acp::{first_answer, open};
 use super::native::{flush_due, input, require_model, Rpc, Turn};
 use crate::provider_hub::{
     process::{expand_tilde, non_empty_str, probe_cli_version, resolve_binary, user_home_dir},
@@ -66,7 +68,7 @@ fn profile_key(profile_dir: Option<&Path>) -> PathBuf {
         .map(Path::to_path_buf)
         .or_else(|| user_home_dir().map(|home| home.join(".gemini")))
         .unwrap_or_else(|| PathBuf::from(".gemini"));
-    std::fs::canonicalize(&raw).unwrap_or(raw)
+    dunce::canonicalize(&raw).unwrap_or(raw)
 }
 
 fn profile_state(profile_dir: Option<&Path>) -> Arc<ProfileState> {
@@ -222,7 +224,7 @@ fn resolved_profile_dir(instance: &ProviderInstanceConfig) -> Option<PathBuf> {
 }
 
 fn paths_match(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+    match (dunce::canonicalize(a), dunce::canonicalize(b)) {
         (Ok(ca), Ok(cb)) => ca == cb,
         _ => a == b,
     }
@@ -415,6 +417,21 @@ pub(crate) async fn account_quota(
 }
 
 /// Parse ACP `session/new` response into live models (with thinking levels) and modes.
+/// Whether a session option takes this value. Values can be listed in groups, and an
+/// option without a list takes any.
+fn offers_value(option: &Value, value: &str) -> bool {
+    let Some(entries) = option["options"].as_array().filter(|entries| !entries.is_empty()) else {
+        return true;
+    };
+    entries.iter().any(|entry| {
+        entry["value"] == value
+            || entry["options"].as_array().into_iter().flatten().any(|inner| inner["value"] == value)
+    })
+}
+
+/// What agents call the option that sets how hard the model thinks.
+const EFFORT_OPTIONS: [&str; 3] = ["thought_level", "effortLevel", "effort"];
+
 pub fn parse_acp_session_setup(result: &Value) -> (Vec<ProviderModelInfo>, Vec<String>) {
     let mut supported_efforts = Vec::new();
     let mut default_effort = None;
@@ -424,7 +441,7 @@ pub fn parse_acp_session_setup(result: &Value) -> (Vec<ProviderModelInfo>, Vec<S
         for opt in options {
             let id = opt.get("id").and_then(Value::as_str).unwrap_or("");
             let cat = opt.get("category").and_then(Value::as_str).unwrap_or("");
-            if id == "thought_level" || cat == "thought_level" {
+            if cat == "thought_level" || EFFORT_OPTIONS.contains(&id) {
                 default_effort = non_empty_str(opt.get("currentValue"));
                 if let Some(entries) = opt.get("options").and_then(Value::as_array) {
                     for entry in entries {
@@ -832,23 +849,29 @@ fn prompt_usage(result: &Value) -> Option<crate::inference::InferenceUsage> {
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct SessionKey {
     driver: ProviderDriverKind,
+    sign_in: String,
     invocation: CliInvocation,
     resume: Option<String>,
     /// Changes with every sign-in and sign-out of the profile.
     generation: u64,
+    /// Whether the agent gets LM Code's tools.
+    tools: bool,
 }
 
 impl SessionKey {
     pub fn new(
-        driver: ProviderDriverKind,
+        instance: &ProviderInstanceConfig,
         invocation: &CliInvocation,
         resume: Option<&str>,
+        tools: bool,
     ) -> Self {
         let mut key = Self {
-            driver,
+            driver: instance.driver,
+            sign_in: instance.sign_in.clone(),
             invocation: invocation.clone(),
             resume: resume.map(str::to_owned),
             generation: 0,
+            tools,
         };
         let state = profile_state(key.profile_dir().as_deref());
         key.generation = state
@@ -880,6 +903,8 @@ pub(super) struct OpenSession {
     profile: Arc<ProfileState>,
     /// Keeps background checks away from this profile.
     guard: SessionGuard,
+    /// LM Code's tools. They answer only while a turn uses this session.
+    ticket: Option<Ticket>,
 }
 
 impl OpenSession {
@@ -941,18 +966,24 @@ pub(super) async fn open_session(
     if cancel.as_ref().is_some_and(|cancel| *cancel.borrow()) {
         return cancelled();
     }
+    let ticket = if key.tools {
+        crate::provider_hub::agent_tools::issue().await
+    } else {
+        None
+    };
     let mut rpc = Rpc::from_invocation(&key.invocation, name)?;
     rpc.cancelled_by(cancel);
+    let servers: Vec<Value> = ticket.iter().map(Ticket::acp).collect();
     let opened: Result<(Value, Value), String> = async {
-        let info = rpc.call("initialize", json!({
+        let info = rpc.call_within("initialize", json!({
             "protocolVersion": 1,
             "clientInfo": {"name":"lm-code", "title":"LM Code", "version":env!("CARGO_PKG_VERSION")},
             "clientCapabilities": {"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}
-        })).await?;
+        }), first_answer(&key.invocation)).await?;
         if generic && info["protocolVersion"] != 1 {
             return Err("Unsupported ACP protocol version.".into());
         }
-        let mut params = json!({"cwd":key.invocation.cwd,"mcpServers":[]});
+        let mut params = json!({"cwd":key.invocation.cwd,"mcpServers":servers});
         let setup = if let Some(saved) = &key.resume {
             params["sessionId"] = json!(saved);
             let resume = if info
@@ -965,11 +996,11 @@ pub(super) async fn open_session(
             } else {
                 "session/load"
             };
-            rpc.call(resume, params).await.map_err(|err| {
+            open(&mut rpc, resume, params, key.driver, &key.sign_in, &info).await.map_err(|err| {
                 format!("{err} Start a new chat or clear this account’s saved session to start fresh.")
             })?
         } else {
-            rpc.call("session/new", params).await?
+            open(&mut rpc, "session/new", params, key.driver, &key.sign_in, &info).await?
         };
         Ok((info, setup))
     }
@@ -983,6 +1014,7 @@ pub(super) async fn open_session(
             created: key.resume.is_none(),
             profile,
             guard,
+            ticket,
         }),
         Err(error) => {
             rpc.stop().await;
@@ -996,25 +1028,41 @@ pub(in crate::provider_hub) fn prepare_acp_session(
     instance: &ProviderInstanceConfig,
     invocation: &CliInvocation,
     resume: Option<&str>,
+    tools: bool,
 ) {
     super::prepared::prepare(
-        SessionKey::new(instance.driver, invocation, resume),
+        SessionKey::new(instance, invocation, resume, tools),
         instance.effective_display_name().to_string(),
     );
 }
 
+/// The commands an ACP agent announces for this session.
+pub(super) async fn acp_commands(
+    instance: &ProviderInstanceConfig,
+    invocation: &CliInvocation,
+    resume: Option<&str>,
+    tools: bool,
+) -> Result<Vec<AgentCommand>, String> {
+    super::prepared::commands(
+        SessionKey::new(instance, invocation, resume, tools),
+        instance.effective_display_name().to_string(),
+    )
+    .await
+}
+
 pub(super) async fn run_acp_turn(
-    ctx: NativeTurnContext<'_>,
+    mut ctx: NativeTurnContext<'_>,
 ) -> Result<ProtocolTurnResult, String> {
     let prompt = input(&ctx)?;
     // Only Antigravity has its own modes and account errors.
     let generic = ctx.instance.driver != ProviderDriverKind::Antigravity;
-    let copilot = ctx.instance.driver == ProviderDriverKind::Copilot;
+    let kind = ctx.instance.driver;
     let label = match ctx.instance.driver {
         ProviderDriverKind::Acp => "The ACP agent",
         driver => driver.display_name(),
     };
-    let key = SessionKey::new(ctx.instance.driver, ctx.invocation, ctx.resume_session_id);
+    let caller = ctx.caller.take();
+    let key = SessionKey::new(ctx.instance, ctx.invocation, ctx.resume_session_id, caller.is_some());
     let mut cancel = ctx.cancellation.clone();
     let ready = super::prepared::take(&key, &mut cancel).await;
     if *ctx.cancellation.borrow() {
@@ -1030,38 +1078,70 @@ pub(super) async fn run_acp_turn(
         }
     };
     session.rpc.cancelled_by(Some(ctx.cancellation.clone()));
+    let _seat = session.ticket.as_ref().zip(caller).map(|(ticket, caller)| ticket.seat(caller));
     let OpenSession { rpc, setup, .. } = &mut session;
     let result = async {
         let id = non_empty_str(setup.get("sessionId"))
             .or_else(|| ctx.resume_session_id.map(str::to_owned))
             .ok_or_else(|| format!("{label} did not return a session ID."))?;
-        let config = |name: &str| {
+        let config = |setup: &Value, name: &str| {
+            let effort = name == "thought_level";
             setup["configOptions"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|entry| entry["category"] == name || entry["id"] == name)
+                .find(|entry| {
+                    entry["category"] == name
+                        || entry["id"] == name
+                        || effort && EFFORT_OPTIONS.iter().any(|id| entry["id"] == *id)
+                })
+                .cloned()
         };
-        if let Some(model) = ctx.model {
-            let (models, _) = parse_acp_session_setup(setup);
+        let (models, _) = parse_acp_session_setup(setup);
+        // An agent without a list keeps the model of its own settings.
+        let wanted = ctx.model.filter(|model| !(models.is_empty() && *model == super::acp::OWN_MODEL));
+        if let Some(model) = wanted {
             require_model(model, &models, &ctx.instance.hidden_models)?;
+        }
+        if let Some((name, value, required)) = super::cli_agents::access_option(kind, ctx.approval_mode) {
+            let offers = |value: &str| {
+                let modes = setup.pointer("/modes/availableModes").and_then(Value::as_array);
+                name == "mode" && modes.into_iter().flatten().any(|mode| mode["id"] == value)
+            };
+            if let Some(option) = config(setup, name) {
+                if option["currentValue"] != value || kind == ProviderDriverKind::Fx {
+                    rpc.call("session/set_config_option", json!({"sessionId":id,"configId":option["id"],"value":value})).await?;
+                }
+            } else if offers(value) {
+                rpc.call("session/set_mode", json!({"sessionId":id,"modeId":value})).await?;
+            } else if required {
+                return Err(format!("This version of {label} cannot ask for approval. Update it, or choose Full access."));
+            }
         }
         let mode = acp_mode(ctx.approval_mode);
         for (name, value) in [
             ("mode", (!generic).then_some(mode)),
-            ("model", ctx.model),
+            ("model", wanted),
             ("thought_level", ctx.effort),
         ] {
             let Some(value) = value else {
                 continue;
             };
-            if let Some(option) = config(name) {
+            if let Some(option) = config(setup, name) {
+                // The level was picked for another model than this session's.
+                if generic && name == "thought_level" && !offers_value(&option, value) {
+                    continue;
+                }
                 if option["currentValue"] != value {
-                    rpc.call(
+                    let changed = rpc.call(
                         "session/set_config_option",
                         json!({"sessionId":id,"configId":option["id"],"value":value}),
                     )
                     .await?;
+                    // Another model may offer other levels.
+                    if changed["configOptions"].is_array() {
+                        setup["configOptions"] = changed["configOptions"].clone();
+                    }
                 }
             } else if name == "model" {
                 if generic && setup.pointer("/models/currentModelId").and_then(Value::as_str) == Some(value) { continue; }
@@ -1076,7 +1156,7 @@ pub(super) async fn run_acp_turn(
                     rpc.call("session/set_mode", json!({"sessionId":id,"modeId":value}))
                         .await?;
                 }
-            } else if !copilot {
+            } else if !generic {
                 rpc.call(
                     "session/set_config_option",
                     json!({"sessionId":id,"configId":name,"value":value}),
@@ -1166,12 +1246,14 @@ pub(super) async fn run_acp_turn(
                         .and_then(|o| o["optionId"].as_str())
                 };
                 let allow_once = option("allow_once");
-                // Full access is decided here. Copilot still asks, so its own
+                // Full access is decided here. The agent still asks, so its own
                 // deny rules and organization restrictions keep working.
-                let approved = if copilot
+                let approved = if super::cli_agents::answers_for_user(kind)
                     && allow_once.is_some()
                     && turn.ctx.approval_mode == "bypassPermissions"
                     && !*turn.ctx.cancellation.borrow()
+                    // A rule of the person also counts in full access.
+                    && !matches!(turn.ruled(call, name, tool), Some(crate::permission_rules::Decision::Ask | crate::permission_rules::Decision::Deny(_)))
                 {
                     true
                 } else if allow_once.is_some() {
@@ -1354,7 +1436,8 @@ impl ProviderDriver for AntigravityDriver {
             .as_ref()
             .filter(|_| is_isolated_profile(profile.as_deref()))
         {
-            if !cfg!(target_os = "linux") {
+            // The stand-in agents of the tests keep nothing in a keyring.
+            if !cfg!(any(target_os = "linux", test)) {
                 return Err("Separate Antigravity sign-ins require Linux keyring isolation on this version.".into());
             }
             for path in [dir.clone(), dir.join("xdg-config"), dir.join("xdg-data")] {
@@ -1611,6 +1694,16 @@ impl ProviderDriver for AntigravityDriver {
         ctx: NativeTurnContext<'a>,
     ) -> Option<BoxFuture<'a, Result<ProtocolTurnResult, String>>> {
         Some(Box::pin(run_acp_turn(ctx)))
+    }
+
+    fn list_commands<'a>(
+        &'a self,
+        instance: &'a ProviderInstanceConfig,
+        invocation: &'a CliInvocation,
+        resume: Option<&'a str>,
+        tools: bool,
+    ) -> Option<BoxFuture<'a, Result<Vec<AgentCommand>, String>>> {
+        Some(Box::pin(acp_commands(instance, invocation, resume, tools)))
     }
 
     fn build_login_command(
@@ -2198,7 +2291,7 @@ done
     }
 
     #[test]
-    fn maps_antigravity_modes_and_cli_flags() {
+    fn maps_antigravity_modes() {
         let setup = json!({
             "configOptions": [{
                 "id": "mode",
@@ -2213,7 +2306,11 @@ done
         });
         let (_models, modes) = parse_acp_session_setup(&setup);
         assert_eq!(modes, vec!["default", "accept-edits", "auto", "plan"]);
+    }
 
+    #[cfg(unix)]
+    #[test]
+    fn starts_antigravity_with_the_flags_of_its_mode() {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
         let fake_bin = temp.path().join("agy");

@@ -20,6 +20,12 @@ Make assistant text the main reading path. Keep tool summaries compact, show pro
 
 Use searchable navigation and a consistent detail column. Show account names, connection status, model visibility and project scope together. Keep executable paths and other advanced configuration behind a disclosure. Allow controls to wrap on narrow windows.
 
+Appearance shows one live picture of the app, then four short tabs. Start with a complete look and keep single colors behind **Fine-tune colors**. Use a row of answers for two to four choices and a menu for more. Do not add a second preview.
+
+## Media
+
+Show media where people look for it: under the answer that made it, and in the Media panel. Use thumbnails and plain file names. Keep the player's controls in one place, and keep exports behind one button. An export always makes a new file and says its name. Say what a format needs instead of showing a broken player.
+
 ## Previous releases
 
 The following notes describe earlier versions of the interface.
@@ -151,3 +157,26 @@ and fold. With reduced motion all of this is still shown, only without movement.
 
 A permission request is worded as the action and shows the change, file or
 command itself. Raw arguments stay one click away.
+
+## Settings — 31 December 2026
+
+Every settings page has the same bones: a title with one sentence, sections with a
+short heading, and cards of rows. A row says what it is on the left and holds one
+control on the right. A second line appears only when the first is not enough, and it
+says what happens, not how it is stored. Long lists, forms and pictures may leave the
+row, but not the column.
+
+- One control for one kind of choice. A switch is on or off. Two to four short choices
+  stand side by side. More choices, or longer ones, open as a list with hints.
+- Changes save by themselves. A value that differs from its default shows a small
+  arrow beside its title that brings the default back.
+- Something that cannot be undone asks in the same place: the button changes its words
+  and has to be pressed again. Nothing important hides behind a dialog.
+- Empty places say what would be there and offer the way to it. An error says what to do.
+  What a program printed is never the whole message.
+- Red is for what is broken or destroys something. The accent marks the one next step.
+- The page that was there stays until the next one is ready. Nothing flashes.
+
+The page for paired devices (`src/device/`) uses the same colors, words and request
+cards with larger targets, in light and dark after the device. It has one column, and
+the message field is where the thumb is.

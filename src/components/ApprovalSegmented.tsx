@@ -14,16 +14,16 @@ export const approvalNotes: Record<AccessMode, string> = {
   fullAccess: 'Enabled tools run automatically unless their settings require approval.',
 };
 
-export function ApprovalSegmented({ value, onChange, disabled, name, labelledBy }: {
+export function ApprovalSegmented({ value, onChange, disabled, name, label }: {
   value: AccessMode;
   onChange: (mode: AccessMode) => void;
   disabled?: boolean;
   name: string;
-  labelledBy: string;
+  label: string;
 }) {
   const managed = useManaged();
   return (
-    <div className={`segmented${disabled ? ' is-disabled' : ''}`} role="radiogroup" aria-labelledby={labelledBy}>
+    <div className={`segmented${disabled ? ' is-disabled' : ''}`} role="radiogroup" aria-label={label}>
       {accessModes.map(({ value: mode, label, name: accessibleName }) => {
         const lock = accessLock(managed, mode);
         return <label className="segment" key={mode} title={lock ?? undefined}>

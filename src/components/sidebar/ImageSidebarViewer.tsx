@@ -1,9 +1,15 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { save } from '@tauri-apps/plugin-dialog';
-import { Grid3x3, Maximize2, Minus, Plus } from 'lucide-react';
+import { ChevronDown, Grid3x3, Maximize2, MessageSquarePlus, Minus, Pencil, Plus } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../../lib/api';
 import { useCopyFeedback } from '../../hooks/useCopyFeedback';
+import { ImagePreviewDialog } from '../ImageLightbox';
+import type { AttachContext } from '../../lib/quotes';
+import { useMediaJob } from '../media/useMediaJob';
+import '../media/media.css';
 import { formatBytes, SidebarNotice, SidebarViewerHeader } from './SidebarChrome';
+
+const ImageExports = lazy(() => import('../media/ImageExports').then(m => ({ default: m.ImageExports })));
 
 export function ImageSidebarViewer({
   title,
@@ -17,6 +23,10 @@ export function ImageSidebarViewer({
   active,
   onReload,
   reloading,
+  onAttachImage,
+  onAttachContext,
+  onOpenFile,
+  onCreated,
 }: {
   title: string;
   src: string;
@@ -29,6 +39,11 @@ export function ImageSidebarViewer({
   active: boolean;
   onReload?: () => void;
   reloading?: boolean;
+  onAttachImage?: (attachment: { name: string; dataUrl: string }) => void;
+  onAttachContext?: AttachContext;
+  onOpenFile?: (path: string) => void;
+  /** An export or edit added a file to the project. */
+  onCreated?: () => void;
 }) {
   const [zoom, setZoom] = useState<'fit' | number>('fit');
   const [checker, setChecker] = useState(true);
@@ -36,6 +51,12 @@ export function ImageSidebarViewer({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const { copied, copyText } = useCopyFeedback();
+  const [editing, setEditing] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [created, setCreated] = useState('');
+  const work = useMediaJob();
+  const stored = nativeAvailable && root && path ? { root, path } : undefined;
+  const attachable = /^data:image\/(png|jpeg|webp);/.test(src);
 
   const dimW = width ?? natural?.w;
   const dimH = height ?? natural?.h;
@@ -46,6 +67,22 @@ export function ImageSidebarViewer({
   ].filter(Boolean);
   const fileName = (path ?? title).split(/[\\/]/).pop() || title;
   const fullPath = root && path ? `${root}/${path}` : path;
+
+  function show(file?: string) {
+    if (!file) return;
+    setCreated(file);
+    onCreated?.();
+  }
+  async function addToChat() {
+    setNotice(''); setError('');
+    const problem = path ? onAttachContext?.(path) : undefined;
+    try {
+      // Models read PNG, JPEG and WebP, and very large pictures are reduced.
+      const dataUrl = attachable && src.length < 9_000_000 ? src : stored ? await api.mediaThumbnail(stored.root, stored.path, 1920) : src;
+      onAttachImage?.({ name: fileName, dataUrl });
+      setNotice(problem ?? 'Added to your draft.');
+    } catch (cause) { setError(errorMessage(cause)); }
+  }
 
   const zoomStep = (delta: number) => {
     setZoom(current => {
@@ -129,8 +166,13 @@ export function ImageSidebarViewer({
         </div>
       </SidebarViewerHeader>
 
-      <SidebarNotice error={error} notice={notice} />
+      <SidebarNotice error={error || work.error} notice={notice} />
 
+      {editing && stored && <ImagePreviewDialog open editOnly src={src} alt={title} onClose={() => setEditing(false)}
+        onSaveEdit={edited => {
+          setEditing(false);
+          void work.run('Saving the edited picture', () => api.mediaSaveEdit(stored.root, stored.path, edited.imageUrl)).then(show);
+        }} />}
       <div className={`sidebar-image-stage${checker ? ' is-checker' : ''}${zoom === 'fit' ? ' is-fit' : ''}`}>
         <img
           src={src}
@@ -146,6 +188,18 @@ export function ImageSidebarViewer({
           draggable={false}
         />
       </div>
+
+      {(onAttachImage || stored) && <div className="image-tools">
+        {stored && <button type="button" className="secondary" onClick={() => { setCreated(''); setEditing(true); }}><Pencil size={13} />Edit</button>}
+        {onAttachImage && <button type="button" className="secondary" onClick={() => void addToChat()}><MessageSquarePlus size={14} />Add to chat</button>}
+        {stored && <button type="button" className="secondary" aria-expanded={exporting} onClick={() => setExporting(value => !value)}>Export<ChevronDown size={14} /></button>}
+        {work.job && <span className="media-created" role="status">{work.job.label}…</span>}
+        {created && <span className="media-created" role="status">Saved <strong>{created.split('/').pop()}</strong> beside the original.
+          {onOpenFile && <button type="button" onClick={() => onOpenFile(created)}>Open</button>}</span>}
+      </div>}
+      {exporting && stored && <div className="image-exports"><Suspense fallback={null}>
+        <ImageExports busy={!!work.job} onExport={(label, request) => { setCreated(''); void work.run(label, id => api.mediaExport(stored.root, stored.path, id, request)).then(show); }} />
+      </Suspense></div>}
 
       <footer className="editor-status">
         <span>{zoom === 'fit' ? 'Fit to panel' : `${Math.round(zoom * 100)}% zoom`}</span>

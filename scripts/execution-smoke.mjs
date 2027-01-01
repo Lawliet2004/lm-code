@@ -15,9 +15,9 @@ try {
   await page.evaluate(async path=>{const {invoke}=await import('/node_modules/@tauri-apps/api/core.js'); await invoke('set_workspace',{path});},folder);
   await page.reload();
   const settings=await openSettings(page,'Code execution');
-  await expect(settings.getByRole('textbox',{name:'Python executable',exact:true})).not.toHaveValue('');
-  await settings.getByRole('button',{name:'Save interpreters',exact:true}).click();
-  await expect(settings.getByText('Interpreter settings saved.',{exact:true})).toBeVisible();
+  await expect(settings.getByRole('textbox',{name:'Python',exact:true})).not.toHaveValue('');
+  // The version appears once the saved program was started.
+  await expect(settings.getByRole('region',{name:'Programs',exact:true}).getByText(/^\d+\.\d+/).first()).toBeVisible();
   await closeSettings(settings);
   const scenarios=[];
   for(const mode of ['allow','deny','cancel']) {

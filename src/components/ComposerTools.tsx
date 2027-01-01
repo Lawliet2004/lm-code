@@ -1,19 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
-import { AtSign, AudioLines, BookmarkPlus, DollarSign, Library, Paperclip, Slash } from 'lucide-react';
+import { AtSign, AudioLines, BookmarkPlus, Camera, DollarSign, Hash, Library, Paperclip, Slash } from 'lucide-react';
 
 interface ComposerToolsProps {
   disabled?: boolean;
   canAttach: boolean;
   onAttach: () => void;
+  onScreenshot?: () => void;
   onLiveVoice?: () => void;
   onMention?: () => void;
+  onWork?: () => void;
   onSkill?: () => void;
   onCommand?: () => void;
   onStash?: () => void;
   onOpenStash?: () => void;
 }
 
-export function ComposerTools({ disabled, canAttach, onAttach, onLiveVoice, onMention, onSkill, onCommand, onStash, onOpenStash }: ComposerToolsProps) {
+export function ComposerTools({ disabled, canAttach, onAttach, onScreenshot, onLiveVoice, onMention, onWork, onSkill, onCommand, onStash, onOpenStash }: ComposerToolsProps) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -39,7 +41,9 @@ export function ComposerTools({ disabled, canAttach, onAttach, onLiveVoice, onMe
 
   const actions = [
     { label: 'Add files', Icon: Paperclip, run: onAttach, disabled: !canAttach },
-    { label: 'Mention a file', Icon: AtSign, run: onMention },
+    { label: 'Screenshot', Icon: Camera, run: onScreenshot, disabled: !canAttach },
+    { label: 'Mention a file or thread', Icon: AtSign, run: onMention },
+    { label: 'Mention an issue or pull request', Icon: Hash, run: onWork },
     { label: 'Skills', Icon: DollarSign, run: onSkill },
     { label: 'Commands', Icon: Slash, run: onCommand },
     { label: 'Stash prompt', Icon: BookmarkPlus, run: onStash, disabled: !canAttach },

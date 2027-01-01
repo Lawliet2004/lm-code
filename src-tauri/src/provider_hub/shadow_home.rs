@@ -174,7 +174,7 @@ pub fn materialize_codex_shadow_home(layout: &CodexHomeLayout) -> Result<(), Str
 }
 
 fn paths_match(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+    match (dunce::canonicalize(a), dunce::canonicalize(b)) {
         (Ok(ca), Ok(cb)) => ca == cb,
         _ => a == b,
     }

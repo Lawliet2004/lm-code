@@ -141,6 +141,20 @@ pub fn candidate_search_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// The search path with the folder of `program` in it, when that is missing. A
+/// script such as `npx` looks for `node` there, and an app started from the
+/// desktop often has a shorter path than a terminal.
+pub fn path_with(program: &Path) -> Option<std::ffi::OsString> {
+    let folder = program.parent().filter(|dir| dir.is_absolute())?;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    if dirs.iter().any(|dir| dir == folder) {
+        return None;
+    }
+    dirs.push(folder.to_path_buf());
+    std::env::join_paths(dirs).ok()
+}
+
 pub fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;

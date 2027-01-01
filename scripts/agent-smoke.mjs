@@ -14,11 +14,10 @@ const report = { testedAt: new Date().toISOString(), scenarios: [] };
 try {
   const settings = await openSettings(page, 'Plugins', 'Connectors');
   await settings.getByRole('searchbox', { name: 'Search connectors' }).fill('deepwiki');
-  const connector = settings.locator('.catalog-list .catalog-item');
-  if (await connector.getAttribute('open') === null) await connector.locator('summary').first().click();
-  if (await connector.getByRole('button', { name: 'Connect', exact: true }).count()) {
-    await connector.getByRole('button', { name: 'Connect', exact: true }).click();
-    await expect(connector.getByRole('button', { name: 'Disconnect', exact: true })).toBeVisible({ timeout: 70000 });
+  const connector = settings.locator('.catalog > li');
+  if (await connector.getByRole('button', { name: 'Connect DeepWiki', exact: true }).count()) {
+    await connector.getByRole('button', { name: 'Connect DeepWiki', exact: true }).click();
+    await expect(connector.locator('.catalog-state')).toContainText('tools', { timeout: 70000 });
   }
   await closeSettings(settings);
   // A single connector tool is chosen in saved data. New threads start with it.

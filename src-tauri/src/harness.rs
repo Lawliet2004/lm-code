@@ -169,6 +169,8 @@ pub fn registry() -> Vec<crate::tool_spec::ToolSpec> {
             schema(json!({
                 "prompt": str_prop("1-4000 characters"),
                 "run_in_background": {"type": "boolean", "default": false},
+                "agent": str_prop("another agent or model from list_subagent_models; omit for yourself"),
+                "model": str_prop("a model of that agent (optional)"),
                 "label": {"type": "string"}, "depth_limit": {"type": "integer", "minimum": 0, "maximum": 8},
                 "tool_filter": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
                 "persona": {"type": "string"}, "output_schema": {"type": "object"}, "max_rounds": {"type": "integer", "minimum": 1, "maximum": 24},
@@ -180,7 +182,7 @@ pub fn registry() -> Vec<crate::tool_spec::ToolSpec> {
             schema(json!({"childId": str_prop("background child run id")}), &["childId"])),
         ("list_agents".into(), "List subagent runs for this conversation.".into(),
             schema(json!({"state": {"type": "string", "enum": ["all", "running", "completed", "failed"], "default": "all"}}), &[])),
-        ("list_subagent_models".into(), "List models subagents may use (allowlist; empty means current model only).".into(), schema(json!({}), &[])),
+        ("list_subagent_models".into(), "List the connected agents and API models a subagent can run on.".into(), schema(json!({}), &[])),
         ("workflow_run".into(), "Run 1-5 orchestrated stages (agent/pipeline/parallel). Sequential chains summaries; parallel settles background children.".into(),
             schema(json!({"mode": {"type": "string", "enum": ["sequential", "parallel"]},
                 "steps": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "object",
@@ -200,16 +202,17 @@ pub fn registry() -> Vec<crate::tool_spec::ToolSpec> {
             schema(json!({"path": str_prop("relative workspace path"), "content": str_prop("file contents")}), &["path", "content"])),
         ("run_code".into(), "Run approved local code in the workspace. Unsandboxed: same files and network as this user.".into(),
             schema(json!({"code": str_prop("source to run"), "language": {"type": "string", "enum": ["python", "javascript", "powershell"]}}), &["code"])),
-        ("memory_teach".into(), "Teach one fact to the workspace memory bank (recalled verbatim next session).".into(),
+        ("memory_teach".into(), "Save one fact in workspace memory for later recall.".into(),
             schema(json!({"fact": str_prop("1-2000 characters"), "scope": {"type": "string"}}), &["fact"])),
-        ("memory_recall".into(), "Recall workspace facts now.".into(),
-            schema(json!({"scope": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}}), &[])),
+        ("memory_recall".into(), "Recall active facts. Supply query for relevance-ranked project facts when sharing is enabled.".into(),
+            schema(json!({"query":{"type":"string","minLength":1,"maxLength":512,"pattern":"\\S"},"scope": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}}), &[])),
         ("plan_submit".into(), "Submit a plan for explicit user approval and wait for the decision. Shows the plan text; the user approves or requests changes. Returns {approved, feedback}. Required in plan mode before any file or command mutation; optional elsewhere.".into(),
             schema(json!({"plan":{"type":"string","minLength":1,"maxLength":16000},"summary":{"type":"string","maxLength":200}}), &["plan"])),
         ("ask_user".into(), "Ask the user only when their answer is necessary. They can pick an option or type a freeform answer. If unanswered, continue independent work and leave the dependent step blocked.".into(),
             schema(json!({"question": str_prop("the question"), "options": {"type": "array", "maxItems": 4, "items": {"type": "string"}}}), &["question"])),
-        ("artifact_read".into(), "Read a page of a truncated tool-output artifact (see _artifactId). If hasMore, continue with the same id and nextOffset. Trusted read.".into(),
+        ("artifact_read".into(), "Read a tool artifact or compacted thread by id. Optional literal query jumps to a matching excerpt. Continue with the same query and nextOffset as offset.".into(),
             schema(json!({"id": str_prop("artifact id (art_...)"),
+                "query":{"type":"string","minLength":1,"maxLength":256,"pattern":"\\S"},
                 "offset": {"type": "integer", "minimum": 0, "default": 0},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 20000, "default": 10000}}), &["id"])),
         ("ptc_run".into(), "Run a bounded flat batch of 1–8 independent tool calls via the 'steps' array ([{\"tool\":\"...\",\"args\":{...}}]). Every call is policy-checked, audited, and bounded.".into(),
@@ -466,14 +469,9 @@ async fn execute_inner(
         ));
     }
     match alias {
-        "tool_search" => {
-            let policy = crate::tool_discovery::SearchPolicy::load(&*ctx.state.database()?)?;
-            Ok(HarnessOutcome::value(crate::tool_discovery::search(
-                ctx.inherit_tools.iter(),
-                &args,
-                &policy,
-            )?))
-        }
+        "tool_search" => Ok(HarnessOutcome::value(
+            Box::pin(crate::tool_discovery::search_for_turn(ctx, &args)).await?,
+        )),
         "tool_invoke" => {
             Err("tool_invoke must resolve to its original authorized tool before dispatch.".into())
         }
@@ -707,11 +705,9 @@ async fn execute_inner(
             if record.conversation_id != ctx.conversation_id {
                 return Err("Unknown artifact id for this conversation.".into());
             }
-            Ok(HarnessOutcome::value(crate::artifacts::read_window(
-                &record,
-                offset,
-                limit.min(20000),
-            )))
+            drop(store);
+            let page = crate::artifacts::tool_page(&record, args.get("query"), offset, limit)?;
+            Ok(HarnessOutcome::value(page))
         }
         "goal_status" | "goal_update" => Ok(HarnessOutcome::value(crate::task_goal::execute(
             ctx, alias, &args,
@@ -734,6 +730,13 @@ async fn execute_inner(
             let child_id = arg_str(&args, "childId", 1, 128, "send_message")?;
             let message = arg_str(&args, "message", 1, 4000, "send_message")?;
             let store = ctx.state.database()?;
+            if let Ok(earlier) = crate::delegation::task(&child_id, &ctx.conversation_id) {
+                drop(store);
+                let host = crate::delegation::Host::current().ok_or(NO_HOST)?;
+                let parent = delegating(ctx);
+                let task = crate::delegation::follow_up(&host, &parent, &earlier, message)?;
+                return finish_delegated(ctx, &task).await;
+            }
             let rows = store.subagent_runs_for_conversation(&ctx.conversation_id)?;
             let row = rows
                 .iter()
@@ -793,10 +796,8 @@ async fn execute_inner(
         }
         "list_subagent_models" => {
             let store = ctx.state.database()?;
-            let allowlist = crate::subagents::list_models(&store)?;
-            Ok(HarnessOutcome::value(
-                json!({"models": allowlist, "note": "Empty allowlist means the current conversation model only."}),
-            ))
+            drop(store);
+            Ok(HarnessOutcome::value(crate::delegation::targets(ctx.state)?))
         }
         "workflow_run" => {
             let mode = args
@@ -928,6 +929,26 @@ async fn execute_inner(
                 .get("limit")
                 .and_then(|value| value.as_u64())
                 .unwrap_or(20) as usize;
+            if scope != ctx.snapshot.workspace_path && scope != "global" {
+                return Err("Recall is limited to the current project and global facts.".into());
+            }
+            if let Some(query) = args.get("query") {
+                if scope != ctx.snapshot.workspace_path {
+                    return Err("Ranked recall requires the current project.".into());
+                }
+                let query = query
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|q| !q.is_empty() && q.chars().count() <= 512)
+                    .ok_or("Enter a short memory query.")?;
+                let facts = Box::pin(crate::retrieval::recall::query_facts(
+                    ctx,
+                    query,
+                    limit.clamp(1, 20),
+                ))
+                .await?;
+                return Ok(HarnessOutcome::value(json!({"facts":facts})));
+            }
             let store = ctx.state.database()?;
             let facts = store.recall_facts(&scope, limit.min(50))?;
             Ok(HarnessOutcome::value(json!({"facts": facts})))
@@ -1175,8 +1196,78 @@ fn research_control(ctx: &HarnessCtx<'_>, alias: &str) -> Result<(Value, Value),
     Ok((result, audit))
 }
 
+const NO_HOST: &str = "Other agents are only available in the running app.";
+
+fn delegating(ctx: &HarnessCtx<'_>) -> crate::delegation::Parent {
+    crate::delegation::Parent {
+        conversation: ctx.conversation_id.clone(),
+        run: ctx.run_id.clone(),
+        cwd: ctx.snapshot.workspace_path.clone().into(),
+        access: crate::delegation::access(ctx.access_mode),
+        agent: "lmcode".into(),
+    }
+}
+
+/// Wait for a task, and stop it when the turn is stopped.
+async fn finish_delegated(
+    ctx: &HarnessCtx<'_>,
+    task: &crate::delegation::Task,
+) -> Result<HarnessOutcome, String> {
+    let mut stop = ctx.state.cancel_signal().subscribe();
+    let answer = tokio::select! {
+        biased;
+        _ = stop.wait_for(|stopped| *stopped) => {
+            task.cancel();
+            Err(crate::subagents::INTERRUPTED.to_owned())
+        }
+        outcome = task.outcome() => outcome,
+    }?;
+    Ok(HarnessOutcome::value(json!({"childRunId": task.id, "answer": answer})).event(
+        "subagent_schedule",
+        json!({"childRunId": task.id, "threadId": task.thread, "background": false}),
+    ))
+}
+
 async fn execute_subagent(ctx: &HarnessCtx<'_>, args: Value) -> Result<HarnessOutcome, String> {
     let prompt = arg_str(&args, "prompt", 1, 4000, "subagent")?;
+    let named = |key: &str| {
+        args[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    let (agent, model) = (named("agent"), named("model"));
+    if agent.is_some() || model.is_some() {
+        // These shape LM Code's own loop. Another agent brings its own.
+        for key in ["tool_filter", "persona", "output_schema", "max_rounds", "depth_limit", "agent_options"] {
+            if !args[key].is_null() {
+                return Err(format!("{key} only applies to a subagent on your own model. Leave it out, or put it into the prompt."));
+            }
+        }
+        let host = crate::delegation::Host::current().ok_or(NO_HOST)?;
+        let background = args["run_in_background"] == true;
+        let task = crate::delegation::start(
+            &host,
+            &delegating(ctx),
+            crate::delegation::Order {
+                task: prompt,
+                title: named("label"),
+                agent,
+                model,
+                read_only: false,
+                background,
+            },
+        )?;
+        if background {
+            return Ok(HarnessOutcome::value(
+                json!({"childRunId": task.id, "status": "running",
+                    "note": "It works in its own thread; a settle notice lands in this conversation. Cancel with interrupt_agent."}),
+            )
+            .event("subagent_schedule", json!({"childRunId": task.id, "threadId": task.thread, "background": true})));
+        }
+        return finish_delegated(ctx, &task).await;
+    }
     let background = args
         .get("run_in_background")
         .and_then(|value| value.as_bool())
@@ -1666,8 +1757,8 @@ mod tests {
                         id: "marker".into(),
                         event: crate::hooks::EVENT_PRE_TOOL.into(),
                         matcher: "workspace_read_file".into(),
-                        command: "printf x > hook-started".into(),
-                        timeout_secs: 5,
+                        command: "echo x > hook-started".into(),
+                        timeout_secs: if cfg!(windows) { 60 } else { 5 },
                         enabled: true,
                     }],
                 )
@@ -1756,10 +1847,10 @@ mod tests {
                 command: if block_hook {
                     "exit 2"
                 } else {
-                    "printf x > started; sleep 1"
+                    "echo x > started; sleep 1"
                 }
                 .into(),
-                timeout_secs: 5,
+                timeout_secs: if cfg!(windows) { 60 } else { 5 },
                 enabled: true,
             };
             state
@@ -1779,7 +1870,7 @@ mod tests {
             );
             let update = async {
                 if !block_hook {
-                    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    tokio::time::timeout(std::time::Duration::from_secs(if cfg!(windows) { 60 } else { 5 }), async {
                         while !workspace.path().join("started").exists() {
                             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                         }

@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { ToolsSettings } from './ToolsSettings';
 import { ApprovalDialog, PermissionSelector } from './ToolControls';
 import type { ToolSelection } from '../lib/types';
+import { choose } from '../test/choose';
 const fixtures = vi.hoisted(() => {
   const example = { id: 'example', connected: true, hasCredential: true, description: '', url: '', authType: 'apiKey', tools: Array.from({ length: 40 }, (_, index) => ({ name: `tool_${index}`, description: `Action ${index}`, inputSchema: {} })) };
   const offline = { id: 'offline', connected: false, hasCredential: true, description: '', url: '', authType: 'apiKey', tools: [{ name: 'their_tool', description: '', inputSchema: {} }] };
@@ -25,15 +26,15 @@ function Picker() {
 describe('tool controls', () => {
   it('counts the registered workspace search tools in source capacity', async () => {
     render(<ToolsSettings selected={['__workspace']} onChange={vi.fn()} busy={false} />);
-    expect(await screen.findByText(/28 selected source tools/)).toBeInTheDocument();
-    expect(screen.getByText('Read, search, and edit files in the workspace folder.')).toBeVisible();
+    expect(await screen.findByText(/^28 of 64 tools in use/)).toBeInTheDocument();
+    expect(await screen.findByText(/^Reads, searches and edits/)).toHaveTextContent('Reads, searches and edits C:/workspace');
   });
   it('routes browser automation setup to its dedicated settings page', async () => {
     const onNavigate = vi.fn();
     render(<ToolsSettings selected={[]} onChange={vi.fn()} busy={false} onNavigate={onNavigate} />);
-    await userEvent.click(await screen.findByRole('button', { name: 'Configure browser use' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Set up' }));
     expect(onNavigate).toHaveBeenLastCalledWith('browser-use');
-    expect(screen.queryByRole('button', { name: 'Configure computer use' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: 'Computer' })).not.toBeInTheDocument();
   });
   it('offers enabled browser automation as persisted source selection with explicit source count', async () => {
     fixtures.automation = { browserEnabled: true, computerEnabled: false };
@@ -43,7 +44,8 @@ describe('tool controls', () => {
     }
     try {
       render(<AutomationPicker />);
-      const browser = await screen.findByRole('checkbox', { name: 'Browser use' });
+      const browser = await screen.findByRole('switch', { name: 'Browser' });
+      await waitFor(() => expect(browser).toBeEnabled());
       await userEvent.click(browser);
       expect(browser).toBeChecked();
       expect(screen.getByText('Tools · 1 source')).toBeInTheDocument();
@@ -54,8 +56,9 @@ describe('tool controls', () => {
   it('identifies and removes saved tools whose connector is disconnected', async () => {
     const onToolsChange = vi.fn();
     render(<ToolsSettings selected={[]} onChange={vi.fn()} selectedTools={[{ connectorId: 'offline', toolName: 'their_tool' }]} onToolsChange={onToolsChange} busy={false} />);
-    await userEvent.click(await screen.findByText('Tools · 1 connector tool · 1 unavailable'));
-    expect(screen.getByText('offline · their_tool · Not connected')).toBeInTheDocument();
+    expect(await screen.findByText('Tools · 1 connector tool · 1 unavailable')).toBeInTheDocument();
+    expect(screen.getByText('offline · their_tool')).toBeInTheDocument();
+    expect(screen.getByText('Not connected')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Remove offline · their_tool' }));
     expect(onToolsChange).toHaveBeenCalledWith([]);
   });
@@ -86,44 +89,36 @@ describe('tool controls', () => {
   it('reserves a visible tool slot for active skill references', async () => {
     fixtures.skills = [{ id: 'jupyter-notebook', active: true }];
     try {
-      render(<ToolsSettings selected={[]} onChange={vi.fn()} selectedTools={Array.from({length:63}, (_,index) => ({connectorId:'example',toolName:`tool_${index}`}))} busy={false} />);
-      await userEvent.click(await screen.findByText(/Tools · 63 connector tools.*1 active skills/));
-      expect(screen.getByText(/One tool enables reading their package files/)).toBeInTheDocument();
-      expect(screen.getByRole('checkbox', {name:'Workspace files'})).toBeDisabled();
+      render(<ToolsSettings selected={[]} onChange={vi.fn()} selectedTools={Array.from({length:63}, (_,index) => ({connectorId:'example',toolName:`tool_${index}`}))} busy={false} onNavigate={vi.fn()} />);
+      expect(await screen.findByText(/^1 active: jupyter-notebook. They use one tool together/)).toBeInTheDocument();
+      expect(await screen.findByText(/^64 of 64 tools in use/)).toBeInTheDocument();
+      expect(screen.getByRole('switch', {name:'Files in the project'})).toBeDisabled();
     } finally { fixtures.skills = []; }
   });
-  it('explains that choices are remembered for new chats and shows the workspace name and path', async () => {
+  it('explains who the choices are for and shows the folder', async () => {
     render(<Picker />);
-    await userEvent.click(await screen.findByText('Tools · No sources selected'));
-    expect(screen.getByText(/Changes save automatically and become the defaults for new threads./)).toBeInTheDocument();
-    expect(screen.getByText('Workspace', { selector: 'h2' })).toBeInTheDocument();
-    expect(screen.getByText('Code execution', { selector: 'h2' })).toBeInTheDocument();
-    expect(screen.getByText('Connected services', { selector: 'h2' })).toBeInTheDocument();
-    expect(screen.getByText('workspace', { selector: '.workspace-choice strong' })).toBeInTheDocument();
-    await userEvent.click(screen.getByText('Full path'));
-    expect(screen.getByText('C:/workspace', { selector: '.workspace-path code' })).toBeInTheDocument();
-  });
-  it('shows connected services note when connectors are connected', async () => {
-    render(<Picker />);
-    await userEvent.click(await screen.findByText('Tools · No sources selected'));
-    expect(await screen.findByText(/Connected: example\./)).toBeInTheDocument();
+    expect(await screen.findByText(/For your next thread and the ones after it/)).toBeInTheDocument();
+    expect(await screen.findByTitle('C:/workspace')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'When to ask you' })).toBeInTheDocument();
+    expect(await screen.findByRole('switch', { name: 'example' })).toBeInTheDocument();
   });
   it('toggles workspace files and code execution options', async () => {
     const onChange = vi.fn();
     render(<ToolsSettings selected={[]} onChange={onChange} busy={false} />);
-    await userEvent.click(await screen.findByText('Tools · No sources selected'));
-    const workspaceCheckbox = screen.getByRole('checkbox', { name: 'Workspace files' });
+    await screen.findByText('Tools · No sources selected');
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Files in the project' })).toBeEnabled());
+    const workspaceCheckbox = screen.getByRole('switch', { name: 'Files in the project' });
     await userEvent.click(workspaceCheckbox);
     expect(onChange).toHaveBeenCalledWith(['__workspace']);
-    const localCheckbox = screen.getByRole('checkbox', { name: 'Local code' });
+    const localCheckbox = screen.getByRole('switch', { name: 'Commands and code' });
     await userEvent.click(localCheckbox);
     expect(onChange).toHaveBeenCalledWith(['__execution']);
   });
   it('keeps setup visible as a standalone page', async () => {
     render(<Picker />);
-    expect(await screen.findByRole('heading', {name:'Tools'})).toBeVisible();
+    expect(await screen.findByRole('heading', {name:'Tools and permissions'})).toBeVisible();
     await userEvent.keyboard('{Escape}');
-    expect(screen.getByRole('checkbox', {name:'Workspace files'})).toBeVisible();
+    expect(screen.getByRole('switch', {name:'Files in the project'})).toBeVisible();
   });
   it('never answers a blank ask_user form on behalf of the user', async () => {
     const onResolveAskUser = vi.fn().mockResolvedValue(undefined);
@@ -467,26 +462,25 @@ describe('tool controls', () => {
         busy={false}
       />
     );
-    expect(await screen.findByRole('radiogroup', { name: 'Tool preset' })).toBeInTheDocument();
-    const chatRadio = screen.getByRole('radio', { name: /Chat/ });
-    expect(chatRadio).not.toBeChecked();
-    const standardRadio = screen.getByRole('radio', { name: /Standard/ });
-    expect(standardRadio).toBeChecked();
-    await userEvent.click(chatRadio);
+    const toolset = await screen.findByRole('combobox', { name: 'Toolset' });
+    expect(toolset).toHaveTextContent('Standard');
+    await userEvent.click(toolset);
+    expect(screen.getByRole('option', { name: /^Standard/ })).toHaveAttribute('aria-selected', 'true');
+    await userEvent.click(screen.getByRole('option', { name: /^Chat/ }));
     expect(onPresetChange).toHaveBeenCalledWith('chat');
   });
   it.each([['minimal', /^Minimal/], ['creator', /^Creator/]] as const)('selects and reflects the advanced %s preset without changing sources', async (id, name) => {
     const onChange = vi.fn();
     const onPresetChange = vi.fn();
     const { rerender } = render(<ToolsSettings selected={['__workspace']} onChange={onChange} preset="standard" onPresetChange={onPresetChange} busy={false} />);
-    const radio = await screen.findByRole('radio', { name });
-    await userEvent.click(radio);
+    await userEvent.click(await screen.findByRole('combobox', { name: 'Toolset' }));
+    await userEvent.click(screen.getByRole('option', { name }));
     expect(onPresetChange).toHaveBeenCalledExactlyOnceWith(id);
     expect(onChange).not.toHaveBeenCalled();
     rerender(<ToolsSettings selected={['__workspace']} onChange={onChange} preset={id} onPresetChange={onPresetChange} busy={false} />);
-    expect(screen.getByRole('radio', { name })).toBeChecked();
+    expect(screen.getByRole('combobox', { name: 'Toolset' })).toHaveTextContent(name);
     rerender(<ToolsSettings selected={['__workspace']} onChange={onChange} preset={id} onPresetChange={onPresetChange} busy />);
-    expect(screen.getByRole('radio', { name })).toBeDisabled();
+    expect(screen.getByRole('combobox', { name: 'Toolset' })).toBeDisabled();
   });
   describe('MCP input form', () => {
     const showModal = () => {
@@ -512,7 +506,7 @@ describe('tool controls', () => {
         expect(screen.getByText('Choose a label')).toBeInTheDocument();
         await userEvent.type(screen.getByLabelText(/Label/), 'green');
         await userEvent.type(screen.getByLabelText(/count/), '4');
-        await userEvent.selectOptions(screen.getByLabelText(/color/), 'blue');
+        choose(/color/, 'Blue');
         await userEvent.click(screen.getByRole('button', { name: 'Send' }));
         expect(onResolveMcpInput).toHaveBeenCalledExactlyOnceWith('accept', { label: 'green', count: 4, color: 'blue' });
         expect(onResolve).not.toHaveBeenCalled();

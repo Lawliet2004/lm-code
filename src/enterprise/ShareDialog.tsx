@@ -5,6 +5,7 @@ import { AudiencePicker, type Target } from './People';
 import { DesktopSession } from './settings';
 import { Modal, Problem } from './ui';
 import { native } from './native';
+import { OptionSelect } from '../components/ui/OptionSelect';
 
 export interface ShareInput {
   conversationId: string;
@@ -56,7 +57,7 @@ function ShareForm({ conversationId, title, onClose, onShared }: { conversationI
         <div className="ent-field"><label htmlFor="share-title">Title</label><input id="share-title" maxLength={200} value={name} onChange={event => setName(event.target.value)} /></div>
         <AudiencePicker value={audience} onChange={setAudience} />
         <div className="ent-field"><label htmlFor="share-days">Access ends after</label>
-          <select id="share-days" value={days} onChange={event => setDays(Number(event.target.value))}>{[1, 7, 30, 90].map(count => <option key={count} value={count}>{count === 1 ? '1 day' : `${count} days`}</option>)}</select></div>
+          <OptionSelect id="share-days" label="Access ends after" value={String(days)} onChange={next => setDays(Number(next))}>{[1, 7, 30, 90].map(count => <option key={count} value={String(count)}>{count === 1 ? '1 day' : `${count} days`}</option>)}</OptionSelect></div>
         <fieldset className="ent-field"><legend>Messages ({chosen.length} selected)</legend>
           {messages === null && !error && <p role="status">Loading…</p>}
           <div className="ent-options">{(messages ?? []).map(message => (

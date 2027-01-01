@@ -4,6 +4,7 @@ import { Badge, Confirm, DataTable, FormDialog, Input, Load, PageHead, Panel, Pr
 import { Conflicts, PolicyEditor, type Policy, type Review } from './PolicyEditor';
 import { LEVEL_OPTIONS, SECTIONS, TOOL_CATEGORIES, read, valueLabel, type Json } from './policyFields';
 import type { Device, Member, Page, Project } from './People';
+import { OptionSelect } from '../components/ui/OptionSelect';
 
 interface Template { id: string; name: string; description: string; review: string; document: Json }
 type View = 'policies' | 'effective' | 'simulate' | 'deployment';
@@ -79,9 +80,9 @@ function Who({ value, onChange }: { value: Values; onChange: (value: Values) => 
   const devices = useLoad<Page<Device>>(can('devices.read') ? '/v1/devices?limit=200&status=active' : null);
   const projects = useLoad<Project[]>(can('projects.read') ? '/v1/projects' : null);
   const pick = (name: string, label: string, options: { id: string; name: string }[]) => (
-    <label>{label}<select value={(value[name] as string) ?? ''} onChange={event => onChange({ ...value, [name]: event.target.value || null })}>
+    <label>{label}<OptionSelect label={label} value={(value[name] as string) ?? ''} onChange={next => onChange({ ...value, [name]: next || null })}>
       <option value="">Any</option>{options.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
-    </select></label>
+    </OptionSelect></label>
   );
   return (
     <div className="ent-filters">

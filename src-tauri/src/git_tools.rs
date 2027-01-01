@@ -143,8 +143,8 @@ async fn checked_disk_inventory(root: &str, output: String) -> Result<(), String
 
 async fn repository_root(root: &str) -> Result<(), String> {
     let repository = crate::workspace_ui::git(root, &["rev-parse", "--show-toplevel"]).await?;
-    let selected = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
-    let repository = std::fs::canonicalize(repository.trim()).map_err(|e| e.to_string())?;
+    let selected = dunce::canonicalize(root).map_err(|e| e.to_string())?;
+    let repository = dunce::canonicalize(repository.trim()).map_err(|e| e.to_string())?;
     if selected != repository {
         return Err(
             "Open the repository root for whole-repository history, branch changes or commits."
@@ -305,8 +305,8 @@ pub async fn execute_worktree(
             let repo = git(workspace, &["rev-parse", "--show-toplevel"])
                 .await
                 .map_err(|e| format!("Not a git repository: {e}"))?;
-            let repo = std::fs::canonicalize(repo.trim()).map_err(|e| e.to_string())?;
-            let selected = std::fs::canonicalize(workspace).map_err(|e| e.to_string())?;
+            let repo = dunce::canonicalize(repo.trim()).map_err(|e| e.to_string())?;
+            let selected = dunce::canonicalize(workspace).map_err(|e| e.to_string())?;
             if !selected.starts_with(&repo) {
                 return Err("The selected workspace is outside the repository worktree.".into());
             }
@@ -326,8 +326,8 @@ pub async fn execute_worktree(
             }
             let parent = dir.parent().ok_or("Invalid worktree directory.")?;
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            let data_root = std::fs::canonicalize(&state.data_dir).map_err(|e| e.to_string())?;
-            if !std::fs::canonicalize(parent)
+            let data_root = dunce::canonicalize(&state.data_dir).map_err(|e| e.to_string())?;
+            if !dunce::canonicalize(parent)
                 .map_err(|e| e.to_string())?
                 .starts_with(&data_root)
             {
@@ -371,7 +371,7 @@ pub async fn execute_worktree(
             .await
             .map_err(|e| format!("git worktree add failed: {e}"))?;
             let store = state.database()?;
-            let actual_path = std::fs::canonicalize(&dir)
+            let actual_path = dunce::canonicalize(&dir)
                 .map_err(|e| format!("Cannot verify created worktree: {e}"))?
                 .to_string_lossy()
                 .into_owned();
@@ -413,11 +413,11 @@ pub async fn execute_worktree(
             }
             let mut removal = None;
             if args.action == "remove" {
-                let actual_parent = std::fs::canonicalize(&owned_parent)
+                let actual_parent = dunce::canonicalize(&owned_parent)
                     .map_err(|e| format!("Cannot verify worktree location: {e}"))?;
-                let actual_path = std::fs::canonicalize(recorded_path)
+                let actual_path = dunce::canonicalize(recorded_path)
                     .map_err(|e| format!("Cannot verify worktree location: {e}"))?;
-                let data_root = std::fs::canonicalize(&state.data_dir)
+                let data_root = dunce::canonicalize(&state.data_dir)
                     .map_err(|e| format!("Cannot verify application data: {e}"))?;
                 if !actual_parent.starts_with(&data_root)
                     || actual_path.parent() != Some(actual_parent.as_path())
@@ -521,9 +521,9 @@ fn worktree_status(
             let attached = crate::workspace_ui::task_workspace(store, conversation_id)?
                 .zip(value["path"].as_str())
                 .is_some_and(|(workspace, path)| {
-                    std::fs::canonicalize(workspace)
+                    dunce::canonicalize(workspace)
                         .ok()
-                        .zip(std::fs::canonicalize(path).ok())
+                        .zip(dunce::canonicalize(path).ok())
                         .is_some_and(|(a, b)| a == b)
                 });
             if !attached {
@@ -623,8 +623,8 @@ pub async fn execute(root: &str, alias: &str, value: Value) -> Result<Value, Str
     use crate::workspace_ui::{git, inspect_git, perform_git_action, GitAction};
     match git(root, &["rev-parse", "--show-toplevel"]).await {
         Ok(repository) => {
-            let selected = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
-            let worktree = std::fs::canonicalize(repository.trim()).map_err(|e| e.to_string())?;
+            let selected = dunce::canonicalize(root).map_err(|e| e.to_string())?;
+            let worktree = dunce::canonicalize(repository.trim()).map_err(|e| e.to_string())?;
             if !selected.starts_with(&worktree) {
                 return Err("Git configuration redirects the worktree outside the selected workspace. Select the actual worktree before continuing.".into());
             }
@@ -798,7 +798,7 @@ pub async fn execute(root: &str, alias: &str, value: Value) -> Result<Value, Str
                 None
             };
             let root_review = repository.as_ref().is_some_and(|p| {
-                match (std::fs::canonicalize(root), std::fs::canonicalize(p.trim())) {
+                match (dunce::canonicalize(root), dunce::canonicalize(p.trim())) {
                     (Ok(selected), Ok(repository)) => selected == repository,
                     _ => false,
                 }

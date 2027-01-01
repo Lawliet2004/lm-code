@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Search } from 'lucide-react';
-import { matchCommands, PALETTE_LIMIT, type PaletteCommand } from '../lib/paletteCommands';
+import { matchCommands, PALETTE_LIMIT, paletteCommands, type PaletteActions, type PaletteCommand, type PaletteState } from '../lib/paletteCommands';
+
+/** The palette with every command of the app. The list is made here, so it loads with the palette. */
+export function AppPalette({ open, onClose, state, actions }: { open: boolean; onClose: () => void; state: PaletteState; actions: PaletteActions }) {
+  return <CommandPalette open={open} onClose={onClose} commands={paletteCommands(state, actions)} />;
+}
 
 export function CommandPalette({ open, onClose, commands }: { open: boolean; onClose: () => void; commands: PaletteCommand[] }) {
   const dialog = useRef<HTMLDialogElement>(null);

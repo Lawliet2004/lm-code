@@ -139,6 +139,14 @@ export function formatDriverLabel(driver: ProviderDriverKind | string): string {
       return 'OpenCode';
     case 'copilot':
       return 'GitHub Copilot';
+    case 'cursor':
+      return 'Cursor';
+    case 'kiro':
+      return 'Kiro';
+    case 'muse':
+      return 'Muse Code';
+    case 'pi':
+      return 'Pi';
     case 'lmcode':
       return 'LM Code';
     default:

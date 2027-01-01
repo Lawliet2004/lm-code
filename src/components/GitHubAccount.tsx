@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, errorMessage } from '../lib/api';
+import { OptionSelect } from './ui/OptionSelect';
 
 interface Account { host: string; login: string; active?: boolean }
 interface Accounts { accounts: Account[]; chosen: Account | null }
@@ -41,14 +42,13 @@ export function GitHubAccount({ root, onChanged }: { root: string; onChanged: ()
   const active = accounts.find(account => account.active);
   const missing = chosen && !accounts.some(account => same(account, chosen));
   return <>
-    <select aria-label="GitHub account" title="Used for GitHub requests in this project. Git pushes use your Git credentials."
-      value={chosen ? key(chosen) : ''} onChange={event => void choose(event.target.value)}>
+    <OptionSelect label="GitHub account" align="end" value={chosen ? key(chosen) : ''} onChange={next => void choose(next)}>
       <option value="">{active ? `${active.login} (GitHub CLI default)` : 'GitHub CLI default'}</option>
       {missing && <option value={key(chosen)}>{chosen.login} (signed out)</option>}
       {accounts.map(account => <option key={key(account)} value={key(account)}>
         {account.login}{account.host !== 'github.com' && ` on ${account.host}`}
       </option>)}
-    </select>
+    </OptionSelect>
     {acting && <span className="sr-only">Acting as {acting.login}</span>}
     {error && <span role="alert">{error}</span>}
   </>;

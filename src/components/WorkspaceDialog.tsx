@@ -8,6 +8,8 @@ export interface DialogOptions {
   inputLabel?: string;
   confirm: string;
   alternate?: string;
+  /** The other answer loses nothing. */
+  alternateSafe?: boolean;
   destructive?: boolean;
 }
 export interface DialogResult { action: 'confirm' | 'alternate' | 'cancel'; value: string }
@@ -39,7 +41,7 @@ export function WorkspaceDialog({ options, onResult }: { options: DialogOptions;
         {options.input !== undefined && <label>{options.inputLabel ?? 'Name'}<input value={value} onChange={event => setValue(event.target.value)} autoComplete="off" required maxLength={4096} /></label>}
         <div className="workspace-dialog-actions">
           <button data-cancel type="button" onClick={() => onResult({ action: 'cancel', value })}>Cancel</button>
-          {options.alternate && <button type="button" className="danger-text" onClick={() => onResult({ action: 'alternate', value })}>{options.alternate}</button>}
+          {options.alternate && <button type="button" className={options.alternateSafe ? undefined : 'danger-text'} onClick={() => onResult({ action: 'alternate', value })}>{options.alternate}</button>}
           <button className={options.destructive ? 'danger' : 'primary'} disabled={options.input !== undefined && !value.trim()}>{options.confirm}</button>
         </div>
       </form>

@@ -75,7 +75,7 @@ impl Repository {
     async fn open(root: &str, folder: &Path) -> Result<Self, String> {
         use sha2::{Digest, Sha256};
         let path = |value: String| -> Result<PathBuf, String> {
-            std::fs::canonicalize(Path::new(root).join(value.trim_end_matches(['\r', '\n'])))
+            dunce::canonicalize(Path::new(root).join(value.trim_end_matches(['\r', '\n'])))
                 .map_err(|e| e.to_string())
         };
         let borrowed = path(ws::git(root, &["rev-parse", "--git-path", "objects"]).await?)?;
@@ -187,7 +187,7 @@ impl Running {
             eprintln!("Could not record the checkout: {error}");
             return None;
         }
-        let root = std::fs::canonicalize(root)
+        let root = dunce::canonicalize(root)
             .ok()?
             .to_string_lossy()
             .into_owned();
@@ -658,7 +658,7 @@ async fn rewind(
         let store = state.database()?;
         (sent_at(&store, conversation, message)?, crate::snapshots::workspace_root(&store, conversation)?)
     };
-    let root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
+    let root = dunce::canonicalize(root).map_err(|e| e.to_string())?;
     let folder = folder(&state.data_dir, conversation)?;
     if state.session_runs.is_active(conversation)? {
         return Err("Wait for the response to finish.".into());
@@ -806,7 +806,7 @@ mod tests {
         let database = data.path().join("test.sqlite");
         let store = Store::open(&database).unwrap();
         let id = store.create_conversation().unwrap().id;
-        let path = std::fs::canonicalize(&root).unwrap();
+        let path = dunce::canonicalize(&root).unwrap();
         let text = |name: &str| std::fs::read_to_string(path.join(name)).ok();
         write(&root, "run.sh", "one\n");
         write(&root, "mine.txt", "mine\n");
@@ -871,7 +871,7 @@ mod tests {
         let id = store.create_conversation().unwrap().id;
         std::fs::create_dir(Path::new(&top).join("app")).unwrap();
         write(&top, "app/x.txt", "x\n");
-        let path = std::fs::canonicalize(&top).unwrap().join("app");
+        let path = dunce::canonicalize(&top).unwrap().join("app");
         let root = path.to_str().unwrap();
         let turn = Running::start(data.path(), &id, root, false).await.unwrap();
         let sent = now();

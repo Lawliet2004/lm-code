@@ -1,0 +1,9 @@
+.also-models { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.also-model { display: inline-flex; align-items: center; gap: 5px; height: 24px; max-width: 150px; padding: 0 3px 0 8px; border-radius: var(--radius-pill); background: var(--accent-soft); color: var(--accent-strong); font-size: 12px; }
+.also-model > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.also-model > button { display: grid; place-items: center; flex: none; width: 18px; height: 18px; border-radius: 50%; color: inherit; }
+.also-model > button:hover { background: var(--accent-soft); }
+.also-add { position: relative; display: inline-flex; align-items: center; color: var(--secondary); }
+.also-add > svg { position: absolute; left: 7px; z-index: 1; pointer-events: none; }
+.desktop-app .workspace-choice .also-add .ui-select { padding-left: 25px; }
+.also-add .ui-select > svg { display: none; }

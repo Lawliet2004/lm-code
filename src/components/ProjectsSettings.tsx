@@ -1,89 +1,30 @@
-import { ImportActions } from './ImportActions';
-import { removeProject, type DeleteChats } from '../lib/removeProject';
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
-import {
-  Check,
-  ChevronDown,
-  FolderPlus,
-  Gauge,
-  Info,
-  Layers,
-  Pencil,
-  Plus,
-  RotateCcw,
-  Trash2,
-} from 'lucide-react';
-import type { ProviderHub } from '../hooks/useProviderHub';
+import { FolderOpen, FolderPlus, GitBranch, ImageUp, Pencil, Plus, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
+import { requestClone } from '../lib/cloneRepository';
+import { parseShortcut, shortcutText } from '../lib/keybindings';
 import {
-  PROJECT_ICON_PRESETS,
-  PROJECT_ICON_TONES,
-  PROJECT_SCRIPTS_CHANGED_EVENT,
-  loadProjectActions,
-  readProjectIconFile,
-  resolveProjectIconTone,
-  saveProjectActions,
-  updateProjectSettings,
-  useProjectSettings,
-  type ProjectActionItem,
-  type ProjectDefaultModel,
-  type ProjectGroupingRule,
-  type ProjectIconConfig,
-  type ProjectIconPreset,
-  type ProjectWorkspaceMode,
+  loadProjectActions, PROJECT_ICON_PRESETS, PROJECT_ICON_TONES, PROJECT_SCRIPTS_CHANGED_EVENT, readProjectIconFile, resolveProjectIconTone, saveProjectActions,
+  updateProjectSettings, useProjectSettings, type ProjectActionItem, type ProjectIconConfig,
 } from '../lib/projectSettings';
-import {
-  COMPACT_EFFORT_LABELS,
-  EFFORT_LABELS,
-  computeAccountBadges,
-  formatCompactModelName,
-  formatDriverLabel,
-  listBuiltInDefaultModelOptions,
-  resolveApiProviderBrand,
-  resolveDefaultProviderSummary,
-} from '../lib/providerHub';
-import type {
-  ModelSelection,
-  Project,
-  ProviderConnection,
-  WorkspaceIndex,
-} from '../lib/types';
+import { removeProject, type DeleteChats } from '../lib/removeProject';
+import { shortPath } from '../lib/shortPath';
+import { updateGlobalThreadSettings, updateScopedThreadSetting, useThreadSettings } from '../lib/threadSettings';
+import type { Project, WorkspaceIndex } from '../lib/types';
+import { ProjectScope, SettingsEmpty, SettingsPage, SettingsRow, SettingsSection } from '../settings/ui';
+import { ImportActions } from './ImportActions';
+import type { ModelSources } from './ModelChoice';
+import { NewThreadDefaults, type SetDefaultModel } from './NewThreadDefaults';
 import { ProjectIconBadge, ProjectPresetGlyph } from './ProjectIconBadge';
 import { ProjectRepository, type RepositoryPage } from './ProjectRepository';
-import { ProviderIcon } from '../settings/providers/ProviderIcon';
+import { ConfirmButton } from './ui/ConfirmButton';
+import { Switch, TextField } from './ui/Fields';
+import { FolderField } from './ui/FolderField';
+import { Keys } from './ui/Keys';
+import { menuKeys, Popover } from './ui/Popover';
+import { ShortcutField } from './ui/ShortcutField';
 import './ProjectsSettings.css';
-
-type OpenPopover = 'project' | 'env' | 'icon' | 'model' | 'effort' | null;
-type EnvironmentScope = 'all' | 'local';
-
-function newId(prefix: string): string {
-  try {
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-      return crypto.randomUUID();
-    }
-  } catch {
-    // Fall back below when randomUUID is unavailable.
-  }
-  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function describeProjectIcon(config?: ProjectIconConfig): string {
-  if (!config || config.kind === 'auto') return 'Automatic';
-  if (config.kind === 'image') return config.fileName || 'Custom image';
-  const preset = PROJECT_ICON_PRESETS.find(item => item.id === config.icon);
-  return preset ? `${preset.label} icon` : 'Custom icon';
-}
-
-function checkoutHostLabel(): string {
-  return 'Local checkout';
-}
-
-function effortLabel(effort: string | undefined, compact = true): string {
-  if (!effort) return 'Default';
-  if (compact) return COMPACT_EFFORT_LABELS[effort] || EFFORT_LABELS[effort] || effort;
-  return EFFORT_LABELS[effort] || effort;
-}
 
 export interface ProjectsSettingsProps {
   projects: Project[];
@@ -95,1181 +36,204 @@ export interface ProjectsSettingsProps {
   onChooseWorkspace: (path: string) => Promise<string>;
   /** Open a Git page for this project's folder. */
   onOpenGit?: (page: RepositoryPage, root: string) => void;
-  providerHub?: ProviderHub;
-  providers?: ProviderConnection[];
-  preferredModel?: ModelSelection;
+  sources: ModelSources;
+  onSetDefault?: SetDefaultModel;
 }
 
-export function ProjectsSettings({
-  projects,
-  activeProjectId,
-  activeProjectPath,
-  workspaceIndex,
-  onWorkspaceChange,
-  onDeleteConversations,
-  onChooseWorkspace,
-  onOpenGit,
-  providerHub,
-  providers,
-  preferredModel,
-}: ProjectsSettingsProps) {
-  const settingsMap = useProjectSettings();
-
-  const initialProjectId = useMemo(() => {
-    if (activeProjectId && projects.some(p => p.id === activeProjectId)) return activeProjectId;
-    if (activeProjectPath) {
-      const byPath = projects.find(p => p.path === activeProjectPath);
-      if (byPath) return byPath.id;
-    }
-    return projects[0]?.id ?? null;
-  }, [activeProjectId, activeProjectPath, projects]);
-
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(initialProjectId);
-  const [envScope, setEnvScope] = useState<EnvironmentScope>('all');
-  const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
-
-  const selectedProject = useMemo(
-    () =>
-      projects.find(p => p.id === selectedProjectId) ??
-      projects.find(p => p.id === activeProjectId) ??
-      projects[0] ??
-      null,
-    [projects, selectedProjectId, activeProjectId],
-  );
-
-  useEffect(() => {
-    if (!selectedProject && projects[0]) {
-      setSelectedProjectId(projects[0].id);
-    } else if (selectedProjectId && !projects.some(p => p.id === selectedProjectId)) {
-      setSelectedProjectId(projects[0]?.id ?? null);
-    }
-  }, [projects, selectedProject, selectedProjectId]);
-
-  const projectSettings = selectedProject ? settingsMap[selectedProject.id] ?? {} : {};
-  const [nameDraft, setNameDraft] = useState(selectedProject?.name ?? '');
-  const [savingName, setSavingName] = useState(false);
-  const [removing, setRemoving] = useState(false);
-  const [addingProject, setAddingProject] = useState(false);
+export function ProjectsSettings({ projects, activeProjectId, activeProjectPath, workspaceIndex, onWorkspaceChange, onDeleteConversations, onChooseWorkspace, onOpenGit, sources, onSetDefault }: ProjectsSettingsProps) {
+  const saved = useProjectSettings();
+  const { addProjectStartsIn, defaults } = useThreadSettings();
+  const [picked, setPicked] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [menu, setMenu] = useState(false);
+  const add = useRef<HTMLButtonElement>(null);
+  const project = projects.find(item => item.id === picked) ?? projects.find(item => item.id === activeProjectId)
+    ?? projects.find(item => item.path === activeProjectPath) ?? projects[0] ?? null;
 
-  // Project actions (shared with ThreadDetails via lmcode.projectScripts.v1).
-  const [actions, setActions] = useState<ProjectActionItem[]>(() =>
-    selectedProject ? loadProjectActions(selectedProject.path) : [],
-  );
-  const [actionEditorOpen, setActionEditorOpen] = useState(false);
-  const [editingActionId, setEditingActionId] = useState<string | null>(null);
-  const [actionName, setActionName] = useState('');
-  const [actionCommand, setActionCommand] = useState('');
-  const [actionShortcut, setActionShortcut] = useState('');
-
-  const pageRef = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const leavingName = useRef(false);
-
-  useEffect(() => {
-    setNameDraft(selectedProject?.name ?? '');
-    setActions(selectedProject ? loadProjectActions(selectedProject.path) : []);
-    setActionEditorOpen(false);
-    setEditingActionId(null);
-    setActionName('');
-    setActionCommand('');
-    setActionShortcut('');
-    setOpenPopover(null);
-    setError('');
-  }, [selectedProject?.id, selectedProject?.path]);
-
-  useEffect(() => {
-    if (selectedProject && document.activeElement?.id !== 'projects-name-input') {
-      setNameDraft(selectedProject.name);
-    }
-  }, [selectedProject?.name]);
-
-  useEffect(() => {
-    if (!selectedProject) return;
-    const targetPath = selectedProject.path;
-    const sync = (event: Event) => {
-      const detail = (event as CustomEvent<{ workspacePath?: string }>).detail;
-      if (!detail?.workspacePath || detail.workspacePath === targetPath) {
-        setActions(loadProjectActions(targetPath));
-      }
-    };
-    window.addEventListener(PROJECT_SCRIPTS_CHANGED_EVENT, sync);
-    return () => window.removeEventListener(PROJECT_SCRIPTS_CHANGED_EVENT, sync);
-  }, [selectedProject?.path]);
-
-  useEffect(() => {
-    if (!openPopover) return;
-    const onPointerDown = (event: MouseEvent) => {
-      const target = event.target as Element | null;
-      if (target?.closest('.projects-popover-anchor')) return;
-      setOpenPopover(null);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation();
-        setOpenPopover(null);
-      }
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [openPopover]);
-
-  // Provider & model options for the "New threads" card.
-  const snapshot = providerHub?.snapshot;
-  const connectedInstances = useMemo(() => {
-    const config = snapshot?.config;
-    const statuses = snapshot?.statuses ?? [];
-    if (!config) return [];
-    return config.instances
-      .map(instance => {
-        const status = statuses.find(s => s.instanceId === instance.id);
-        return {
-          instance,
-          status,
-          name: instance.displayName.trim() || status?.displayName?.trim() || formatDriverLabel(instance.driver),
-          driver: instance.driver,
-          models: (status?.models ?? []).filter(m => !m.hidden && !m.isCustom),
-        };
-      })
-      .filter(entry => entry.instance.enabled && (entry.status?.connected || entry.models.length > 0));
-  }, [snapshot]);
-
-  const accountBadges = useMemo(
-    () =>
-      computeAccountBadges(
-        connectedInstances.map(item => ({
-          id: item.instance.id,
-          driver: item.driver,
-          name: item.name,
-        })),
-      ),
-    [connectedInstances],
-  );
-
-  const builtInModelOptions = useMemo(
-    () => listBuiltInDefaultModelOptions(providers, preferredModel),
-    [providers, preferredModel],
-  );
-
-  const globalDefaultSummary = useMemo(
-    () =>
-      resolveDefaultProviderSummary({
-        config: snapshot?.config,
-        statuses: snapshot?.statuses,
-        providers,
-        preferredModel,
-      }),
-    [snapshot?.config, snapshot?.statuses, providers, preferredModel],
-  );
-
-  const effectiveModelDisplay = useMemo(() => {
-    const override = projectSettings.newThreadModel;
-    if (override) {
-      if (override.instanceId === 'lmcode') {
-        const provider = override.providerId
-          ? providers?.find(p => p.id === override.providerId)
-          : undefined;
-        const driver = override.providerId ? resolveApiProviderBrand(provider) : 'lmcode';
-        const fallbackLabel = override.modelId || override.label || 'Choose a model';
-        return {
-          label: formatCompactModelName(override.label || fallbackLabel),
-          driver,
-          badge: null as string | null,
-          effort: override.effort ?? '',
-          supportedEfforts: [] as string[],
-          isOverride: true,
-        };
-      }
-      const account = connectedInstances.find(item => item.instance.id === override.instanceId);
-      const modelInfo = account?.models.find(m => m.id === override.modelId)
-        ?? account?.models.find(m => m.isDefault)
-        ?? account?.models[0];
-      const rawName = modelInfo?.name || override.label || override.modelId || account?.name || override.instanceId;
-      return {
-        label: formatCompactModelName(rawName),
-        driver: account?.driver ?? override.driver ?? override.instanceId,
-        badge: account ? accountBadges.get(account.instance.id) ?? null : null,
-        effort: override.effort ?? account?.instance.reasoningEffort ?? modelInfo?.defaultEffort ?? '',
-        supportedEfforts: modelInfo?.supportedEfforts ?? [],
-        isOverride: true,
-      };
-    }
-
-    if (!globalDefaultSummary.isBuiltIn) {
-      const account = connectedInstances.find(item => item.instance.id === globalDefaultSummary.instanceId);
-      const modelInfo = account?.models.find(m => m.id === globalDefaultSummary.modelId)
-        ?? account?.models.find(m => m.isDefault)
-        ?? account?.models[0];
-      return {
-        label: formatCompactModelName(globalDefaultSummary.modelLabel),
-        driver: account?.driver ?? globalDefaultSummary.instanceId,
-        badge: account ? accountBadges.get(account.instance.id) ?? null : null,
-        effort: account?.instance.reasoningEffort ?? modelInfo?.defaultEffort ?? '',
-        supportedEfforts: modelInfo?.supportedEfforts ?? [],
-        isOverride: false,
-      };
-    }
-
-    const activeProvider = preferredModel?.providerId
-      ? providers?.find(p => p.id === preferredModel.providerId)
-      : undefined;
-    return {
-      label: formatCompactModelName(globalDefaultSummary.modelLabel),
-      driver: preferredModel?.providerId ? resolveApiProviderBrand(activeProvider) : 'lmcode',
-      badge: null as string | null,
-      effort: '',
-      supportedEfforts: [] as string[],
-      isOverride: false,
-    };
-  }, [
-    projectSettings.newThreadModel,
-    globalDefaultSummary,
-    connectedInstances,
-    accountBadges,
-    providers,
-    preferredModel,
-  ]);
-
-  async function commitProjectName() {
-    if (!selectedProject || savingName) return;
-    const trimmed = nameDraft.trim();
-    if (!trimmed) {
-      setNameDraft(selectedProject.name);
-      return;
-    }
-    if (trimmed === selectedProject.name) return;
-    setSavingName(true);
-    setError('');
+  async function openFolder() {
+    setMenu(false); setAdding(true); setError('');
     try {
-      const updatedProject: Project = { ...selectedProject, name: trimmed };
-      if (nativeAvailable && typeof api.saveProject === 'function') {
-        const nextIndex = await api.saveProject(updatedProject);
-        onWorkspaceChange?.(nextIndex);
-      } else if (workspaceIndex && onWorkspaceChange) {
-        onWorkspaceChange({
-          ...workspaceIndex,
-          projects: workspaceIndex.projects.map(p => (p.id === selectedProject.id ? updatedProject : p)),
-        });
-      }
-    } catch (e) {
-      setError(errorMessage(e));
-      setNameDraft(selectedProject.name);
-    } finally {
-      setSavingName(false);
-    }
+      const folder = await open({ directory: true, multiple: false, title: 'Add a project folder', ...(/^(?:\/|[A-Za-z]:)/.test(addProjectStartsIn) && { defaultPath: addProjectStartsIn }) });
+      if (typeof folder === 'string') setPicked(await onChooseWorkspace(folder) || null);
+    } catch (e) { setError(errorMessage(e)); }
+    finally { setAdding(false); }
   }
+  const addButton = <><button ref={add} type="button" className="secondary" disabled={!nativeAvailable || adding} aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}>
+    <FolderPlus size={14} aria-hidden="true" /> {adding ? 'Adding…' : 'Add project'}</button>
+    <Popover open={menu} onClose={() => setMenu(false)} anchor={add} align="end" role="menu" label="Add a project" className="ui-menu" onKeyDown={menuKeys}>
+      <button type="button" role="menuitem" onClick={() => void openFolder()}><FolderOpen size={14} aria-hidden="true" /> Open a folder…</button>
+      <button type="button" role="menuitem" onClick={() => { setMenu(false); requestClone(); }}><GitBranch size={14} aria-hidden="true" /> Clone a repository…</button>
+    </Popover></>;
 
-  function updateIcon(nextIcon: ProjectIconConfig) {
-    if (!selectedProject) return;
-    updateProjectSettings(selectedProject.id, { icon: nextIcon });
-  }
+  return <SettingsPage title="Projects" description="The folders you work in, and what is special about each one." className="projects-page"
+    scope={projects.length > 0 && <ProjectScope projects={projects} value={project?.id ?? null} onChange={setPicked} all={null} label="Project" />} actions={projects.length > 0 && addButton}>
+    {error && <p className="error-banner" role="alert">{error}</p>}
+    {!project ? <SettingsEmpty icon={<FolderPlus size={20} />} title="No projects yet" action={addButton}>Add a folder to give threads a place to work, with its own name, actions and defaults.</SettingsEmpty> : <>
+      <Identity key={project.id} project={project} onError={setError} onSave={async next => {
+        const index = await api.saveProject(next);
+        onWorkspaceChange?.(index);
+      }} />
+      {onOpenGit && <ProjectRepository key={project.path} root={project.path} onOpen={onOpenGit} />}
+      <NewThreadDefaults key={`new-${project.id}`} project={project.id} sources={sources} onSetDefault={onSetDefault} />
+      <Actions key={`actions-${project.path}`} root={project.path} />
+    </>}
 
-  async function handleIconFileChange(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
+    <SettingsSection title="Adding projects">
+      <SettingsRow title="Folder for new projects" description="Where the folder picker opens and clones are put."
+        onReset={addProjectStartsIn ? () => { updateGlobalThreadSettings({ addProjectStartsIn: '' }); } : undefined}
+        control={id => <FolderField id={id} label="Folder for new projects" title="Choose where new projects go" value={addProjectStartsIn} placeholder="~/" maxLength={512}
+          onCommit={value => { updateGlobalThreadSettings({ addProjectStartsIn: value }); }} />} />
+      <SettingsRow title="Sort clones by server and owner" description={<>Puts them in folders such as <code>github.com/owner/name</code>.</>}
+        control={id => <Switch id={id} label="Sort clones by server and owner" checked={defaults.cloneIntoHostFolders} onChange={value => { updateScopedThreadSetting(null, 'cloneIntoHostFolders', value); }} />} />
+    </SettingsSection>
+
+    {project && <SettingsSection title="Remove">
+      <SettingsRow title="Archive this project" note={saved[project.id]?.archived ? 'Archived' : undefined} description={saved[project.id]?.archived ? 'It is left out of project lists. Its threads and files are kept.' : 'Leaves it out of project lists. Its threads and files are kept.'}
+        control={<button type="button" className="secondary" onClick={() => { updateProjectSettings(project.id, { archived: !saved[project.id]?.archived }); }}>{saved[project.id]?.archived ? 'Bring back' : 'Archive'}</button>} />
+      <SettingsRow title="Remove this project" description="Takes it out of LM Code together with its threads. The files on disk stay."
+        control={<RemoveButton project={project} index={workspaceIndex} onDelete={onDeleteConversations} onError={setError} onRemoved={next => { onWorkspaceChange?.(next); setPicked(next.projects[0]?.id ?? null); }} />} />
+    </SettingsSection>}
+  </SettingsPage>;
+}
+
+function RemoveButton({ project, index, onDelete, onError, onRemoved }: {
+  project: Project; index?: WorkspaceIndex; onDelete?: DeleteChats; onError: (message: string) => void; onRemoved: (index: WorkspaceIndex) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  return <button type="button" className="secondary danger" disabled={busy || !index} onClick={async () => {
+    setBusy(true); onError('');
+    // It asks what should happen to the project's threads.
+    try { const next = await removeProject(project, index!, onDelete); if (next) onRemoved(next); }
+    catch (e) { onError(errorMessage(e)); }
+    finally { setBusy(false); }
+  }}><Trash2 size={14} aria-hidden="true" /> {busy ? 'Removing…' : 'Remove…'}</button>;
+}
+
+/* Name and icon ----------------------------------------------------------- */
+
+function iconName(config?: ProjectIconConfig): string {
+  if (!config || config.kind === 'auto') return 'Its initials';
+  if (config.kind === 'image') return config.fileName || 'Your picture';
+  return PROJECT_ICON_PRESETS.find(item => item.id === config.icon)?.label ?? 'Icon';
+}
+
+function Identity({ project, onSave, onError }: { project: Project; onSave: (project: Project) => Promise<void>; onError: (message: string) => void }) {
+  const settings = useProjectSettings()[project.id] ?? {};
+  const [choosing, setChoosing] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const file = useRef<HTMLInputElement>(null);
+  const tone = resolveProjectIconTone(project.id, settings.icon);
+  const preset = settings.icon?.kind === 'icon' ? settings.icon.icon : null;
+  const setIcon = (icon: ProjectIconConfig) => { updateProjectSettings(project.id, { icon }); };
+  async function upload(event: ChangeEvent<HTMLInputElement>) {
+    const chosen = event.target.files?.[0];
     event.target.value = '';
-    if (!file || !selectedProject) return;
-    setError('');
-    try {
-      const dataUrl = await readProjectIconFile(file);
-      updateIcon({ kind: 'image', dataUrl, fileName: file.name });
-      setOpenPopover(null);
-    } catch (e) {
-      setError(errorMessage(e));
-    }
+    if (!chosen) return;
+    try { setIcon({ kind: 'image', dataUrl: await readProjectIconFile(chosen), fileName: chosen.name }); setChoosing(false); onError(''); }
+    catch (e) { onError(errorMessage(e)); }
   }
-
-  function handleTogglePin(nextPinned: boolean) {
-    if (!selectedProject) return;
-    updateProjectSettings(selectedProject.id, { pinned: nextPinned });
-  }
-
-  function handleToggleArchive() {
-    if (!selectedProject) return;
-    updateProjectSettings(selectedProject.id, { archived: !projectSettings.archived });
-  }
-
-  function handleSelectProjectModel(selection: ProjectDefaultModel | null) {
-    if (!selectedProject) return;
-    updateProjectSettings(selectedProject.id, { newThreadModel: selection });
-    setOpenPopover(null);
-  }
-
-  function handleSelectEffort(nextEffort: string) {
-    if (!selectedProject) return;
-    const base: ProjectDefaultModel = projectSettings.newThreadModel ?? {
-      instanceId: globalDefaultSummary.instanceId,
-      modelId: globalDefaultSummary.modelId,
-      providerId: globalDefaultSummary.isBuiltIn ? preferredModel?.providerId ?? null : null,
-      label: globalDefaultSummary.modelLabel,
-      driver: effectiveModelDisplay.driver,
-    };
-    updateProjectSettings(selectedProject.id, {
-      newThreadModel: { ...base, effort: nextEffort },
-    });
-    setOpenPopover(null);
-  }
-
-  function handleWorkspaceModeChange(mode: ProjectWorkspaceMode) {
-    if (!selectedProject) return;
-    updateProjectSettings(selectedProject.id, { newThreadWorkspace: mode });
-  }
-
-  function handleGroupingRuleChange(rule: ProjectGroupingRule) {
-    if (!selectedProject) return;
-    updateProjectSettings(selectedProject.id, { groupingRule: rule });
-  }
-
-  function openNewActionForm() {
-    setEditingActionId(null);
-    setActionName('');
-    setActionCommand('');
-    setActionShortcut('');
-    setActionEditorOpen(true);
-  }
-
-  function openEditActionForm(item: ProjectActionItem) {
-    setEditingActionId(item.id);
-    setActionName(item.name);
-    setActionCommand(item.command);
-    setActionShortcut(item.shortcut ?? '');
-    setActionEditorOpen(true);
-  }
-
-  function handleSaveAction(event: FormEvent) {
-    event.preventDefault();
-    if (!selectedProject) return;
-    const name = actionName.trim();
-    const command = actionCommand.trim();
-    const shortcut = actionShortcut.trim() || undefined;
-    if (!name || !command) return;
-    const next = editingActionId
-      ? actions.map(item => (item.id === editingActionId ? { ...item, name, command, shortcut } : item))
-      : [...actions, { id: newId('action'), name, command, shortcut }];
-    setActions(next);
-    saveProjectActions(selectedProject.path, next);
-    setActionEditorOpen(false);
-    setEditingActionId(null);
-    setActionName('');
-    setActionCommand('');
-    setActionShortcut('');
-  }
-
-  function handleDeleteAction(id: string) {
-    if (!selectedProject) return;
-    const next = actions.filter(item => item.id !== id);
-    setActions(next);
-    saveProjectActions(selectedProject.path, next);
-    if (editingActionId === id) {
-      setActionEditorOpen(false);
-      setEditingActionId(null);
-    }
-  }
-
-  async function handleAddProjectFolder() {
-    if (!nativeAvailable || addingProject) return;
-    setAddingProject(true);
-    setError('');
-    try {
-      const picked = await open({ directory: true, multiple: false, title: 'Select Project Folder' });
-      if (!picked || typeof picked !== 'string') return;
-      const newIdValue = await onChooseWorkspace(picked);
-      if (newIdValue) setSelectedProjectId(newIdValue);
-      setOpenPopover(null);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setAddingProject(false);
-    }
-  }
-
-  async function handleRemoveProject() {
-    if (!selectedProject || removing) return;
-    const project = selectedProject;
-    if (!workspaceIndex) return;
-    setRemoving(true);
-    setError('');
-    try {
-      const next = await removeProject(project, workspaceIndex, onDeleteConversations);
-      if (!next) return;
-      onWorkspaceChange?.(next);
-      setSelectedProjectId(next.projects[0]?.id ?? null);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setRemoving(false);
-    }
-  }
-
-  const currentIcon = projectSettings.icon;
-  const currentTone = resolveProjectIconTone(selectedProject?.id ?? '', currentIcon);
-  const currentPreset: ProjectIconPreset | null =
-    currentIcon?.kind === 'icon' ? currentIcon.icon : null;
-  const isPinned = Boolean(projectSettings.pinned);
-  const isArchived = Boolean(projectSettings.archived);
-  const workspaceMode: ProjectWorkspaceMode = projectSettings.newThreadWorkspace ?? 'current';
-  const groupingRule: ProjectGroupingRule = projectSettings.groupingRule ?? 'default';
-
-  const effortOptions = effectiveModelDisplay.supportedEfforts.length > 0
-    ? effectiveModelDisplay.supportedEfforts
-    : ['', 'low', 'medium', 'high', 'xhigh'];
-  const currentEffortText = effortLabel(effectiveModelDisplay.effort, true);
-
-  return (
-    <div ref={pageRef} className="settings-page projects-settings-page">
-      {/* Centered scope bar */}
-      <div className="projects-scope-bar" role="region" aria-label="Project settings scope">
-        <span className="projects-scope-label">Applying settings for</span>
-        <div className="projects-popover-anchor">
-          <button
-            type="button"
-            className="projects-scope-trigger"
-            aria-label="Select project"
-            aria-haspopup="listbox"
-            aria-expanded={openPopover === 'project'}
-            disabled={projects.length === 0}
-            onClick={() => setOpenPopover(curr => (curr === 'project' ? null : 'project'))}
-          >
-            {selectedProject ? (
-              <ProjectIconBadge
-                projectId={selectedProject.id}
-                name={selectedProject.name}
-                config={currentIcon}
-                size="sm"
-              />
-            ) : null}
-            <span className="projects-scope-trigger-label">
-              {selectedProject ? selectedProject.name : 'No projects'}
-            </span>
-            <ChevronDown size={14} className="projects-scope-chevron" aria-hidden="true" />
-          </button>
-
-          {openPopover === 'project' && (
-            <div className="projects-popover" role="listbox" aria-label="Projects">
-              {projects.map(project => {
-                const entrySettings = settingsMap[project.id];
-                const isSelected = project.id === selectedProject?.id;
-                return (
-                  <button
-                    key={project.id}
-                    type="button"
-                    role="option"
-                    aria-selected={isSelected}
-                    className={`projects-popover-item${isSelected ? ' is-selected' : ''}`}
-                    onClick={() => {
-                      setSelectedProjectId(project.id);
-                      setOpenPopover(null);
-                    }}
-                  >
-                    <ProjectIconBadge
-                      projectId={project.id}
-                      name={project.name}
-                      config={entrySettings?.icon}
-                      size="sm"
-                    />
-                    <span className="projects-popover-item-copy">
-                      <span className="projects-popover-item-title">{project.name}</span>
-                    </span>
-                    {entrySettings?.archived && (
-                      <span className="projects-popover-badge">Archived</span>
-                    )}
-                    {isSelected && (
-                      <Check size={14} className="projects-popover-item-check" aria-hidden="true" />
-                    )}
-                  </button>
-                );
-              })}
-              {nativeAvailable && (
-                <>
-                  <div className="projects-popover-divider" role="separator" />
-                  <button
-                    type="button"
-                    className="projects-popover-item"
-                    disabled={addingProject}
-                    onClick={() => void handleAddProjectFolder()}
-                  >
-                    <FolderPlus size={14} aria-hidden="true" />
-                    <span className="projects-popover-item-title">
-                      {addingProject ? 'Adding…' : 'Add project folder'}
-                    </span>
-                  </button>
-                </>
-              )}
-            </div>
-          )}
-        </div>
-
-        <span className="projects-scope-label">across</span>
-
-        <div className="projects-popover-anchor">
-          <button
-            type="button"
-            className="projects-scope-trigger is-env"
-            aria-label="Select environment"
-            aria-haspopup="listbox"
-            aria-expanded={openPopover === 'env'}
-            onClick={() => setOpenPopover(curr => (curr === 'env' ? null : 'env'))}
-          >
-            <span className="projects-scope-trigger-label">
-              {envScope === 'all' ? 'All environments' : 'Local'}
-            </span>
-            <ChevronDown size={14} className="projects-scope-chevron" aria-hidden="true" />
-          </button>
-
-          {openPopover === 'env' && (
-            <div className="projects-popover projects-popover-right" role="listbox" aria-label="Environments">
-              {([
-                { id: 'all', label: 'All environments' },
-                { id: 'local', label: 'Local' },
-              ] as const).map(item => (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="option"
-                  aria-selected={envScope === item.id}
-                  className={`projects-popover-item${envScope === item.id ? ' is-selected' : ''}`}
-                  onClick={() => {
-                    setEnvScope(item.id);
-                    setOpenPopover(null);
-                  }}
-                >
-                  <span className="projects-popover-item-copy">
-                    <span className="projects-popover-item-title">{item.label}</span>
-                  </span>
-                  {envScope === item.id && (
-                    <Check size={14} className="projects-popover-item-check" aria-hidden="true" />
-                  )}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Info Callout Banner */}
-      <div className="projects-info-banner" role="note">
-        <Info size={16} className="projects-info-icon" aria-hidden="true" />
-        <span>
-          Can&apos;t find a setting? Keep this project picked above and hop to any other settings page.
-        </span>
-      </div>
-
-      {!selectedProject ? (
-        <div className="projects-card">
-          <div className="projects-empty-card">
-            <p>No projects added yet. Add a project folder to configure its name, icon, defaults, and actions.</p>
-            <button
-              type="button"
-              className="projects-btn"
-              disabled={!nativeAvailable || addingProject}
-              onClick={() => void handleAddProjectFolder()}
-            >
-              <FolderPlus size={14} aria-hidden="true" />
-              <span>{addingProject ? 'Choosing…' : 'Add project folder'}</span>
-            </button>
+  return <SettingsSection title="About this project">
+    <SettingsRow title="Name" description={<span className="settings-path" title={project.path}>{shortPath(project.path)}</span>}
+      control={id => <TextField id={id} label="Name" value={project.name} maxLength={120} disabled={!nativeAvailable}
+        onCommit={async name => { if (!name) throw new Error('A project needs a name.'); await onSave({ ...project, name }); }} />} />
+    <SettingsRow title="Icon" description={iconName(settings.icon)} onReset={settings.icon && settings.icon.kind !== 'auto' ? () => setIcon({ kind: 'auto' }) : undefined}
+      control={<span className="project-icon-control">
+        <ProjectIconBadge projectId={project.id} name={project.name} config={settings.icon} size="md" />
+        <button ref={trigger} type="button" className="secondary" aria-haspopup="dialog" aria-expanded={choosing} onClick={() => setChoosing(!choosing)}>Change</button>
+        <Popover open={choosing} onClose={() => setChoosing(false)} anchor={trigger} align="end" role="dialog" label="Choose a project icon" className="project-icon-picker">
+          <div className="project-icon-grid" role="group" aria-label="Icon">
+            {PROJECT_ICON_PRESETS.map(item => <button key={item.id} type="button" aria-label={item.label} title={item.label} aria-pressed={preset === item.id}
+              onClick={() => setIcon({ kind: 'icon', icon: item.id, tone })}><ProjectPresetGlyph icon={item.id} size={16} /></button>)}
           </div>
-        </div>
-      ) : (
-        <>
-          {/* Identity & Visibility Card */}
-          <div className="projects-card">
-            <div className="projects-row">
-              <div className="projects-row-copy">
-                <label htmlFor="projects-name-input" className="projects-row-title">
-                  Name
-                </label>
-                <p className="projects-row-desc">
-                  The shared name for this project group in the sidebar and thread lists.
-                </p>
-              </div>
-              <div className="projects-row-controls">
-                <input
-                  id="projects-name-input"
-                  type="text"
-                  className="projects-name-input"
-                  value={nameDraft}
-                  disabled={savingName}
-                  maxLength={120}
-                  onChange={e => setNameDraft(e.target.value)}
-                  onBlur={() => {
-                    if (!leavingName.current) void commitProjectName();
-                  }}
-                  onKeyDown={e => {
-                    if (e.key !== 'Enter' && e.key !== 'Escape') return;
-                    e.preventDefault();
-                    if (e.key === 'Enter') void commitProjectName();
-                    else {
-                      // Undo the edit without also closing settings.
-                      e.stopPropagation();
-                      setNameDraft(selectedProject.name);
-                    }
-                    // Blurring normally saves. Its handler would run now, with
-                    // the text as typed, and save again or save what Escape undid.
-                    leavingName.current = true;
-                    e.currentTarget.blur();
-                    leavingName.current = false;
-                  }}
-                />
-              </div>
-            </div>
-
-            <div className="projects-row">
-              <div className="projects-row-copy">
-                <span className="projects-row-title">Project icon</span>
-                <p className="projects-row-desc">{describeProjectIcon(currentIcon)}</p>
-              </div>
-              <div className="projects-row-controls">
-                <ProjectIconBadge
-                  projectId={selectedProject.id}
-                  name={nameDraft || selectedProject.name}
-                  config={currentIcon}
-                  size="md"
-                />
-                <div className="projects-popover-anchor">
-                  <button
-                    type="button"
-                    className="projects-btn"
-                    aria-expanded={openPopover === 'icon'}
-                    aria-haspopup="dialog"
-                    onClick={() => setOpenPopover(curr => (curr === 'icon' ? null : 'icon'))}
-                  >
-                    Choose icon
-                  </button>
-                  {openPopover === 'icon' && (
-                    <div
-                      className="projects-popover projects-popover-right projects-icon-popover"
-                      role="dialog"
-                      aria-label="Choose project icon"
-                    >
-                      <p className="projects-icon-popover-label">Icon</p>
-                      <div className="projects-icon-grid">
-                        {PROJECT_ICON_PRESETS.map(preset => (
-                          <button
-                            key={preset.id}
-                            type="button"
-                            className={`projects-icon-choice${currentPreset === preset.id ? ' is-selected' : ''}`}
-                            aria-label={preset.label}
-                            title={preset.label}
-                            onClick={() => updateIcon({ kind: 'icon', icon: preset.id, tone: currentTone })}
-                          >
-                            <ProjectPresetGlyph icon={preset.id} size={16} />
-                          </button>
-                        ))}
-                      </div>
-                      <p className="projects-icon-popover-label">Color</p>
-                      <div className="projects-tone-row">
-                        {PROJECT_ICON_TONES.map(tone => (
-                          <button
-                            key={tone.id}
-                            type="button"
-                            data-tone={tone.id}
-                            className={`projects-tone-swatch${currentTone === tone.id ? ' is-selected' : ''}`}
-                            aria-label={tone.label}
-                            title={tone.label}
-                            onClick={() =>
-                              updateIcon(
-                                currentPreset
-                                  ? { kind: 'icon', icon: currentPreset, tone: tone.id }
-                                  : { kind: 'auto', tone: tone.id },
-                              )
-                            }
-                          />
-                        ))}
-                      </div>
-                      <button
-                        type="button"
-                        className="projects-btn projects-icon-reset"
-                        onClick={() => {
-                          updateIcon({ kind: 'auto' });
-                          setOpenPopover(null);
-                        }}
-                      >
-                        <RotateCcw size={13} aria-hidden="true" />
-                        <span>Reset to automatic</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp,image/gif"
-                  className="projects-file-input"
-                  aria-label="Project icon image file"
-                  onChange={e => void handleIconFileChange(e)}
-                />
-                <button
-                  type="button"
-                  className="projects-btn"
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  Choose file
-                </button>
-              </div>
-            </div>
-
-            <div className="projects-row">
-              <div className="projects-row-copy">
-                <label htmlFor="projects-pin-switch" className="projects-row-title">
-                  Pin
-                </label>
-                <p className="projects-row-desc">Pinned projects come first in project pickers.</p>
-              </div>
-              <div className="projects-row-controls">
-                <input
-                  id="projects-pin-switch"
-                  type="checkbox"
-                  role="switch"
-                  className="switch projects-switch"
-                  aria-label="Pin project"
-                  checked={isPinned}
-                  onChange={e => handleTogglePin(e.target.checked)}
-                />
-              </div>
-            </div>
-
-            <div className="projects-row">
-              <div className="projects-row-copy">
-                <span className="projects-row-title">{isArchived ? 'Archived' : 'Archive'}</span>
-                <p className="projects-row-desc">
-                  {isArchived
-                    ? 'Hidden from project pickers. Threads and files are kept.'
-                    : 'Hides the project from project pickers. Threads and files are kept.'}
-                </p>
-              </div>
-              <div className="projects-row-controls">
-                <button
-                  type="button"
-                  className="projects-btn"
-                  onClick={handleToggleArchive}
-                >
-                  {isArchived ? 'Unarchive' : 'Archive'}
-                </button>
-              </div>
-            </div>
+          <div className="project-icon-tones" role="group" aria-label="Color">
+            {PROJECT_ICON_TONES.map(item => <button key={item.id} type="button" data-tone={item.id} aria-label={item.label} title={item.label} aria-pressed={tone === item.id}
+              onClick={() => setIcon(preset ? { kind: 'icon', icon: preset, tone: item.id } : { kind: 'auto', tone: item.id })} />)}
           </div>
+          <div className="project-icon-more">
+            <button type="button" className="secondary" onClick={() => setIcon({ kind: 'auto' })}>Initials</button>
+            <button type="button" className="secondary" onClick={() => file.current?.click()}><ImageUp size={14} aria-hidden="true" /> Picture…</button>
+          </div>
+        </Popover>
+        <input ref={file} type="file" hidden accept="image/png,image/jpeg,image/webp,image/gif" aria-label="Project picture" onChange={event => void upload(event)} />
+      </span>} />
+    <SettingsRow title="Pin" description="Keeps it at the top of project lists."
+      control={id => <Switch id={id} label="Pin" checked={Boolean(settings.pinned)} onChange={pinned => { updateProjectSettings(project.id, { pinned }); }} />} />
+  </SettingsSection>;
+}
 
-          {onOpenGit && <ProjectRepository key={selectedProject.path} root={selectedProject.path} onOpen={onOpenGit} />}
+/* Actions ----------------------------------------------------------------- */
 
-          {/* New threads */}
-          <section className="projects-section" aria-labelledby="projects-new-threads-heading">
-            <h2 id="projects-new-threads-heading" className="projects-section-heading">
-              New threads
-            </h2>
-            <div className="projects-card">
-              <div className="projects-row">
-                <div className="projects-row-copy">
-                  <span className="projects-row-title">
-                    Model
-                    <Layers size={13} className="projects-row-title-icon" aria-hidden="true" />
-                  </span>
-                  <p className="projects-row-desc">Model for new threads in this project.</p>
-                </div>
-                <div className="projects-row-controls">
-                  <div className="projects-popover-anchor">
-                    <button
-                      type="button"
-                      className="projects-btn projects-btn-model"
-                      aria-label="Model for new threads"
-                      aria-haspopup="listbox"
-                      aria-expanded={openPopover === 'model'}
-                      onClick={() => setOpenPopover(curr => (curr === 'model' ? null : 'model'))}
-                    >
-                      <span className="projects-btn-model-icon" aria-hidden="true">
-                        <ProviderIcon
-                          driver={effectiveModelDisplay.driver}
-                          size={16}
-                          badge={effectiveModelDisplay.badge}
-                        />
-                      </span>
-                      <span>{effectiveModelDisplay.label}</span>
-                    </button>
+const newId = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `action-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
 
-                    {openPopover === 'model' && (
-                      <div
-                        className="projects-popover projects-popover-right"
-                        role="listbox"
-                        aria-label="Choose model for new threads"
-                      >
-                        <button
-                          type="button"
-                          role="option"
-                          aria-selected={!effectiveModelDisplay.isOverride}
-                          className={`projects-popover-item${!effectiveModelDisplay.isOverride ? ' is-selected' : ''}`}
-                          onClick={() => handleSelectProjectModel(null)}
-                        >
-                          <span className="projects-popover-item-copy">
-                            <span className="projects-popover-item-title">Use global default</span>
-                            <span className="projects-popover-item-sub">
-                              {globalDefaultSummary.providerLabel} · {globalDefaultSummary.modelLabel}
-                            </span>
-                          </span>
-                          {!effectiveModelDisplay.isOverride && (
-                            <Check size={14} className="projects-popover-item-check" aria-hidden="true" />
-                          )}
-                        </button>
+function Actions({ root }: { root: string }) {
+  const [actions, setActions] = useState(() => loadProjectActions(root));
+  const [editing, setEditing] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  useEffect(() => {
+    // Thread details add and remove actions too.
+    const sync = () => setActions(loadProjectActions(root));
+    window.addEventListener(PROJECT_SCRIPTS_CHANGED_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => { window.removeEventListener(PROJECT_SCRIPTS_CHANGED_EVENT, sync); window.removeEventListener('storage', sync); };
+  }, [root]);
+  const save = (next: ProjectActionItem[]) => { setActions(next); saveProjectActions(root, next); };
+  const NEW = 'new';
+  return <SettingsSection title="Actions" description="Commands for this project. They run in its terminal, from thread details or with a shortcut."
+    action={<span className="settings-pair">
+      {nativeAvailable && !importing && <button type="button" className="secondary" onClick={() => setImporting(true)}>Import…</button>}
+      <button type="button" className="secondary" disabled={editing === NEW} onClick={() => setEditing(NEW)}><Plus size={14} aria-hidden="true" /> Add action</button></span>}>
+    {editing === NEW && <ActionForm onCancel={() => setEditing(null)} onSave={action => { save([...actions, { ...action, id: newId() }]); setEditing(null); }} />}
+    {importing && <ImportActions root={root} actions={actions} onClose={() => setImporting(false)} onImport={chosen => {
+      const found = new Map(chosen.map(action => [action.name, action.command]));
+      save([
+        ...actions.map(item => (found.has(item.name) ? { ...item, command: found.get(item.name)! } : item)),
+        ...chosen.filter(action => !actions.some(item => item.name === action.name)).map(({ name, command }) => ({ id: newId(), name, command })),
+      ]);
+      setImporting(false);
+    }} />}
+    {actions.map(action => editing === action.id
+      ? <ActionForm key={action.id} action={action} onCancel={() => setEditing(null)} onSave={next => { save(actions.map(item => (item.id === action.id ? { ...next, id: action.id } : item))); setEditing(null); }} />
+      : <div key={action.id} className="preference-row project-action">
+          <div className="preference-copy">
+            <span className="preference-title-line"><span className="preference-title">{action.name}</span>{action.setup && <span className="preference-note">Runs in new worktrees</span>}</span>
+            <code title={action.command}>{action.command}</code>
+          </div>
+          <span className="settings-pair">
+            {action.shortcut && <ActionKeys text={action.shortcut} />}
+            <button type="button" className="icon-button" aria-label={`Edit ${action.name}`} title="Edit" onClick={() => setEditing(action.id)}><Pencil size={14} /></button>
+            <ConfirmButton className="icon-button project-action-remove" label={`Remove ${action.name}`} confirm="Remove" title="Remove" icon={<Trash2 size={14} />}
+              onConfirm={() => save(actions.filter(item => item.id !== action.id))} />
+          </span>
+        </div>)}
+    {!actions.length && editing !== NEW && !importing && <p className="project-actions-none">No actions yet. A dev server, a test run or a build are good ones to start with.</p>}
+  </SettingsSection>;
+}
 
-                        {connectedInstances.map(account => (
-                          <div key={account.instance.id}>
-                            <div className="projects-popover-divider" role="separator" />
-                            <div className="projects-popover-group-label">{account.name}</div>
-                            {(account.models.length > 0
-                              ? account.models
-                              : [{ id: '', name: 'Provider default', defaultEffort: '', supportedEfforts: [] }]
-                            ).map(model => {
-                              const isSelected =
-                                projectSettings.newThreadModel?.instanceId === account.instance.id &&
-                                (projectSettings.newThreadModel?.modelId ?? '') === model.id;
-                              return (
-                                <button
-                                  key={`${account.instance.id}:${model.id}`}
-                                  type="button"
-                                  role="option"
-                                  aria-selected={isSelected}
-                                  className={`projects-popover-item${isSelected ? ' is-selected' : ''}`}
-                                  onClick={() =>
-                                    handleSelectProjectModel({
-                                      instanceId: account.instance.id,
-                                      modelId: model.id,
-                                      providerId: null,
-                                      label: model.name,
-                                      driver: account.driver,
-                                      effort: model.defaultEffort || account.instance.reasoningEffort || '',
-                                    })
-                                  }
-                                >
-                                  <ProviderIcon
-                                    driver={account.driver}
-                                    size={15}
-                                    badge={accountBadges.get(account.instance.id) ?? null}
-                                  />
-                                  <span className="projects-popover-item-copy">
-                                    <span className="projects-popover-item-title">
-                                      {formatCompactModelName(model.name)}
-                                    </span>
-                                  </span>
-                                  {isSelected && (
-                                    <Check size={14} className="projects-popover-item-check" aria-hidden="true" />
-                                  )}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        ))}
+/** Older actions have shortcuts that were typed by hand. */
+function ActionKeys({ text }: { text: string }) {
+  const parsed = parseShortcut(text);
+  return parsed ? <Keys shortcut={shortcutText(parsed)} /> : <span className="preference-note" title="This shortcut cannot be read. Record it again.">{text}</span>;
+}
 
-                        {builtInModelOptions.length > 0 && (
-                          <div>
-                            <div className="projects-popover-divider" role="separator" />
-                            <div className="projects-popover-group-label">LM Code</div>
-                            {builtInModelOptions.map(opt => {
-                              const provider = opt.selection.providerId
-                                ? providers?.find(p => p.id === opt.selection.providerId)
-                                : undefined;
-                              const isSelected =
-                                projectSettings.newThreadModel?.instanceId === 'lmcode' &&
-                                (projectSettings.newThreadModel?.providerId ?? null) === (opt.selection.providerId ?? null) &&
-                                (projectSettings.newThreadModel?.modelId ?? '') === opt.selection.modelId;
-                              return (
-                                <button
-                                  key={opt.value}
-                                  type="button"
-                                  role="option"
-                                  aria-selected={isSelected}
-                                  className={`projects-popover-item${isSelected ? ' is-selected' : ''}`}
-                                  onClick={() =>
-                                    handleSelectProjectModel({
-                                      instanceId: 'lmcode',
-                                      providerId: opt.selection.providerId,
-                                      modelId: opt.selection.modelId,
-                                      label: opt.label,
-                                      driver: opt.selection.providerId ? resolveApiProviderBrand(provider) : 'lmcode',
-                                    })
-                                  }
-                                >
-                                  <ProviderIcon
-                                    driver={opt.selection.providerId ? resolveApiProviderBrand(provider) : 'lmcode'}
-                                    size={15}
-                                  />
-                                  <span className="projects-popover-item-copy">
-                                    <span className="projects-popover-item-title">{opt.label}</span>
-                                  </span>
-                                  {isSelected && (
-                                    <Check size={14} className="projects-popover-item-check" aria-hidden="true" />
-                                  )}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="projects-popover-anchor">
-                    <button
-                      type="button"
-                      className="projects-btn projects-btn-effort"
-                      aria-label="Reasoning effort for new threads"
-                      aria-haspopup="listbox"
-                      aria-expanded={openPopover === 'effort'}
-                      onClick={() => setOpenPopover(curr => (curr === 'effort' ? null : 'effort'))}
-                    >
-                      <Gauge size={14} aria-hidden="true" />
-                      <span>{currentEffortText}</span>
-                    </button>
-
-                    {openPopover === 'effort' && (
-                      <div
-                        className="projects-popover projects-popover-right"
-                        role="listbox"
-                        aria-label="Choose reasoning effort"
-                      >
-                        {effortOptions.map(level => {
-                          const isSelected = (effectiveModelDisplay.effort || '') === level;
-                          return (
-                            <button
-                              key={level || 'default'}
-                              type="button"
-                              role="option"
-                              aria-selected={isSelected}
-                              className={`projects-popover-item${isSelected ? ' is-selected' : ''}`}
-                              onClick={() => handleSelectEffort(level)}
-                            >
-                              <span className="projects-popover-item-copy">
-                                <span className="projects-popover-item-title">
-                                  {effortLabel(level, false)}
-                                </span>
-                              </span>
-                              {isSelected && (
-                                <Check size={14} className="projects-popover-item-check" aria-hidden="true" />
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="projects-row">
-                <div className="projects-row-copy">
-                  <label htmlFor="projects-workspace-select" className="projects-row-title">
-                    Workspace
-                    <Layers size={13} className="projects-row-title-icon" aria-hidden="true" />
-                  </label>
-                  <p className="projects-row-desc">Where new threads in this project start.</p>
-                </div>
-                <div className="projects-row-controls">
-                  <select
-                    id="projects-workspace-select"
-                    className="projects-select"
-                    value={workspaceMode}
-                    onChange={e => handleWorkspaceModeChange(e.target.value as ProjectWorkspaceMode)}
-                  >
-                    <option value="current">Current checkout</option>
-                    <option value="worktree">New worktree</option>
-                    <option value="ask">Ask every time</option>
-                  </select>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* Actions */}
-          <section className="projects-section" aria-labelledby="projects-actions-heading">
-            <h2 id="projects-actions-heading" className="projects-section-heading">
-              Actions
-            </h2>
-            <div className="projects-card">
-              <div className="projects-row">
-                <div className="projects-row-copy">
-                  <span className="projects-row-title">
-                    Actions
-                    <Layers size={13} className="projects-row-title-icon" aria-hidden="true" />
-                  </span>
-                  <p className="projects-row-desc">
-                    Commands that run in this project&apos;s checkout or its worktree, with optional shortcuts.
-                  </p>
-                </div>
-                <div className="projects-row-controls">
-                  <button
-                    type="button"
-                    className="projects-btn"
-                    onClick={openNewActionForm}
-                  >
-                    <Plus size={14} aria-hidden="true" />
-                    <span>Add action</span>
-                  </button>
-                </div>
-              </div>
-
-              {actionEditorOpen && (
-                <form className="projects-action-form" onSubmit={handleSaveAction}>
-                  <div className="projects-action-form-grid">
-                    <input
-                      type="text"
-                      className="projects-action-input"
-                      aria-label="Action name"
-                      placeholder="Name (e.g. Dev server)"
-                      value={actionName}
-                      onChange={e => setActionName(e.target.value)}
-                      required
-                    />
-                    <input
-                      type="text"
-                      className="projects-action-input"
-                      aria-label="Action command"
-                      placeholder="Command (e.g. npm run dev)"
-                      value={actionCommand}
-                      onChange={e => setActionCommand(e.target.value)}
-                      required
-                    />
-                    <input
-                      type="text"
-                      className="projects-action-input"
-                      aria-label="Action shortcut"
-                      placeholder="Shortcut (optional)"
-                      value={actionShortcut}
-                      onChange={e => setActionShortcut(e.target.value)}
-                    />
-                  </div>
-                  <div className="projects-action-form-buttons">
-                    <button
-                      type="button"
-                      className="projects-btn"
-                      onClick={() => {
-                        setActionEditorOpen(false);
-                        setEditingActionId(null);
-                      }}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      className="projects-btn projects-btn-primary"
-                      disabled={!actionName.trim() || !actionCommand.trim()}
-                    >
-                      {editingActionId ? 'Save action' : 'Add action'}
-                    </button>
-                  </div>
-                </form>
-              )}
-
-              {selectedProject && nativeAvailable && <ImportActions key={selectedProject.path} root={selectedProject.path} actions={actions} onImport={chosen => {
-                const names = new Set(chosen.map(action => action.name));
-                const next = [
-                  ...actions.map(item => names.has(item.name) ? { ...item, command: chosen.find(action => action.name === item.name)!.command } : item),
-                  ...chosen.filter(action => !actions.some(item => item.name === action.name))
-                    .map(({ name, command }) => ({ id: newId('action'), name, command })),
-                ];
-                setActions(next);
-                saveProjectActions(selectedProject.path, next);
-              }} />}
-              {actions.length === 0 && !actionEditorOpen ? (
-                <div className="projects-empty-row">No actions configured.</div>
-              ) : (
-                actions.map(item => (
-                  <div className="projects-row projects-row-compact" key={item.id}>
-                    <div className="projects-row-copy">
-                      <span className="projects-row-title">{item.name}</span>
-                      <code className="projects-action-command">{item.command}</code>
-                    </div>
-                    <div className="projects-row-controls">
-                      {item.shortcut && <kbd className="projects-action-shortcut">{item.shortcut}</kbd>}
-                      <button
-                        type="button"
-                        className="projects-icon-btn"
-                        aria-label={`Edit ${item.name}`}
-                        title="Edit action"
-                        onClick={() => openEditActionForm(item)}
-                      >
-                        <Pencil size={14} aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        className="projects-icon-btn is-danger"
-                        aria-label={`Remove ${item.name}`}
-                        title="Remove action"
-                        onClick={() => handleDeleteAction(item.id)}
-                      >
-                        <Trash2 size={14} aria-hidden="true" />
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </section>
-
-          {/* Checkouts */}
-          <section className="projects-section" aria-labelledby="projects-checkouts-heading">
-            <h2 id="projects-checkouts-heading" className="projects-section-heading">
-              Checkouts
-            </h2>
-            <div className="projects-card">
-              <div className="projects-card-note">
-                Grouping rule decides how each checkout joins project groups in the sidebar. Changing it can move a checkout to a different project.
-              </div>
-              <div className="projects-row">
-                <div className="projects-row-copy">
-                  <span className="projects-row-title">{checkoutHostLabel()}</span>
-                  <p className="projects-row-desc">{selectedProject.path}</p>
-                </div>
-                <div className="projects-row-controls">
-                  <select
-                    aria-label={`Grouping rule for ${selectedProject.name}`}
-                    className="projects-select"
-                    value={groupingRule}
-                    onChange={e => handleGroupingRuleChange(e.target.value as ProjectGroupingRule)}
-                  >
-                    <option value="default">Default (Group by repository)</option>
-                    <option value="separate">Keep separate (By folder)</option>
-                    <option value="parent">Group by parent directory</option>
-                  </select>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* Danger */}
-          <section className="projects-section" aria-labelledby="projects-danger-heading">
-            <h2 id="projects-danger-heading" className="projects-section-heading">
-              Danger
-            </h2>
-            <div className="projects-card">
-              <div className="projects-row">
-                <div className="projects-row-copy">
-                  <span className="projects-row-title">Remove project</span>
-                  <p className="projects-row-desc">
-                    Deletes the project entry and its threads. Files on disk are not touched.
-                  </p>
-                </div>
-                <div className="projects-row-controls">
-                  <button
-                    type="button"
-                    className="projects-btn projects-btn-danger"
-                    disabled={removing}
-                    onClick={() => void handleRemoveProject()}
-                  >
-                    <Trash2 size={14} aria-hidden="true" />
-                    <span>{removing ? 'Removing…' : 'Remove project'}</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </section>
-        </>
-      )}
-
-      {error && (
-        <p className="projects-error" role="alert">
-          {error}
-        </p>
-      )}
-    </div>
-  );
+function ActionForm({ action, onSave, onCancel }: { action?: ProjectActionItem; onSave: (action: Omit<ProjectActionItem, 'id'>) => void; onCancel: () => void }) {
+  const [name, setName] = useState(action?.name ?? '');
+  const [command, setCommand] = useState(action?.command ?? '');
+  const [shortcut, setShortcut] = useState(() => { const parsed = action?.shortcut ? parseShortcut(action.shortcut) : undefined; return parsed ? shortcutText(parsed) : ''; });
+  const [setup, setSetup] = useState(Boolean(action?.setup));
+  const ready = Boolean(name.trim() && command.trim());
+  const first = useRef<HTMLInputElement>(null);
+  useEffect(() => first.current?.focus(), []);
+  return <form className="project-action-form" aria-label={action ? `Edit ${action.name}` : 'New action'}
+    onSubmit={event => { event.preventDefault(); if (ready) onSave({ name: name.trim(), command: command.trim(), shortcut: shortcut || undefined, ...(setup && { setup: true }) }); }}
+    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onCancel(); } }}>
+    <label>Name<input ref={first} type="text" value={name} maxLength={80} placeholder="Dev server" onChange={event => setName(event.target.value)} /></label>
+    <label className="is-command">Command<input type="text" value={command} maxLength={4000} placeholder="npm run dev" autoComplete="off" spellCheck={false} onChange={event => setCommand(event.target.value)} /></label>
+    <label>Shortcut<ShortcutField small value={shortcut} onChange={setShortcut} label="Shortcut for this action" hint="Optional: press keys" /></label>
+    <label className="is-check"><input type="checkbox" checked={setup} onChange={event => setSetup(event.target.checked)} /><span>Run it in every new worktree before the agent starts<small>For setup such as installing packages. The thread waits until it is done.</small></span></label>
+    <span className="project-action-buttons">
+      <button type="button" className="secondary" onClick={onCancel}>Cancel</button>
+      <button type="submit" className="primary" disabled={!ready}>{action ? 'Save' : 'Add action'}</button>
+    </span>
+  </form>;
 }

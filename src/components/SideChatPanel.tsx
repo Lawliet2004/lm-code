@@ -1,5 +1,7 @@
 import { protectPaste, maskSecrets } from '../lib/contextTransfer';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Streaming, visibleAnswer } from '../lib/responseStreaming';
+import { resolveThreadSettings, useThreadSettings } from '../lib/threadSettings';
 import {
   ArrowDown,
   ArrowUp,
@@ -156,10 +158,11 @@ function summarizeTitle(prompt: string): string {
 const SideChatText = memo(function SideChatText({ message, commentary }: { message: Message; commentary: boolean }) {
   const sidebar = useSidebarRouter();
   const stopped = !commentary && (message.status === 'interrupted' || message.status === 'error');
+  const shown = visibleAnswer(message.content, useContext(Streaming), message.status === 'streaming');
   if (!message.content.trim() && !message.presentation && !stopped) return null;
   return <div className={`message message-assistant${commentary ? ' message-commentary' : ''}`}>
     <MessageRenderer
-      message={message}
+      message={shown === message.content ? message : { ...message, content: shown }}
       assistant
       streaming={message.status === 'streaming'}
       onOpenFile={sidebar?.openFile}
@@ -288,6 +291,7 @@ const SideChatMessage = memo(function SideChatMessage({ message }: { message: Me
 
 export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, context, queuedQuote, onTitleChange, onCloseSelf, register }: Props) {
   const sidebar = useSidebarRouter();
+  const streamingMode = resolveThreadSettings(useThreadSettings(), context?.projectId ?? null).responseStreaming;
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState('');
@@ -915,6 +919,7 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
   const lastAnswer = grouped.turns[grouped.turns.length - 1]?.filter(message => message.role === 'assistant').pop()?.content.trim();
 
   return (
+    <Streaming.Provider value={streamingMode}>
     <div
       ref={shellRef}
       className="sidechat-shell"
@@ -1365,5 +1370,6 @@ export const SideChatPanel = memo(function SideChatPanel({ tabKey, active, conte
         onClose={() => setPreviewImage(null)}
       />
     </div>
+    </Streaming.Provider>
   );
 });

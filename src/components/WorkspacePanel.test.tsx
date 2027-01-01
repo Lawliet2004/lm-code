@@ -201,7 +201,7 @@ describe('WorkspacePanel', () => {
     }
     const sideChatBtn = within(launcher).getByRole('button', { name: /^Side chat/ });
     expect(sideChatBtn.querySelector('kbd')).toHaveTextContent('S');
-    expect(within(launcher).queryByRole('button', { name: /^Device/ })).not.toBeInTheDocument();
+    expect(within(launcher).getByRole('button', { name: /^Device/ }).querySelector('kbd')).toHaveTextContent('P');
     await user.click(within(launcher).getByRole('button', { name: /^Files/ }));
     expect(await screen.findByTestId('workspace-tree')).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /^workspace/ })).toBeInTheDocument();
@@ -380,7 +380,7 @@ describe('WorkspacePanel', () => {
       await user.click(await screen.findByRole('button', { name: 'Go example' }));
       await user.click(screen.getByRole('button', { name: 'Float preview over chat' }));
       expect(screen.queryByRole('complementary', { name: 'Workspace inspector' })).not.toBeInTheDocument();
-      const card = within(floatingHost).getByRole('region', { name: /Floating preview: example\.com/ });
+      const card = await within(floatingHost).findByRole('region', { name: /Floating preview: example\.com/ });
       expect(card).toBeInTheDocument();
       expect(within(card).getByTestId('browser-panel-floating')).toBeInTheDocument();
       await user.click(within(card).getByRole('button', { name: 'Open preview in panel' }));
@@ -391,6 +391,32 @@ describe('WorkspacePanel', () => {
       unmount();
       floatingHost.remove();
     }
+  });
+
+  it('brings closed tabs back in order and closes several from the menu of one', async () => {
+    const user = userEvent.setup();
+    const view = render(<WorkspacePanel busy={false} revision="1" panelRequest={{ kind: 'browser', seq: 1, url: 'https://example.com/one' }} />);
+    await screen.findByTestId('browser-panel');
+    view.rerender(<WorkspacePanel busy={false} revision="1" panelRequest={{ kind: 'browser', seq: 2, url: 'https://example.com/two' }} />);
+    view.rerender(<WorkspacePanel busy={false} revision="1" panelRequest={{ kind: 'terminal', seq: 3 }} />);
+    const names = () => screen.queryAllByRole('tab').map(tab => tab.textContent);
+    await waitFor(() => expect(names()).toHaveLength(3));
+    const [one, two] = names();
+    fireEvent.contextMenu(screen.getAllByRole('tab')[0]);
+    const menu = await screen.findByRole('menu');
+    expect(within(menu).getByRole('menuitem', { name: /Reopen/ })).toBeDisabled();
+    await user.click(within(menu).getByRole('menuitem', { name: 'Close the others' }));
+    await waitFor(() => expect(names()).toEqual([one]));
+    expect(screen.queryByRole('menu')).toBeNull();
+    fireEvent(screen.getAllByRole('tab')[0], new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }));
+    await waitFor(() => expect(names()).toEqual([]));
+    // The terminal is over. The pages come back, the last one first.
+    fireEvent.keyDown(document.body, { key: 't', ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(names()).toEqual([one]));
+    fireEvent.keyDown(document.body, { key: 't', ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(names()).toEqual([one, two]));
+    fireEvent.keyDown(document.body, { key: 't', ctrlKey: true, shiftKey: true });
+    expect(names()).toEqual([one, two]);
   });
 
   it('filters change counts and opens the selected patch without staging it', async () => {
@@ -409,7 +435,10 @@ describe('WorkspacePanel', () => {
     expect(screen.getByLabelText('File changes')).not.toHaveTextContent('const a');
     expect(screen.getByLabelText('File changes')).toHaveTextContent('def hello');
     fireEvent.click(all);
-    expect(screen.getByLabelText('File changes')).toHaveTextContent('const a');
+    // Every file gets a card of its own again.
+    const cards = screen.getAllByLabelText('File changes');
+    expect(cards).toHaveLength(2);
+    expect(cards[0]).toHaveTextContent('const a');
   });
 
   it('refetches git status when the conversation revision changes', async () => {
@@ -580,7 +609,7 @@ describe('WorkspacePanel', () => {
     expect(editor).toHaveAttribute('data-focus-line', '7');
     expect(mocks.editorRead).toHaveBeenCalledWith('/repo', 'src/components/Chat.test.tsx');
     // Direct file opens give the full panel width to the editor instead of squeezing it behind the tree.
-    expect(screen.getByTestId('workspace-tree')).toHaveAttribute('hidden');
+    expect(screen.queryByTestId('workspace-tree')).toBeNull();
 
     // Requesting a new line on the same already-open file updates focusLine without reopening a duplicate tab.
     rerender(

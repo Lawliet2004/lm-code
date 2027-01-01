@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, Save, ShieldCheck, Trash2 } from 'lucide-react';
+import { ChevronRight, Check, Save, ShieldCheck, Trash2 } from 'lucide-react';
 import { formatProviderVersion } from '../../lib/providerHub';
 import type {
   DriverDescriptor,
@@ -249,7 +249,7 @@ export function ProviderDetailPane({
       />
 
       <details className="ph-advanced">
-        <summary>CLI paths, permissions and environment</summary>
+        <summary><ChevronRight size={14} aria-hidden="true" />CLI paths, permissions and environment</summary>
         <p className="ph-field-desc">{status?.protocol} {version}</p>
       <ProviderRuntimeForm
         instance={draft}
@@ -300,7 +300,7 @@ export function ProviderDetailPane({
       {(status?.safetyNote || driver?.safetyNote) && (
         <p className="preference-footnote">
           <ShieldCheck size={14} />
-          {status?.safetyNote || driver?.safetyNote}
+          <span>{(status?.safetyNote || driver?.safetyNote)!.split('`').map((part, index) => (index % 2 ? <code key={index}>{part}</code> : part))}</span>
         </p>
       )}
     </div>

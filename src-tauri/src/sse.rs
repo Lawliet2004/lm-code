@@ -96,6 +96,8 @@ pub struct ModelStream {
     native_content: crate::claude_adapter::StreamContent,
     compatible_reasoning: std::collections::BTreeMap<String, String>,
     compatible_extra_content: Option<serde_json::Value>,
+    /// The model whose private context a reply may carry.
+    origin: Option<String>,
 }
 
 struct ClaudeToolBlock {
@@ -116,6 +118,7 @@ impl ModelStream {
             native_content: Default::default(),
             compatible_reasoning: Default::default(),
             compatible_extra_content: None,
+            origin: None,
         }
     }
 
@@ -124,6 +127,7 @@ impl ModelStream {
         if backend.is_responses() {
             stream.responses = Some(Default::default());
         }
+        stream.origin = Some(backend.origin());
         stream
     }
 
@@ -358,6 +362,11 @@ impl ModelStream {
         }
         if let Some(content) = self.native_content.replay(calls) {
             message["lmcode_claude_content"] = content;
+        }
+        if let Some(origin) = &self.origin {
+            if crate::history::saved_native_message(&message).is_some() {
+                message[crate::history::ORIGIN] = serde_json::json!(origin);
+            }
         }
         message
     }

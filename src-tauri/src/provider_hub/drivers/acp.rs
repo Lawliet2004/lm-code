@@ -1,11 +1,13 @@
 //! Explicitly configured, already authenticated ACP v1 stdio agents.
+use crate::provider_hub::commands::AgentCommand;
 use super::{
-    antigravity::{parse_acp_session_setup, run_acp_turn},
+    antigravity::{parse_acp_session_setup, acp_commands, run_acp_turn},
+    cli_agents::{session_meta, wants_sign_in},
     native::Rpc,
 };
-use crate::provider_hub::{process::resolve_binary, registry::*, types::*};
-use serde_json::json;
-use std::path::Path;
+use crate::provider_hub::{process::{non_empty_str, resolve_binary}, registry::*, types::*};
+use serde_json::{json, Value};
+use std::{path::Path, time::Duration};
 
 pub struct AcpDriver;
 
@@ -44,15 +46,20 @@ impl ProviderDriver for AcpDriver {
         cwd: &Path,
         _: Option<&str>,
     ) -> Result<CliInvocation, String> {
-        if !matches!(instance.approval_mode.as_str(), "default" | "") {
-            return Err("Custom ACP agents cannot enforce this access mode. Choose Default or use a different agent.".into());
+        if !matches!(instance.approval_mode.as_str(), "default" | "bypassPermissions" | "") {
+            return Err("Custom ACP agents cannot enforce this access mode. Choose Ask for approval or Full access, or use a different agent.".into());
         }
-        if !Path::new(&instance.binary_path).is_absolute() {
+        // Packages start through their runner, wherever it is installed now.
+        let runner = matches!(instance.binary_path.as_str(), "npx" | "uvx").then_some(instance.binary_path.as_str());
+        if runner.is_none() && !Path::new(&instance.binary_path).is_absolute() {
             return Err("Set an absolute path to a trusted ACP executable.".into());
         }
+        let executable = match runner {
+            Some(name) => resolve_binary(Some(name), "").ok_or_else(|| missing_runner(name))?,
+            None => resolve_binary(None, &instance.binary_path).ok_or("ACP executable not found.")?,
+        };
         Ok(CliInvocation {
-            executable: resolve_binary(None, &instance.binary_path)
-                .ok_or("ACP executable not found.")?,
+            executable,
             interactive: false,
             temp_files: vec![],
             args: instance.launch_args.clone(),
@@ -78,6 +85,16 @@ impl ProviderDriver for AcpDriver {
     ) -> Option<BoxFuture<'a, Result<ProtocolTurnResult, String>>> {
         Some(Box::pin(run_acp_turn(ctx)))
     }
+    fn list_commands<'a>(
+        &'a self,
+        instance: &'a ProviderInstanceConfig,
+        invocation: &'a CliInvocation,
+        resume: Option<&'a str>,
+        tools: bool,
+    ) -> Option<BoxFuture<'a, Result<Vec<AgentCommand>, String>>> {
+        Some(Box::pin(acp_commands(instance, invocation, resume, tools)))
+    }
+
     fn build_login_command(
         &self,
         _: &ProviderInstanceConfig,
@@ -85,6 +102,135 @@ impl ProviderDriver for AcpDriver {
     ) -> Result<DriverAuthCommand, String> {
         Err("Sign in using the agent’s CLI, then refresh the account.".into())
     }
+}
+
+pub(in crate::provider_hub) fn missing_runner(name: &str) -> String {
+    match name {
+        "uvx" => "This agent runs through uvx. Install uv from docs.astral.sh/uv first.".into(),
+        _ => "This agent runs through npx, which comes with Node.js. Install Node.js 20 or newer first.".into(),
+    }
+}
+
+/// Some agents choose their model themselves and offer no list.
+pub(super) const OWN_MODEL: &str = "agent-default";
+fn own_model() -> ProviderModelInfo {
+    ProviderModelInfo {
+        id: OWN_MODEL.into(),
+        name: "Agent default".into(),
+        description: "The model chosen in the agent's own settings.".into(),
+        is_default: true,
+        is_custom: false,
+        hidden: false,
+        supported_efforts: vec![],
+        default_effort: None,
+    }
+}
+
+/// How long an agent may take to say hello. `npx` and `uvx` may download it first.
+pub(super) fn first_answer(invocation: &CliInvocation) -> Duration {
+    let runner = invocation.executable.file_stem().is_some_and(|name| name == "npx" || name == "uvx");
+    Duration::from_secs(if runner { 300 } else { 45 })
+}
+
+/// Open a session. An agent that wants to be told how its user signed in is told
+/// once, with the way that worked for this account.
+pub(super) async fn open(
+    rpc: &mut Rpc,
+    request: &str,
+    mut params: Value,
+    kind: ProviderDriverKind,
+    saved: &str,
+    hello: &Value,
+) -> Result<Value, String> {
+    if let Some(meta) = session_meta(kind) {
+        params["_meta"] = meta;
+    }
+    match rpc.call(request, params.clone()).await {
+        Err(error) if wants_sign_in(&error) => {
+            let wanted = if kind == ProviderDriverKind::Cursor { "cursor_login" } else { saved };
+            if !sign_in_methods(hello).iter().any(|m| m.id == wanted && m.kind == "agent") {
+                return Err(error);
+            }
+            rpc.call("authenticate", json!({"methodId":wanted})).await?;
+            rpc.call(request, params).await
+        }
+        result => result,
+    }
+}
+
+/// The ways to sign in that an agent offers.
+pub(super) fn sign_in_methods(hello: &Value) -> Vec<SignInMethod> {
+    let text = |value: &Value, limit: usize| -> String {
+        value.as_str().unwrap_or_default().chars().filter(|c| !c.is_control()).take(limit).collect()
+    };
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    list(&hello["authMethods"])
+        .iter()
+        .filter_map(|method| {
+            let id = method["id"].as_str().filter(|id| !id.is_empty() && id.len() <= 128)?;
+            let kind = match method["type"].as_str() {
+                None | Some("agent") => "agent",
+                Some("terminal") => "terminal",
+                Some("env_var") => "key",
+                Some(_) => return None,
+            };
+            let name = text(&method["name"], 80);
+            Some(SignInMethod {
+                id: id.into(),
+                name: if name.is_empty() { id.into() } else { name },
+                description: text(&method["description"], 300),
+                kind: kind.into(),
+                args: list(&method["args"]).iter().filter_map(|a| a.as_str().map(String::from)).collect(),
+                env: method["env"].as_object().into_iter().flatten()
+                    .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_string())))
+                    .collect(),
+                vars: list(&method["vars"]).iter().map(|v| text(&v["name"], 128)).filter(|n| !n.is_empty()).collect(),
+            })
+        })
+        .take(16)
+        .collect()
+}
+
+/// Sign in to an ACP agent the way the user picked. `Ok(Some(command))` is one to
+/// run in a terminal, `Ok(None)` means the agent signed in by itself.
+pub(in crate::provider_hub) async fn sign_in(
+    instance: &ProviderInstanceConfig,
+    env: &[(String, String)],
+    cwd: &Path,
+    method: &str,
+    cancel: tokio::sync::watch::Receiver<bool>,
+) -> Result<Option<DriverAuthCommand>, String> {
+    crate::enterprise::agent::acp_discovery(instance, env, cwd)?;
+    let invocation = AcpDriver.build_cli_invocation(instance, env, "", cwd, None)?;
+    let mut rpc = Rpc::from_invocation(&invocation, instance.effective_display_name())?;
+    rpc.cancelled_by(Some(cancel));
+    let result = async {
+        let hello = rpc.call("initialize", json!({"protocolVersion":1,"clientCapabilities":{"auth":{"terminal":true}}})).await?;
+        let method = sign_in_methods(&hello).into_iter().find(|m| m.id == method)
+            .ok_or("The agent no longer offers this way to sign in. Check the account again.")?;
+        match method.kind.as_str() {
+            "agent" => {
+                // The user finishes this in a browser.
+                rpc.call_within("authenticate", json!({"methodId":method.id}), Duration::from_secs(600)).await?;
+                Ok(None)
+            }
+            "terminal" => Ok(Some(DriverAuthCommand {
+                display_command: format!("{} sign-in", instance.effective_display_name()),
+                executable: invocation.executable.clone(),
+                args: invocation.args.iter().chain(&method.args).cloned().collect(),
+                env_vars: method.env.into_iter().collect(),
+                env_removals: vec![],
+                requires_tty: true,
+                accepts_stdin: false,
+                input_prompt: None,
+                suppress_auto_browser: false,
+            })),
+            _ => Err(format!("Add {} under Environment for this account.", method.vars.join(" and "))),
+        }
+    }
+    .await;
+    rpc.stop().await;
+    result
 }
 
 /// Start the agent, open a session and read what it advertises. The turn
@@ -107,16 +253,18 @@ pub(super) async fn probe_acp(
                 let mut rpc = Rpc::from_invocation(&inv, driver.kind().display_name())?;
                 let setup = async {
                     let hello = rpc
-                        .call(
+                        .call_within(
                             "initialize",
-                            json!({"protocolVersion":1,"clientCapabilities":{}}),
+                            json!({"protocolVersion":1,"clientCapabilities":{"auth":{"terminal":true}}}),
+                            first_answer(&inv),
                         )
                         .await?;
+                    output.auth.methods = sign_in_methods(&hello);
                     if hello["protocolVersion"] != 1 {
                         return Err("This agent does not support ACP version 1.".into());
                     }
-                    rpc.call("session/new", json!({"cwd":cwd,"mcpServers":[]}))
-                        .await
+                    output.version = non_empty_str(hello.pointer("/agentInfo/version"));
+                    open(&mut rpc, "session/new", json!({"cwd":cwd,"mcpServers":[]}), driver.kind(), &instance.sign_in, &hello).await
                 }
                 .await;
                 rpc.stop().await;
@@ -125,9 +273,9 @@ pub(super) async fn probe_acp(
                     return Err("Missing ACP session ID.".into());
                 }
                 output.models = parse_acp_session_setup(&setup).0;
-                output.supported_modes = vec!["default".into()];
+                output.supported_modes = vec!["default".into(), "bypassPermissions".into()];
                 if output.models.is_empty() {
-                    return Err("This ACP agent did not report selectable models.".into());
+                    output.models.push(own_model());
                 }
                 output.auth.status = "authenticated".into();
                 output.auth.hint = "Connected through the configured local command.".into();
@@ -135,6 +283,10 @@ pub(super) async fn probe_acp(
             }
             .await;
             output.error = result.err();
+            if output.error.as_deref().is_some_and(wants_sign_in) {
+                output.auth.status = "unauthenticated".into();
+                output.auth.hint = "Sign in to use this agent.".into();
+            }
             output
 }
 

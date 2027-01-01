@@ -2,7 +2,8 @@
 //!
 //! Models and reasoning levels come from the session the CLI opens. The turn
 //! itself is the shared ACP turn in `antigravity.rs`.
-use super::{acp::probe_acp, antigravity::run_acp_turn};
+use crate::provider_hub::commands::AgentCommand;
+use super::{acp::probe_acp, antigravity::{acp_commands, run_acp_turn}};
 use crate::provider_hub::{process::resolve_binary, registry::*, types::*};
 use std::path::Path;
 
@@ -148,6 +149,16 @@ impl ProviderDriver for CopilotDriver {
         Some(Box::pin(run_acp_turn(ctx)))
     }
 
+    fn list_commands<'a>(
+        &'a self,
+        instance: &'a ProviderInstanceConfig,
+        invocation: &'a CliInvocation,
+        resume: Option<&'a str>,
+        tools: bool,
+    ) -> Option<BoxFuture<'a, Result<Vec<AgentCommand>, String>>> {
+        Some(Box::pin(acp_commands(instance, invocation, resume, tools)))
+    }
+
     fn build_login_command(
         &self,
         instance: &ProviderInstanceConfig,
@@ -237,7 +248,7 @@ while IFS= read -r line; do
     *session/new*) echo '{"id":2,"result":{"sessionId":"s","models":{"currentModelId":"m","availableModels":[{"modelId":"m","name":"Model"}]}}}' ;;
     *session/prompt*)
       prompt=$(echo "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
-      echo '{"id":"ask","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"t","title":"Write file"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"always","kind":"allow_always"},{"optionId":"no","kind":"reject_once"}]}}' ;;
+      echo '{"id":"ask","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"t","title":"Run it","kind":"execute","rawInput":{"command":"npm test \u0026\u0026 git push"}},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"always","kind":"allow_always"},{"optionId":"no","kind":"reject_once"}]}}' ;;
     *'"id":"ask"'*)
       answer=other
       case "$line" in *'"yes"'*) answer=allowed ;; *'"no"'*) answer=refused ;; esac
@@ -246,7 +257,19 @@ while IFS= read -r line; do
   esac
 done
 "#;
-        for (mode, expected, asked) in [("bypassPermissions", "allowed", 0), ("default", "refused", 1)] {
+        use crate::permission_rules::{save, Action, Effect, Rule, RuleSet};
+        let rule = |resource: &str, effect| Rule { action: Action::Command, resource: resource.into(), effect };
+        let both = vec![rule("npm test*", Effect::Allow), rule("git push*", Effect::Allow)];
+        for (mode, rules, expected, asked) in [
+            ("bypassPermissions", vec![], "allowed", 0),
+            ("default", vec![], "refused", 1),
+            // The person's own rules count for this agent too, in either mode.
+            ("default", both, "allowed", 0),
+            ("default", vec![rule("npm test*", Effect::Allow)], "refused", 1),
+            ("bypassPermissions", vec![rule("git push*", Effect::Deny)], "refused", 0),
+            ("bypassPermissions", vec![rule("git push*", Effect::Ask)], "refused", 1),
+        ] {
+            save(&state.database().unwrap(), &RuleSet { rules }).unwrap();
             let mut instance = account(dir.path(), script);
             instance.approval_mode = mode.into();
             instance.model = "m".into();

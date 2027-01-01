@@ -266,7 +266,7 @@ pub async fn probe_model_tools(
     } else {
         let credential = state
             .vault
-            .load_blocking(&crate::providers::credential_id(&provider.id))
+            .open_blocking(&crate::providers::credential_id(&provider.id))
             .await?;
         let key = crate::providers::resolve_api_key(&provider, credential).unwrap_or_default();
         crate::inference::Backend::openai(&provider, key, &model)?

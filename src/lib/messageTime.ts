@@ -1,3 +1,4 @@
+import { formatDay, formatTime } from './clock';
 const MS_THRESHOLD = 1e11;
 const SECONDS_THRESHOLD = 1e9;
 const TURN_TIMESTAMP_GAP_MS = 5 * 60 * 1000;
@@ -18,11 +19,7 @@ function startOfLocalDay(date: Date): number {
 
 export function formatClockTime(timestamp: number | null | undefined): string {
   const ms = normalizeEpochMs(timestamp);
-  if (ms === null) return '';
-  const date = new Date(ms);
-  const hours = String(date.getHours()).padStart(2, '0');
-  const minutes = String(date.getMinutes()).padStart(2, '0');
-  return `${hours}:${minutes}`;
+  return ms === null ? '' : formatTime(ms);
 }
 
 export function formatTurnTimestamp(
@@ -36,11 +33,7 @@ export function formatTurnTimestamp(
   const dayDiff = Math.round((startOfLocalDay(now) - startOfLocalDay(date)) / 86_400_000);
   if (dayDiff === 0) return `Today ${time}`;
   if (dayDiff === 1) return `Yesterday ${time}`;
-  const dateLabel =
-    date.getFullYear() === now.getFullYear()
-      ? date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
-      : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-  return `${dateLabel}, ${time}`;
+  return `${formatDay(ms)}, ${time}`;
 }
 
 export function shouldShowTurnTimestamp(

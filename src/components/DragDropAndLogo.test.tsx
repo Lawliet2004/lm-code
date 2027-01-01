@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { ChatMark } from './ChatMark';
 import { ProviderIcon } from '../settings/providers/ProviderIcon';
-import { AboutSettings } from './WorkspaceFeatureSettings';
+import { AboutSettings } from './AboutSettings';
 import { Chat } from './Chat';
 import { deliverToDropTarget, registerDropTarget } from '../lib/dropTargets';
 

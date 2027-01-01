@@ -1,3 +1,4 @@
+import { useCommands } from '../hooks/useKeybindings';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Compass,
@@ -141,6 +142,9 @@ export function PermissionSelector({
       return next;
     });
   }
+
+  // Settings shows this control as well. The shortcut means the open thread's.
+  useCommands({ 'composer.permissions': () => iconOnly && !disabled && (handleToggle(), true) });
 
   function handleSelect(modeId: string) {
     if (context.isNativeAccessMode) {

@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api, errorMessage, type RecallPreview, type RetrievalShares, type SharingProvider } from '../lib/api';
+import { SettingsRow, SettingsSection } from '../settings/ui';
+import { Switch } from './ui/Fields';
+import { Select } from './ui/Select';
 import './semantic-search.css';
 
 const choices: { key: keyof RetrievalShares; label: string; about: string }[] = [
@@ -35,30 +38,13 @@ export function SearchSharing({ root }: { root: string }) {
     setPreview(undefined);
     setProviders(await api.retrievalSharing(root));
   });
-  return <section className="preference-section" aria-labelledby="sharing-heading">
-    <div className="preference-section-heading">
-      <h2 id="sharing-heading">Share with a model</h2>
-      <p>Local search stays on this device until you turn on sharing for a provider. Connected agents never receive it.</p>
-    </div>
-    <div className="preference-group">
-      {providers && !provider && <div className="preference-row"><span className="preference-desc">Connect an API provider first.</span></div>}
+  return <SettingsSection title="Share with a model" description="Local search stays on this device until you turn on sharing for a provider. Connected agents never receive it.">
+      {providers && !provider && <p className="settings-foot">Connect an API provider first.</p>}
       {provider && <>
-        <label className="preference-row">
-          <span className="preference-copy">
-            <span className="preference-title">Provider</span>
-            <span className="preference-desc">{provider.local ? 'On this device' : 'Excerpts leave this device'} · {provider.baseUrl}</span>
-          </span>
-          <select value={provider.id} disabled={busy} onChange={e => { setSelected(e.target.value); setPreview(undefined); }}>
-            {providers?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
-        </label>
-        {choices.map(({ key, label, about }) => <label className="preference-row" key={key}>
-          <span className="preference-copy">
-            <span className="preference-title">{label}</span>
-            <span className="preference-desc">{about}</span>
-          </span>
-          <input type="checkbox" checked={provider.shares[key]} disabled={busy} onChange={e => void change(key, e.target.checked)} />
-        </label>)}
+        <SettingsRow title="Provider" description={`${provider.local ? 'On this device' : 'Excerpts leave this device'} · ${provider.baseUrl}`}
+          control={id => <Select id={id} label="Provider" value={provider.id} disabled={busy} options={(providers ?? []).map(item => ({ value: item.id, label: item.name }))} onChange={next => { setSelected(next); setPreview(undefined); }} />} />
+        {choices.map(({ key, label, about }) => <SettingsRow key={key} title={label} description={about}
+          control={id => <Switch id={id} label={label} checked={provider.shares[key]} disabled={busy} onChange={on => void change(key, on)} />} />)}
         <form className="preference-row memory-add-row" onSubmit={event => {
           event.preventDefault();
           const draft = String(new FormData(event.currentTarget).get('draft')).trim();
@@ -79,7 +65,6 @@ export function SearchSharing({ root }: { root: string }) {
           </div>)}
         </div>}
       </>}
-    </div>
-    {error && <p className="settings-error" role="alert">{error}</p>}
-  </section>;
+      {error && <p className="settings-foot" role="alert" data-bad>{error}</p>}
+  </SettingsSection>;
 }

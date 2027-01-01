@@ -1,0 +1,8 @@
+.prompt-link { width: min(560px, calc(100vw - 40px)); max-height: min(640px, calc(100vh - 40px)); padding: 20px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--elevated); color: var(--text); box-shadow: var(--shadow-lg); }
+.prompt-link h2 { margin: 0 0 8px; font-size: 16px; font-weight: 600; }
+.prompt-link p { margin: 0; color: var(--secondary); font-size: 13px; line-height: 1.5; }
+.prompt-link strong { color: var(--text); font-weight: 600; }
+.prompt-link pre { max-height: 280px; margin: 14px 0; padding: 12px 14px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--input); color: var(--text); font: 13px/1.55 var(--font-ui); white-space: pre-wrap; overflow-wrap: anywhere; }
+.prompt-link .prompt-link-note { margin-bottom: 8px; }
+.prompt-link-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.prompt-link::backdrop { background: color-mix(in srgb, var(--text) 25%, transparent); }

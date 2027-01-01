@@ -65,8 +65,17 @@ const DEFAULT_DRIVER_MODES: Record<string, string[]> = {
   grok: ['default', 'plan', 'acceptEdits', 'auto', 'dontAsk', 'bypassPermissions'],
   opencode: ['default', 'auto'],
   copilot: ['default', 'bypassPermissions'],
-  acp: ['default'],
+  cursor: ['default', 'bypassPermissions'],
+  kiro: ['default', 'bypassPermissions'],
+  fx: ['default', 'bypassPermissions'],
+  muse: ['default', 'bypassPermissions'],
+  acp: ['default', 'bypassPermissions'],
+  // Pi has no permission requests, so asking is not offered.
+  pi: ['bypassPermissions'],
 };
+
+/** Agents that ask LM Code for permission, by the name used in a sentence. */
+const ASKING: Record<string, string> = { copilot: 'Copilot', cursor: 'Cursor', kiro: 'Kiro', fx: 'fx', muse: 'Muse Code', acp: 'the agent' };
 
 const MODE_ALIAS_GROUPS: string[][] = [
   ['default', 'request-review', 'ask', 'on-request'],
@@ -355,19 +364,26 @@ function describeDriverMode(driver: string, id: string): AgentModeOption {
     }
   }
 
-  if (driver === 'copilot') {
+  const asking = ASKING[driver];
+  if (asking) {
     if (norm === 'default') {
       return {
         id: norm, label: 'Ask for approval', shortLabel: 'Ask', badge: 'Ask', tone: 'safe',
-        desc: 'LM Code asks you each time Copilot requests permission.',
+        desc: `LM Code asks you each time ${asking} requests permission.`,
       };
     }
     if (norm === 'bypassPermissions') {
       return {
         id: norm, label: 'Bypass permissions', shortLabel: 'Bypass', badge: 'Unrestricted', tone: 'danger',
-        desc: 'LM Code allows every permission Copilot requests.',
+        desc: `LM Code allows every permission ${asking} requests.`,
       };
     }
+  }
+  if (driver === 'pi' && norm === 'bypassPermissions') {
+    return {
+      id: norm, label: 'Full access', shortLabel: 'Full access', badge: 'Unrestricted', tone: 'danger',
+      desc: 'Pi runs its tools without asking for permission.',
+    };
   }
 
   return {
@@ -392,6 +408,11 @@ export function defaultApprovalModeForDriver(driver: string): string {
     case 'claude':
     case 'grok':
     case 'copilot':
+    case 'cursor':
+    case 'kiro':
+    case 'fx':
+    case 'muse':
+    case 'pi':
       return 'bypassPermissions';
     case 'antigravity':
       return 'turbo';
@@ -506,4 +527,10 @@ export function resolveAgentModeContext({
     isElevated: activeOpt?.tone === 'danger',
     isNativeAccessMode: false,
   };
+}
+
+/** Whether a running turn reads what the user adds. API models read it before
+ * their next step. The other agents can only be stopped and asked again. */
+export function takesCorrections(external: boolean, driver?: string): boolean {
+  return !external || driver === 'codex' || driver === 'claude-code';
 }

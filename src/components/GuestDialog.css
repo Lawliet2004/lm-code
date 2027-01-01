@@ -1,0 +1,8 @@
+.guest-dialog { width: min(94vw, 560px); }
+.guest-dialog header { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.guest-dialog h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.private-values .guest-row { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 16px; }
+.guest-row > span:first-child { flex: none; font-weight: 500; }
+.guest-row > input { flex: 0 1 260px; min-width: 0; height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--input); color: var(--text); font: inherit; }
+.guest-dialog .sharing-link { padding: 4px 0; }
+.guest-dialog ul { display: grid; gap: 4px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }

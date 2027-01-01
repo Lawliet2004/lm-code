@@ -1,0 +1,7 @@
+/* The square before a plugin, service or skill. */
+.plugin-icon { --tone: var(--cat-tool); display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: var(--radius-md); background: color-mix(in srgb, var(--tone) 13%, var(--surface)); color: var(--tone); }
+.plugin-icon[data-tone=reasoning] { --tone: var(--cat-reasoning); }
+.plugin-icon[data-tone=command] { --tone: var(--cat-command); }
+.plugin-icon[data-tone=web] { --tone: var(--cat-web); }
+.plugin-icon[data-tone=read] { --tone: var(--cat-read); }
+.plugin-icon[data-tone=edit] { --tone: var(--cat-edit); }

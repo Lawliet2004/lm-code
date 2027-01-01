@@ -229,6 +229,8 @@ impl Registry {
         let output = state.clone();
         let notify_tx = barrier_notify.clone();
         let prefix = std::path::PathBuf::from(root);
+        #[cfg(target_os = "macos")]
+        let begun = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         let mut watcher =
             notify::recommended_watcher(move |event: Result<notify::Event, notify::Error>| {
                 let mut observed_barrier = false;
@@ -243,6 +245,16 @@ impl Registry {
                                 return;
                             }
                             for path in event.paths {
+                                // macOS also tells about what happened shortly before. The time of the
+                                // last change of any kind cannot be set back, so it shows that.
+                                #[cfg(target_os = "macos")]
+                                {
+                                    use std::os::unix::fs::MetadataExt;
+                                    let before = |meta: std::fs::Metadata| (meta.ctime(), meta.ctime_nsec()) < (begun.as_secs() as i64, i64::from(begun.subsec_nanos()));
+                                    if std::fs::symlink_metadata(&path).is_ok_and(before) {
+                                        continue;
+                                    }
+                                }
                                 if let Ok(relative) = path.strip_prefix(&prefix) {
                                     let path = relative.to_string_lossy().replace('\\', "/");
                                     if path == marker {

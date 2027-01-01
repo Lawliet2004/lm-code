@@ -1,12 +1,21 @@
 //! A live correction belongs to exactly one invocation. Never retry on disconnect.
 use std::{
     collections::HashMap,
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex, PoisonError},
 };
 use tokio::sync::{mpsc, oneshot};
 
 type Key = (String, String);
-type Routes = HashMap<Key, mpsc::Sender<Correction>>;
+type Routes = HashMap<Key, Accepts>;
+
+/// How a run takes corrections.
+#[derive(Clone)]
+enum Accepts {
+    /// The agent confirms each one.
+    Live(mpsc::Sender<Correction>),
+    /// The run reads them before its next model request, and never ends without.
+    Boundary(Arc<Mutex<Option<Vec<String>>>>),
+}
 static ROUTES: LazyLock<Mutex<Routes>> = LazyLock::new(Default::default);
 
 pub struct Correction {
@@ -26,7 +35,7 @@ impl Route {
         ROUTES
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(key.clone(), sender);
+            .insert(key.clone(), Accepts::Live(sender));
         Self { key, inbox }
     }
 }
@@ -35,6 +44,52 @@ impl Drop for Route {
         ROUTES
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.key);
+    }
+}
+
+/// Corrections for a run that LM Code drives itself.
+pub struct Mailbox {
+    key: Key,
+    letters: Arc<Mutex<Option<Vec<String>>>>,
+}
+
+impl Mailbox {
+    pub fn new(conversation: &str, run: &str) -> Self {
+        let key = (conversation.to_owned(), run.to_owned());
+        let letters = Arc::new(Mutex::new(Some(Vec::new())));
+        ROUTES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.clone(), Accepts::Boundary(letters.clone()));
+        Self { key, letters }
+    }
+    fn open(&self) -> std::sync::MutexGuard<'_, Option<Vec<String>>> {
+        self.letters.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    pub fn take(&self) -> Vec<String> {
+        self.open().as_mut().map(std::mem::take).unwrap_or_default()
+    }
+    /// The run wants to end. False when something arrived that it has not read.
+    pub fn close_if_empty(&self) -> bool {
+        let mut letters = self.open();
+        let empty = letters.as_ref().is_none_or(Vec::is_empty);
+        if empty {
+            *letters = None;
+        }
+        empty
+    }
+    /// Accept nothing more, and return what the run never read.
+    pub fn close(&self) -> Vec<String> {
+        self.open().take().unwrap_or_default()
+    }
+}
+
+impl Drop for Mailbox {
+    fn drop(&mut self) {
+        ROUTES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .remove(&self.key);
     }
 }
@@ -48,20 +103,38 @@ pub async fn steer_generation(
     if content.trim().is_empty() || content.len() > 512_000 {
         return Err("Send a text correction of up to 500 KB.".into());
     }
-    crate::enterprise::agent::correction(&run_id, &content).await?;
-    let sender = ROUTES
+    let route = ROUTES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get(&(conversation_id, run_id))
+        .get(&(conversation_id, run_id.clone()))
         .cloned()
         .ok_or("The agent is no longer accepting live corrections.")?;
+    const FULL: &str = "The live correction could not be queued.";
+    let sender = match route {
+        Accepts::Live(sender) => {
+            // A request to a model is checked when it is made. An agent's is not.
+            crate::enterprise::agent::correction(&run_id, &content).await?;
+            sender
+        }
+        Accepts::Boundary(letters) => {
+            let mut letters = letters.lock().unwrap_or_else(PoisonError::into_inner);
+            let letters = letters
+                .as_mut()
+                .ok_or("The model is no longer accepting live corrections.")?;
+            if letters.len() >= 8 {
+                return Err(FULL.into());
+            }
+            letters.push(content);
+            return Ok(());
+        }
+    };
     let (receipt, response) = oneshot::channel();
     sender
         .try_send(Correction {
             text: content,
             receipt,
         })
-        .map_err(|_| "The live correction could not be queued.")?;
+        .map_err(|_| FULL)?;
     tokio::time::timeout(std::time::Duration::from_secs(30), response)
         .await
         .ok()

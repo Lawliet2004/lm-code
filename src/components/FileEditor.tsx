@@ -1,3 +1,4 @@
+import { formatDateTime } from '../lib/clock';
 import type { AttachContext } from '../lib/quotes';
 import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, Copy, ExternalLink, RotateCw, Save } from 'lucide-react';
@@ -229,7 +230,7 @@ export function FileEditor({ root, path, active, focusLine, onDirty, onSaved, re
     {!loaded && !error && <p className="tree-loading" role="status">Opening file…</p>}
     {recoveryWarning && <p className="editor-error" role="alert">Recovery storage is full or unavailable. Save this file before closing.</p>}
     {!loaded && recovery && <div className="editor-recovery">
-      <strong>Unsaved edits from {new Date(recovery.updated).toLocaleString()}</strong>
+      <strong>Unsaved edits from {formatDateTime(recovery.updated)}</strong>
       <p>The disk version is unavailable. Copy these edits somewhere safe or reload to compare.</p>
       <pre>{recovery.content}</pre>
       <div className="editor-empty-actions">
@@ -245,7 +246,7 @@ export function FileEditor({ root, path, active, focusLine, onDirty, onSaved, re
       <p>Compare both versions before continuing. Restoring edits leaves the file on disk unchanged until you save.</p>
       <div className="editor-recovery-versions">
         <section><h3>On disk</h3><pre>{loaded.content}</pre></section>
-        <section><h3>Recovered · {new Date(recovery.updated).toLocaleString()}</h3><pre>{recovery.content}</pre></section>
+        <section><h3>Recovered · {formatDateTime(recovery.updated)}</h3><pre>{recovery.content}</pre></section>
       </div>
       <div className="editor-empty-actions">
         <button type="button" className="file-open" onClick={() => {

@@ -14,8 +14,6 @@ export const MIN_ZOOM = CHROME_ZOOM_LEVELS[0];
 export const MAX_ZOOM = CHROME_ZOOM_LEVELS[CHROME_ZOOM_LEVELS.length - 1];
 const ZOOM_EPSILON = 1e-6;
 
-export type ZoomAction = 'in' | 'out' | 'reset';
-
 export function clampZoom(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_ZOOM;
   if (value <= MIN_ZOOM) return MIN_ZOOM;
@@ -61,15 +59,6 @@ export function saveZoom(zoom: number): void {
   } catch {
     /* Local storage unavailable; keep zoom for this session. */
   }
-}
-
-/** Map Chrome-compatible zoom keyboard shortcuts (Ctrl/Cmd with +, =, -, _, 0). */
-export function zoomActionFromKeyEvent(event: Pick<KeyboardEvent, 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'key' | 'code'>): ZoomAction | null {
-  if (!(event.ctrlKey || event.metaKey) || event.altKey) return null;
-  if (event.key === '+' || event.key === '=' || event.code === 'NumpadAdd') return 'in';
-  if (event.key === '-' || event.key === '_' || event.code === 'NumpadSubtract') return 'out';
-  if (event.key === '0' || event.code === 'Numpad0' || (event.code === 'Digit0' && !event.shiftKey)) return 'reset';
-  return null;
 }
 
 /** Normalize wheel deltaY to CSS pixel units across pixel, line, and page modes. */

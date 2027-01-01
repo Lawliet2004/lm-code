@@ -1419,7 +1419,7 @@
 .kw-kanban-col ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .kw-kanban-card { padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-xs); background: var(--surface); display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
 .kw-kanban-actions { display: flex; justify-content: space-between; gap: 4px; }
-.kw-kanban-actions select { font-size: 11.5px; padding: 2px 5px; border: 1px solid var(--border); border-radius: var(--radius-xs); background: var(--input); color: var(--text); }
+.kw-kanban-actions select { font-size: 11.5px; padding: 2px 5px; border: 1px solid var(--border); border-radius: var(--radius-xs); background-color: var(--input); color: var(--text); }
 
 .kw-checklist-row input[type='checkbox'] {
   margin: 0;

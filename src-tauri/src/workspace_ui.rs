@@ -23,6 +23,9 @@ pub struct TaskMeta {
     pub pinned: bool,
     #[serde(default)]
     pub side_chat: bool,
+    /// The thread that gave this one its task. It is opened from there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_thread: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_path: Option<String>,
     /// When the user marked this thread as finished. Later activity reopens it.
@@ -90,9 +93,9 @@ fn removal_reservations(store: &crate::store::Store) -> Result<BTreeMap<String, 
 }
 
 fn resolve_workspace_path(path: &std::path::Path) -> std::path::PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| {
+    dunce::canonicalize(path).unwrap_or_else(|_| {
         path.parent()
-            .and_then(|parent| std::fs::canonicalize(parent).ok())
+            .and_then(|parent| dunce::canonicalize(parent).ok())
             .zip(path.file_name())
             .map(|(parent, name)| parent.join(name))
             .unwrap_or_else(|| path.to_path_buf())
@@ -141,6 +144,18 @@ pub(crate) fn repair_index(store: &crate::store::Store) -> Result<WorkspaceIndex
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let mut data: WorkspaceIndex = store.setting("workspace_index_v1")?;
+    // Earlier versions for Windows saved folders as \\?\C:\…, which Git refuses.
+    let plain = |path: &str| dunce::simplified(std::path::Path::new(path)).to_string_lossy().into_owned();
+    let mut renamed = false;
+    for path in data.projects.iter_mut().map(|project| &mut project.path).chain(data.tasks.values_mut().filter_map(|task| task.workspace_path.as_mut())) {
+        let next = plain(path);
+        renamed |= next != *path;
+        *path = next;
+    }
+    if renamed {
+        store.save_setting("workspace_index_v1", &data)?;
+        store.save_workspace_path(&plain(&store.workspace_path()?))?;
+    }
     // Repair legacy associations only at startup and project changes.
     let reservations = removal_reservations(store)?;
     if let Some(project) = data
@@ -247,6 +262,82 @@ pub fn file_task(
     Ok(())
 }
 
+/// A delegated task works in the folder of the thread that gave it away.
+pub(crate) fn bind_delegated_thread(
+    store: &crate::store::Store,
+    parent: &str,
+    child: &str,
+    folder: &std::path::Path,
+) -> Result<(), String> {
+    let _guard = WORKSPACE_INDEX_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut data = index(store)?;
+    let source = data.tasks.get(parent).cloned().unwrap_or_default();
+    data.tasks.insert(
+        child.to_owned(),
+        TaskMeta {
+            project_id: source.project_id,
+            detached: source.detached,
+            workspace_path: Some(folder.to_string_lossy().into_owned()),
+            parent_thread: Some(parent.to_owned()),
+            ..Default::default()
+        },
+    );
+    store.save_setting("workspace_index_v1", &data)
+}
+
+/// Lets a thread work in another folder while it stays in its project.
+/// `None` takes it back to the project's own folder.
+pub(crate) fn work_in_folder(
+    store: &crate::store::Store,
+    conversation: &str,
+    folder: Option<&str>,
+) -> Result<WorkspaceIndex, String> {
+    let _guard = WORKSPACE_INDEX_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(folder) = folder {
+        ensure_workspace_available(store, folder)?;
+        crate::workspace::Workspace::open(folder)?;
+    }
+    let mut data = index(store)?;
+    let task = data.tasks.get_mut(conversation).ok_or("This thread has no project.")?;
+    task.workspace_path = folder.map(str::to_owned);
+    store.save_setting("workspace_index_v1", &data)?;
+    Ok(data)
+}
+
+/// The thread the user started, above any chain of delegated tasks.
+pub(crate) fn root_thread(store: &crate::store::Store, id: &str) -> Result<String, String> {
+    let data = index(store)?;
+    let mut current = id.to_owned();
+    // A damaged index could name a thread as its own ancestor.
+    for _ in 0..16 {
+        let parent = data.tasks.get(&current).and_then(|t| t.parent_thread.clone());
+        let Some(parent) = parent else { break };
+        current = parent;
+    }
+    Ok(current)
+}
+
+/// Archived threads whose time is over. They can still be restored from Trash.
+pub(crate) fn move_to_trash(store: &crate::store::Store, ids: &[String], time: i64) -> Result<usize, String> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let mut data = index(store)?;
+    let mut moved = 0;
+    for id in ids {
+        if let Some(task) = data.tasks.get_mut(id).filter(|task| task.archived && task.trashed_at.is_none()) {
+            task.trashed_at = Some(time);
+            moved += 1;
+        }
+    }
+    store.save_setting("workspace_index_v1", &data)?;
+    Ok(moved)
+}
+
 /// A fork files next to its source: same folder, flags preserved.
 pub fn inherit_task_meta(
     store: &crate::store::Store,
@@ -258,6 +349,7 @@ pub fn inherit_task_meta(
     meta.archived = false;
     meta.trashed_at = None;
     meta.side_chat = false;
+    meta.parent_thread = None;
     let valid = meta
         .project_id
         .as_ref()
@@ -341,7 +433,7 @@ pub(crate) fn bind_background_task_workspace(
         entry.project_id = Some(pid.to_string());
         entry.workspace_path = None;
     } else if let Some(path) = workspace_path.map(str::trim).filter(|p| !p.is_empty()) {
-        if let Ok(canonical) = std::fs::canonicalize(path) {
+        if let Ok(canonical) = dunce::canonicalize(path) {
             let canonical_str = canonical.to_string_lossy().into_owned();
             if ensure_workspace_available(store, &canonical_str).is_ok()
                 && crate::workspace::Workspace::open(&canonical_str).is_ok()
@@ -411,7 +503,7 @@ pub(crate) fn reserve_worktree_removal(
 ) -> Result<(), String> {
     let data = index(store)?;
     let worktree =
-        std::fs::canonicalize(path).map_err(|e| format!("Cannot verify worktree location: {e}"))?;
+        dunce::canonicalize(path).map_err(|e| format!("Cannot verify worktree location: {e}"))?;
     for (id, task) in &data.tasks {
         if id == owner {
             continue;
@@ -421,7 +513,7 @@ pub(crate) fn reserve_worktree_removal(
             .iter()
             .find(|project| Some(&project.id) == task.project_id.as_ref());
         if let Some(project) = project {
-            let selected = match std::fs::canonicalize(&project.path) {
+            let selected = match dunce::canonicalize(&project.path) {
                 Ok(path) => path,
                 Err(_) if std::path::Path::new(&project.path).starts_with(&worktree) => {
                     return Err("Another conversation's workspace is inside this worktree but cannot be verified; no worktree was removed.".into());
@@ -472,6 +564,20 @@ pub(crate) fn project_at_path(
         .projects
         .into_iter()
         .find(|project| project.path == path))
+}
+
+/// The project a thread belongs to, also while it works in a worktree or another folder.
+pub(crate) fn thread_project(
+    store: &crate::store::Store,
+    conversation: &str,
+    folder: &str,
+) -> Result<Option<Project>, String> {
+    let data = index(store)?;
+    let assigned = data.tasks.get(conversation).and_then(|task| task.project_id.clone());
+    Ok(data
+        .projects
+        .into_iter()
+        .find(|project| assigned.as_ref().map_or(project.path == folder, |id| &project.id == id)))
 }
 
 /// Only remove the specific entry that this isolation operation created, and
@@ -572,7 +678,7 @@ fn save_project_record(
         return Err("Project name must be 1–120 characters.".into());
     }
     let path =
-        std::fs::canonicalize(&project.path).map_err(|e| format!("Cannot open project: {e}"))?;
+        dunce::canonicalize(&project.path).map_err(|e| format!("Cannot open project: {e}"))?;
     crate::workspace::Workspace::open(&path.to_string_lossy())?;
     project.path = path.to_string_lossy().into_owned();
     let mut data = index(store)?;
@@ -634,7 +740,7 @@ pub(crate) fn select_task_workspace(
     path: &str,
     conversation_id: Option<&str>,
 ) -> Result<WorkspaceSelection, String> {
-    let path = std::fs::canonicalize(path).map_err(|e| format!("Cannot open workspace: {e}"))?;
+    let path = dunce::canonicalize(path).map_err(|e| format!("Cannot open workspace: {e}"))?;
     ensure_workspace_available(store, &path.to_string_lossy())?;
     crate::workspace::Workspace::open(&path.to_string_lossy())?;
     let mut data = index(store)?;
@@ -760,7 +866,7 @@ fn recover_project_record(store: &crate::store::Store, id: &str, forget: bool) -
     let removed = data.removed_projects.remove(pos);
     if !forget {
         let project = removed.project;
-        let path = std::fs::canonicalize(&project.path).map_err(|e| format!("Cannot reopen project: {e}"))?;
+        let path = dunce::canonicalize(&project.path).map_err(|e| format!("Cannot reopen project: {e}"))?;
         if path != std::path::Path::new(&project.path) || data.projects.iter().any(|p| p.id == project.id || p.path == project.path) {
             return Err("The folder has changed or is already registered.".into());
         }
@@ -795,43 +901,17 @@ pub(crate) fn remove_task_meta(store: &crate::store::Store, ids: &[String]) -> R
     Ok(())
 }
 
-/// Only touch display metadata. Running turns keep their workspace, permissions,
-/// and ownership, so the user can defer a thread without interrupting the agent.
-#[tauri::command(async)]
-pub fn snooze_thread(
-    state: tauri::State<'_, crate::AppState>,
-    id: String,
-    wake: bool,
-    until: Option<i64>,
-) -> Result<WorkspaceIndex, String> {
-    let _guard = state.operation.try_shared().map_err(|_| "Wait for the active operation.")?;
-    set_thread_snooze(&*state.database()?, &id, wake, until, crate::store::now())
-}
-
-fn set_thread_snooze(
-    store: &crate::store::Store,
-    id: &str,
-    wake: bool,
-    until: Option<i64>,
-    now: i64,
-) -> Result<WorkspaceIndex, String> {
-    if !wake && until.is_some_and(|t| t <= now || t > 8_640_000_000_000_000) {
-        return Err("Choose a future time.".into());
-    }
-    if !store.conversation_exists(id)? {
-        return Err("Thread no longer exists.".into());
-    }
+/// Marks a thread as done, the way the user would.
+pub(crate) fn settle_thread(store: &crate::store::Store, id: &str) -> Result<(), String> {
+    let _guard = WORKSPACE_INDEX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut data = index(store)?;
     let meta = data.tasks.entry(id.to_owned()).or_default();
-    if meta.archived || meta.trashed_at.is_some() || meta.side_chat {
-        return Err("Restore the thread before snoozing it.".into());
+    if meta.pinned {
+        return Ok(());
     }
-    meta.snoozed_at = (!wake).then_some(now);
-    meta.snoozed_until = if wake { None } else { until };
-    meta.active_at = Some(now);
-    meta.settled_at = None;
-    store.save_setting("workspace_index_v1", &data)?;
-    Ok(data)
+    meta.settled_at = Some(crate::store::now());
+    meta.active_at = None;
+    store.save_setting("workspace_index_v1", &data)
 }
 
 #[tauri::command]
@@ -1046,6 +1126,13 @@ async fn git_with_env(
     Ok(git_capture(root,args,environment,false).await?.0)
 }
 
+/// Updates one branch of a remote. It never asks for a password.
+pub(crate) async fn fetch_quietly(root: &str, remote: &str, branch: &str) -> Result<(), String> {
+    validate_remote_name(remote)?;
+    validate_branch_name(branch)?;
+    git_with_env(root, &["fetch", "--quiet", "--no-tags", remote, branch], UNATTENDED).await.map(|_| ())
+}
+
 // Keep a bounded display prefix while hashing every byte of status output.
 pub(crate) async fn git_capture(root:&str,args:&[&str],environment:&[(&str,&str)],digest:bool)
     -> Result<(String,bool,Vec<u8>),String> {
@@ -1085,7 +1172,7 @@ pub(crate) async fn git_capture(root:&str,args:&[&str],environment:&[(&str,&str)
     let limit = match args.first() {
         Some(&"fetch" | &"pull" | &"push") => 180,
         Some(&"worktree") if args.get(1) != Some(&"list") => 180,
-        Some(&"switch" | &"commit" | &"stash" | &"add" | &"restore") => 60,
+        Some(&"switch" | &"commit" | &"stash" | &"add" | &"restore" | &"merge") => 60,
         _ => 15,
     };
     let operation = async {
@@ -1245,6 +1332,18 @@ pub enum GitAction {
     SyncToken,
     /// Update remote-tracking branches in the background, without prompts.
     AutoFetch,
+    /// Move a clean default branch to what was fetched. It never merges or overwrites.
+    AutoPull,
+    /// Texts the repository offers for a new pull request or issue.
+    Templates {
+        pulls: bool,
+    },
+    /// Which of these branches the current one was started from. Reads local Git only.
+    StackBase {
+        branches: Vec<String>,
+    },
+    /// Which service hosts this repository, and what it can do. Sends no request.
+    HostInfo,
     GhPullRequests {
         #[serde(default)]
         state: Option<String>,
@@ -1282,10 +1381,43 @@ pub enum GitAction {
         event: String,
         #[serde(default)]
         body: String,
+        /// Comments on lines, sent together with the review.
+        #[serde(default)]
+        comments: Vec<reviews::LineComment>,
+        /// The commit these lines were read at.
+        #[serde(default, rename = "headOid")]
+        head_oid: Option<String>,
+    },
+    /// Conversations about lines of a pull request.
+    GhPullRequestThreads {
+        number: u64,
+    },
+    GhPullRequestThreadReply {
+        #[serde(rename = "threadId")]
+        thread_id: String,
+        body: String,
+    },
+    GhPullRequestThreadResolve {
+        #[serde(rename = "threadId")]
+        thread_id: String,
+        resolved: bool,
+    },
+    /// The end of the log of a failed job.
+    GhCheckLog {
+        job: u64,
+    },
+    /// Runs the failed jobs of a workflow run again.
+    GhCheckRerun {
+        run: u64,
     },
     GhPullRequestState {
         number: u64,
         state: String,
+    },
+    /// Points a pull request at another branch, for example once the one below it was merged.
+    GhPullRequestBase {
+        number: u64,
+        base: String,
     },
     GhPullRequestMerge {
         number: u64,
@@ -1294,6 +1426,9 @@ pub enum GitAction {
         #[serde(rename = "headOid")]
         head_oid: String,
         confirmed: bool,
+        /// Leaves coding agents out of the credits of a squashed commit.
+        #[serde(default, rename = "withoutAgents")]
+        without_agents: bool,
     },
     GhIssues {
         #[serde(default)]
@@ -1377,6 +1512,9 @@ impl GitAction {
                 | Self::SyncToken
                 // Writes only remote-tracking refs, never the user's branches.
                 | Self::AutoFetch
+                | Self::HostInfo
+                | Self::Templates { .. }
+                | Self::StackBase { .. }
         ) && !self.github_only()
     }
 
@@ -1389,7 +1527,13 @@ impl GitAction {
                 | Self::GhPullRequestDiff { .. }
                 | Self::GhPullRequestComment { .. }
                 | Self::GhPullRequestReview { .. }
+                | Self::GhPullRequestThreads { .. }
+                | Self::GhPullRequestThreadReply { .. }
+                | Self::GhPullRequestThreadResolve { .. }
+                | Self::GhCheckLog { .. }
+                | Self::GhCheckRerun { .. }
                 | Self::GhPullRequestState { .. }
+                | Self::GhPullRequestBase { .. }
                 | Self::GhPullRequestMerge { .. }
                 | Self::GhIssues { .. }
                 | Self::GhIssueDetail { .. }
@@ -1412,7 +1556,7 @@ impl GitAction {
 
     fn enforce_github_mode(&self, offline: bool) -> Result<(), String> {
         if offline && self.uses_github() {
-            return Err("Offline mode is on. Turn it off to access GitHub.".into());
+            return Err("Offline mode is on. Turn it off to reach the repository host.".into());
         }
         Ok(())
     }
@@ -1446,33 +1590,31 @@ fn validate_commit_id(id: &str) -> Result<(), String> {
 }
 
 mod accounts;
+mod auto_pull;
+pub(crate) mod forge;
 mod github;
+mod reviews;
+mod templates;
+pub mod thread_moves;
 
-fn gh_available() -> bool {
-    use std::sync::{Mutex, OnceLock};
+/// The GitHub CLI. An app started from the desktop often has a shorter search path
+/// than a terminal, so the usual install folders are searched too.
+fn gh_program() -> Option<std::path::PathBuf> {
     use std::time::{Duration, Instant};
-    static CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(None));
-    if let Ok(guard) = cache.lock() {
-        if let Some((at, val)) = *guard {
-            if at.elapsed() < Duration::from_secs(60) {
-                return val;
-            }
+    static CACHE: std::sync::Mutex<Option<(Instant, Option<std::path::PathBuf>)>> = std::sync::Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, found)) = &*cache {
+        if at.elapsed() < Duration::from_secs(60) {
+            return found.clone();
         }
     }
-    let val = std::env::var_os("PATH")
-        .into_iter()
-        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .any(|p| {
-            crate::execution::executable(
-                &p.join(if cfg!(windows) { "gh.exe" } else { "gh" })
-                    .to_string_lossy(),
-            )
-        });
-    if let Ok(mut guard) = cache.lock() {
-        *guard = Some((Instant::now(), val));
-    }
-    val
+    let found = crate::provider_hub::process::resolve_binary(Some("gh"), "");
+    *cache = Some((Instant::now(), found.clone()));
+    found
+}
+
+fn gh_available() -> bool {
+    gh_program().is_some()
 }
 
 async fn run_gh(root: &str, args: &[&str]) -> Result<String, String> {
@@ -1487,10 +1629,13 @@ async fn run_gh_with_options(
 ) -> Result<String, String> {
     use std::process::Stdio;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    if !gh_available() {
+    let Some(program) = gh_program() else {
         return Err("GitHub CLI (gh) is not installed or not on PATH.".into());
+    };
+    let mut cmd = tokio::process::Command::new(&program);
+    if let Some(path) = crate::provider_hub::process::path_with(&program) {
+        cmd.env("PATH", path);
     }
-    let mut cmd = tokio::process::Command::new("gh");
     cmd.current_dir(root)
         .args(args)
         .env("GH_PROMPT_DISABLED", "1")
@@ -1778,7 +1923,7 @@ const ISSUE_FIELDS: &str = r#"id number title state stateReason url createdAt up
   labels(first: 20) { nodes { name color description } }
   comments { totalCount }"#;
 const PULL_FIELDS: &str = r#"id number title state isDraft url createdAt updatedAt additions deletions
-  headRefName baseRefName reviewDecision
+  headRefName baseRefName isCrossRepository reviewDecision
   author { login avatarUrl }
   labels(first: 20) { nodes { name color description } }
   comments { totalCount }
@@ -1866,6 +2011,7 @@ async fn gh_list_page(
                     "additions",
                     "deletions",
                     "headRefName",
+                    "isCrossRepository",
                     "baseRefName",
                     "reviewDecision",
                 ] {
@@ -1915,7 +2061,7 @@ async fn gh_list(
         return Err(error);
     }
     let (command, key, fields) = if pulls {
-        ("pr", "pullRequests", "number,title,state,url,headRefName,baseRefName,author,labels,updatedAt,createdAt,additions,deletions,isDraft,reviewDecision")
+        ("pr", "pullRequests", "number,title,state,url,headRefName,baseRefName,isCrossRepository,author,labels,updatedAt,createdAt,additions,deletions,isDraft,reviewDecision")
     } else {
         ("issue", "issues", "number,title,state,url,author,labels,assignees,updatedAt,createdAt")
     };
@@ -2169,6 +2315,30 @@ fn normalize_graphql_timeline_item(node: &Value) -> Option<Value> {
     }
 }
 
+/// The closest of these branches that the current one contains.
+async fn stack_base(root: &str, branches: &[String]) -> Result<Value, String> {
+    let current = git(root, &["branch", "--show-current"]).await?;
+    let mut best: Option<(u64, &String)> = None;
+    for name in branches.iter().filter(|name| name.as_str() != current.trim()).take(60) {
+        if validate_branch_name(name).is_err() {
+            continue;
+        }
+        for reference in [format!("refs/heads/{name}"), format!("refs/remotes/origin/{name}")] {
+            if git(root, &["merge-base", "--is-ancestor", &reference, "HEAD"]).await.is_err() {
+                continue;
+            }
+            let ahead = git(root, &["rev-list", "--count", &format!("{reference}..HEAD")]).await?;
+            let ahead = ahead.trim().parse::<u64>().unwrap_or(u64::MAX);
+            // A branch without commits of its own is not on top of anything.
+            if ahead > 0 && best.is_none_or(|(least, _)| ahead < least) {
+                best = Some((ahead, name));
+            }
+            break;
+        }
+    }
+    Ok(json!({ "branch": best.map(|(_, name)| name) }))
+}
+
 /// Committed work only. Uncommitted edits belong to the Changes view.
 async fn branch_compare(root: &str, base: Option<String>) -> Result<Value, String> {
     let refs = git(
@@ -2238,7 +2408,7 @@ async fn branch_compare(root: &str, base: Option<String>) -> Result<Value, Strin
     }))
 }
 
-fn parse_worktrees(output: &str) -> Vec<Value> {
+pub(crate) fn parse_worktrees(output: &str) -> Vec<Value> {
     let mut result = Vec::new();
     for (idx, block) in output.split("\n\n").enumerate() {
         let block = block.trim();
@@ -2347,6 +2517,7 @@ pub async fn workspace_git_action(
     state: tauri::State<'_, crate::AppState>,
     root: String,
     request: GitAction,
+    tracker: Option<String>,
 ) -> Result<Value, String> {
     let _guard = if request.changes_workspace() {
         Some(
@@ -2366,6 +2537,15 @@ pub async fn workspace_git_action(
             return Ok(json!({ "fetched": false }));
         }
         request.enforce_github_mode(offline)?;
+    }
+    if request.uses_github() && !matches!(request, GitAction::GhAccounts) || matches!(request, GitAction::HostInfo) {
+        let access = forge::connections::Access::new(&*state.database()?, state.vault.clone())?;
+        if matches!(request, GitAction::HostInfo) {
+            return forge::info(&access, &root).await;
+        }
+        if let Some(cx) = forge::open(&access, &root, tracker.as_deref()).await? {
+            return forge::run(&cx, request).await;
+        }
     }
     // A conversation may be filed in the worktree being removed.
     const OWNER: &str = "settings";
@@ -2472,8 +2652,8 @@ pub(crate) async fn perform_git_action(root: &str, request: GitAction) -> Result
                 return Err("Commit message must contain 1–10000 bytes.".into());
             }
             let repository = git(root, &["rev-parse", "--show-toplevel"]).await?;
-            if std::fs::canonicalize(root).map_err(|e| e.to_string())?
-                != std::fs::canonicalize(repository.trim()).map_err(|e| e.to_string())?
+            if dunce::canonicalize(root).map_err(|e| e.to_string())?
+                != dunce::canonicalize(repository.trim()).map_err(|e| e.to_string())?
             {
                 return Err(
                     "Open the repository root to review all staged changes before committing."
@@ -2693,13 +2873,13 @@ pub(crate) async fn perform_git_action(root: &str, request: GitAction) -> Result
                 return Err("Invalid worktree path.".into());
             }
             let existing = parse_worktrees(&git(root, &["worktree", "list", "--porcelain"]).await?);
-            let target_canon = std::fs::canonicalize(trimmed_path).ok();
+            let target_canon = dunce::canonicalize(trimmed_path).ok();
             let matched = existing.iter().find(|entry| {
                 let p = entry["path"].as_str().unwrap_or("");
                 p == trimmed_path
                     || target_canon
                         .as_ref()
-                        .zip(std::fs::canonicalize(p).ok().as_ref())
+                        .zip(dunce::canonicalize(p).ok().as_ref())
                         .is_some_and(|(a, b)| a == b)
             });
             let Some(entry) = matched else {
@@ -2762,6 +2942,9 @@ pub(crate) async fn perform_git_action(root: &str, request: GitAction) -> Result
             git_with_env(root, &["fetch", "--quiet"], UNATTENDED).await?;
             return Ok(json!({ "fetched": true }));
         }
+        GitAction::AutoPull => return auto_pull::run(root).await,
+        GitAction::StackBase { branches } => return stack_base(root, &branches).await,
+        GitAction::Templates { pulls } => return templates::find(root, pulls),
         request if request.uses_github() => return github::dispatch(root,request).await,
         GitAction::Init => {
             if git(root, &["rev-parse", "--is-inside-work-tree"])
@@ -3178,9 +3361,9 @@ pub fn resolve_bound_workspace_target(
         crate::editor::validate_path(path)?;
         std::path::Path::new(&bound).join(requested)
     };
-    let canonical_root = std::fs::canonicalize(&bound)
+    let canonical_root = dunce::canonicalize(&bound)
         .map_err(|e| format!("Could not resolve the workspace folder: {e}"))?;
-    let canonical = std::fs::canonicalize(&absolute)
+    let canonical = dunce::canonicalize(&absolute)
         .map_err(|_| "That file is no longer available.".to_string())?;
     if !canonical.starts_with(&canonical_root) {
         return Err("Only files inside the selected workspace can be opened.".into());
@@ -3205,40 +3388,6 @@ pub fn open_workspace_path(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn snooze_is_durable_preserves_workspace_and_rejects_invalid_deadlines() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("snooze.sqlite");
-        let store = crate::store::Store::open(&path).unwrap();
-        let id = store.create_conversation().unwrap().id;
-        let mut data = index(&store).unwrap();
-        data.tasks.insert(id.clone(), TaskMeta {
-            workspace_path: Some("/test/worktree".into()),
-            pinned: true,
-            settled_at: Some(11),
-            ..Default::default()
-        });
-        store.save_setting("workspace_index_v1", &data).unwrap();
-        assert!(set_thread_snooze(&store, "missing", false, None, 20).is_err());
-        assert!(set_thread_snooze(&store, &id, false, Some(19), 20).is_err());
-        set_thread_snooze(&store, &id, false, Some(100), 20).unwrap();
-        drop(store);
-        let store = crate::store::Store::open(&path).unwrap();
-        let data = index(&store).unwrap();
-        let meta = &data.tasks[&id];
-        assert_eq!(meta.snoozed_until, Some(100));
-        assert_eq!(meta.snoozed_at, Some(20));
-        assert_eq!(meta.settled_at, None);
-        assert!(meta.pinned);
-        assert_eq!(meta.workspace_path.as_deref(), Some("/test/worktree"));
-        let indefinite = set_thread_snooze(&store, &id, false, None, 40).unwrap();
-        assert_eq!(indefinite.tasks[&id].snoozed_until, None);
-        assert_eq!(indefinite.tasks[&id].snoozed_at, Some(40));
-        let awake = set_thread_snooze(&store, &id, true, None, 60).unwrap();
-        assert_eq!(awake.tasks[&id].snoozed_at, None);
-        assert_eq!(awake.tasks[&id].active_at, Some(60));
-    }
-
     #[tokio::test]
     async fn composer_branch_is_read_only_and_preserves_slashes() {
         let temp = tempfile::tempdir().unwrap();
@@ -3249,6 +3398,29 @@ mod tests {
         let response = perform_git_action(root, request).await.unwrap();
         assert_eq!(response, json!({"branch":"feature/small"}));
         assert!(!temp.path().join(".git/index").exists());
+    }
+
+    #[tokio::test]
+    async fn a_stacked_branch_finds_the_closest_one_below_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let run = |args: &'static [&'static str]| async move { git(root, args).await.unwrap() };
+        run(&["init", "-b", "main"]).await;
+        run(&["config", "user.name", "T"]).await;
+        run(&["config", "user.email", "t@example.com"]).await;
+        for branch in ["one", "two", "three"] {
+            run(&["commit", "--allow-empty", "-m", "work"]).await;
+            git(root, &["switch", "-c", branch]).await.unwrap();
+        }
+        run(&["commit", "--allow-empty", "-m", "top"]).await;
+        let found = |branches: &'static [&'static str]| async move {
+            stack_base(root, &branches.iter().map(|b| b.to_string()).collect::<Vec<_>>()).await.unwrap()["branch"].clone()
+        };
+        assert_eq!(found(&["one", "two", "three", "gone", "--all"]).await, "two");
+        assert_eq!(found(&["one"]).await, "one");
+        assert_eq!(found(&["gone"]).await, Value::Null);
+        run(&["switch", "one"]).await;
+        assert_eq!(found(&["two", "three"]).await, Value::Null);
     }
 
     #[tokio::test]
@@ -4220,6 +4392,8 @@ mod tests {
             json!({"action":"worktreeStatus"}),
             json!({"action":"syncToken"}),
             json!({"action":"autoFetch"}),
+            json!({"action":"stackBase","branches":["a"]}),
+            json!({"action":"ghPullRequestBase","number":4,"base":"main"}),
         ] {
             assert!(!action(read).changes_workspace());
         }
@@ -4242,6 +4416,7 @@ mod tests {
             (json!({"action":"ghPullRequestMerge","number":1,"method":"merge","headOid":"--admin","confirmed":true}), "commit"),
             (json!({"action":"ghPullRequestReview","number":1,"event":"requestChanges"}), "message"),
             (json!({"action":"ghPullRequestCreate","title":" "}), "title"),
+            (json!({"action":"ghPullRequestBase","number":1,"base":"--admin"}), "branch"),
             (json!({"action":"ghIssueEdit","number":1,"title":" "}), "title"),
             (json!({"action":"ghIssues","after":"x\" }"}), "cursor"),
             (json!({"action":"ghPullRequests","search":"a".repeat(300)}), "shorter"),
@@ -4455,7 +4630,7 @@ mod tests {
         bind_background_task_workspace(&store, &conv1, None, Some(default_dir.to_str().unwrap()))
             .unwrap();
 
-        let canonical_default = std::fs::canonicalize(&default_dir)
+        let canonical_default = dunce::canonicalize(&default_dir)
             .unwrap()
             .to_string_lossy()
             .into_owned();

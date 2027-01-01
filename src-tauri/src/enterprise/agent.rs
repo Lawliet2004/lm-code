@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 const ACCOUNT_CACHE: Duration = Duration::from_secs(600);
 
 /// The name policies use for a driver.
-fn driver_name(driver: ProviderDriverKind) -> &'static str {
+pub(crate) fn driver_name(driver: ProviderDriverKind) -> &'static str {
     match driver {
         ProviderDriverKind::Claude => "claude",
         other => other.id(),
@@ -32,11 +32,12 @@ fn driver_name(driver: ProviderDriverKind) -> &'static str {
 }
 
 /// What an approval mode allows without asking.
-fn width(driver: &str, mode: &str) -> ApprovalCeiling {
+pub(crate) fn width(driver: &str, mode: &str) -> ApprovalCeiling {
     // An arbitrary ACP program controls its own tools. A permission callback
     // alone cannot enforce a narrower policy on an external executable.
-    // Copilot also reads saved permissions that allow tools without asking.
-    if matches!(driver, "acp" | "copilot") {
+    // Copilot, Cursor and Kiro also read saved permissions that allow tools
+    // without asking, and Pi never asks.
+    if matches!(driver, "acp" | "copilot" | "cursor" | "kiro" | "fx" | "muse" | "pi") {
         return ApprovalCeiling::FullAuto;
     }
     match mode {
@@ -53,7 +54,7 @@ fn width(driver: &str, mode: &str) -> ApprovalCeiling {
 }
 
 /// The mode that keeps an agent within a limit, if the agent has one.
-fn mode_within(driver: &str, limit: ApprovalCeiling) -> Option<&'static str> {
+pub(crate) fn mode_within(driver: &str, limit: ApprovalCeiling) -> Option<&'static str> {
     use ApprovalCeiling::*;
     match (driver, limit) {
         ("codex", ReadOnly) => Some("read-only"),
@@ -545,15 +546,7 @@ mod tests {
     fn instance(driver: ProviderDriverKind) -> ProviderInstanceConfig {
         ProviderInstanceConfig::default_for(driver, true)
     }
-    const DRIVERS: [ProviderDriverKind; 7] = [
-        ProviderDriverKind::Copilot,
-        ProviderDriverKind::Acp,
-        ProviderDriverKind::Codex,
-        ProviderDriverKind::Claude,
-        ProviderDriverKind::Grok,
-        ProviderDriverKind::Antigravity,
-        ProviderDriverKind::OpenCode,
-    ];
+    const DRIVERS: [ProviderDriverKind; 12] = ProviderDriverKind::ALL_EXTERNAL;
 
     #[test]
     fn discovery_checks_launch_rules_before_model_selection() {

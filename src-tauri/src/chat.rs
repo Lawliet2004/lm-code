@@ -210,14 +210,14 @@ use answer_text::*;
 pub use ledger::{begin_catalog_op, persist_tool_outcome, run_catalog_and_record};
 use ledger::*;
 use read_groups::*;
+pub(crate) use stream_recovery::is_context_overflow_error;
 use stream_recovery::*;
 use turn_policy::*;
 
 mod assembly;
 pub use assembly::TurnPlan;
-use assembly::{
-    assemble_turn_for_task, build_turn_messages, direct_api_backend, frozen_system_for, TurnOptions,
-};
+pub(crate) use assembly::direct_api_backend;
+use assembly::{assemble_turn_for_task, build_turn_messages, frozen_system_for, TurnOptions};
 #[cfg(test)]
 pub(crate) use assembly::assemble_turn;
 #[cfg(test)]
@@ -244,6 +244,17 @@ impl<'a> Drop for TurnBudgetRegistration<'a> {
 
 /// Removes a run's shared blocked-signature set on any exit path so nested
 /// dispatch never consults a finished turn's replay guards.
+/// A correction is part of the turn, so later turns replay it too.
+fn record_correction(state: &AppState, conversation: &str, run: &str, text: &str, read: bool) {
+    if let Ok(store) = state.database() {
+        let mut payload = json!({"content":text});
+        if !read {
+            payload["unread"] = json!(true);
+        }
+        emit_session_event(&store, conversation, Some(run), None, None, "turn_steered", payload, false);
+    }
+}
+
 struct TurnBlockedRegistration<'a> {
     map: &'a std::sync::Mutex<
         std::collections::HashMap<
@@ -261,6 +272,41 @@ impl<'a> Drop for TurnBlockedRegistration<'a> {
     }
 }
 
+/// The model that writes short texts about a thread: names and suggestions.
+///
+/// A CLI conversation must not leak its messages to a separate HTTP provider
+/// just because that provider is also configured. A model the person picked for
+/// short texts is another matter.
+pub(crate) fn short_text_model(
+    state: &AppState,
+    id: &str,
+    chosen: Option<&crate::providers::ModelSelection>,
+) -> Result<Option<crate::providers::ModelSelection>, String> {
+    let store = state.database()?;
+    let chosen = chosen.filter(|model| model.provider_id.is_some() && !model.model_id.is_empty());
+    if chosen.is_none()
+        && crate::external_harnesses::effective_instance(&store, id)? != crate::external_harnesses::HarnessKind::Native.id()
+    {
+        return Ok(None);
+    }
+    let missing = |model: &crate::providers::ModelSelection| -> Result<bool, String> { Ok(!store.provider_exists(model.provider_id.as_deref().unwrap_or(""))?) };
+    let (mut selection, mut required) = match chosen {
+        Some(model) => (model.clone(), missing(model)?),
+        None => store.conversation_model(id)?,
+    };
+    if !required && selection.provider_id.is_none() {
+        let preferred = store.preferred_model()?;
+        if preferred.provider_id.is_some() {
+            required = missing(&preferred)?;
+            selection = preferred;
+        }
+    }
+    if required {
+        return Err("Choose a provider for this thread first.".into());
+    }
+    Ok(selection.provider_id.is_some().then_some(selection))
+}
+
 /// Generate a title from the persisted first user prompt. The two title checks
 /// deliberately bracket the network call: one avoids wasted requests after a
 /// manual rename, and the conditional SQL update closes the response race.
@@ -269,38 +315,18 @@ pub async fn generate_conversation_title(
     state: State<'_, AppState>,
     id: String,
     expected_title: String,
+    options: Option<crate::conversation_title::TitleOptions>,
 ) -> Result<Option<String>, String> {
     let state = state.inner();
-    let (prompt, selection, selection_required) = {
-        let store = state.database()?;
-        let Some(prompt) = store.title_generation_prompt(&id, &expected_title)? else {
-            return Ok(None);
-        };
-        // A CLI conversation must not leak its prompt to a separate HTTP
-        // provider just because that provider is also configured.
-        if crate::external_harnesses::effective_instance(&store, &id)?
-            != crate::external_harnesses::HarnessKind::Native.id()
-        {
-            return Ok(None);
-        }
-        let (mut selection, mut required) = store.conversation_model(&id)?;
-        if !required && selection.provider_id.is_none() {
-            let preferred = store.preferred_model()?;
-            if preferred.provider_id.is_some() {
-                required = !store.provider_exists(preferred.provider_id.as_deref().unwrap_or(""))?;
-                selection = preferred;
-            }
-        }
-        (prompt, selection, required)
-    };
-    if selection_required {
-        return Err("Choose a provider for this thread before generating its title.".into());
-    }
-    if selection.provider_id.is_none() {
+    let options = options.unwrap_or_default();
+    let Some(prompt) = state.database()?.title_generation_prompt(&id, &expected_title)? else {
         return Ok(None);
-    }
+    };
+    let Some(selection) = short_text_model(state, &id, options.model.as_ref())? else {
+        return Ok(None);
+    };
     let (backend, _) = direct_api_backend(state, &selection).await?;
-    let title = crate::conversation_title::generate(&backend, &prompt).await?;
+    let title = crate::conversation_title::generate(&backend, &prompt, &options).await?;
     let renamed = state
         .database()?
         .rename_conversation_if_title(&id, &expected_title, &title)?;
@@ -390,6 +416,8 @@ impl<'a> TurnRounds<'a> {
             ))
             .map_err(|error| error.to_string())?;
 
+        let thread_depth = crate::delegation::depth(&*state.database()?, &conversation_id)?;
+        let mailbox = crate::provider_hub::steering::Mailbox::new(&conversation_id, &run.id);
         let mut tool_use_denied = false;
         // Loop-hygiene streaks: consecutive identical calls, guarded centrally.
         let mut recent_calls: Vec<(String, String)> = Vec::new();
@@ -447,6 +475,7 @@ impl<'a> TurnRounds<'a> {
     let mut output_recoveries = 0u32;
     // Set when a round was cut off mid-text and the next one carries on.
     let mut continues_text = false;
+    let mut answered_before_correction = false;
     let mut model_retries = 0;
     let mut round_preferences = plan.preferences.clone();
     // Non-retryable signatures are shared for the run: nested dispatch
@@ -479,6 +508,11 @@ impl<'a> TurnRounds<'a> {
             return Ok(false);
         }
         let step_id = format!("step-{round}");
+        for text in mailbox.take() {
+            record_correction(state, &conversation_id, &run.id, &text, true);
+            messages.push(json!({"role":"user","_continuation":true,"content":format!(
+                "[The user sent this while you were working. Take it into account from here on.]\n{text}")}));
+        }
         if model_retries == 0 && !self.recovery_only && !tool_use_denied && self.research_fallback.is_none() && !self.finalization_retried {
             let mut budget = budgets.lock().map_err(|_| "The turn budget is unavailable.")?;
             let limit = budget.limit_reason()
@@ -550,6 +584,11 @@ impl<'a> TurnRounds<'a> {
             );
         }
 
+        if !plan.recalled.is_empty() && !crate::retrieval::recall::current(
+            state, &plan.workspace_path, plan.selection.provider_id.as_deref(), plan.ranked_facts, &plan.recalled,
+        ) {
+            crate::retrieval::recall::forget_turn(messages);
+        }
         if recount_needed {
             let tokens = tokio::select! {
                 _ = cancellation.changed() => return Ok(false),
@@ -883,6 +922,9 @@ impl<'a> TurnRounds<'a> {
                     &conversation_id,
                     messages,
                     true,
+                    // The provider refused a request that should have fit.
+                    0.5,
+                    plan.context_length,
                 )?;
                 if compacted.is_none() || !loop_state.note_compaction() {
                     return Err(error);
@@ -1286,10 +1328,25 @@ impl<'a> TurnRounds<'a> {
             emit_session_event(&store, &conversation_id, Some(&run.id), Some(&step_id), None,
                 "model_response", json!({"content":round_answer,"final":calls.is_empty()}), false);
         }
+        if calls.is_empty() && !finalizing && !round_answer.trim().is_empty() && !mailbox.close_if_empty() {
+            // The user said something while this answer was written.
+            let reply = protocol.assistant_message(&round_answer, &[]);
+            messages.push(if crate::history::saved_native_message(&reply).is_some() {
+                reply
+            } else {
+                json!({"role":"assistant","content":round_answer})
+            });
+            answered_before_correction = true;
+            let _ = run.transition_to(crate::agent_run::RunState::PreparingNextRound);
+            state.database()?.update_run_status(&run.id, run.status, None, Some(&step_id))?;
+            continue;
+        }
         if calls.is_empty() {
             if round_answer.trim().is_empty() {
                 return Err(EMPTY_FINAL_ANSWER_ERROR.into());
             }
+            // Both parts of the answer count, so its whole text is replayed later.
+            if answered_before_correction { self.replay_answer = None; }
             if let Some(measurement) = response_metrics.rounds.last_mut() { measurement.phase = Some("answer".into()); }
             if stalled_uncited {
                 if let Some(footer) = sources_footer(&research_evidence) {
@@ -1889,7 +1946,7 @@ impl<'a> TurnRounds<'a> {
                                     run_id: run.id.clone(),
                                     step_id: step_id.clone(),
                                     access_mode: plan.access_mode,
-                                    depth: 0,
+                                    depth: thread_depth,
                                     preset_id: preset_id.clone(),
                                     inherit_tools: &plan.tools,
                                     emit,
@@ -2132,12 +2189,16 @@ impl<'a> TurnRounds<'a> {
             // automation captures and workspace document reads both strip
             // image parts into conversation-owned artifacts that
             // add_model_images rehydrates only for vision-capable models.
-            if matches!(tool.connector.as_str(), "Browser" | "Computer")
-                || (tool.connector == "Workspace" && matches!(tool.tool.name.as_str(), "document_read" | "view_image"))
+            if matches!(tool.connector.as_str(), "Browser" | "Computer" | "Device")
+                || (tool.connector == "Workspace" && matches!(tool.tool.name.as_str(), "document_read" | "view_image" | "media_inspect"))
             {
                 if let Err(error) = crate::automation::capture_images(&mut result, &*state.database()?, &conversation_id, &run.id, &tool.tool.name) {
                     result = crate::tool_envelope::normalize_error(&error, crate::tool_envelope::Cause::default(), tool.envelope_family());
                 }
+            }
+
+            if tool.is_mcp() {
+                crate::automation::capture_connector_images(&mut result, &*state.database()?, &conversation_id, &run.id, &tool.tool.name);
             }
 
             // Excerpt size follows the tokens still free after the counted
@@ -2182,7 +2243,11 @@ impl<'a> TurnRounds<'a> {
                 }
             }
             state.database()?.update_message(&row.id,&json!({"request":audit,"result":bounded_val}).to_string(),"","complete")?;
-            messages.push(json!({"role":"tool","tool_call_id":call.id,"content":bounded_val.to_string()}));
+            let mut reply = json!({"role":"tool","tool_call_id":call.id,"content":bounded_val.to_string()});
+            if tool.alias == "workspace_read_file" && tool.connector == "Workspace" && call.arguments["force_full"] != true {
+                reply["_lmcode_read_root"] = json!(crate::retrieval::recall::hash(&snapshot.workspace_path));
+            }
+            messages.push(reply);
             if let Some(task) = ledger.as_mut() {
                 task.context.verification = verification.clone();
                 let store = state.database()?;
@@ -2257,6 +2322,10 @@ impl<'a> TurnRounds<'a> {
     }
     Err(EMPTY_FINAL_ANSWER_ERROR.into())
     }.await;
+        for text in mailbox.close() {
+            // The run ended first. The next turn of this thread still sees it.
+            record_correction(state, &conversation_id, &run.id, &text, false);
+        }
         if let (Some(task_id), true) = (self.research_task_id.as_deref(), plan.goal.is_some()) {
             if let Ok(store) = state.database() {
                 verification.refresh_goal_evidence(&store, &conversation_id, &snapshot.workspace_path);
@@ -2550,6 +2619,15 @@ async fn send_message_with_pending(
         .await
         .map(|_| ());
     }
+    // A turn nobody composed in the window names no tools: a scheduled task, a
+    // task of another thread, a phone, the voice agent. Its thread has its own.
+    let (connector_ids, connector_tools) = match connector_ids {
+        Some(ids) => (ids, connector_tools),
+        None => {
+            let saved = state.database()?.conversation_tools(&conversation_id)?;
+            (saved.sources, Some(saved.tools))
+        }
+    };
     let resumed_task = if let Some(id) = pending
         .as_ref()
         .and_then(|request| request.resume_task_id.as_deref())
@@ -2571,7 +2649,7 @@ async fn send_message_with_pending(
         state,
         &conversation_id,
         &content,
-        connector_ids.unwrap_or_default(),
+        connector_ids,
         connector_tools,
         TurnOptions {
             reasoning_override: reasoning_mode,
@@ -2602,6 +2680,9 @@ async fn send_message_with_pending(
         if let Some(source) = crate::retrieval::recall::withdrawn(&saved.history, shares) {
             return Err(format!("The saved request includes {source} you no longer share with this provider. Send a new message instead."));
         }
+        if crate::retrieval::recall::legacy_history(&saved.history) {
+            return Err("This older retry contains saved project context. Send a new message to refresh it.".into());
+        }
         plan.tools.clear();
         plan.tool_definitions.clear();
     }
@@ -2609,6 +2690,10 @@ async fn send_message_with_pending(
         let mut event = ChatEvent::progress("", "", "", "Preparing request…", None);
         event.notice = Some(notice.clone());
         let _ = channel.send(event);
+    }
+    if plan.reopened {
+        // This model has room for turns an earlier one had to leave out.
+        state.database()?.reopen_compaction(&conversation_id)?;
     }
     let mut messages = build_turn_messages(&plan);
     if let Some(saved) = &resume {
@@ -2997,6 +3082,7 @@ async fn send_message_with_pending(
         None
     };
 
+    crate::retrieval::recall::forget_turn(&mut messages);
     // Transaction 1 (authoritative): commit final assistant message, run state, and turn_end.
     let (end_payload, end_seq) = {
         let store = state.database()?;
@@ -3110,6 +3196,7 @@ async fn send_message_with_pending(
         response_metrics.total_ms = response_started.elapsed().as_secs_f64() * 1000.0;
         response_metrics.children = crate::subagents::usage_for_parent(&store, &conversation_id, &run.id)
             .unwrap_or_default();
+        crate::telemetry::answered("api", status == "complete", &response_metrics);
         if !response_metrics.rounds.is_empty() {
             if let Err(err) = store.save_message_metrics(&assistant.id, &response_metrics) {
                 eprintln!("Could not save message metrics for {}: {err}", assistant.id);
@@ -3222,7 +3309,16 @@ fn request_payload(
     finalizing: bool,
 ) -> Value {
     let mut payload = json!({"messages":messages,"temperature":preferences.temperature,"top_p":preferences.top_p,"max_tokens":preferences.max_tokens,"stream":true,"cache_prompt":true,"stream_options":{"include_usage":true}});
+    if let Some(rows) = payload["messages"].as_array_mut() {
+        crate::history::compact_reads(rows);
+    }
     for message in payload["messages"].as_array_mut().into_iter().flatten() {
+        if let Some(Value::String(prefix)) = message
+            .as_object_mut()
+            .and_then(|m| m.remove(crate::retrieval::recall::TURN_ONLY))
+        {
+            *message = crate::prompt::with_volatile_prefix(message, Some(&prefix));
+        }
         if let Some(message) = message.as_object_mut() {
             message.remove("_continuation");
             message.remove("_plan_focus");

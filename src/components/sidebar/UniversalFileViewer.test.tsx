@@ -10,6 +10,10 @@ const mocks = vi.hoisted(() => ({
   editorReadMedia: vi.fn(),
   editorReadPdfText: vi.fn(),
   editorSave: vi.fn(),
+  mediaThumbnail: vi.fn(),
+  mediaExport: vi.fn(),
+  onMediaProgress: vi.fn(async () => () => {}),
+  mediaCancel: vi.fn(async () => {}),
   openWorkspacePath: vi.fn().mockResolvedValue(undefined),
   saveArtifactCopy: vi.fn().mockResolvedValue(undefined),
 }));
@@ -23,6 +27,10 @@ vi.mock('../../lib/api', () => ({
     editorReadMedia: mocks.editorReadMedia,
     editorReadPdfText: mocks.editorReadPdfText,
     editorSave: mocks.editorSave,
+    mediaThumbnail: mocks.mediaThumbnail,
+    mediaExport: mocks.mediaExport,
+    onMediaProgress: mocks.onMediaProgress,
+    mediaCancel: mocks.mediaCancel,
     openWorkspacePath: mocks.openWorkspacePath,
     saveArtifactCopy: mocks.saveArtifactCopy,
   },
@@ -31,6 +39,26 @@ vi.mock('../../lib/api', () => ({
 vi.mock('@tauri-apps/plugin-dialog', () => ({ save: vi.fn(async () => null) }));
 
 describe('UniversalFileViewer', () => {
+  it('shows a copy of a picture the web view cannot read', async () => {
+    mocks.editorPreviewFile.mockResolvedValue({ kind: 'binary', detectedFormat: 'heic', mimeType: 'image/heic', sizeBytes: 30_000_000, hexPreview: [], previewBytes: 0, note: 'Too large' });
+    mocks.mediaThumbnail.mockResolvedValue('data:image/webp;base64,AA');
+    render(<UniversalFileViewer root="/p" path="shot.heic" active />);
+    expect(await screen.findByRole('img', { name: 'shot.heic' })).toHaveAttribute('src', 'data:image/webp;base64,AA');
+    expect(mocks.mediaThumbnail).toHaveBeenCalledWith('/p', 'shot.heic', 2400);
+  });
+
+  it('exports a picture as a new file', async () => {
+    mocks.editorPreviewFile.mockResolvedValue({ kind: 'image', mimeType: 'image/png', base64: 'AA', sizeBytes: 10, width: 10, height: 10, detectedFormat: 'png' });
+    mocks.mediaExport.mockResolvedValue('stills/a-1280x720.png');
+    const onOpenFile = vi.fn();
+    render(<UniversalFileViewer root="/p" path="stills/a.png" active onOpenFile={onOpenFile} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Export' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Video thumbnail/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open' }));
+    expect(mocks.mediaExport).toHaveBeenCalledWith('/p', 'stills/a.png', expect.any(String), { action: 'image', width: 1280, height: 720, fill: 'crop', format: 'png' });
+    expect(onOpenFile).toHaveBeenCalledWith('stills/a-1280x720.png');
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
   });

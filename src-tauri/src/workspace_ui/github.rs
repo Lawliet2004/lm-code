@@ -486,10 +486,19 @@ query($owner: String!, $name: String!) {
             .await?;
             return Ok(json!({ "ok": true }));
         }
+        request @ (GitAction::GhPullRequestThreads { .. }
+        | GitAction::GhPullRequestThreadReply { .. }
+        | GitAction::GhPullRequestThreadResolve { .. }
+        | GitAction::GhCheckLog { .. }
+        | GitAction::GhCheckRerun { .. }) => return reviews::dispatch(root, request).await,
+        GitAction::GhPullRequestReview { number, event, body, comments, head_oid } if !comments.is_empty() || event == "comment" => {
+            return reviews::submit(root, number, &event, &body, &comments, head_oid.as_deref()).await;
+        }
         GitAction::GhPullRequestReview {
             number,
             event,
             body,
+            ..
         } => {
             let num = validate_pull_number(number)?;
             let flag = match event.as_str() {
@@ -516,11 +525,19 @@ query($owner: String!, $name: String!) {
             run_gh(root, &["pr", command, &num]).await?;
             return Ok(json!({ "ok": true }));
         }
+        GitAction::GhPullRequestBase { number, base } => {
+            let num = validate_pull_number(number)?;
+            let base = base.trim();
+            validate_branch_name(base)?;
+            run_gh(root, &["pr", "edit", &num, "--base", base]).await?;
+            return Ok(json!({ "ok": true }));
+        }
         GitAction::GhPullRequestMerge {
             number,
             method,
             head_oid,
             confirmed,
+            without_agents,
         } => {
             if !confirmed {
                 return Err("Confirm the merge first.".into());
@@ -533,21 +550,32 @@ query($owner: String!, $name: String!) {
                 "rebase" => "--rebase",
                 _ => return Err("Invalid merge method.".into()),
             };
-            run_gh(
-                root,
-                &[
-                    "pr",
-                    "merge",
-                    &num,
-                    method,
-                    "--match-head-commit",
-                    &head_oid,
-                ],
-            )
-            .await?;
+            let mut arguments = vec!["pr", "merge", &num, method, "--match-head-commit", &head_oid];
+            let message = if without_agents && method == "--squash" {
+                squash_without_agents(root, number).await?
+            } else {
+                None
+            };
+            if let Some(message) = &message {
+                arguments.extend(["--body", message.as_str()]);
+            }
+            run_gh(root, &arguments).await?;
             return Ok(json!({ "ok": true }));
         }
         _ => return Err("Expected a GitHub action.".into()),
     }
     inspect_git(root, None).await
+}
+
+/// The text GitHub would give a squashed commit, unless it names nobody but people.
+async fn squash_without_agents(root: &str, number: u64) -> Result<Option<String>, String> {
+    let (owner, name, ..) = gh_repo_info(root).await?;
+    let query = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { viewerMergeBodyText(mergeType: SQUASH) } } }";
+    let reply = run_gh_graphql(root, query, json!({ "owner": owner, "name": name, "number": number })).await?;
+    let text = reply
+        .pointer("/data/repository/pullRequest/viewerMergeBodyText")
+        .and_then(Value::as_str)
+        .ok_or("GitHub did not say how the commit would be written. Turn off “Leave agents out of the credits” to merge anyway.")?;
+    let clean = crate::change_text::without_agents(text);
+    Ok((clean != text).then_some(clean))
 }

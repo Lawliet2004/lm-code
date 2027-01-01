@@ -198,7 +198,7 @@ pub fn build_turn_messages(
     messages
 }
 
-fn with_volatile_prefix(draft: &Value, volatile: Option<&str>) -> Value {
+pub(crate) fn with_volatile_prefix(draft: &Value, volatile: Option<&str>) -> Value {
     let Some(text) = volatile.filter(|value| !value.is_empty()) else {
         return draft.clone();
     };

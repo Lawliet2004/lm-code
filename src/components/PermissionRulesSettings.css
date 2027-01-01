@@ -1,0 +1,26 @@
+.rule-list { margin: 0; padding: 0; list-style: none; }
+.rule-list > li { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px 10px 13px; border-inline-start: 3px solid var(--border-strong); }
+.rule-list > li + li { border-top: 1px solid var(--border); }
+.rule-list > li[data-effect="allow"] { border-inline-start-color: var(--diff-add-edge); }
+.rule-list > li[data-effect="deny"] { border-inline-start-color: var(--error); }
+.rule-list > li[data-effect="ask"] { border-inline-start-color: var(--warn); }
+.rule-list .ui-select { flex: none; min-width: 126px; }
+.rule-list .ui-text { flex: 1; width: auto; }
+.rule-tools { display: inline-flex; flex: none; gap: 1px; padding-top: 1px; }
+.rule-tools > button:disabled { opacity: .3; }
+.rule-starters { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 10px; }
+.rule-trial { display: flex; align-items: center; gap: 9px; padding: 13px 16px; }
+.rule-trial > .ui-select { min-width: 118px; }
+.settings-modal .settings-page .rule-trial > input[type="text"] { flex: 1; min-width: 0; height: 32px; min-height: 0; padding: 0 11px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--input); font: 400 12px/1 var(--font-mono); }
+.rule-answer { margin: 0; padding: 12px 17px 14px; color: var(--secondary); font-size: 13px; }
+.rule-answer > strong { color: var(--text); font-weight: 600; }
+.rule-answer[data-effect="allow"] > strong { color: var(--diff-add-fg); }
+.rule-answer[data-effect="deny"] > strong { color: var(--error); }
+.rule-answer[data-effect="ask"] > strong { color: var(--warn); }
+@container (max-width: 620px) { .rule-list > li, .rule-trial { flex-wrap: wrap; } .rule-list .ui-text { flex-basis: 100%; order: 3; } }
+.rule-offer { display: grid; gap: 10px; margin-bottom: 22px; padding: 14px 16px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border)); border-radius: var(--radius-lg); background: var(--accent-subtle); }
+.rule-offer p { margin: 0; font-size: 13px; line-height: 1.5; }
+.rule-offer p span { color: var(--secondary); }
+.rule-offer > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.rule-offer-pattern { flex: 1 1 200px; min-width: 0; height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--input); color: var(--text); font: 12.5px var(--font-mono); }
+.rule-offer footer { display: flex; justify-content: flex-end; gap: 8px; }

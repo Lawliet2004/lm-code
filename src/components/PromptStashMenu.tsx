@@ -1,3 +1,5 @@
+import { formatDateTime } from '../lib/clock';
+import { labelFor } from '../lib/keybindings';
 import { useEffect, useRef, useState } from 'react';
 import { Trash2, X } from 'lucide-react';
 import type { usePromptStash } from '../hooks/usePromptStash';
@@ -36,13 +38,13 @@ export function PromptStashMenu({ stash }: { stash: ReturnType<typeof usePromptS
     </div>
     <p>{entries?.length
       ? 'Saved on this device. Restoring a copy keeps the original here.'
-      : 'Use Ctrl or ⌘ + S in the composer to save a draft with its files and quotes.'}</p>
+      : `${labelFor('composer.stash') ? `Press ${labelFor('composer.stash')} in the message box` : 'Use the stash shortcut in the message box'} to save a draft with its files and quotes.`}</p>
     {error && <p role="alert">{error}</p>}
     {entries?.map(item => <div className="stash-entry" key={item.id}>
       <button type="button" disabled={busy} onClick={() => void run('restore', item.id)}
         aria-label={`${hasPrompt ? 'Append' : 'Restore'} ${item.preview}`} title={item.preview}>
         <span>{item.preview}</span>
-        <small>{new Date(item.createdAt).toLocaleString()}
+        <small>{formatDateTime(item.createdAt)}
           {item.files > 0 && ` · ${item.files} file${item.files === 1 ? '' : 's'}`}
           {item.quotes > 0 && ` · ${item.quotes} quote${item.quotes === 1 ? '' : 's'}`}
         </small>

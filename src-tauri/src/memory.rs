@@ -33,26 +33,6 @@ pub fn validate_fact(fact: &str) -> Result<&str, String> {
     Ok(fact)
 }
 
-/// Recall payload attached to the current user turn (volatile suffix); bounded and verbatim.
-pub fn recall_block(facts: &[Fact]) -> Option<String> {
-    if facts.is_empty() {
-        return None;
-    }
-    let mut block = String::from(
-        "Remembered facts for this workspace (taught with memory_teach; apply them):\n",
-    );
-    let mut bytes = block.len();
-    for fact in facts.iter().take(20) {
-        let line = format!("- {}\n", fact.fact);
-        if bytes + line.len() > 4096 {
-            break;
-        }
-        bytes += line.len();
-        block.push_str(&line);
-    }
-    Some(block)
-}
-
 /// Cold-repo survey: read-only digest of top-level layout + recent commit
 /// subjects, stored as one `auto` fact. Self-heals by replacing the previous
 /// survey fact for the scope (delete + teach).
@@ -152,17 +132,14 @@ mod tests {
     use super::*;
     #[test]
     fn recall_block_is_bounded_and_verbatim() {
-        assert!(recall_block(&[]).is_none());
-        let facts = vec![Fact {
-            id: "1".into(),
-            scope: "global".into(),
-            fact: "use pnpm not npm".into(),
-            origin: "ui".into(),
-            created_at: 0,
-            updated_at: 0,
-        }];
-        let block = recall_block(&facts).unwrap();
-        assert!(block.contains("use pnpm not npm"));
+        use crate::retrieval::recall;
+        let store = crate::store::Store::open_memory().unwrap();
+        let recent = || recall::recent(&store, "").unwrap();
+        assert!(recall::blocks(&recent()).is_empty());
+        store.teach_fact("global", "use pnpm not npm", "ui").unwrap();
+        assert!(recall::pack(recent(), 1).0.is_empty());
+        let (items, _) = recall::pack(recent(), 768);
+        assert!(recall::blocks(&items)[0].1.contains("use pnpm not npm"));
     }
     #[test]
     fn validation_rejects_empty_and_oversize() {

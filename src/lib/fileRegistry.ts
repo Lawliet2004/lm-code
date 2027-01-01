@@ -98,6 +98,9 @@ const EXT_SPECS: Record<string, FileTypeSpec> = {
   heif: { ...IMAGE_SPEC, label: 'HEIF Image' },
   tif: { ...IMAGE_SPEC, label: 'TIFF Image' },
   tiff: { ...IMAGE_SPEC, label: 'TIFF Image' },
+  psd: { ...IMAGE_SPEC, label: 'Photoshop Document' },
+  exr: { ...IMAGE_SPEC, label: 'OpenEXR Image' },
+  hdr: { ...IMAGE_SPEC, label: 'HDR Image' },
 
   // Vector / Markup preview
   svg: { category: 'svg', label: 'SVG Image', icon: 'image', language: 'xml', editableText: true },
@@ -348,6 +351,9 @@ const EXT_SPECS: Record<string, FileTypeSpec> = {
   opus: { ...AUDIO_SPEC, label: 'Opus Audio' },
   weba: { ...AUDIO_SPEC, label: 'WebM Audio' },
   mp2: { ...AUDIO_SPEC, label: 'MP2 Audio' },
+  aif: { ...AUDIO_SPEC, label: 'AIFF Audio' },
+  aiff: { ...AUDIO_SPEC, label: 'AIFF Audio' },
+  wma: { ...AUDIO_SPEC, label: 'WMA Audio' },
 
   mp4: { ...VIDEO_SPEC, label: 'MP4 Video' },
   webm: { ...VIDEO_SPEC, label: 'WebM Video' },
@@ -356,6 +362,13 @@ const EXT_SPECS: Record<string, FileTypeSpec> = {
   ogv: { ...VIDEO_SPEC, label: 'Ogg Video' },
   avi: { ...VIDEO_SPEC, label: 'AVI Video' },
   m4v: { ...VIDEO_SPEC, label: 'M4V Video' },
+  mpg: { ...VIDEO_SPEC, label: 'MPEG Video' },
+  mpeg: { ...VIDEO_SPEC, label: 'MPEG Video' },
+  m2ts: { ...VIDEO_SPEC, label: 'AVCHD Video' },
+  mxf: { ...VIDEO_SPEC, label: 'MXF Video' },
+  wmv: { ...VIDEO_SPEC, label: 'WMV Video' },
+  flv: { ...VIDEO_SPEC, label: 'Flash Video' },
+  '3gp': { ...VIDEO_SPEC, label: '3GP Video' },
 
   // Archives
   zip: { ...ARCHIVE_SPEC, label: 'ZIP Archive' },

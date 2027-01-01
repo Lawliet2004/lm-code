@@ -25,7 +25,9 @@ export async function evaluateFrame({ source, ...input }: FrameInput): Promise<V
   const result = vm.evalCode(program, {
     memoryLimitBytes: 8 * 1024 * 1024,
     maxStackSizeBytes: 256 * 1024,
-    shouldInterrupt: shouldInterruptAfterDeadline(Date.now() + 80),
+    // Only for programs that never end. This runs beside the window, and a slow or busy
+    // computer needs far more than one frame's time for a good program.
+    shouldInterrupt: shouldInterruptAfterDeadline(Date.now() + 800),
   });
   if (typeof result !== 'string' || result.length > 512 * 1024) throw Error('Invalid or oversized visual');
   const parsed = frameSchema.safeParse(JSON.parse(result));

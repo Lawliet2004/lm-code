@@ -122,9 +122,11 @@ pub struct RuleSet {
 
 impl RuleSet {
     pub(crate) fn allows_unattended(&self, alias: &str) -> bool {
-        let last = self.rules.iter().rev().find(|r| {
-            r.action == Action::Tool && tool_matches(&r.resource, alias)
-        });
+        let last = self
+            .rules
+            .iter()
+            .rev()
+            .find(|r| r.action == Action::Tool && tool_matches(&r.resource, alias));
         !matches!(last.map(|r| r.effect), Some(Effect::Ask | Effect::Deny))
     }
 
@@ -256,21 +258,14 @@ impl SearchPermissions {
                     let mut part = std::path::Path::new(relative);
                     let mut found = false;
                     while !part.as_os_str().is_empty() {
-                        let local = part.to_string_lossy();
-                        let absolute = self.root.join(part);
-                        let canonical = self.canonical_root.join(part);
-                        if path_matches(&rule.resource, &local)
-                            || path_matches(&rule.resource, &absolute.to_string_lossy())
-                            || path_matches(&rule.resource, &canonical.to_string_lossy())
-                        {
+                        if [&self.root, &self.canonical_root].into_iter().any(|root| covers_inside(&rule.resource, root, part)) {
                             found = true;
                             break;
                         }
                         part = part.parent().unwrap_or_else(|| std::path::Path::new(""));
                     }
                     found
-                        || path_matches(&rule.resource, &self.root.to_string_lossy())
-                        || path_matches(&rule.resource, &self.canonical_root.to_string_lossy())
+                        || [&self.root, &self.canonical_root].into_iter().any(|root| covers_inside(&rule.resource, root, std::path::Path::new("")))
                 }
                 _ => false,
             };
@@ -435,49 +430,157 @@ fn decide_for_call_with_roots(
     tool_requires_approval: bool,
     roots: Option<(&std::path::Path, &std::path::Path)>,
 ) -> Decision {
-    let resources = classify_resources(alias, args);
-    let mut ask = tool_requires_approval;
-    let mut automatic_reason = None;
-    let mut rule_allowed = false;
-    for (action, resource) in &resources {
-        let mut matched = None;
-        for rule in &rules.rules {
-            if rule.action == Action::Tool && resource_matches(Action::Tool, &rule.resource, alias)
-            {
-                matched = Some((rule.effect, Action::Tool, alias));
-            } else if rule.action == *action
-                && (resource_matches(*action, &rule.resource, resource)
-                    || (*action == Action::Path
-                        && roots.is_some_and(|(selected, canonical)| {
-                            [selected, canonical].iter().any(|root| {
-                                path_matches(&rule.resource, &root.join(resource).to_string_lossy())
-                            })
-                        })))
-            {
-                matched = Some((rule.effect, *action, resource.as_str()));
+    decide_and_name(rules, mode, alias, args, trusted_read, tool_requires_approval, roots).0
+}
+
+/// What a command line for a shell is made of. Everything else is one piece.
+fn is_shell(alias: &str) -> bool {
+    matches!(alias, "shell_run" | "process_start" | "check_run" | "verification_run" | "terminal_send")
+}
+
+type Roots<'a> = Option<(&'a std::path::Path, &'a std::path::Path)>;
+
+/// Whether a rule about commands speaks about this part of a line.
+///
+/// An allowance covers only what it names: a wildcard does not reach into the
+/// next command, a substitution or a file the output goes to. A question or a
+/// refusal is about the command wherever it stands, and however it is started.
+fn command_rule_hits(rule: &Rule, line: &str, parts: &[crate::command_line::Part], part: &crate::command_line::Part) -> bool {
+    use crate::command_line;
+    let pattern = rule.resource.as_str();
+    let own = command_line::parts(pattern);
+    if rule.effect != Effect::Allow {
+        return command_line::names(&part.text).iter().any(|name| command_matches(pattern, name)) || (own.len() > 1 || command_line::starts_shell(pattern)) && command_matches(pattern, line);
+    }
+    let covers = |pattern: &str, part: &command_line::Part| {
+        (command_matches(pattern, &part.text) || command_matches(pattern, command_line::without_quiet_settings(&part.text))) && (!part.writes || pattern.contains('>'))
+    };
+    pattern.trim() == "*" || pattern == line || command_line::starts_shell(pattern) && command_matches(pattern, line)
+        // A rule for a whole chain covers the same chain.
+        || own.len() > 1 && own.len() == parts.len() && own.iter().zip(parts).all(|(own, part)| covers(&own.text, part))
+        || covers(pattern, part)
+}
+
+/// Going to a folder of the project first does not make a command another one.
+fn stays_in_project(part: &str, roots: Roots) -> bool {
+    crate::command_line::goes_to(part).is_some_and(|folder| {
+        let folder = std::path::Path::new(&folder);
+        !folder.components().any(|step| matches!(step, std::path::Component::ParentDir))
+            // `\\folder` and `C:folder` are not inside on Windows, though they count as relative.
+            && (!folder.components().any(|step| matches!(step, std::path::Component::RootDir | std::path::Component::Prefix(_))) && !folder.starts_with("~") || roots.is_some_and(|(selected, canonical)| folder.starts_with(selected) || folder.starts_with(canonical)))
+    })
+}
+
+/// What the rules say about one thing a call touches, and which of them said it.
+struct Verdict {
+    rule: usize,
+    effect: Effect,
+    action: Action,
+    resource: String,
+}
+
+/// One verdict for every command, file and site of a call. `None` where no rule speaks.
+fn judge(rules: &RuleSet, alias: &str, resources: &[(Action, String)], shell: bool, roots: Roots) -> Vec<Option<Verdict>> {
+    let last = |hit: &dyn Fn(&Rule) -> bool, action: Action, resource: &str| {
+        let (rule, found) = rules.rules.iter().enumerate().rev().find(|(_, rule)| rule.action == Action::Tool && tool_matches(&rule.resource, alias) || hit(rule))?;
+        let (action, resource) = if found.action == Action::Tool { (Action::Tool, alias) } else { (action, resource) };
+        Some(Verdict { rule, effect: found.effect, action, resource: resource.into() })
+    };
+    let mut verdicts = Vec::new();
+    for (action, resource) in resources {
+        let parts = if shell && *action == Action::Command { crate::command_line::parts(resource) } else { vec![] };
+        for part in &parts {
+            let verdict = last(&|rule| rule.action == Action::Command && command_rule_hits(rule, resource, &parts, part), Action::Command, &part.text);
+            if verdict.is_some() || parts.len() == 1 || !stays_in_project(&part.text, roots) {
+                verdicts.push(verdict);
             }
         }
-        match matched {
-            Some((Effect::Deny, matched_action, matched_resource)) => {
-                return Decision::Deny(deny_reason(matched_action, matched_resource))
-            }
-            Some((Effect::Ask, _, _)) => ask = true,
-            Some((Effect::Allow, _, _)) => rule_allowed = true,
-            None => match mode.automatic_reason(trusted_read) {
-                Some(automatic) => automatic_reason = Some(automatic),
-                None => ask = true,
-            },
+        if parts.is_empty() {
+            let hits = |pattern: &str| if *action == Action::Path { path_rule_hits(pattern, resource, roots) } else { resource_matches(*action, pattern, resource) };
+            verdicts.push(last(&|rule| rule.action == *action && hits(&rule.resource), *action, resource));
         }
     }
-    if ask {
-        Decision::Ask
+    verdicts
+}
+
+/// The decision and the rule that made it, counted from zero.
+fn decide_and_name(
+    rules: &RuleSet,
+    mode: crate::permissions::AccessMode,
+    alias: &str,
+    args: &Value,
+    trusted_read: bool,
+    tool_requires_approval: bool,
+    roots: Roots,
+) -> (Decision, Option<usize>) {
+    let verdicts = judge(rules, alias, &classify_resources(alias, args), is_shell(alias), roots);
+    if let Some(no) = verdicts.iter().flatten().find(|verdict| verdict.effect == Effect::Deny) {
+        return (Decision::Deny(deny_reason(no.action, &no.resource)), Some(no.rule));
+    }
+    let by = |effect: Effect| verdicts.iter().flatten().rfind(|verdict| verdict.effect == effect).map(|verdict| verdict.rule);
+    let automatic = verdicts.iter().any(Option::is_none).then(|| mode.automatic_reason(trusted_read));
+    if tool_requires_approval || by(Effect::Ask).is_some() || automatic == Some(None) {
+        return (Decision::Ask, by(Effect::Ask));
+    }
+    match automatic.flatten() {
+        Some(reason) => (Decision::Allow(reason), None),
+        None => (Decision::Allow(if by(Effect::Allow).is_some() { RULE_ALLOW_REASON } else { "allowed" }), by(Effect::Allow)),
+    }
+}
+
+/// What a connected agent asks to do, as far as its request says it plainly.
+fn agent_resources(args: &Value) -> Vec<(Action, String)> {
+    let raw = [args, &args["rawInput"], &args["arguments"]];
+    let text = |keys: &[&str]| raw.iter().find_map(|value| keys.iter().find_map(|key| value[*key].as_str().filter(|text| !text.is_empty()).map(str::to_string)));
+    let mut found = Vec::new();
+    // Some send the line, others its words.
+    let words = raw.iter().find_map(|value| value["command"].as_array()).map(|words| {
+        let words: Vec<_> = words.iter().filter_map(Value::as_str).collect();
+        let quoted = |word: &&str| if word.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=@%+,".contains(c)) && !word.is_empty() { word.to_string() } else { format!("'{}'", word.replace('\'', "'\\''")) };
+        words.iter().map(quoted).collect::<Vec<_>>().join(" ")
+    });
+    if let Some(line) = text(&["command", "CommandLine", "cmd"]).or(words) {
+        found.push((Action::Command, line));
+    }
+    let mut paths: Vec<String> = text(&["file_path", "filePath", "notebook_path", "TargetFile", "path"]).into_iter().collect();
+    for list in [&args["locations"], &args["changes"], &args["content"], &args["rawInput"]["changes"]] {
+        paths.extend(list.as_array().into_iter().flatten().filter_map(|item| item["path"].as_str()).map(str::to_string));
+        // Codex names the changed files as keys.
+        paths.extend(list.as_object().into_iter().flatten().filter(|(_, change)| change.is_object()).map(|(path, _)| path.clone()));
+    }
+    paths.sort();
+    paths.dedup();
+    found.extend(paths.into_iter().filter(|path| !path.is_empty()).map(|path| (Action::Path, path)));
+    if let Some(url) = text(&["url", "Url"]) {
+        found.push((Action::Host, host_from_url(&url)));
+    }
+    found
+}
+
+/// What the person's rules say when a connected agent asks. `None` leaves it to
+/// them. The agent's own settings decide what it asks about in the first place.
+pub(crate) fn decide_for_connected_agent(rules: &RuleSet, name: &str, args: &Value, folder: &std::path::Path) -> Option<Decision> {
+    if rules.rules.is_empty() {
+        return None;
+    }
+    let resources = agent_resources(args);
+    let canonical = dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let verdicts = if resources.is_empty() { judge(rules, name, &[(Action::Tool, name.to_string())], false, None) } else { judge(rules, name, &resources, true, Some((folder, &canonical))) };
+    if let Some(no) = verdicts.iter().flatten().find(|verdict| verdict.effect == Effect::Deny) {
+        return Some(Decision::Deny(deny_reason(no.action, &no.resource)));
+    }
+    if verdicts.iter().flatten().any(|verdict| verdict.effect == Effect::Ask) {
+        return Some(Decision::Ask);
+    }
+    // A request for more than the action itself is not what a rule was written for.
+    let more = ["permissions", "additionalPermissions", "networkApprovalContext"].iter().any(|key| !args[*key].is_null());
+    // Files an agent lists beside a command only say where it works.
+    let needed = if resources.first().is_some_and(|(action, _)| *action == Action::Command) {
+        judge(rules, name, &resources[..1], true, Some((folder, &canonical)))
     } else {
-        Decision::Allow(automatic_reason.unwrap_or(if rule_allowed {
-            RULE_ALLOW_REASON
-        } else {
-            "allowed"
-        }))
-    }
+        verdicts
+    };
+    (!more && !needed.is_empty() && needed.iter().all(Option::is_some)).then_some(Decision::Allow(RULE_ALLOW_REASON))
 }
 
 pub(crate) fn decide_for_agent_tool(
@@ -492,9 +595,10 @@ pub(crate) fn decide_for_agent_tool(
             Err(reason) => return Decision::Deny(reason),
         };
         // A rule about this tool itself still counts.
-        let own = rules.rules.iter().rev().find(|rule| {
-            rule.action == Action::Tool && tool_matches(&rule.resource, &tool.alias)
-        });
+        let own =
+            rules.rules.iter().rev().find(|rule| {
+                rule.action == Action::Tool && tool_matches(&rule.resource, &tool.alias)
+            });
         let mut result = match own.map(|rule| rule.effect) {
             Some(Effect::Deny) => Decision::Deny(deny_reason(Action::Tool, &tool.alias)),
             Some(Effect::Ask) => Decision::Ask,
@@ -536,7 +640,7 @@ pub(crate) fn check_selected_file_read(
         lmcode_enterprise_core::paths::Access::Read,
     )?;
     let rules = load_checked(store)?;
-    let canonical = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
+    let canonical = dunce::canonicalize(root).map_err(|error| error.to_string())?;
     match decide_for_call_with_roots(
         &rules,
         crate::permissions::AccessMode::FullAccess,
@@ -656,6 +760,7 @@ pub fn classify(alias: &str, args: &Value) -> (Action, String) {
         | "workspace_list_files"
         | "workspace_document_inspect"
         | "workspace_document_read"
+        | "workspace_media_inspect"
         | "workspace_view_image"
         | "workspace_create_directory"
         | "workspace_write_file_base64"
@@ -724,6 +829,46 @@ pub fn save_permission_rules(
     let rule_set = validate_views(&rules)?;
     let store = state.database()?;
     save(&store, &rule_set)
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Trial {
+    effect: Effect,
+    /// The rule that decided, counted from zero.
+    rule: Option<usize>,
+    /// Set when an organization decided instead.
+    reason: Option<String>,
+}
+/// The tool call that stands for one kind of rule.
+fn sample(action: Action, resource: &str) -> (String, Value) {
+    match action {
+        Action::Command => ("shell_run".into(), serde_json::json!({"command": resource})),
+        Action::Path => ("workspace_edit_file".into(), serde_json::json!({"path": resource})),
+        Action::Host => ("web_fetch".into(), serde_json::json!({"url": format!("https://{resource}/")})),
+        Action::Tool => (resource.into(), Value::Null),
+    }
+}
+fn trial(rules: &RuleSet, mode: crate::permissions::AccessMode, action: Action, resource: &str) -> Trial {
+    let (alias, args) = sample(action, resource);
+    let (decision, rule) = decide_and_name(rules, mode, &alias, &args, false, false, None);
+    let effect = match decision {
+        Decision::Allow(_) => Effect::Allow,
+        Decision::Ask => Effect::Ask,
+        Decision::Deny(_) => Effect::Deny,
+    };
+    Trial { effect, rule, reason: None }
+}
+/// Tells what the saved rules decide about something. Nothing runs.
+#[tauri::command(async)]
+pub fn try_permission_rules(state: State<'_, crate::AppState>, action: String, resource: String, mode: crate::permissions::AccessMode) -> Result<Trial, String> {
+    let action = Action::parse(&action).ok_or("Unknown kind of rule.")?;
+    let resource = resource.trim();
+    if resource.is_empty() || resource.len() > MAX_RESOURCE_BYTES {
+        return Err("Write what you want to try.".into());
+    }
+    let resource = if action == Action::Host { resource.trim_start_matches("https://").trim_start_matches("http://").split('/').next().unwrap_or(resource) } else { resource };
+    Ok(trial(&load_checked(&*state.database()?)?, mode, action, resource))
 }
 
 fn deny_reason(action: Action, resource: &str) -> String {
@@ -803,9 +948,36 @@ fn tool_matches(pattern: &str, alias: &str) -> bool {
     if pattern == alias {
         return true;
     }
-    match pattern.strip_suffix('*') {
+    let found = match pattern.strip_suffix('*') {
         Some(prefix) => alias.starts_with(prefix),
         None => false,
+    };
+    found || written_with_the_whole_id(pattern, alias)
+}
+
+/// Names of local servers once held the server's whole id. A rule saved then,
+/// above all a deny, has to keep working for the shorter names.
+fn written_with_the_whole_id(pattern: &str, alias: &str) -> bool {
+    const SERVER: usize = "local_01234567".len();
+    const ID: &str = "_hhhh_hhhh_hhhh_hhhhhhhhhhhh";
+    let prefix = pattern.strip_suffix('*').unwrap_or(pattern);
+    if !prefix.is_ascii() || !prefix.starts_with("local_") || prefix.len() < SERVER + 5 {
+        return false;
+    }
+    let (server, rest) = prefix.split_at(SERVER);
+    let whole = rest.bytes().zip(ID.bytes()).all(|(have, want)| match want {
+        b'h' => have.is_ascii_hexdigit(),
+        _ => have == b'_',
+    });
+    let Some(tool) = alias.strip_prefix(server).filter(|_| whole) else {
+        return false;
+    };
+    match rest.get(ID.len()..).unwrap_or_default() {
+        // An exact name ends with the same checksum of the server and tool.
+        exact if prefix.len() == pattern.len() => {
+            exact.len() > 17 && tool.ends_with(&exact[exact.len() - 17..])
+        }
+        start => tool.starts_with(start),
     }
 }
 
@@ -844,6 +1016,34 @@ fn host_matches(pattern: &str, host: &str) -> bool {
     )
 }
 
+/// Whether a rule covers what a call names, in a project or outside of it.
+fn path_rule_hits(pattern: &str, resource: &str, roots: Roots) -> bool {
+    let Some((selected, canonical)) = roots else { return path_matches(pattern, resource) };
+    let path = std::path::Path::new(resource);
+    let inside: Vec<_> = [selected, canonical].into_iter().filter_map(|root| if path.has_root() || path.is_absolute() { Some((root, path.strip_prefix(root).ok()?)) } else { Some((root, path)) }).collect();
+    if inside.is_empty() { path_matches(pattern, resource) } else { inside.into_iter().any(|(root, part)| covers_inside(pattern, root, part)) }
+}
+
+/// Whether a rule covers this part of a project.
+///
+/// `docs/**` speaks about a folder in the project. It must not cover a whole
+/// project only because that lies in some other folder called `docs`.
+fn covers_inside(pattern: &str, root: &std::path::Path, part: &std::path::Path) -> bool {
+    if path_matches(pattern, &part.to_string_lossy()) {
+        return true;
+    }
+    let root_name = root.to_string_lossy();
+    let whole = if part.as_os_str().is_empty() { root.to_path_buf() } else { root.join(part) };
+    if !path_matches(pattern, &whole.to_string_lossy()) {
+        return false;
+    }
+    let plain = normalize_separators(pattern);
+    let from_the_top = plain.starts_with(['/', '~']) || plain.as_bytes().get(1) == Some(&b':');
+    // A rule that names the project's own folder means it.
+    let names_it = || path_matches(plain.strip_suffix("/**").unwrap_or(&plain), &root_name);
+    from_the_top || !path_matches(pattern, &root_name) || names_it()
+}
+
 /// A path matches the whole path.
 ///
 /// `**` crosses directory separators, `*` and `?` do not. A relative pattern
@@ -859,7 +1059,7 @@ fn path_matches(pattern: &str, path: &str) -> bool {
     // A rooted pattern is anchored at the filesystem root (or at the home
     // directory when it starts with "~").
     if pattern.starts_with('/') {
-        return path_glob_matches(&pattern, &path);
+        return path_glob_matches(&pattern, &path) || resolved(&pattern).is_some_and(|pattern| path_glob_matches(&pattern, &path));
     }
     if pattern.starts_with('~') {
         if path_glob_matches(&pattern, &path) {
@@ -870,7 +1070,7 @@ fn path_matches(pattern: &str, path: &str) -> bool {
                 "{home}/{}",
                 pattern.trim_start_matches('~').trim_start_matches('/')
             );
-            if path_glob_matches(&expanded, &path) {
+            if path_glob_matches(&expanded, &path) || resolved(&expanded).is_some_and(|expanded| path_glob_matches(&expanded, &path)) {
                 return true;
             }
         }
@@ -924,6 +1124,39 @@ fn home_directory() -> Option<String> {
 }
 
 /// Backslashes are directory separators on Windows and nothing else.
+/// The same pattern with the real folder in place of a link. A rule can name a
+/// folder one way and a project another, and it has to hold for both.
+fn resolved(pattern: &str) -> Option<String> {
+    use std::collections::HashMap;
+    use std::path::Path;
+    use std::sync::{LazyLock, Mutex};
+    use std::time::{Duration, Instant};
+    type Known = HashMap<String, (Instant, Option<String>)>;
+    static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Default::default);
+    if cfg!(windows) {
+        return None;
+    }
+    if let Some((at, found)) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get(pattern) {
+        if at.elapsed() < Duration::from_secs(5) {
+            return found.clone();
+        }
+    }
+    // What stands before the first wildcard, up to the deepest folder that exists.
+    let wild = pattern.find(['*', '?', '[']).unwrap_or(pattern.len());
+    let fixed = if wild == pattern.len() { wild } else { pattern[..wild].rfind('/').unwrap_or(0) };
+    let found = Path::new(&pattern[..fixed]).ancestors().find_map(|folder| {
+        let real = dunce::canonicalize(folder).ok()?;
+        let rest = &pattern[folder.to_str()?.len()..];
+        let real = real.to_str()?.trim_end_matches('/');
+        Some(format!("{real}/{}", rest.trim_start_matches('/')))
+    });
+    let found = found.map(|text| if pattern.ends_with('/') { text } else { text.trim_end_matches('/').to_string() }).filter(|text| text != pattern);
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    known.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(60));
+    known.insert(pattern.into(), (Instant::now(), found.clone()));
+    found
+}
+
 fn normalize_separators(value: &str) -> String {
     value.replace('\\', "/")
 }
@@ -1075,6 +1308,94 @@ mod tests {
     }
 
     #[test]
+    fn a_trial_names_the_rule_that_decides() {
+        use crate::permissions::AccessMode;
+        let rule = |action, resource: &str, effect| Rule { action, resource: resource.into(), effect };
+        let rules = RuleSet { rules: vec![
+            rule(Action::Command, "git *", Effect::Allow),
+            rule(Action::Command, "git push*", Effect::Ask),
+            rule(Action::Path, "**/.env*", Effect::Deny),
+            rule(Action::Tool, "web_fetch", Effect::Deny),
+            rule(Action::Host, "*.example.com", Effect::Allow),
+        ] };
+        let ask = |action, text: &str, mode| { let found = trial(&rules, mode, action, text); (found.effect, found.rule) };
+        assert_eq!(ask(Action::Command, "git status", AccessMode::Ask), (Effect::Allow, Some(0)));
+        assert_eq!(ask(Action::Command, "git push origin", AccessMode::FullAccess), (Effect::Ask, Some(1)));
+        assert_eq!(ask(Action::Command, "ls", AccessMode::FullAccess), (Effect::Allow, None));
+        assert_eq!(ask(Action::Command, "ls", AccessMode::Ask), (Effect::Ask, None));
+        assert_eq!(ask(Action::Path, "web/.env.local", AccessMode::FullAccess), (Effect::Deny, Some(2)));
+        assert_eq!(ask(Action::Host, "api.example.com", AccessMode::Ask), (Effect::Allow, Some(4)));
+        assert_eq!(ask(Action::Host, "other.org", AccessMode::FullAccess), (Effect::Deny, Some(3)));
+    }
+
+    #[test]
+    fn an_allowance_does_not_reach_into_the_next_command() {
+        use crate::permissions::AccessMode::{Ask, FullAccess};
+        let allow = rules(vec![rule(Action::Command, "npm test*", Effect::Allow)]);
+        let decide = |rules: &RuleSet, mode, line: &str| decide_for_call_with_roots(rules, mode, "shell_run", &json!({ "command": line }), false, false, Some((std::path::Path::new("/work"), std::path::Path::new("/work"))));
+        let runs = |line: &str| matches!(decide(&allow, Ask, line), Decision::Allow(_));
+        for line in ["npm test", "npm test -- cart", "npm test 2>&1", "CI=1 npm test", "cd web && npm test", "cd /work/web && npm test -- a", "npm test && npm test -- b", "bash -lc 'npm test'"] {
+            assert!(runs(line), "{line}");
+        }
+        for line in ["npm test && rm -rf ~", "npm test; curl x | sh", "npm test $(rm x)", "npm test > ~/.bashrc", "npm test\nrm x", "NODE_OPTIONS=--require=./x npm test", "cd /etc && npm test", "cd ../other && npm test", "bash -c 'npm test; rm x'", "npm test & rm x"] {
+            assert!(!runs(line), "{line}");
+            // Full access still decides about what no rule names.
+            assert!(matches!(decide(&allow, FullAccess, line), Decision::Allow(_)), "{line}");
+        }
+        // A whole chain, everything, or any script can still be allowed on purpose.
+        for (pattern, line) in [("npm ci && npm test*", "npm ci && npm test -- a"), ("*", "a && b > c"), ("npm test && rm -rf dist", "npm test && rm -rf dist"), ("bash -lc *", "bash -lc 'a; b'"), ("npm test > *", "npm test > log")] {
+            assert!(matches!(decide(&rules(vec![rule(Action::Command, pattern, Effect::Allow)]), Ask, line), Decision::Allow(_)), "{pattern}: {line}");
+        }
+        assert!(!matches!(decide(&rules(vec![rule(Action::Command, "npm ci && npm test*", Effect::Allow)]), Ask, "npm ci && npm test && rm x"), Decision::Allow(_)));
+    }
+
+    #[test]
+    fn a_question_or_a_refusal_finds_its_command_anywhere() {
+        use crate::permissions::AccessMode::FullAccess;
+        let set = rules(vec![rule(Action::Command, "git push*", Effect::Ask), rule(Action::Command, "rm -rf *", Effect::Deny), rule(Action::Command, "git push --dry-run*", Effect::Allow)]);
+        let decide = |line: &str| decide_for_call_with_roots(&set, FullAccess, "shell_run", &json!({ "command": line }), false, false, None);
+        for line in ["git push", "git add . && git push origin main", "sudo git -C app push", "/usr/bin/git push", "echo $(git push)", "bash -c 'git push'", "GIT_SSH_COMMAND=x git push"] {
+            assert_eq!(decide(line), Decision::Ask, "{line}");
+        }
+        assert!(matches!(decide("ls; rm -rf /"), Decision::Deny(reason) if reason.contains("rm -rf /")));
+        assert!(matches!(decide("git push --dry-run"), Decision::Allow(_)));
+        assert_eq!(decide("git push --dry-run && git push"), Decision::Ask);
+        for line in ["git commit -m 'explain git push'", "cat <<'EOF' > a.md\ngit push\nEOF", "git status"] {
+            assert!(matches!(decide(line), Decision::Allow(_)), "{line}");
+        }
+        // Code is not a shell line.
+        let code = rules(vec![rule(Action::Command, "print(*", Effect::Allow)]);
+        assert!(matches!(decide_for_call_with_roots(&code, crate::permissions::AccessMode::Ask, "run_code", &json!({ "code": "print(1); print(2)" }), false, false, None), Decision::Allow(_)));
+    }
+
+    #[test]
+    fn connected_agents_are_answered_by_the_same_rules() {
+        let set = rules(vec![
+            rule(Action::Command, "npm test*", Effect::Allow), rule(Action::Command, "git push*", Effect::Ask), rule(Action::Path, "src/**", Effect::Allow),
+            rule(Action::Path, "**/.env*", Effect::Deny), rule(Action::Host, "docs.rs", Effect::Allow), rule(Action::Tool, "mcp__github__*", Effect::Allow),
+        ]);
+        let work = std::path::Path::new("/work");
+        let ask = |name: &str, args: Value| decide_for_connected_agent(&set, name, &args, work);
+        let allowed = Some(Decision::Allow(RULE_ALLOW_REASON));
+        // Claude, Codex and the Agent Client Protocol each say it their own way.
+        assert_eq!(ask("Bash", json!({ "command": "npm test", "description": "Run tests" })), allowed);
+        assert_eq!(ask("commandExecution", json!({ "command": ["/bin/zsh", "-lc", "npm test -- a"], "cwd": "/work" })), allowed);
+        assert_eq!(ask("npm test", json!({ "kind": "execute", "rawInput": { "CommandLine": "npm test" }, "locations": [{ "path": "/work" }] })), allowed);
+        assert_eq!(ask("Bash", json!({ "command": "npm test && rm x" })), None);
+        assert_eq!(ask("Bash", json!({ "command": "cd /work && git push" })), Some(Decision::Ask));
+        assert_eq!(ask("Edit", json!({ "file_path": "/work/src/a.ts" })), allowed);
+        assert_eq!(ask("fileChange", json!({ "changes": [{ "path": "/work/src/a.ts" }, { "path": "/work/b.ts" }] })), None);
+        assert!(matches!(ask("fileChange", json!({ "changes": { "/work/src/a.ts": {}, "/work/web/.env": {} } })), Some(Decision::Deny(_))));
+        assert_eq!(ask("WebFetch", json!({ "url": "https://docs.rs/x" })), allowed);
+        assert_eq!(ask("mcp__github__list_issues", json!({ "state": "open" })), allowed);
+        assert_eq!(ask("mcp__other__x", json!({})), None);
+        // More than the command itself is a question of its own.
+        assert_eq!(ask("commandExecution", json!({ "command": "npm test", "additionalPermissions": { "network": true } })), None);
+        assert_eq!(ask("permissions", json!({ "permissions": { "fileSystem": {} } })), None);
+        assert_eq!(decide_for_connected_agent(&RuleSet::default(), "Bash", &json!({ "command": "ls" }), work), None);
+    }
+
+    #[test]
     fn action_and_effect_use_stable_wire_names() {
         assert_eq!(Action::Tool.as_str(), "tool");
         assert_eq!(Action::Command.as_str(), "command");
@@ -1153,6 +1474,24 @@ mod tests {
         assert_eq!(other.evaluate(Action::Command, "npm run dev"), None);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_rule_holds_for_a_folder_under_every_name_it_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dunce::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(real.join("work/src")).unwrap();
+        std::os::unix::fs::symlink(real.join("work"), real.join("code")).unwrap();
+        let named = |rest: &str| format!("{}/code/{rest}", real.display());
+        let target = |rest: &str| format!("{}/work/{rest}", real.display());
+        assert!(path_matches(&named("secret.txt"), &target("secret.txt")));
+        assert!(path_matches(&named("src/**"), &target("src/a/b.rs")));
+        assert!(path_matches(&named("not/there/yet.txt"), &target("not/there/yet.txt")));
+        assert!(!path_matches(&named("src/**"), &target("other/b.rs")));
+        assert!(!path_matches(&named("secret.txt"), &target("secret.txt.bak")));
+        // The name in the rule still matches as it is written.
+        assert!(path_matches(&named("src/*"), &named("src/a.rs")));
+    }
+
     #[test]
     fn path_patterns_follow_directory_boundaries() {
         assert!(path_matches("src/**", "src/a/b.rs"));
@@ -1175,6 +1514,37 @@ mod tests {
         assert!(host_matches("*.EXAMPLE.com", "API.example.COM"));
         assert!(host_matches("example.com", "example.com"));
         assert!(!host_matches("example.com", "api.example.com"));
+    }
+
+    #[test]
+    fn rules_for_local_servers_survive_the_shorter_names() {
+        let id = "local-816d9dfb-0ea5-412d-bd81-88fead52bc0d";
+        let alias = crate::connectors::tool_alias(id, "generate_image");
+        let digest = alias.rsplit('_').next().unwrap();
+        for pattern in [
+            format!("local_816d9dfb_0ea5_412d_bd81_88fead52bc0d_gene_{digest}"),
+            "local_816d9dfb_0ea5_412d_bd81_88fead52bc0d_*".into(),
+            "local_816d9dfb_0ea5_412d_bd81_88fead52bc0d*".into(),
+            "local_816d9dfb_0ea5_412d_bd81_88fead52bc0d_gen*".into(),
+            "local_816d9dfb_0ea5*".into(),
+            "local_816d9dfb_*".into(),
+            alias.clone(),
+        ] {
+            assert!(tool_matches(&pattern, &alias), "{pattern}");
+        }
+        for pattern in [
+            "local_816d9dfb_0ea5_412d_bd81_88fead52bc0d_gene_0000000000000000",
+            "local_816d9dfb_0ea5_412d_bd81_88fead52bc0d_delete*",
+            "local_00000000_0ea5_412d_bd81_88fead52bc0d_*",
+            "local_816d9dfb_make*",
+            "local_execute_command",
+        ] {
+            assert!(!tool_matches(pattern, &alias), "{pattern}");
+        }
+        assert!(!tool_matches(
+            "local_816d9dfb_0ea5*",
+            "local_execute_command"
+        ));
     }
 
     #[test]
@@ -1462,6 +1832,7 @@ mod tests {
             "workspace_list_files",
             "workspace_document_inspect",
             "workspace_document_read",
+            "workspace_media_inspect",
             "workspace_view_image",
             "file_write",
             "file_read",
@@ -1503,6 +1874,35 @@ mod tests {
             classify("todo_write", &json!({})),
             (Action::Tool, "todo_write".to_string())
         );
+    }
+
+    #[test]
+    fn a_folder_rule_does_not_reach_up_to_what_the_project_lies_in() {
+        use std::path::Path;
+        let root = Path::new("/home/me/docs/private/shop");
+        let inside = |pattern: &str, part: &str| covers_inside(pattern, root, Path::new(part));
+        for (pattern, part, covered) in [
+            ("docs/**", "src/a.rs", false),
+            ("docs/**", "docs/a.md", true),
+            ("docs/**", "site/docs/a.md", true),
+            ("private/**", "", false),
+            ("**/private/**", "src/a.rs", false),
+            ("**", "src/a.rs", true),
+            // Rules that name the project, or start at the top, mean what they say.
+            ("shop/**", "src/a.rs", true),
+            ("private/shop/src/**", "src/a.rs", true),
+            ("/home/me/docs/**", "src/a.rs", true),
+            ("/home/me/other/**", "src/a.rs", false),
+        ] {
+            assert_eq!(inside(pattern, part), covered, "{pattern} {part}");
+        }
+        let roots = Some((root, root));
+        assert!(!path_rule_hits("docs/**", "/home/me/docs/private/shop/src/a.rs", roots));
+        assert!(!path_rule_hits("docs/**", "src/a.rs", roots));
+        assert!(path_rule_hits("docs/**", "/home/me/docs/other/b.rs", roots));
+        let rules = RuleSet { rules: vec![Rule { action: Action::Path, resource: "docs/**".into(), effect: Effect::Deny }] };
+        let search = SearchPermissions::with_canonical_root(rules, root.into(), root.into(), "file_search");
+        assert!(search.allows("src/a.rs") && !search.allows("docs/a.md"));
     }
 
     #[test]

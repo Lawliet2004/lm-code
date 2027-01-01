@@ -1,3 +1,4 @@
+import { formatDateTime } from '../lib/clock';
 import { useEffect, useState } from 'react';
 import type { ProviderHub } from '../hooks/useProviderHub';
 import { api, errorMessage } from '../lib/api';
@@ -5,12 +6,6 @@ import type { QuotaWindow } from '../lib/usage';
 import { ProviderIcon } from '../settings/providers/ProviderIcon';
 
 const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 });
-const resetDate = new Intl.DateTimeFormat(undefined, {
-  month: 'short',
-  day: 'numeric',
-  hour: 'numeric',
-  minute: '2-digit',
-});
 
 function Quota({ label, remaining, reset }: { label: string; remaining: number; reset?: number }) {
   const level = remaining <= 0 ? 'empty' : remaining < 0.2 ? 'low' : undefined;
@@ -21,7 +16,7 @@ function Quota({ label, remaining, reset }: { label: string; remaining: number; 
         <strong>{percent.format(remaining)} left</strong>
       </div>
       <meter aria-label={label + ' remaining'} value={remaining} min={0} max={1} />
-      {reset != null && Number.isFinite(reset) && <small>Resets {resetDate.format(reset)}</small>}
+      {reset != null && Number.isFinite(reset) && <small>Resets {formatDateTime(reset)}</small>}
     </div>
   );
 }

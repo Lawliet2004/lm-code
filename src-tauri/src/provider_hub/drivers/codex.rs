@@ -8,6 +8,7 @@
 //!   `models_cache.json` per instance while sharing sessions/skills/plugins
 //! - Zero hardcoded model lists.
 
+use crate::provider_hub::commands::AgentCommand;
 use super::native::{flush_due, input, require_model, Rpc, Turn};
 use crate::provider_hub::{
     process::{
@@ -227,6 +228,7 @@ pub fn parse_codex_app_server_models(result: &Value) -> Vec<ProviderModelInfo> {
 pub fn parse_codex_account_read(result: &Value) -> ProviderAuthStatus {
     let Some(account) = result.get("account").filter(|v| !v.is_null()) else {
         return ProviderAuthStatus {
+            methods: vec![],
             status: "unauthenticated".into(),
             usage_label: None,
             usage_windows: Vec::new(),
@@ -255,6 +257,7 @@ pub fn parse_codex_account_read(result: &Value) -> ProviderAuthStatus {
     };
 
     ProviderAuthStatus {
+        methods: vec![],
         status: "authenticated".into(),
         usage_label: None,
         usage_windows: Vec::new(),
@@ -439,11 +442,38 @@ async fn run_codex_app_server_turn(
     result
 }
 
+/// Commands the app server runs through requests of their own. As a message it
+/// would send them to the model.
+#[derive(Debug, PartialEq)]
+enum OwnCommand {
+    Compact,
+    Review(Value),
+}
+
+impl OwnCommand {
+    fn parse(message: &str) -> Option<Self> {
+        let message = message.trim();
+        let (name, rest) = message
+            .split_once(char::is_whitespace)
+            .unwrap_or((message, ""));
+        match (name, rest.trim()) {
+            ("/compact", "") => Some(Self::Compact),
+            ("/review", "") => Some(Self::Review(json!({"type":"uncommittedChanges"}))),
+            ("/review", what) => Some(Self::Review(json!({"type":"custom","instructions":what}))),
+            _ => None,
+        }
+    }
+}
+
 async fn run_checked_turn(
     ctx: NativeTurnContext<'_>,
     sign_in: &SignIn,
 ) -> Result<ProtocolTurnResult, String> {
-    let input = input(&ctx)?;
+    let mut input = input(&ctx)?;
+    let own = OwnCommand::parse(ctx.prompt);
+    if matches!(own, Some(OwnCommand::Compact)) && ctx.resume_session_id.is_none() {
+        return Err("There is nothing to compact yet. Send a message first.".into());
+    }
     let mut rpc = Rpc::launch(&ctx)?;
     initialize(&mut rpc).await?;
 
@@ -474,10 +504,28 @@ async fn run_checked_turn(
     let id =
         non_empty_str(thread.pointer("/thread/id")).ok_or("ChatGPT did not return a thread ID.")?;
     let mut turn = Turn::new(ctx, id.clone())?;
-    let start_id=rpc.request("turn/start",json!({
-        "threadId":id,"input":input,"cwd":turn.ctx.cwd,"model":turn.ctx.model,"effort":turn.ctx.effort,
-        "approvalPolicy":approval,"approvalsReviewer":"user"
-    })).await?;
+    if own.is_none() {
+        let written: Vec<_> = input.as_array().into_iter().flatten()
+            .filter_map(|part| part["text"].as_str()).collect();
+        let written = written.join("\n");
+        if written.contains('$') {
+            // Without the list the name in the text still counts.
+            if let Ok(skills) = rpc.call("skills/list", json!({"cwds":[turn.ctx.cwd]})).await {
+                if let Some(parts) = input.as_array_mut() {
+                    parts.extend(crate::provider_hub::commands::codex_skill_items(&written, &skills));
+                }
+            }
+        }
+    }
+    let (start, params) = match &own {
+        Some(OwnCommand::Compact) => ("thread/compact/start", json!({"threadId":id})),
+        Some(OwnCommand::Review(target)) => ("review/start", json!({"threadId":id,"target":target})),
+        None => ("turn/start", json!({
+            "threadId":id,"input":input,"cwd":turn.ctx.cwd,"model":turn.ctx.model,"effort":turn.ctx.effort,
+            "approvalPolicy":approval,"approvalsReviewer":"user"
+        })),
+    };
+    let start_id = rpc.request(start, params).await?;
     turn.working();
     let mut turn_id: Option<String> = None;
     let mut route = crate::provider_hub::steering::Route::new(turn.ctx.conversation_id, &turn.ctx.run.id);
@@ -528,10 +576,7 @@ async fn run_checked_turn(
             let result = if msg.get("error").is_some() || msg.pointer("/result/turnId").and_then(Value::as_str) != turn_id.as_deref() {
                 Err("The agent did not confirm the correction for this turn.".into())
             } else {
-                if let Ok(store) = turn.ctx.state.database() {
-                    crate::chat::emit_session_event(&store, turn.ctx.conversation_id, Some(&turn.ctx.run.id),
-                        Some("external_harness"), None, "turn_steered", json!({"content": correction.text}), false);
-                }
+                turn.steered(&correction.text);
                 Ok(())
             };
             let _ = correction.receipt.send(result);
@@ -545,7 +590,8 @@ async fn run_checked_turn(
                 );
                 break;
             }
-            turn_id = non_empty_str(msg.pointer("/result/turn/id"));
+            // Compacting answers without a turn, which is announced on its own.
+            turn_id = non_empty_str(msg.pointer("/result/turn/id")).or(turn_id);
             continue;
         }
         if params["threadId"].as_str().is_some_and(|s| s != id) {
@@ -580,6 +626,23 @@ async fn run_checked_turn(
                         json!({"permissions":permissions,"scope":"turn"})
                     } else {
                         json!({"decision":if allowed{"accept"}else{"decline"}})
+                    }
+                }
+                // How it asks whether a server's tool may run. There is nothing to fill in.
+                "mcpServer/elicitation/request" if asks_for_a_tool(params) => {
+                    let request = json!({
+                        "server": params["serverName"], "reason": params["message"],
+                        "tool": params.pointer("/_meta/tool_title"),
+                        "arguments": params.pointer("/_meta/tool_params"),
+                    });
+                    let id = format!("server-{key}");
+                    match turn.approve(&id, "mcpToolCall", &request).await {
+                        Ok(true) => json!({"action":"accept","content":{}}),
+                        Ok(false) => json!({"action":"decline"}),
+                        Err(e) => {
+                            turn.result.error = Some(e);
+                            break;
+                        }
                     }
                 }
                 "item/tool/requestUserInput" => match codex_questions(&mut turn, &params["questions"]).await {
@@ -711,7 +774,11 @@ async fn run_checked_turn(
             }
             "turn/completed" => {
                 match params.pointer("/turn/status").and_then(Value::as_str) {
-                    Some("completed") => {}
+                    Some("completed") => {
+                        if matches!(own, Some(OwnCommand::Compact)) && turn.result.answer.is_empty() {
+                            turn.delta("Compacted the conversation.", false);
+                        }
+                    }
                     Some("interrupted") => turn.result.cancelled = true,
                     _ => {
                         turn.result.error = Some(
@@ -742,6 +809,14 @@ async fn run_checked_turn(
         }
     }
     Ok(turn.complete())
+}
+
+fn asks_for_a_tool(params: &Value) -> bool {
+    params["mode"] == "form"
+        && params
+            .pointer("/requestedSchema/properties")
+            .and_then(Value::as_object)
+            .is_some_and(serde_json::Map::is_empty)
 }
 
 async fn codex_questions(turn: &mut Turn<'_>, questions: &Value) -> Result<Value, String> {
@@ -964,6 +1039,19 @@ impl ProviderDriver for CodexDriver {
         Some(Box::pin(run_codex_app_server_turn(ctx)))
     }
 
+    fn list_commands<'a>(
+        &'a self,
+        instance: &'a ProviderInstanceConfig,
+        invocation: &'a CliInvocation,
+        _resume: Option<&'a str>,
+        _tools: bool,
+    ) -> Option<BoxFuture<'a, Result<Vec<AgentCommand>, String>>> {
+        Some(Box::pin(crate::provider_hub::commands::codex(
+            invocation,
+            instance.effective_display_name(),
+        )))
+    }
+
     fn build_login_command(
         &self,
         instance: &ProviderInstanceConfig,
@@ -1020,6 +1108,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_question_without_fields_is_a_permission_to_run_a_tool() {
+        let ask = |mode: &str, fields: Value| json!({"serverName":"lmcode","mode":mode,"message":"Allow it?",
+            "requestedSchema":{"type":"object","properties":fields}});
+        assert!(asks_for_a_tool(&ask("form", json!({}))));
+        assert!(!asks_for_a_tool(&ask("form", json!({"token":{"type":"string"}}))));
+        assert!(!asks_for_a_tool(&ask("url", json!({}))));
+    }
+
+    #[test]
     fn request_usage_excludes_prior_turns_and_repeated_updates() {
         let mut total = None;
         let mut tokens = json!({
@@ -1034,6 +1131,22 @@ mod tests {
         assert!(request_usage(&tokens, &mut total).is_none());
         tokens["total"]["totalTokens"] = json!(12115);
         assert!(request_usage(&tokens, &mut total).is_some());
+    }
+
+    #[test]
+    fn only_a_message_that_is_a_command_runs_as_one() {
+        assert_eq!(OwnCommand::parse(" /compact "), Some(OwnCommand::Compact));
+        assert_eq!(
+            OwnCommand::parse("/review"),
+            Some(OwnCommand::Review(json!({"type":"uncommittedChanges"})))
+        );
+        assert_eq!(
+            OwnCommand::parse("/review the login\nflow"),
+            Some(OwnCommand::Review(json!({"type":"custom","instructions":"the login\nflow"})))
+        );
+        for message in ["/compact this text", "/reviewer", "Run /review", "/usr/bin is full", ""] {
+            assert_eq!(OwnCommand::parse(message), None, "{message}");
+        }
     }
 
     #[test]

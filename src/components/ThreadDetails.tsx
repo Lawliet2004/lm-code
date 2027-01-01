@@ -1,10 +1,13 @@
+import { formatDateTime } from '../lib/clock';
+import { labelFor, useOverrides } from '../lib/keybindings';
 import { ThreadRepositories } from './ThreadRepositories';
 import { confirm } from '@tauri-apps/plugin-dialog';
 import { useDevServers, type DevServer } from '../lib/devServers';
 import { LinkedWork } from './LinkedWork';
+import { ThreadWorktree } from './ThreadWorktree';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
+  ArrowUpRight,
   Bot,
   Check,
   ChevronDown,
@@ -35,10 +38,11 @@ import {
   loadProjectActions,
   saveProjectActions,
 } from '../lib/projectSettings';
-import { editorShortcutLabel, useDetectedEditors } from '../lib/editors';
-import type { DetectedEditor, GitReview, SnapshotView, StagedRevertView, SubagentRun } from '../lib/types';
+import { useDetectedEditors } from '../lib/editors';
+import type { DetectedEditor, GitReview, SnapshotView, StagedRevertView, SubagentRun, WorkspaceIndex } from '../lib/types';
 import { diffCounts } from '../lib/diffCounts';
 import { EditorIcon } from './EditorIcon';
+import { ThreadDetailsToggle } from './ThreadDetailsToggle';
 
 export interface ProjectScript {
   id: string;
@@ -77,6 +81,15 @@ export interface ThreadDetailsProps {
   onOpenEditor: () => void;
   onRunScript?: (command: string) => void;
   onOpenUrl?: (url: string) => void;
+  /** Open the thread a delegated task works in. */
+  onOpenThread?: (id: string) => void;
+  threadTitle?: string;
+  /** The project's own folder, also while the thread works in a worktree. */
+  projectPath?: string;
+  /** A thread moved to another folder. */
+  onWorkspaceIndex?: (index: WorkspaceIndex) => void;
+  /** Starts another thread in the worktree of this one. */
+  onNewInWorktree?: (branch: string) => void;
 }
 
 export const ThreadDetails = memo(function ThreadDetails({
@@ -94,7 +107,13 @@ export const ThreadDetails = memo(function ThreadDetails({
   onOpenEditor,
   onRunScript,
   onOpenUrl,
+  onOpenThread,
+  threadTitle,
+  projectPath,
+  onWorkspaceIndex,
+  onNewInWorktree,
 }: ThreadDetailsProps) {
+  const overrides = useOverrides();
   const servers = useDevServers().filter(server => server.root === workspacePath);
   const [git, setGit] = useState<GitReview | null>(null);
   const [loading, setLoading] = useState(false);
@@ -104,10 +123,8 @@ export const ThreadDetails = memo(function ThreadDetails({
   const [addingScript, setAddingScript] = useState(false);
   const [scriptName, setScriptName] = useState('');
   const [scriptCommand, setScriptCommand] = useState('');
-  const [scripts, setScripts] = useState<ProjectScript[]>(() => loadScripts(workspacePath));
+  const [scripts, setScripts] = useState<ProjectScript[]>(() => loadScripts(projectPath || workspacePath));
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [worktree, setWorktree] = useState<{ original: string; path: string; branch: string; state?: string } | null>(null);
-  const [worktreeBusy, setWorktreeBusy] = useState(false);
   const [snapshots, setSnapshots] = useState<SnapshotView[]>([]);
   const [stagedRevert, setStagedRevert] = useState<StagedRevertView | null>(null);
   const [revertBusy, setRevertBusy] = useState(false);
@@ -119,6 +136,8 @@ export const ThreadDetails = memo(function ThreadDetails({
   rootRef.current = workspacePath;
 
   const displayName = workspaceDisplayName(workspacePath, projectName);
+  // A worktree runs the actions of its project.
+  const scriptsHome = projectPath || workspacePath;
   const totals = useMemo(() => diffCounts(git?.diff ?? ''), [git?.diff]);
   const hasWorkspace = Boolean(workspacePath);
   const canSwitchBranch = !conversationId;
@@ -128,25 +147,25 @@ export const ThreadDetails = memo(function ThreadDetails({
     selectPreferredEditor,
     refresh: refreshEditors,
   } = useDetectedEditors(open);
-  const openShortcut = useMemo(() => editorShortcutLabel(), []);
+  const openShortcut = labelFor('editor.open', overrides);
 
   useEffect(() => {
-    setScripts(loadScripts(workspacePath));
+    setScripts(loadScripts(scriptsHome));
     setAddingScript(false);
     setOpenMenu(null);
     setError('');
-  }, [workspacePath]);
+  }, [workspacePath, scriptsHome]);
 
   useEffect(() => {
     const sync = (event: Event) => {
       const detail = (event as CustomEvent<{ workspacePath?: string }>).detail;
-      if (!detail?.workspacePath || detail.workspacePath === workspacePath) {
-        setScripts(loadScripts(workspacePath));
+      if (!detail?.workspacePath || detail.workspacePath === scriptsHome) {
+        setScripts(loadScripts(scriptsHome));
       }
     };
     window.addEventListener(PROJECT_SCRIPTS_CHANGED_EVENT, sync);
     return () => window.removeEventListener(PROJECT_SCRIPTS_CHANGED_EVENT, sync);
-  }, [workspacePath]);
+  }, [scriptsHome]);
 
   useEffect(() => {
     if (conversationId) {
@@ -223,16 +242,12 @@ export const ThreadDetails = memo(function ThreadDetails({
 
   useEffect(() => {
     if (!open || !conversationId || !nativeAvailable) {
-      setWorktree(null);
       setSnapshots([]);
       setStagedRevert(null);
       setSubagents([]);
       return;
     }
     let disposed = false;
-    if (typeof api.conversationWorktree === 'function') {
-      void api.conversationWorktree(conversationId).then(wt => { if (!disposed) setWorktree(wt); }).catch(() => {});
-    }
     if (typeof api.listSnapshots === 'function') {
       void api.listSnapshots(conversationId).then(list => { if (!disposed) setSnapshots(Array.isArray(list) ? list : []); }).catch(() => {});
     }
@@ -255,37 +270,6 @@ export const ThreadDetails = memo(function ThreadDetails({
     });
     return () => { disposed = true; clearTimeout(timer); void stop?.then(unlisten => unlisten()).catch(() => {}); };
   }, [open, conversationId, revision, refreshTick]);
-
-  async function handleEnterWorktree() {
-    if (!conversationId || worktreeBusy || busy || typeof api.enterConversationWorktree !== 'function') return;
-    setWorktreeBusy(true);
-    setError('');
-    try {
-      await api.enterConversationWorktree(conversationId, `task-${conversationId.slice(0, 8)}`);
-      const next = await api.conversationWorktree(conversationId);
-      setWorktree(next);
-      setRefreshTick(n => n + 1);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setWorktreeBusy(false);
-    }
-  }
-
-  async function handleExitWorktree(action: 'keep' | 'remove') {
-    if (!conversationId || worktreeBusy || busy || typeof api.exitConversationWorktree !== 'function') return;
-    setWorktreeBusy(true);
-    setError('');
-    try {
-      await api.exitConversationWorktree(conversationId, action);
-      setWorktree(null);
-      setRefreshTick(n => n + 1);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setWorktreeBusy(false);
-    }
-  }
 
   async function handleStageRevert(snapshotId: string) {
     if (!conversationId || revertBusy || busy || typeof api.stageRevert !== 'function') return;
@@ -430,7 +414,7 @@ export const ThreadDetails = memo(function ThreadDetails({
     if (!name || !command || !hasWorkspace) return;
     const next = [...scripts, { id: `script-${Date.now()}`, name, command }];
     setScripts(next);
-    saveScripts(workspacePath, next);
+    saveScripts(scriptsHome, next);
     setScriptName('');
     setScriptCommand('');
     setAddingScript(false);
@@ -439,37 +423,9 @@ export const ThreadDetails = memo(function ThreadDetails({
   function removeScript(id: string) {
     const next = scripts.filter(item => item.id !== id);
     setScripts(next);
-    saveScripts(workspacePath, next);
+    saveScripts(scriptsHome, next);
   }
 
-  const toggleButton = (
-    <button
-      ref={toggleRef}
-      type="button"
-      className={toggleHost !== undefined ? 'icon-button menubar-panel-toggle' : 'icon-button'}
-      title="Toggle thread details (Ctrl+Shift+B)"
-      aria-label="Toggle thread details"
-      aria-expanded={open}
-      aria-controls="thread-details-panel"
-      onClick={onToggle}
-    >
-      <svg
-        width="15"
-        height="15"
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        aria-hidden="true"
-      >
-        <rect x="2" y="2" width="12" height="12" rx="2" />
-        <line x1="5" y1="5.5" x2="11" y2="5.5" />
-        <line x1="5" y1="8" x2="11" y2="8" />
-        <line x1="5" y1="10.5" x2="9" y2="10.5" />
-      </svg>
-    </button>
-  );
 
   const panel = (
     <div
@@ -853,31 +809,9 @@ export const ThreadDetails = memo(function ThreadDetails({
           </>
         ) : null}
 
-        {conversationId && hasWorkspace && nativeAvailable && (
-          <div className="thread-details-section">
-            <div className="thread-details-section-head">
-              <span><GitBranchPlus size={13} aria-hidden="true" /> Isolated worktree</span>
-            </div>
-            {worktree ? (
-              <div className="thread-details-worktree-row">
-                <span className="thread-details-muted" title={worktree.path}>Branch: {worktree.branch}</span>
-                <div className="thread-details-inline-actions">
-                  <button type="button" className="secondary" disabled={worktreeBusy || busy} onClick={() => void handleExitWorktree('keep')}>Keep</button>
-                  <button type="button" className="secondary" disabled={worktreeBusy || busy} onClick={() => void handleExitWorktree('remove')}>Remove</button>
-                </div>
-              </div>
-            ) : (
-              <button
-                type="button"
-                className="thread-details-row-btn"
-                disabled={worktreeBusy || busy}
-                onClick={() => void handleEnterWorktree()}
-              >
-                <GitBranchPlus size={14} className="thread-details-icon" aria-hidden="true" />
-                <span className="thread-details-label">{worktreeBusy ? 'Creating worktree…' : 'Isolate in git worktree'}</span>
-              </button>
-            )}
-          </div>
+        {conversationId && nativeAvailable && git?.repository !== false && git && (
+          <ThreadWorktree conversationId={conversationId} title={threadTitle ?? ''} projectPath={projectPath} busy={busy}
+            onNewThread={onNewInWorktree} onWorkspaceIndex={index => { onWorkspaceIndex?.(index); setRefreshTick(n => n + 1); }} />
         )}
 
         {conversationId && snapshots.length > 0 && (
@@ -913,7 +847,7 @@ export const ThreadDetails = memo(function ThreadDetails({
           </div>
         )}
 
-        {conversationId && workspacePath && <ThreadRepositories conversationId={conversationId} workspacePath={workspacePath}
+        {conversationId && workspacePath && <ThreadRepositories conversationId={conversationId} workspacePath={workspacePath} projectPath={projectPath}
           busy={busy} revision={`${revision}:${refreshTick}`} />}
 
         {servers.length > 0 && (
@@ -938,9 +872,15 @@ export const ThreadDetails = memo(function ThreadDetails({
                 <details className="agent-tree-entry" style={{ marginInlineStart: Math.min(level, 4) * 10 }}>
                   <summary>{sub.label || 'Subagent'} · {sub.status}</summary>
                   <AgentDetails sub={sub} />
-                  <small>Updated {new Date(sub.updatedAt).toLocaleString()}</small>
+                  <small>Updated {formatDateTime(sub.updatedAt)}</small>
                   {sub.error && <p role="alert">{sub.error}</p>}
                 </details>
+                {sub.childConversationId && onOpenThread && (
+                  <button type="button" className="icon-button" aria-label={`Open the thread of ${sub.label || 'this task'}`}
+                    title="Open its thread" onClick={() => onOpenThread(sub.childConversationId!)}>
+                    <ArrowUpRight size={13} aria-hidden="true" />
+                  </button>
+                )}
                 {sub.status === 'running' && (
                   <button
                     type="button"
@@ -976,9 +916,7 @@ export const ThreadDetails = memo(function ThreadDetails({
 
   return (
     <>
-      {toggleHost !== undefined
-        ? (toggleHost ? createPortal(toggleButton, toggleHost) : null)
-        : toggleButton}
+      <ThreadDetailsToggle ref={toggleRef} open={open} onToggle={onToggle} host={toggleHost} />
       {panel}
     </>
   );
@@ -1028,11 +966,12 @@ function AgentDetails({ sub }: { sub: SubagentRun }) {
     <p>{sub.prompt}</p>
     {data?.answer && <><strong>Result</strong><p>{data.answer}{data.truncated && '…'}</p></>}
     {error && <p role="alert">{error}</p>}
-    {sub.status === 'running' && <AgentReply sub={sub} />}
+    {sub.status === 'running' && !sub.childConversationId && <AgentReply sub={sub} />}
   </div>;
 }
 
-/** Only LM Code's own subagents run here, so a message always has a reader. */
+/** A task on another agent has a thread with its own composer. The others read
+ * messages between their steps. */
 function AgentReply({ sub }: { sub: SubagentRun }) {
   const [text, setText] = useState('');
   const [state, setState] = useState<'idle' | 'sending' | 'sent'>('idle');

@@ -18,12 +18,15 @@ import { notifyGitBranchChanged } from '../lib/gitEvents';
 import { confirm } from '@tauri-apps/plugin-dialog';
 import { diffPath } from '../lib/diffPath';
 import type { AttachContext } from '../lib/quotes';
-import { BranchCompare } from './BranchCompare';
+import { splitDiffByFile } from '../lib/splitDiff';
+import { BranchCompare, PatchFiles } from './BranchCompare';
 import { DiffLines, diffCounts } from './DiffView';
 import { HIGHLIGHT_MAX_CHARS } from '../lib/highlight';
 import { readGitPreferences } from '../lib/gitPreferences';
 import { useGitSync } from '../lib/gitSync';
 import { formatRelativeTime } from '../lib/relativeTime';
+import { DraftText } from './DraftText';
+import { Select } from './ui/Select';
 import './SourceControl.css';
 import type { GitAction, GitCommitDiff, GitHistoryEntry, GitReview } from '../lib/types';
 
@@ -78,11 +81,12 @@ export function ReviewPanel({ root, revision, busy, onChoose, onOpenFile, onAtta
   const [selectedCommit, setSelectedCommit] = useState<GitCommitDiff | null>(null);
   const patches = useMemo(() => reviewPatches(git), [git]);
   const totals = useMemo(() => diffCounts(git?.diff ?? ''), [git?.diff]);
+  const allFiles = useMemo(() => splitDiffByFile(git?.diff ?? ''), [git?.diff]);
+  const commitFiles = useMemo(() => splitDiffByFile(selectedCommit?.diff ?? ''), [selectedCommit?.diff]);
   const files = git?.files?.filter(file => file.path.toLowerCase().includes(filter.trim().toLowerCase()));
   const large = (git?.diff.length ?? 0) > HIGHLIGHT_MAX_CHARS;
   const current = selected !== undefined && (!selected || patches.has(selected))
     ? selected : large ? patches.keys().next().value ?? '' : '';
-  const [defaultSplit, setDefaultSplit] = useState(() => readGitPreferences().diffLayout === 'split');
   useEffect(() => {
     setSelected(undefined);
     setSelectedCommit(null);
@@ -110,7 +114,6 @@ export function ReviewPanel({ root, revision, busy, onChoose, onOpenFile, onAtta
     if (!root || !nativeAvailable) return;
     const id = ++latest.current;
     if (!quiet) { setLoading(true); setError(''); }
-    setDefaultSplit(readGitPreferences().diffLayout === 'split');
     try {
       const value = await api.workspaceGit(undefined, root);
       if (id !== latest.current) return;
@@ -268,12 +271,8 @@ export function ReviewPanel({ root, revision, busy, onChoose, onOpenFile, onAtta
     </div>}
     {git && git.repository !== false && <>
       <div className="sc-bar">
-        <label className="sc-branch"><GitBranch size={14} aria-hidden="true" />
-          <select aria-label="Switch branch" value={git.branch} disabled={busy || loading} onChange={e => void switchBranch(e.target.value)}>
-            {!git.branch && <option value="">{git.branches.length ? 'Detached HEAD' : 'No commits yet'}</option>}
-            {git.branches.map(branch => <option key={branch}>{branch}</option>)}
-          </select>
-        </label>
+        <Select label="Switch branch" className="sc-branch" align="start" value={git.branch} disabled={busy || loading} searchable={git.branches.length > 8} onChange={name => void switchBranch(name)}
+          placeholder={git.branches.length ? 'Detached HEAD' : 'No commits yet'} options={git.branches.map(name => ({ value: name, label: name, icon: <GitBranch size={13} /> }))} />
         {hasRemotes && <div className="sc-remote" title={git.upstream ? `Tracking ${git.upstream}` : 'Not published yet'}>
           <button type="button" className="icon-button" aria-label="Fetch" title="Fetch" disabled={busy || loading} onClick={() => void gitAction({ action: 'fetch' })}><RefreshCw size={14} /></button>
           <button type="button" className="sc-sync" data-pending={!!git.behind} title="Pull (fast-forward only)" disabled={busy || loading || !git.upstream} onClick={() => void gitAction({ action: 'pull' })}><ArrowDownToLine size={13} /> Pull{!!git.behind && <b>{git.behind}</b>}</button>
@@ -289,6 +288,8 @@ export function ReviewPanel({ root, revision, busy, onChoose, onOpenFile, onAtta
         <textarea aria-label="Commit message" placeholder={`Message for ${git.branch || 'this commit'}`} rows={2} maxLength={10000} value={commitMessage} onChange={event => setCommitMessage(event.target.value)}
           onKeyDown={event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} />
         <div className="sc-commit-actions">
+          <DraftText kind="commit" root={root} hint={commitMessage} disabled={busy || loading || !hasStaged} onError={setError}
+            onDraft={({ title, body }) => setCommitMessage(body ? `${title}\n\n${body}` : title)} />
           <label><input type="checkbox" checked={amendCommit} onChange={e => setAmendCommit(e.target.checked)} /> Amend last commit</label>
           {hasRemotes && !amendCommit && <button type="button" className="secondary" disabled={busy || loading || !git.stagedTree || !commitMessage.trim() || !hasStaged || !git.branch} onClick={() => void commit(true)}>Commit &amp; push</button>}
           <button className="primary" title="Ctrl+Enter" disabled={busy || loading || !git.stagedTree || !commitMessage.trim() || (!amendCommit && !hasStaged)}><Check size={14} aria-hidden="true" /> {amendCommit ? 'Review and amend' : 'Commit'}</button>
@@ -353,17 +354,19 @@ export function ReviewPanel({ root, revision, busy, onChoose, onOpenFile, onAtta
           {selectedCommit ? <>
             <p className="sc-commit-title"><strong>{selectedCommit.subject}</strong><small><code>{selectedCommit.shortId}</code> {selectedCommit.author}</small></p>
             {selectedCommit.truncated && <p className="tree-loading">Partial diff. This commit is too large to show in full.</p>}
-            <DiffLines key={selectedCommit.id} onAttachContext={onAttachContext} commit={selectedCommit.shortId} diff={selectedCommit.diff} defaultSplit={defaultSplit} />
+            <PatchFiles key={selectedCommit.id} onAttachContext={onAttachContext} commit={selectedCommit.shortId} files={commitFiles} />
+            {!commitFiles.length && <DiffLines onAttachContext={onAttachContext} commit={selectedCommit.shortId} diff={selectedCommit.diff} />}
           </> : view === 'history' ? <p className="panel-empty">Select a commit to see what it changed.</p> : <>
             {large && current && <p className="tree-loading">Large diff. Showing {current}. Select Changed files to see all available changes.</p>}
             {git.incomplete && <p role="status">Large repository. File list or automatic change detection may be incomplete.</p>}
             {git.truncated && <p className="tree-loading">Partial diff. Counts include only the lines shown. Open files in Editor for the full source.</p>}
-            {git.diff ? <DiffLines key={current} onAttachContext={onAttachContext} diff={patches.get(current)?.diff ?? git.diff} path={current || undefined} defaultSplit={defaultSplit} /> : <p className="panel-empty">{git.status || git.files?.length ? 'No tracked text diff. Open untracked files in Editor to inspect them.' : 'No changes to commit.'}</p>}
+            {git.diff && !current && allFiles.length ? <PatchFiles onAttachContext={onAttachContext} files={allFiles} />
+              : git.diff ? <DiffLines key={current} onAttachContext={onAttachContext} diff={patches.get(current)?.diff ?? git.diff} path={current || undefined} /> : <p className="panel-empty">{git.status || git.files?.length ? 'No tracked text diff. Open untracked files in Editor to inspect them.' : 'No changes to commit.'}</p>}
           </>}
         </section>
       </div>}
 
-      {view === 'compare' && <BranchCompare root={root} revision={git.branch + ' ' + revision} split={defaultSplit} onAttachContext={onAttachContext} />}
+      {view === 'compare' && <BranchCompare root={root} revision={git.branch + ' ' + revision} onAttachContext={onAttachContext} />}
 
       {view === 'branches' && <div className="sc-page">
         <form className="sc-inline" onSubmit={event => { event.preventDefault(); void gitAction({ action: 'createAndSwitchBranch', name: branchName }); }}>

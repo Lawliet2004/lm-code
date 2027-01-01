@@ -8,7 +8,7 @@ use tokio::io::AsyncRead;
 /// Maximum bytes accepted for one newline-delimited stdio frame (including
 /// the delimiter). The pinned SDK transport reads unbounded lines, so bound
 /// frames here before handing the pipe to the SDK service.
-pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub struct LocalSession {
     pub service: RunningService<RoleClient, crate::mcp_input::McpSessionHandler>,
@@ -49,7 +49,32 @@ pub async fn connect(
     config: &LocalServer,
     handler: crate::mcp_input::McpSessionHandler,
 ) -> Result<LocalSession, String> {
-    connect_with_timeout(config, handler, Duration::from_secs(10)).await
+    connect_with_timeout(config, handler, start_time(&config.executable)).await
+}
+
+/// Package runners download the server the first time they start it.
+fn start_time(executable: &str) -> Duration {
+    let name = std::path::Path::new(executable)
+        .file_stem()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase());
+    let runner = matches!(
+        name.as_deref(),
+        Some(
+            "npx"
+                | "npm"
+                | "pnpm"
+                | "yarn"
+                | "bunx"
+                | "bun"
+                | "uvx"
+                | "uv"
+                | "pipx"
+                | "docker"
+                | "podman"
+                | "deno"
+        )
+    );
+    Duration::from_secs(if runner { 120 } else { 15 })
 }
 
 async fn connect_with_timeout(
@@ -68,21 +93,18 @@ async fn connect_with_timeout(
         // Server stderr can contain credentials. Discard it without an unread
         // pipe that could block negotiation; protocol errors remain actionable.
         .stderr(Stdio::null());
-    for name in [
-        "SystemRoot",
-        "WINDIR",
-        "TEMP",
-        "TMP",
-        "PATH",
-        "PATHEXT",
-        "COMSPEC",
-        "USERPROFILE",
-        "HOME",
-        "APPDATA",
-        "LOCALAPPDATA",
-    ] {
+    for name in crate::execution::SYSTEM_ENV {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
+        }
+    }
+    // `npx` starts `node` by name. It sits beside it, but a desktop app may
+    // not have that folder on its own path.
+    if let Some(folder) = std::path::Path::new(&config.executable).parent() {
+        let known = std::env::var_os("PATH").unwrap_or_default();
+        let folders = std::iter::once(folder.to_path_buf()).chain(std::env::split_paths(&known));
+        if let Ok(path) = std::env::join_paths(folders) {
+            command.env("PATH", path);
         }
     }
     command

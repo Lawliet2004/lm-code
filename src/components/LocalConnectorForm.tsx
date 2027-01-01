@@ -16,7 +16,7 @@ function parseEnvironment(raw: string): Record<string, string> {
   return value as Record<string, string>;
 }
 
-export function LocalConnectorForm({ onSaved, initial, onCancel }: { onSaved: () => Promise<void>; initial?: LocalServerConfig; onCancel?: () => void }) {
+export function LocalConnectorForm({ onSaved, initial, onCancel, open: shown }: { onSaved: () => Promise<void>; initial?: LocalServerConfig; onCancel?: () => void; open?: boolean }) {
   const [name, setName] = useState(initial?.name ?? '');
   const [executable, setExecutable] = useState(initial?.executable ?? '');
   const [directory, setDirectory] = useState(initial?.workingDirectory ?? '');
@@ -93,7 +93,7 @@ export function LocalConnectorForm({ onSaved, initial, onCancel }: { onSaved: ()
   }
   const argumentCount = advancedArguments ? 'JSON mode' : `${argumentRows.length} argument${argumentRows.length === 1 ? '' : 's'}`;
   const environmentCount = advancedEnvironment ? 'JSON mode' : `${environmentRows.length} variable${environmentRows.length === 1 ? '' : 's'}`;
-  return <details className="catalog-item local-connector-form" open={initial ? true : undefined}><summary>{initial ? `Edit ${initial.name}` : 'Add a local MCP server'}</summary><div className="catalog-detail">
+  return <details className="catalog-item local-connector-form" open={initial || shown ? true : undefined}><summary>{initial ? `Edit ${initial.name}` : 'Add a local MCP server'}</summary><div className="catalog-detail">
     <p>Configure an installed MCP server. Save stores its configuration encrypted on this device without launching it. Connect launches it with your operating-system permissions, including file and network access.</p>
     <form onSubmit={event => { event.preventDefault(); void save(); }}>
       <fieldset disabled={!nativeAvailable || pending}>

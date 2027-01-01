@@ -29,7 +29,7 @@ pub struct Scope {
 }
 
 pub fn identity(root: &str) -> Result<String> {
-    let path = std::fs::canonicalize(root).map_err(err)?;
+    let path = dunce::canonicalize(root).map_err(err)?;
     let meta = path.metadata().map_err(err)?;
     if !meta.is_dir() {
         return Err("Workspace folder is missing.".into());
@@ -71,7 +71,7 @@ impl Scope {
         for path in &options.exclude {
             valid_path(path, false)?;
         }
-        let canonical = std::fs::canonicalize(root).map_err(err)?;
+        let canonical = dunce::canonicalize(root).map_err(err)?;
         let mut policies = vec![];
         for name in [
             "workspace_read_file",

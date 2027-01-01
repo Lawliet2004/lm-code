@@ -1,5 +1,8 @@
 import { useState } from 'react';
+import type { ReviewThread } from '../lib/types';
 import { DiffLines } from './DiffView';
+import { useFileReview, type PullReview } from './PullReview';
+import { OptionSelect } from './ui/OptionSelect';
 
 const sections = [
   ['Schema and migrations', 'Check existing data, compatibility and rollback behavior.'],
@@ -25,19 +28,22 @@ interface FileEntry {
 
 // Derive every location from the displayed patch. Never accept a proposed
 // line number from a comment, a model response or a previous PR revision.
-export function PullReviewGuide({ files, viewed, toggle, head, onExplain }: {
+export function PullReviewGuide({ files, viewed, toggle, head, onExplain, review, onFix }: {
   /** Prepares a chat draft. The user reads and sends it. */
   onExplain?: (path: string, hunk: string) => void;
   files: FileEntry[];
   viewed: string[];
   toggle: (file: FileEntry) => void;
   head: string;
+  review: PullReview;
+  onFix?: (thread: ReviewThread) => void;
 }) {
   const ordered = files.map(file => ({ ...file, section: reviewSection(file.path) }))
     .sort((a, b) => a.section - b.section);
   const [index, setIndex] = useState(() => Math.max(0, ordered.findIndex(file => !viewed.includes(file.stamp))));
   const [hunk, setHunk] = useState(0);
   const file = ordered[index];
+  const lines = useFileReview(review, file?.path ?? '', onFix);
   if (!file) return null;
   const hunks = file.diff.split(/^(?=@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@)/m);
   const [header, ...parts] = hunks;
@@ -50,11 +56,9 @@ export function PullReviewGuide({ files, viewed, toggle, head, onExplain }: {
     </div>
     <p>{sections[file.section][1]}</p>
     <div className="gh-toolbar">
-      <select aria-label="Review file" value={index} onChange={event => go(Number(event.target.value))}>
-        {ordered.map((entry, i) => <option key={i} value={i}>
-          {viewed.includes(entry.stamp) ? '✓ ' : ''}{entry.path}
-        </option>)}
-      </select>
+      <OptionSelect label="Review file" value={String(index)} onChange={next => go(Number(next))}>
+        {ordered.map((entry, i) => <option key={i} value={String(i)}>{`${viewed.includes(entry.stamp) ? '✓ ' : ''}${entry.path}`}</option>)}
+      </OptionSelect>
       <button className="secondary" disabled={!index} onClick={() => go(index - 1)}>Previous file</button>
       <button className="secondary" disabled={index + 1 === ordered.length} onClick={() => go(index + 1)}>Next file</button>
     </div>
@@ -67,6 +71,6 @@ export function PullReviewGuide({ files, viewed, toggle, head, onExplain }: {
         <button className="secondary" disabled={hunk + 1 === parts.length} onClick={() => setHunk(hunk + 1)}>Next hunk</button>
       </div>}
     </div>
-    <DiffLines key={index + ':' + hunk} path={file.path} diff={header + (parts[hunk] ?? '')} />
+    <DiffLines key={index + ':' + hunk} path={file.path} diff={header + (parts[hunk] ?? '')} review={lines} />
   </section>;
 }

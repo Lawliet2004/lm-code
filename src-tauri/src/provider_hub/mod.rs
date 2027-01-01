@@ -2,10 +2,14 @@
 //! orchestration, live model discovery, Vault-backed environment secrets, and
 //! in-app CLI authorization for LM Code.
 
+pub mod acp_registry;
+pub mod agent_tools;
 pub mod auth;
+pub mod commands;
 pub mod config;
 pub mod drivers;
 mod edits;
+pub(crate) mod handoff;
 pub mod process;
 pub mod registry;
 pub mod runner;
@@ -310,6 +314,23 @@ pub async fn prepare_agent(
     .await
 }
 
+/// The commands and skills of the agent a thread uses, for the composer's menus.
+#[tauri::command]
+pub async fn list_agent_commands(
+    state: State<'_, AppState>,
+    conversation_id: Option<String>,
+    project_id: Option<String>,
+    agent: types::ConversationProviderOverride,
+) -> Result<Vec<commands::AgentCommand>, String> {
+    runner::list_agent_commands(
+        &state,
+        conversation_id.as_deref(),
+        project_id.as_deref(),
+        &agent,
+    )
+    .await
+}
+
 #[tauri::command]
 pub async fn remove_provider_instance(
     app: AppHandle,
@@ -318,6 +339,7 @@ pub async fn remove_provider_instance(
 ) -> Result<ProviderHubSnapshot, String> {
     state.provider_auth.cancel(Some(&app), &instance_id);
     let config = remove_instance_async(&state, &instance_id).await?;
+    acp_registry::sweep(&state.data_dir, &config);
     changed_account(&state, &app, config, &instance_id).await
 }
 

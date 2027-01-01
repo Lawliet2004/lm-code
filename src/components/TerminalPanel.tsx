@@ -118,8 +118,8 @@ export function TerminalPanel({ tabKey, root, agentId, queuedCommand, onMetaChan
       const token = (name: string, fallback: string) => styles.getPropertyValue(name).trim() || fallback;
       return {
         cursorBlink: !prefersReducedMotion(),
-        fontFamily: token('--font-mono', '"Cascadia Code", Consolas, monospace'),
-        fontSize: Number.parseFloat(token('--code-font-size', '13')),
+        fontFamily: token('--terminal-font', token('--font-mono', '"Cascadia Code", Consolas, monospace')),
+        fontSize: Number.parseFloat(token('--terminal-font-size', token('--code-font-size', '13'))),
         theme: {
           background: token('--background', '#191a1b'),
           foreground: token('--text', '#ecedf2'),
@@ -253,7 +253,7 @@ export function TerminalPanel({ tabKey, root, agentId, queuedCommand, onMetaChan
       syncSize();
     };
     const appearanceObserver = new MutationObserver(updateAppearance);
-    appearanceObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-motion', 'data-code-font'] });
+    appearanceObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-motion', 'data-terminal-font'] });
     const motionQuery = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
     motionQuery?.addEventListener('change', updateAppearance);
     return () => {

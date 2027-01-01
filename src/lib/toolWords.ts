@@ -72,6 +72,7 @@ const WORDS = new Map(Object.entries<Entry>({
   read_file: read(), file_read: read(), Read: read(), view_file: read(), open_file: read(), NotebookRead: read(), notebook_read: read(),
   read_files: read(args => several(pathsOf(args))),
   document_read: read(),
+  media_inspect: ['read', 'Look at', 'Looking at', 'Looked at', pathOf],
   repositories_read: read(args => first(args.repository, args.tool)),
   outline: ['read', 'Outline', 'Outlining', 'Outlined', args => several(pathsOf(args))],
   file_info: ['read', 'Check', 'Checking', 'Checked', pathOf],
@@ -146,6 +147,11 @@ const WORDS = new Map(Object.entries<Entry>({
   subagent: agent, Task: agent, Agent: agent, collabAgentToolCall: agent,
   workflow_run: ['agent', 'Run a workflow', 'Running a workflow', 'Ran a workflow', args => several(list(args.steps, 'label'), 'agents')],
   ralph_run: ['agent', 'Work toward a goal', 'Working toward a goal', 'Worked toward a goal', args => first(args.objective)],
+  delegate_task: ['agent', 'Give an agent a task', 'Working with another agent', 'Gave an agent a task', args => first(args.title, args.task)],
+  wait_for_task: ['agent', 'Wait for an agent', 'Waiting for an agent', 'Heard back from an agent'],
+  message_task: ['agent', 'Message an agent', 'Messaging an agent', 'Messaged an agent', args => first(args.message)],
+  cancel_task: ['agent', 'Stop an agent', 'Stopping an agent', 'Stopped an agent'],
+  read_thread: ['read', 'Read earlier messages', 'Reading earlier messages', 'Read earlier messages'],
   send_message: ['agent', 'Message an agent', 'Messaging an agent', 'Messaged an agent', args => first(args.message)],
   interrupt_agent: ['agent', 'Stop an agent', 'Stopping an agent', 'Stopped an agent'],
   list_agents: ['agent', 'Check on agents', 'Checking on agents', 'Checked on agents'],
@@ -196,6 +202,14 @@ const WORDS = new Map(Object.entries<Entry>({
   browser_scroll: ['web', 'Scroll the page', 'Scrolling the page', 'Scrolled the page'],
   browser_tabs: ['web', 'Check the browser tabs', 'Checking the browser tabs', 'Checked the browser tabs'],
   browser_take_screenshot: screenshot, computer_screenshot: screenshot, take_screenshot: screenshot,
+  device_list: ['system', 'Look for devices', 'Looking for devices', 'Looked for devices'],
+  device_screenshot: screenshot,
+  device_read_screen: ['system', 'Read the screen of', 'Reading the screen of', 'Read the screen of', args => first(args.device)],
+  device_tap: ['system', 'Tap on', 'Tapping on', 'Tapped on', args => first(args.device)],
+  device_swipe: ['system', 'Swipe on', 'Swiping on', 'Swiped on', args => first(args.device)],
+  device_type: ['system', 'Type on', 'Typing on', 'Typed on', args => first(args.device)],
+  device_press: ['system', 'Press', 'Pressing', 'Pressed', args => first(args.key)],
+  device_open_url: ['web', 'Open on a device', 'Opening on a device', 'Opened on a device', args => first(args.url)],
   browser_run_code_unsafe: ['web', 'Run a page script', 'Running a page script', 'Ran a page script'],
 }));
 
@@ -207,6 +221,48 @@ function connectorCall(name: string, args: Args, connector?: string): [server: s
   return connector ? [connector, name] : undefined;
 }
 
+const appOf = (args: Args) => first(args.app, args.appName, args.application, args.app_name);
+const onScreen = (args: Args) => { const app = appOf(args); return app ? `in ${app}` : 'on the screen'; };
+const click = (ask: string): Entry => ['tool', ask, `${ask}ing`, `${ask}ed`, onScreen];
+const press: Entry = ['tool', 'Press', 'Pressing', 'Pressed', args => first(args.key, args.keys, args.text)];
+const typing: Entry = ['tool', 'Type', 'Typing', 'Typed', args => appOf(args) ? onScreen(args) : 'text'];
+const drag: Entry = ['tool', 'Drag', 'Dragging', 'Dragged', onScreen];
+const apps: Entry = ['tool', 'Check the open apps', 'Checking the open apps', 'Checked the open apps'];
+const desktopAny: Entry = ['tool', 'Use the computer', 'Using the computer', 'Used the computer', args => appOf(args) ? onScreen(args) : ''];
+
+/** What an agent's own computer use does. The text it types is not repeated in a
+ * row, because it may be a password. */
+const DESKTOP = new Map(Object.entries<Entry>({
+  screenshot, get_screenshot: screenshot, zoom: ['image', 'Look closer', 'Looking closer', 'Looked closer', onScreen],
+  get_app_state: ['image', 'Look at', 'Looking at', 'Looked at', args => appOf(args) ?? 'the screen'],
+  click: click('Click'), left_click: click('Click'), double_click: click('Double-click'), triple_click: click('Triple-click'),
+  right_click: click('Right-click'), middle_click: click('Middle-click'), left_click_drag: drag, drag,
+  mouse_move: ['tool', 'Move the pointer', 'Moving the pointer', 'Moved the pointer'],
+  scroll: ['tool', 'Scroll', 'Scrolling', 'Scrolled', onScreen],
+  type: typing, type_text: typing, set_value: ['tool', 'Fill in a field', 'Filling in a field', 'Filled in a field', onScreen],
+  key: press, press_key: press, hold_key: press,
+  open_application: ['tool', 'Open', 'Opening', 'Opened', args => appOf(args) ?? 'an app'],
+  request_access: ['question', 'Ask to use', 'Asking to use', 'Asked to use', args => first(args.apps, list(args.apps, 'displayName')) ?? 'the computer'],
+  list_apps: apps, list_granted_applications: apps,
+  read_clipboard: ['tool', 'Read the clipboard', 'Reading the clipboard', 'Read the clipboard'],
+  write_clipboard: ['tool', 'Copy to the clipboard', 'Copying to the clipboard', 'Copied to the clipboard'],
+  switch_display: ['tool', 'Switch the display', 'Switching the display', 'Switched the display'],
+  wait: ['tool', 'Wait', 'Waiting', 'Waited'],
+  computer_batch: ['tool', 'Use the computer', 'Using the computer', 'Used the computer',
+    args => { const steps = Array.isArray(args.actions) ? args.actions.length : 0; return steps ? `for ${steps} ${steps === 1 ? 'step' : 'steps'}` : ''; }],
+}));
+
+/** A call that sees or controls the desktop. Claude and Codex have a server for it,
+ * others have one tool named `computer` with an action. */
+function desktopCall(name: string, args: Args, connector?: string): ToolWords | undefined {
+  const [server, tool] = connectorCall(name, args, connector) ?? [];
+  const own = name === 'computer' && typeof args.action === 'string';
+  if (!own && !/^(?:computer[-_ ]?use|cua(?:_repl)?)$/i.test(server ?? '') && !name.startsWith('cua_repl.')) return;
+  const input = args.arguments && typeof args.arguments === 'object' ? args.arguments as Args : args;
+  const [kind, ask, live, done, of] = DESKTOP.get(own ? args.action as string : tool ?? '') ?? desktopAny;
+  return { kind, ask, live, done, target: of?.(input) ?? '' };
+}
+
 /** The backend announces a deferred tool by the wrapper that calls it, and some
  * agents name a call with a sentence. */
 export function resolvedCall<T extends Args | undefined>(name: string, args: T): { name: string; args: T | Args } {
@@ -215,6 +271,9 @@ export function resolvedCall<T extends Args | undefined>(name: string, args: T):
 
 /** Only the wrapper. A record keeps what an agent sent, to be read with its result. */
 export function unwrappedCall<T extends Args | undefined>(name: string, args: T): { name: string; args: T | Args } {
+  // LM Code's own tools reach a connected agent through a server.
+  const [server, tool] = connectorCall(name, args ?? {}) ?? [];
+  if (server === 'lmcode' && tool) return { name: tool, args: args?.arguments && typeof args.arguments === 'object' ? args.arguments as Args : args };
   if (name !== 'tool_invoke' || typeof args?.name !== 'string') return { name, args };
   return { name: args.name, args: args.arguments && typeof args.arguments === 'object' ? args.arguments as Args : {} };
 }
@@ -245,6 +304,9 @@ export function describeTool(toolName: string, toolArgs: Args = {}, { root, chan
   const command = first(args.command, args.CommandLine);
   const native = name.replace(/^workspace_/, '');
   const kind = toolKindOf(name, args, { changes });
+
+  const desktop = desktopCall(name, args, connector);
+  if (desktop) return desktop;
 
   // A server's `read_file` reads a file like any other. A bare `search` could be
   // anything, so it is shown with the server that runs it.

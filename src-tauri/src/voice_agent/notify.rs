@@ -130,6 +130,14 @@ fn ensure_action_listener(app: AppHandle) {
     });
 }
 
+/// A notification for the interface, which knows what the person is looking at.
+#[tauri::command]
+pub fn show_notification(app: AppHandle, title: String, body: String, conversation_id: Option<String>, urgent: bool) {
+    let short = |text: String, limit: usize| text.chars().take(limit).collect::<String>();
+    let urgency = if urgent { NotifyUrgency::Urgent } else { NotifyUrgency::Normal };
+    send_notification(&app, short(title, 120), short(body, 400), conversation_id.filter(|id| id.len() <= 128), urgency);
+}
+
 /// Send a corner desktop notification. Clicking it opens LM Code to `conversation_id`.
 pub fn send_notification(
     app: &AppHandle,
@@ -138,6 +146,7 @@ pub fn send_notification(
     conversation_id: Option<String>,
     urgency: NotifyUrgency,
 ) {
+    crate::sharing::push::tell(app, &title, &body, conversation_id.as_deref(), urgency == NotifyUrgency::Urgent);
     #[cfg(target_os = "linux")]
     {
         let app_clone = app.clone();

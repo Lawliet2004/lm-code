@@ -6,6 +6,7 @@ import {
   type SavedSearch, type SearchFilters as Filters,
 } from '../lib/savedSearches';
 import type { Hit, Project } from '../lib/types';
+import { OptionSelect } from './ui/OptionSelect';
 
 export function highlightMatch(text: string, pattern: RegExp | null) {
   const match = pattern?.exec(text);
@@ -27,32 +28,32 @@ export function SearchFilters({ filters, onChange, projects, models }: {
   const byDate = !inWindow && (Boolean(filters.since) || pickingDate);
   return <>
     <div className="history-filters">
-      <select aria-label="Search project" value={filters.project} onChange={e => set({ project: e.target.value })}>
+      <OptionSelect label="Search project" value={filters.project} onChange={e => set({ project: e })}>
         <option value="">All projects</option>
         {!known(filters.project, projects.map(p => p.id)) && <option value={filters.project}>Removed project</option>}
         {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-      </select>
-      <select aria-label="Message type" value={filters.role} onChange={e => set({ role: e.target.value })}>
+      </OptionSelect>
+      <OptionSelect label="Message type" value={filters.role} onChange={e => set({ role: e })}>
         <option value="">All messages</option>
         {Object.entries(ROLE_NAMES).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
-      </select>
+      </OptionSelect>
     </div>
     <details className="history-advanced">
       <summary>More filters{filters.since || filters.model ? ' · Active' : ''}</summary>
-      <label>Thread model<select value={filters.model} onChange={e => set({ model: e.target.value })}>
+      <label className="history-filter-row"><span>Thread model</span><OptionSelect label="Thread model" value={filters.model} onChange={e => set({ model: e })}>
         <option value="">All models</option>
         {!known(filters.model, models) && <option value={filters.model}>{filters.model}</option>}
         {models.map(id => <option key={id} value={id}>{id}</option>)}
-      </select></label>
-      <label>Updated<select value={byDate ? DATE : filters.since} onChange={e => {
-        const { value } = e.target;
+      </OptionSelect></label>
+      <label className="history-filter-row"><span>Updated</span><OptionSelect label="Updated" value={byDate ? DATE : filters.since} onChange={e => {
+        const value = e;
         setPickingDate(value === DATE);
         set({ since: value === DATE ? '' : value });
       }}>
         <option value="">Any time</option>
         {SINCE_WINDOWS.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
         <option value={DATE}>Since a date…</option>
-      </select></label>
+      </OptionSelect></label>
       {byDate && <label>Updated since<input type="date" value={filters.since} onChange={e => set({ since: e.target.value })} /></label>}
       <button type="button" className="secondary" disabled={!hasFilters(filters)} onClick={() => { setPickingDate(false); onChange(NO_FILTERS); }}>Reset search filters</button>
     </details>

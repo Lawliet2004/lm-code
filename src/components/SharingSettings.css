@@ -1,0 +1,37 @@
+.sharing-addresses { margin: 0; padding: 6px 0; border-top: 1px solid var(--border); list-style: none; }
+.sharing-addresses > li { display: flex; align-items: center; gap: 12px; padding: 5px 12px 5px 18px; font-size: 12.5px; }
+.sharing-addresses code { min-width: 0; color: var(--text); font: 12px var(--font-mono); overflow-wrap: anywhere; }
+.sharing-addresses span { margin-inline-start: auto; color: var(--secondary); }
+.sharing-addresses span:is([data-kind="tailscale"], [data-kind="https"]) { color: var(--diff-add-fg); }
+.settings-page .preference-group > .sharing-make { justify-content: space-between; }
+.sharing-make > span { color: var(--diff-add-fg); font-size: 13px; }
+.sharing-make .primary { display: inline-flex; align-items: center; gap: 7px; }
+.sharing-link { display: flex; gap: 22px; padding: 18px; }
+.sharing-link > svg { flex: none; width: 196px; height: 196px; border-radius: 12px; }
+/* Cameras need dark on light, in every theme. */
+.qr-light { fill: #ffffff; }
+.qr-dark { fill: #10131a; }
+.sharing-link > div { display: grid; align-content: start; justify-items: start; gap: 9px; min-width: 0; flex: 1; font-size: 12.5px; }
+.sharing-link strong { color: var(--text); font-size: 13.5px; font-weight: 600; }
+.sharing-link p { margin: 0; color: var(--secondary); line-height: 1.55; }
+.sharing-link label { display: inline-flex; align-items: center; gap: 9px; color: var(--secondary); }
+.sharing-copy { display: flex; align-items: center; gap: 4px; width: 100%; }
+.settings-modal .settings-page .sharing-copy > input[type] { flex: 1; min-width: 0; height: 32px; min-height: 0; padding: 0 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--overlay); font: 400 12px var(--font-mono); }
+.sharing-notes { display: grid; gap: 7px; margin: 0; padding: 0 0 0 18px; color: var(--secondary); font-size: 12.5px; line-height: 1.55; }
+@container (max-width: 600px) { .sharing-link { flex-direction: column; } }
+.sharing-make > span[data-bad] { color: var(--error); }
+.sharing-topic { display: flex; align-items: center; gap: 8px; width: 100%; }
+.sharing-topic > .ui-text { flex: 1; min-width: 0; }
+.sharing-topic .secondary { display: inline-flex; flex: none; align-items: center; gap: 6px; }
+
+.sharing-app { display: grid; gap: 10px; padding: 14px 18px; border-top: 1px solid var(--settings-line, var(--border)); }
+.sharing-app:first-child { border-top: 0; }
+.sharing-app strong { font-size: 13px; font-weight: 600; }
+.sharing-app p { margin: 0; color: var(--secondary); font-size: 12.5px; }
+.sharing-app > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 5px 8px; }
+.sharing-app > div > span { grid-column: 1 / -1; color: var(--secondary); font-size: 12px; }
+.sharing-app pre { max-height: 190px; margin: 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--input); font: 12px/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.sharing-app > button { justify-self: end; }
+.settings-page .preference-group > .sharing-app-new { flex-direction: row; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
+.settings-modal .settings-page .sharing-app-new > input { flex: 1 1 180px; width: auto; min-width: 0; }
+.sharing-app-new > button { display: inline-flex; align-items: center; gap: 6px; }

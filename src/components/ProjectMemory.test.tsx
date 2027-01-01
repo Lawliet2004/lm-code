@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { api, type FactRecord, type NoteFolder } from '../lib/api';
@@ -73,7 +73,9 @@ it('writes a note only after its preview is confirmed', async () => {
   render(<MemorySettings root="/project" disabled={false} nativeAvailable />);
   await user.click(await screen.findByRole('button', { name: 'Export' }));
   // Only folders that allow exports are offered.
-  expect(within(screen.getByLabelText('Folder')).getAllByRole('option')).toHaveLength(1);
+  await user.click(screen.getByRole('combobox', { name: 'Folder' }));
+  expect(screen.getAllByRole('option')).toHaveLength(1);
+  await user.keyboard('{Escape}');
   await user.click(screen.getByRole('button', { name: 'Preview note' }));
   expect(await screen.findByText('# Fact a')).toBeVisible();
   expect(api.retrievalExportNote).toHaveBeenLastCalledWith('/project', 'f2', 'a', 'Fact a');
@@ -127,9 +129,10 @@ it('shares nothing until one choice is made for one provider', async () => {
     { id: 'cloud', name: 'Cloud', baseUrl: 'https://api.example', local: false, shares: none },
   ]);
   render(<SearchSharing root="/project" />);
-  await user.selectOptions(await screen.findByRole('combobox'), 'cloud');
+  await user.click(await screen.findByRole('combobox', { name: 'Provider' }));
+  await user.click(screen.getByRole('option', { name: 'Cloud' }));
   expect(screen.getByText(/Excerpts leave this device/)).toBeVisible();
-  screen.getAllByRole('checkbox').forEach(box => expect(box).not.toBeChecked());
-  await user.click(screen.getByRole('checkbox', { name: /^Notes/ }));
+  screen.getAllByRole('switch').forEach(box => expect(box).not.toBeChecked());
+  await user.click(screen.getByRole('switch', { name: 'Notes' }));
   expect(api.retrievalConfigure).toHaveBeenCalledExactlyOnceWith('/project', 'cloud', { ...none, notes: true });
 });

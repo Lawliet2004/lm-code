@@ -1,3 +1,4 @@
+import { formatDateTime } from './clock';
 /** Sidebar preferences kept on this device, and the text formats its rows share. */
 
 export function readCollapsedFolders(): Record<string, boolean> {
@@ -55,11 +56,4 @@ export function formatRelativeTime(timestamp: number, now: number): string {
   return `${months}mo`;
 }
 
-const SIDEBAR_LOCALE_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' });
-export function formatSidebarTooltipDate(ts: number): string {
-  try {
-    return SIDEBAR_LOCALE_FORMAT.format(ts);
-  } catch {
-    return new Date(ts).toLocaleString();
-  }
-}
+export const formatSidebarTooltipDate = formatDateTime;

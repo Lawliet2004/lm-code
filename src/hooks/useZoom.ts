@@ -10,9 +10,9 @@ import {
   nextZoomOut,
   normalizeWheelDeltaY,
   saveZoom,
-  zoomActionFromKeyEvent,
   ZOOM_STORAGE_KEY,
 } from '../lib/zoom';
+import { useCommands } from './useKeybindings';
 
 const WHEEL_IDLE_RESET_MS = 180;
 const DISCRETE_WHEEL_DELTA_PX = 25;
@@ -66,18 +66,8 @@ export function useZoom({ nativeAvailable }: { nativeAvailable: boolean }) {
   }, []);
 
   useEffect(() => {
-    // In browser preview mode, let the host browser handle native Ctrl/Cmd zoom shortcuts and Ctrl+wheel.
+    // In browser preview mode, let the host browser handle Ctrl+wheel.
     if (!nativeAvailable) return;
-
-    function onKeyDown(event: KeyboardEvent) {
-      const action = zoomActionFromKeyEvent(event);
-      if (!action) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (action === 'in') zoomIn();
-      else if (action === 'out') zoomOut();
-      else resetZoom();
-    }
 
     let wheelAccum = 0;
     let lastEventTime = 0;
@@ -123,13 +113,18 @@ export function useZoom({ nativeAvailable }: { nativeAvailable: boolean }) {
       }
     }
 
-    window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('wheel', onWheel, { passive: false });
     return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('wheel', onWheel);
     };
   }, [nativeAvailable, zoomIn, zoomOut, resetZoom]);
+
+  // In a browser the browser itself zooms.
+  useCommands({
+    'zoom.in': () => nativeAvailable && (zoomIn(), true),
+    'zoom.out': () => nativeAvailable && (zoomOut(), true),
+    'zoom.reset': () => nativeAvailable && (resetZoom(), true),
+  });
 
   return {
     zoom,

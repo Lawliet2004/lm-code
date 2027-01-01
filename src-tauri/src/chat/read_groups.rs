@@ -287,7 +287,7 @@ pub(super) async fn prefetch_read_group(
                                     run_id: run.id.clone(),
                                     step_id: step_id.to_string(),
                                     access_mode: plan.access_mode,
-                                    depth: 0,
+                                    depth: state.database().and_then(|store| crate::delegation::depth(&store, conversation_id)).unwrap_or(0),
                                     preset_id: plan.preset.id.clone(),
                                     inherit_tools: &plan.tools,
                                     emit,

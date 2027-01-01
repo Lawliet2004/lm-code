@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react';
+import { choose } from '../test/choose';
 import { expect, it, vi } from 'vitest';
 import { api } from '../lib/api';
 import type { ProviderHub } from '../hooks/useProviderHub';
@@ -61,7 +62,7 @@ it('loads issues from the selected project and filters by label and search', asy
   render(<GitHubSettings projects={[]} root="/repo" pulls={false} />);
   expect(await screen.findByText('Search tools')).toBeVisible();
   expect(api.workspaceGitAction).toHaveBeenCalledWith('/repo', { action: 'ghIssues' });
-  fireEvent.change(screen.getByLabelText('Filter by label'), { target: { value: 'bug' } });
+  choose('Filter by label', 'bug');
   expect(screen.queryByText('Other')).toBeNull();
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'absent' } });
   expect(await screen.findByText('Nothing matches')).toBeVisible();

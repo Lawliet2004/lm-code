@@ -112,6 +112,6 @@ describe('Chat @ file prioritization UI', () => {
     render(<Chat {...baseProps} />);
     const textbox = screen.getByRole('textbox', { name: 'Message' });
     fireEvent.change(textbox, { target: { value: '@' } });
-    expect(screen.getByText('Open a project folder to mention workspace files with @.')).toBeInTheDocument();
+    expect(screen.getByText('Open a project folder to mention its files with @.')).toBeInTheDocument();
   });
 });

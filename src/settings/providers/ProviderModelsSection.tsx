@@ -1,3 +1,4 @@
+import { OptionSelect } from '../../components/ui/OptionSelect';
 import { Eye, EyeOff, RefreshCw, Star } from 'lucide-react';
 import { EFFORT_LABELS } from '../../lib/providerHub';
 import type {
@@ -146,16 +147,16 @@ export function ProviderModelsSection({
         label="Default reasoning effort"
         description="Applied when this provider runs a model with configurable reasoning."
         control={
-          <select
+          <OptionSelect
             id={`ph-effort-${instance.id}`}
-            aria-label={`${instance.displayName} reasoning effort`}
+            label={`${instance.displayName} reasoning effort`}
             value={instance.reasoningEffort}
             disabled={saving}
-            onChange={e => onSelectEffort(e.target.value as HarnessReasoningEffort)}
+            onChange={level => onSelectEffort(level as HarnessReasoningEffort)}
           >
             <option value="">Model default</option>
             {efforts.map(level => <option key={level} value={level}>{EFFORT_LABELS[level] ?? level}</option>)}
-          </select>
+          </OptionSelect>
         }
       />}
     </SettingsDetailSection>
