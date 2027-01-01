@@ -522,7 +522,8 @@ pub async fn watch_metadata(app: &AppHandle, view: &Webview, label: &str) -> Res
         .map_err(|_| "Could not attach browser metadata watchers.".to_string())?
 }
 
-pub async fn screenshot(view: &Webview) -> Result<String, String> {
+/// Takes a picture of what the page shows and hands it to `finish`.
+async fn snapshot<T: Send + 'static>(view: &Webview, finish: impl FnOnce(cairo::ImageSurface) -> Result<T, String> + Send + 'static) -> Result<T, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     view.with_webview(move |platform| {
         let webview = platform.inner();
@@ -538,7 +539,7 @@ pub async fn screenshot(view: &Webview) -> Result<String, String> {
                     let surface = res.map_err(|e| format!("Could not capture screenshot: {e}"))?;
                     let px_w = width.saturating_mul(scale).min(4096);
                     let px_h = height.saturating_mul(scale).min(4096);
-                    let mut img = cairo::ImageSurface::create(cairo::Format::ARgb32, px_w, px_h)
+                    let img = cairo::ImageSurface::create(cairo::Format::ARgb32, px_w, px_h)
                         .map_err(|e| format!("Could not allocate screenshot buffer: {e}"))?;
                     {
                         let ctx = cairo::Context::new(&img)
@@ -549,15 +550,7 @@ pub async fn screenshot(view: &Webview) -> Result<String, String> {
                         ctx.paint()
                             .map_err(|e| format!("Could not render screenshot: {e}"))?;
                     }
-                    encode_image_surface_png(&mut img, MAX_SCREENSHOT_BYTES).map_err(|e| {
-                        if e.contains("maximum size") {
-                            "Screenshot is too large to attach.".to_string()
-                        } else if e.contains("empty") {
-                            "Captured screenshot was empty.".to_string()
-                        } else {
-                            format!("Could not capture screenshot: {e}")
-                        }
-                    })
+                    finish(img)
                 })();
                 let _ = tx.send(encoded);
             },
@@ -566,4 +559,31 @@ pub async fn screenshot(view: &Webview) -> Result<String, String> {
     .map_err(|e| e.to_string())?;
     rx.await
         .map_err(|_| "Screenshot capture was cancelled.".to_string())?
+}
+
+pub async fn screenshot(view: &Webview) -> Result<String, String> {
+    snapshot(view, |mut img| {
+        encode_image_surface_png(&mut img, MAX_SCREENSHOT_BYTES).map_err(|e| {
+            if e.contains("maximum size") {
+                "Screenshot is too large to attach.".to_string()
+            } else if e.contains("empty") {
+                "Captured screenshot was empty.".to_string()
+            } else {
+                format!("Could not capture screenshot: {e}")
+            }
+        })
+    })
+    .await
+}
+
+/// The same picture as plain pixels, which is quick enough for a video.
+pub async fn frame(view: &Webview) -> Result<super::Frame, String> {
+    snapshot(view, |mut img| {
+        let (width, height, stride) = (img.width() as usize, img.height() as usize, img.stride() as usize);
+        img.flush();
+        let data = img.data().map_err(|e| format!("Could not read the picture: {e}"))?;
+        let pixels = if stride == width * 4 { data.to_vec() } else { data.chunks(stride).flat_map(|row| &row[..width * 4]).copied().collect() };
+        Ok(super::Frame { width, height, pixels })
+    })
+    .await
 }

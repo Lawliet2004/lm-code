@@ -21,3 +21,5 @@
 .memory-dialog { width: min(90vw, 520px); }
 .memory-dialog form { display: grid; gap: 12px; }
 .memory-dialog textarea { padding: 8px; font: inherit; color: var(--text); background: var(--background); border: 1px solid var(--border); border-radius: 6px; resize: vertical; }
+.memory-retired { display: inline-flex; flex: none; align-items: center; gap: 9px; color: var(--secondary); font-size: 12.5px; white-space: nowrap; }
+.memory-folder { display: inline-flex; align-items: center; gap: 9px; }

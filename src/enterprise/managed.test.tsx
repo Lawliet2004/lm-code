@@ -42,7 +42,7 @@ describe('personal use', () => {
     const { container } = render(<><ManagedBadge onOpen={vi.fn()} /><ManagedNotice page="security" /></>);
     expect(container).toBeEmptyDOMElement();
     render(<><SettingsNavigation page="general" onPage={vi.fn()} />
-      <ApprovalSegmented value="ask" onChange={vi.fn()} name="mode" labelledBy="x" />
+      <ApprovalSegmented value="ask" onChange={vi.fn()} name="mode" label="x" />
       <PermissionSelector accessMode="ask" onAccessModeChange={vi.fn()} /></>);
     expect(screen.getByRole('button', { name: 'Settings: Organization' })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Settings: Managed policies' })).toBeNull();
@@ -81,8 +81,8 @@ describe('managed use', () => {
   it('locks modes above the ceiling with an explanation', async () => {
     await use(managedStatus({ limits: { access: 'autoApproveReads', tools: { shell: { effect: 'deny', message: 'Shell is blocked.' } } } as never }));
     const change = vi.fn();
-    render(<><ApprovalSegmented value="ask" onChange={change} name="mode" labelledBy="x" /><PermissionSelector accessMode="ask" onAccessModeChange={change} />
-      <ManagedNotice page="bash" /><ManagedBadge onOpen={vi.fn()} /></>);
+    render(<><ApprovalSegmented value="ask" onChange={change} name="mode" label="x" /><PermissionSelector accessMode="ask" onAccessModeChange={change} />
+      <ManagedNotice page="execution" /><ManagedBadge onOpen={vi.fn()} /></>);
     expect(screen.getByRole('radio', { name: /Full access\. Managed by Acme/ })).toBeDisabled();
     expect(screen.getByRole('radio', { name: 'Auto-approve reads' })).toBeEnabled();
     await userEvent.click(screen.getByRole('button', { name: /^Permission mode/ }));
@@ -103,7 +103,7 @@ describe('managed use', () => {
     }
     expect(screen.getByRole('button', { name: 'Settings: Policy synchronization' })).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('button', { name: /AI use is blocked/ })).toBeVisible();
-    expect(pageLocks(blocked, 'bash')).toEqual(['The policy signature is not valid.']);
+    expect(pageLocks(blocked, 'execution')).toEqual(['The policy signature is not valid.']);
   });
 
   it('treats closing a question as no', async () => {

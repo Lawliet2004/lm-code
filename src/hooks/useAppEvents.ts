@@ -15,6 +15,7 @@ interface AppEventActions {
   openThread: (id: string, messageId?: string) => void;
   /** Scrolls this thread window to one of its messages. */
   revealMessage: (messageId: string) => void;
+  updateReady: (version: string) => void;
   restoreAttachments: (id: string, edited: { conversationId: string; messageId: string }) => void;
 }
 
@@ -42,13 +43,20 @@ export function useAppEvents(actions: AppEventActions) {
     }
     if (api.onScheduler) {
       let revision=0;
-      void api.onScheduler(()=>{
+      const refresh = ()=>{
         const request=++revision;
         void Promise.all([api.bootstrap(),api.workspaceIndex()]).then(([next,index])=>{
           if (!disposed && revision===request){latest.current.setData(normalizeBootstrap(next));latest.current.setWorkspaceIndex(index);}
         }).catch(()=>{});
-      },e=>{if(!disposed)latest.current.setError(e);}).then(stop=>{if(disposed)stop();else cleanups.push(stop);}).catch(()=>{});
+      };
+      void api.onScheduler(refresh,e=>{if(!disposed)latest.current.setError(e);}).then(stop=>{if(disposed)stop();else cleanups.push(stop);}).catch(()=>{});
+      // A paired device can start threads too.
+      if (api.onThreadsChanged) void api.onThreadsChanged(refresh).then(stop=>{if(disposed)stop();else cleanups.push(stop);}).catch(()=>{});
+      // The daily tidying may have moved threads to Trash.
+      if (api.onMaintenanceDone) void api.onMaintenanceDone(refresh).then(stop=>{if(disposed)stop();else cleanups.push(stop);}).catch(()=>{});
     }
+    if (api.onUpdateAvailable) void api.onUpdateAvailable(view => { if (!disposed && view.update) latest.current.updateReady(view.update.version); })
+      .then(stop => { if (disposed) stop(); else cleanups.push(stop); }).catch(() => {});
     if (typeof api.onVoiceAgentUpdated === 'function') {
       void api.onVoiceAgentUpdated(update => {
         if (disposed) return;

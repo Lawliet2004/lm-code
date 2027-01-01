@@ -243,6 +243,17 @@ struct MetaWake {
     exited: bool,
 }
 
+/// Folders with an open terminal, so nothing removes them.
+pub(crate) fn folders(state: &crate::AppState) -> Vec<std::path::PathBuf> {
+    let Ok(sessions) = state.pty_sessions.lock() else { return Vec::new() };
+    sessions
+        .values()
+        .filter(|session| session.exit_code.lock().is_ok_and(|code| code.is_none()))
+        .filter_map(|session| session.meta.lock().ok()?.current.cwd.clone())
+        .map(std::path::PathBuf::from)
+        .collect()
+}
+
 pub struct PtySession {
     id: String,
     // MasterPty is Send but not Sync; the mutex makes the session shareable.

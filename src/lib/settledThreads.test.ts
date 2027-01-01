@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { isSettled, isSnoozed, morningAfter, settleMeta } from './settledThreads';
+import { isSettled, isSnoozed, settleMeta } from './settledThreads';
 
 const day = 86_400_000;
 const now = 100 * day;
@@ -35,5 +35,4 @@ it('wakes on later activity or the deadline and avoids settling on return', () =
   expect(isSnoozed(conversation, sleeping, sleeping.snoozedUntil)).toBe(false);
   expect(isSettled(conversation, sleeping, auto, sleeping.snoozedUntil)).toBe(false);
   expect(isSnoozed(conversation, settleMeta(sleeping, true, now), now)).toBe(false);
-  expect(new Date(morningAfter(new Date(2026, 11, 31, 23, 59).getTime(), 1))).toEqual(new Date(2027, 0, 1, 9));
 });

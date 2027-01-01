@@ -580,10 +580,11 @@
 }
 
 .history-filters { display: flex; gap: 6px; padding: 4px 8px 10px; }
+.history-filters > .ui-select { flex: 1 1 auto; min-width: 0; height: 30px; padding: 0 7px 0 9px; gap: 4px; font-size: 12.5px; }
 .history-advanced { padding: 0 8px 10px; }
 .history-advanced summary { cursor: pointer; }
 .history-advanced label { display: grid; gap: 4px; margin: 8px 0; }
-.history-advanced input, .history-advanced select, .history-filters select { flex: 1; min-width: 0; color: var(--text); background: var(--elevated); border: 1px solid var(--border); border-radius: 6px; padding: 5px; font: inherit; }
+.history-advanced input, .history-advanced select, .history-filters select { flex: 1; min-width: 0; color: var(--text); background-color: var(--elevated); border: 1px solid var(--border); border-radius: 6px; padding: 5px; font: inherit; }
 .saved-searches { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 2px 8px 6px; }
 .saved-search { display: inline-flex; align-items: center; max-width: 100%; border: 1px solid var(--border); border-radius: var(--radius-pill); }
 .saved-search > button:first-child, .saved-search-add {
@@ -616,3 +617,40 @@
 .thread-snooze-options input { width: 100%; margin: 5px 0; font-size: 13px; }
 .thread-snooze-options form button { justify-content: center; color: var(--accent); }
 .thread-snooze-options p { color: var(--error); font-size: 12px; margin: 4px 0; }
+
+/* While Ctrl or ⌘ is held, rows show the number that opens them. */
+.codex-chat-item[data-jump]::after {
+  content: attr(data-jump);
+  position: absolute;
+  top: 8px;
+  right: 9px;
+  display: grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: var(--text);
+  color: var(--surface);
+  font: 600 11px/1 var(--font-ui);
+  pointer-events: none;
+}
+.codex-chat-item[data-jump] :is(.codex-chat-trailing, .thread-state) { visibility: hidden; }
+
+/* Picking several threads. */
+.thread-pick {
+  flex: none; position: relative; width: 16px; height: 16px;
+  border: 1.5px solid var(--border-strong); border-radius: 50%; background: var(--elevated);
+}
+.thread-pick[data-on] { border-color: var(--accent); background: var(--accent); }
+.thread-pick[data-on]::after {
+  content: ''; position: absolute; left: 4px; top: 1.5px; width: 4px; height: 7px;
+  border: solid var(--surface); border-width: 0 1.75px 1.75px 0; transform: rotate(45deg);
+}
+.codex-chat-item.is-picked, .codex-chat-item.is-picked:hover { background: var(--sidebar-selection); }
+.thread-selection {
+  display: flex; align-items: center; margin: 0 10px 8px; padding: 3px 3px 3px 10px;
+  border: 1px solid var(--border); border-radius: 9px; background: var(--elevated); box-shadow: var(--shadow-sm);
+}
+.thread-selection strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 550; }
+.codex-sidebar .thread-selection .icon-button { width: 26px; height: 26px; }
+.codex-sidebar .thread-selection .icon-button:hover { background: var(--hover); color: var(--text); }

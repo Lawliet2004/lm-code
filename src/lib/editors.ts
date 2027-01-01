@@ -5,14 +5,6 @@ import type { DetectedEditor } from './types';
 export const PREFERRED_EDITOR_STORAGE_KEY = 'lmcode.preferredEditor.v1';
 const PREFERRED_EDITOR_EVENT = 'lmcode-preferred-editor-change';
 
-export function editorShortcutLabel(): string {
-  if (typeof navigator !== 'undefined') {
-    const platform = `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`;
-    if (/mac|darwin/i.test(platform)) return '⌘O';
-  }
-  return 'Ctrl+O';
-}
-
 export function loadPreferredEditorId(): string | null {
   try {
     const raw = window.localStorage.getItem(PREFERRED_EDITOR_STORAGE_KEY);
@@ -134,4 +126,11 @@ export function useDetectedEditors(active: boolean) {
   }, []);
 
   return { editors, primaryEditor, selectPreferredEditor, refresh };
+}
+
+/** Opens a file in the editor the person uses. `false` when there is none, or it does not start. */
+export async function openedInEditor(path: string, root?: string): Promise<boolean> {
+  const editor = resolvePrimaryEditor(await fetchDetectedEditors(false), loadPreferredEditorId());
+  if (!editor) return false;
+  try { await api.openInEditor(editor.id, path, root); return true; } catch { return false; }
 }

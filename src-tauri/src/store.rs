@@ -255,6 +255,7 @@ fn validate_tool_selection(
             "__execution" => 1,
             "__daytona" => 1,
             "__browser" => crate::automation::BROWSER_TOOL_COUNT,
+            "__device" => crate::devices::agent::TOOL_COUNT,
             "__computer" => crate::automation::COMPUTER_TOOL_COUNT,
             // A connected service or server as a whole. Its tools are only
             // known while it is connected, so the turn counts them.
@@ -264,7 +265,7 @@ fn validate_tool_selection(
     }
     if count > crate::tool_discovery::MAX_CATALOG {
         return Err(
-            "At most4096 tools can be selected; tool discovery keeps each request bounded.".into(),
+            "At most 4096 tools can be selected; tool discovery keeps each request bounded.".into(),
         );
     }
     let mut seen = std::collections::HashSet::new();
@@ -1601,6 +1602,24 @@ impl Store {
             })
             .transpose()
     }
+    /// What a thread starts with when the window does not make it. The same as
+    /// there: the last selection, and files and commands once it has a folder.
+    pub fn new_thread_tools(&self, has_folder: bool) -> Result<ConversationTools> {
+        let last = self.remembered_tools()?.unwrap_or(RememberedTools {
+            access_mode: crate::permissions::AccessMode::FullAccess,
+            ..Default::default()
+        });
+        let mut sources = last.sources;
+        sources.retain(|source| source != "__workspace" && source != "__execution");
+        if has_folder {
+            sources.extend(["__workspace".to_string(), "__execution".to_string()]);
+        }
+        Ok(ConversationTools {
+            access_mode: last.access_mode,
+            sources,
+            tools: last.tools,
+        })
+    }
     pub fn save_remembered_tools(&self, tools: &RememberedTools) -> Result<()> {
         tools.validate()?;
         self.save_setting(REMEMBERED_TOOLS_KEY, tools)
@@ -2221,6 +2240,21 @@ impl Store {
         )?;
         tx.commit().map_err(db_error)?;
         Ok(message)
+    }
+
+    /// Messages of another computer, in their order: role, text, reasoning, status, time and error.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn bring_messages(&self, conversation_id: &str, all: &[(&str, &str, &str, &str, i64, Option<&str>)]) -> Result<()> {
+        let tx = self.connection.unchecked_transaction().map_err(db_error)?;
+        let now = now();
+        let mut last = 0;
+        for (role, content, reasoning, status, at, error) in all {
+            // Times only have to be in order. A clock that is ahead must not hide the next message.
+            last = (*at).clamp(last + 1, now.max(last + 1));
+            let row = self.insert_message_row(conversation_id, role, content, status, last)?;
+            tx.execute("UPDATE messages SET reasoning=?2,error=?3 WHERE id=?1", params![row.id, reasoning, error]).map_err(db_error)?;
+        }
+        tx.commit().map_err(db_error)
     }
 
     pub(crate) fn insert_message_row(
@@ -3493,6 +3527,20 @@ mod tests {
             assert_eq!(recorded.approval_ms, Some(300.0));
             assert_eq!(recorded.rounds[0].usage.output_tokens, Some(123));
         }
+    }
+    #[test]
+    fn a_new_thread_starts_with_the_last_tools_and_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("db")).unwrap();
+        // The window starts with full access until something else was chosen.
+        let first = store.new_thread_tools(true).unwrap();
+        assert_eq!(first.access_mode, crate::permissions::AccessMode::FullAccess);
+        assert_eq!(first.sources, ["__workspace", "__execution"]);
+        let last = RememberedTools { access_mode: crate::permissions::AccessMode::Ask, sources: vec!["__execution".into(), "github".into()], tools: vec![] };
+        store.save_remembered_tools(&last).unwrap();
+        let without = store.new_thread_tools(false).unwrap();
+        assert_eq!((without.access_mode, without.sources), (crate::permissions::AccessMode::Ask, vec!["github".to_string()]));
+        assert_eq!(store.new_thread_tools(true).unwrap().sources, ["github", "__workspace", "__execution"]);
     }
     #[test]
     fn conversation_tools_are_isolated_durable_and_deleted_with_chat() {

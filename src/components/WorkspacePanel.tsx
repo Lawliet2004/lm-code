@@ -1,3 +1,6 @@
+import { appSettings } from '../lib/appSettings';
+import { labelFor, useOverrides, withShortcut } from '../lib/keybindings';
+import { useCommands } from '../hooks/useKeybindings';
 import { windowThread } from '../lib/threadWindow';
 import type { TurnReviewData } from './TurnReview';
 import type { PeekRequest } from './FilePeek';
@@ -7,11 +10,12 @@ import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useMemo,
 import { createPortal } from 'react-dom';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { ChevronLeft, ChevronRight, CodeXml, File, FileDiff, Files, FileText, FolderOpen, FolderTree, Globe, Images, Maximize2, MessagesSquare, Minimize2, PanelBottom, PanelRight, Plus, SquareTerminal, Trash2, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, CodeXml, Copy, File, FileDiff, Files, FileText, FolderOpen, FolderTree, Globe, Images, Maximize2, MessagesSquare, Minimize2, PanelBottom, PanelRight, Plus, RotateCcw, Smartphone, SquareTerminal, Trash2, X } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 import { prefersReducedMotion } from '../lib/appearance';
 import type { EditorMutation } from '../lib/api';
 import { classifyExternalLink, isPdfPath, type ExternalLinkKind } from '../lib/sidebarLinks';
+import { openedOutside } from '../lib/openLink';
 import { shouldOpenInUniversalViewer } from '../lib/fileRegistry';
 import {
   browserOriginKey,
@@ -29,18 +33,22 @@ import { discardEditorCopy, moveEditorCopies, recoveryFiles } from '../lib/edito
 import { browserTabTooltip, makeTab, readPanelDock, readPanelSize, type TabKind, type WorkspaceTab } from '../lib/workspaceTabs';
 import { browserIconForKind, BrowserTabIcon } from './BrowserTabIcon';
 import { FileTypeIcon } from './FileTypeIcon';
-import { FloatingBrowserPreview } from './FloatingBrowserPreview';
 import { BrowserPanel } from './LazyBrowserPanel';
 import { Section } from './Section';
-import { WorkspaceTree } from './EditorTree';
 import type { TreeAction } from './EditorTree';
+import { onDemand } from '../lib/onDemand';
 import type { EditorHandle } from './FileEditor';
+import { menuKeys, Popover } from './ui/Popover';
 import { WorkspaceDialog } from './WorkspaceDialog';
 import type { DialogOptions, DialogResult } from './WorkspaceDialog';
 import type { SideChatContext, SideChatHandle } from './SideChatPanel';
 
+export const treeCode = onDemand(() => import('./EditorTree'));
+const WorkspaceTree = treeCode.component('WorkspaceTree');
+const DevicePanel = lazy(() => import('./DevicePanel').then(m => ({ default: m.DevicePanel })));
 const MediaLibrary = lazy(() => import('./media/MediaLibrary').then(m => ({ default: m.MediaLibrary })));
 const TerminalPanel = lazy(() => import('./TerminalPanel').then(m => ({ default: m.TerminalPanel })));
+const FloatingBrowserPreview = lazy(() => import('./FloatingBrowserPreview').then(m => ({ default: m.FloatingBrowserPreview })));
 const FilePeek = lazy(() => import('./FilePeek').then(m => ({ default: m.FilePeek })));
 const FileEditor = lazy(() => import('./FileEditor').then(m => ({ default: m.FileEditor })));
 const ReviewPanel = lazy(() => import('./ReviewPanel').then(m => ({ default: m.ReviewPanel })));
@@ -94,12 +102,13 @@ export type WorkspacePanelRequest =
   | { kind: 'browser'; seq: number; url: string; title?: string; linkKind?: ExternalLinkKind; reuse?: boolean }
   | { kind: 'document'; seq: number; doc: SidebarDocumentPayload };
 const LAUNCHERS = [
-  { kind: 'browser', label: 'Browser', icon: Globe, key: 'B', shortcut: 'Ctrl+T' },
-  { kind: 'terminal', label: 'Terminal', icon: SquareTerminal, key: 'T', shortcut: 'Ctrl+`' },
-  { kind: 'files', label: 'Files', icon: Files, key: 'F', shortcut: 'Ctrl+P' },
-  { kind: 'media', label: 'Media', icon: Images, key: 'M', shortcut: 'Ctrl+Shift+M' },
-  { kind: 'review', label: 'Diff', icon: FileDiff, key: 'D', shortcut: 'Ctrl+Shift+G' },
-  { kind: 'sidechat', label: 'Side chat', icon: MessagesSquare, key: 'S', shortcut: 'Ctrl+Shift+S' },
+  { kind: 'browser', label: 'Browser', icon: Globe, key: 'B', command: 'panel.browser' },
+  { kind: 'terminal', label: 'Terminal', icon: SquareTerminal, key: 'T', command: 'panel.terminal' },
+  { kind: 'files', label: 'Files', icon: Files, key: 'F', command: 'panel.files' },
+  { kind: 'media', label: 'Media', icon: Images, key: 'M', command: 'panel.media' },
+  { kind: 'device', label: 'Device', icon: Smartphone, key: 'P', command: 'panel.device' },
+  { kind: 'review', label: 'Diff', icon: FileDiff, key: 'D', command: 'panel.review' },
+  { kind: 'sidechat', label: 'Side chat', icon: MessagesSquare, key: 'S', command: 'panel.sidechat' },
 ] as const;
 const SINGLETONS = new Set<TabKind>(['review', 'files', 'media']);
 const TAB_ICONS = {
@@ -108,6 +117,7 @@ const TAB_ICONS = {
   browser: Globe,
   files: Files,
   media: Images,
+  device: Smartphone,
   file: File,
   sidechat: MessagesSquare,
   pdf: FileText,
@@ -160,6 +170,10 @@ export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onR
   const floatingTab = floatingBrowserId ? tabs.find(t => t.id === floatingBrowserId && t.kind === 'browser') ?? null : null;
   const treeRoot = active?.kind === 'file' ? active.root ?? root : root;
   const fileContext = active?.kind === 'files' || (active?.kind === 'file' && explorerVisible);
+  // The file tree keeps its state once it was there, and costs nothing before.
+  const treeSeen = useRef(false);
+  if (open && fileContext) treeSeen.current = true;
+  const treeUsed = treeSeen.current;
   const dirty = tabs.some(tab => tab.dirty);
 
   const restoredRoot = useRef(false);
@@ -574,6 +588,7 @@ export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onR
   }
 
   const openLinkInSidebar = useCallback((url: string, options?: SidebarOpenLinkOptions) => {
+    if (openedOutside(url, setError)) return;
     openBrowserUrl(url, { title: options?.title, linkKind: options?.linkKind, reuse: options?.reuse, seq: Date.now() });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [floatingBrowserId]);
@@ -713,9 +728,32 @@ export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onR
   }, []);
 
   const removeSingleTab = useCallback((tab: WorkspaceTab) => removeTabs([tab]), [removeTabs]);
+  /** What was closed, the latest at the end. A side chat and a terminal are over when they close. */
+  const closed = useRef<WorkspaceTab[]>([]);
+  const [closedCount, setClosedCount] = useState(0);
+  const forget = (list: WorkspaceTab[]) => { closed.current = list; setClosedCount(list.length); };
+  function reopenTab() {
+    const tab = closed.current[closed.current.length - 1];
+    if (!tab || !visible || dialogPending.current) return false;
+    forget(closed.current.slice(0, -1));
+    if (SINGLETONS.has(tab.kind)) openKind(tab.kind, false);
+    else if (tab.kind === 'browser' && tab.url && classifyExternalLink(tab.url)) openBrowserUrl(tab.url, { title: tab.pageTitle || undefined, linkKind: tab.linkKind });
+    else if (tab.root && tab.path) openFile(tab.path, tab.root);
+    else if (tab.doc) openDocumentPayload(tab.doc);
+    else { const again = makeTab(tab.kind, { title: tab.title, url: tab.url, linkKind: tab.linkKind }, tabsRef.current); setOpen(true); setTabs(current => [...current, again]); setActiveId(again.id); }
+    return true;
+  }
+  /** The keyboard's way to the same menu is Shift+F10 on a tab. */
+  const [tabMenu, setTabMenu] = useState<string>();
+  const tabMenuAnchor = useRef<HTMLElement | null>(null);
+  async function closeOthers(keep: WorkspaceTab, others: WorkspaceTab[]) {
+    if (keep.id !== floatingBrowserId) setActiveId(keep.id);
+    for (const tab of others) if (!await closeTab(tab)) return;
+  }
 
-  async function closeTab(tab: WorkspaceTab) {
-    if (dialogPending.current || mutating) return;
+  /** `false` when the tab stays. */
+  async function closeTab(tab: WorkspaceTab): Promise<boolean> {
+    if (dialogPending.current || mutating) return false;
     if (tab.kind === 'sidechat') {
       const handle = sideChatHandles.current.get(tab.id);
       if (handle?.generating()) {
@@ -725,14 +763,22 @@ export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onR
           confirm: 'Stop & close',
           destructive: true,
         });
-        if (result.action !== 'confirm') return;
+        if (result.action !== 'confirm') return false;
       }
       await handle?.cleanup();
       removeTabs([tab]);
-      return;
+      return true;
+    }
+    if (tab.kind === 'terminal' && tab.processName && appSettings().askTerminal) {
+      const { action } = await requestDialog({ title: `Stop ${tab.processName}?`, message: `${tab.processName} is still running in this terminal. Closing the terminal ends it.`, confirm: 'Close terminal', destructive: true });
+      if (action !== 'confirm') return false;
     }
     const discard = await resolveEdits([tab]);
-    if (discard) { discardCopies(discard); removeTabs([tab]); }
+    if (!discard) return false;
+    discardCopies(discard);
+    if (tab.kind !== 'terminal' && !(tab.kind === 'browser' && !tab.url)) forget([...closed.current, tab].slice(-20));
+    removeTabs([tab]);
+    return true;
   }
 
   async function choose() {
@@ -796,22 +842,58 @@ export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onR
   const keyHandlerRef = useRef<(event: KeyboardEvent) => void>(() => {});
   keyHandlerRef.current = (event: KeyboardEvent) => {
     if (!visible || event.defaultPrevented || dialogPending.current || (event.target as HTMLElement | null)?.closest?.('.terminal-host')) return;
-    if (event.key === 'Escape' && (event.target as HTMLElement | null)?.closest?.('.cm-editor')) return;
+    // An editor or a dialog in front of the panel uses Escape for itself.
+    if (event.key === 'Escape' && (event.target as HTMLElement | null)?.closest?.('.cm-editor, dialog')) return;
     if (event.key === 'Escape') { if (expanded) setExpanded(false); else setOpen(false); return; }
     const key = event.key.toLowerCase();
     const target = event.target as HTMLElement | null;
-    const isEditable = Boolean(target?.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"], .cm-editor'));
     if (!(event.ctrlKey || event.metaKey)) {
+      const isEditable = Boolean(target?.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"], .cm-editor'));
       if (!open || tabs.length > 0 || event.altKey || event.shiftKey || isEditable) return;
-      const quickKind: TabKind | null = key === 'b' ? 'browser' : key === 't' ? 'terminal' : key === 'f' ? 'files' : key === 'm' ? 'media' : key === 'd' ? 'review' : key === 's' ? 'sidechat' : null;
+      const quickKind = LAUNCHERS.find(item => item.key.toLowerCase() === key)?.kind;
       if (quickKind) { event.preventDefault(); openKind(quickKind, false); }
       return;
     }
-    if (key === 's' && !event.shiftKey && open && active?.kind === 'file') { event.preventDefault(); void handles.current.get(active.id)?.save(); return; }
-    if (isEditable && !event.shiftKey && (key === 'p' || key === 't' || key === '`')) return;
-    const kind: TabKind | null = key === 'g' && event.shiftKey ? 'review' : key === 's' && event.shiftKey ? 'sidechat' : key === 'm' && event.shiftKey ? 'media' : !event.shiftKey && key === '`' ? 'terminal' : !event.shiftKey && key === 'p' ? 'files' : !event.shiftKey && key === 't' ? 'browser' : null;
-    if (kind) { event.preventDefault(); openKind(kind, false); }
+    // In the message box this key stashes the draft.
+    if (key === 's' && !event.shiftKey && !event.altKey && open && active?.kind === 'file' && !target?.closest?.('.composer-region')) {
+      event.preventDefault();
+      void handles.current.get(active.id)?.save();
+    }
   };
+  /** The same key opens a tool and puts it away again. */
+  const toggleKind = (kind: TabKind) => () => {
+    if (!visible || dialogPending.current) return false;
+    // A terminal belongs to a project. Another project's one does not count.
+    if (open && active?.kind === kind && (kind !== 'terminal' || (active.root ?? '') === root)) { setOpen(false); setExpanded(false); }
+    else openKind(kind, false);
+  };
+  const stepTab = (step: -1 | 1) => () => {
+    if (!visible || !open || tabs.length < 2) return false;
+    const index = tabs.findIndex(tab => tab.id === activeId);
+    setActiveId(tabs[(index + step + tabs.length) % tabs.length].id);
+  };
+  useCommands({
+    ...Object.fromEntries(LAUNCHERS.map(item => [item.command, toggleKind(item.kind)])),
+    'panel.toggle': () => {
+      if (!visible) onReveal?.();
+      setOpen(!visible || !open);
+      setExpanded(false);
+    },
+    'panel.maximize': () => {
+      if (!visible) return false;
+      setOpen(true);
+      setExpanded(!open || !expanded);
+    },
+    'panel.closeTab': () => {
+      if (!visible || !open) return false;
+      if (active) void closeTab(active);
+      else setOpen(false);
+    },
+    'panel.reopenTab': reopenTab,
+    'panel.nextTab': stepTab(1),
+    'panel.previousTab': stepTab(-1),
+  });
+  useOverrides();
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => keyHandlerRef.current(event);
@@ -846,7 +928,7 @@ export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onR
       void subscription.then(stop => { if (disposed) stop(); else listeners.push(stop); })
         .catch(e => setError(errorMessage(e)));
     };
-    async function close(quit: boolean) {
+    async function close(quit: boolean, restart = false) {
       if (disposed || closePending.current || dialogPending.current) return;
       closePending.current = true;
       try {
@@ -862,9 +944,15 @@ export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onR
         }
         discardCopies(discard);
         if (windowThread) { await getCurrentWindow().destroy(); return; }
+        const working = appSettings().askQuit ? (await api.listActiveRuns?.().catch(() => []))?.length ?? 0 : 0;
+        if (working && !disposed) {
+          const { action } = await requestDialog({ title: 'Quit while agents work?', message: `${working === 1 ? 'One thread is' : `${working} threads are`} still working. Quitting stops ${working === 1 ? 'it' : 'them'}. LM Code can also go on without a window.`, confirm: 'Quit', alternate: 'Keep working', alternateSafe: true, destructive: true });
+          if (action === 'alternate' && await api.hideToTray(true)) return;
+          if (action !== 'confirm') return;
+        }
         // A hidden voice window may outlive the main window. Finish all
         // windows together after a confirmed non-background close.
-        await api.finishQuit();
+        await (restart ? api.finishQuit(true) : api.finishQuit());
       } catch (e) { setError(errorMessage(e)); }
       finally { closePending.current = false; }
     }
@@ -872,7 +960,7 @@ export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onR
       event.preventDefault();
       return close(false);
     }));
-    if (!windowThread && api.onQuitRequested) listen(api.onQuitRequested(() => void close(true)));
+    if (!windowThread && api.onQuitRequested) listen(api.onQuitRequested(restart => void close(true, restart)));
     return () => { disposed = true; listeners.forEach(stop => stop()); };
   }, []);
 
@@ -917,7 +1005,7 @@ export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onR
     <button
       ref={toggleBtnRef}
       className={toggleHost !== undefined ? 'icon-button menubar-panel-toggle' : 'icon-button'}
-      title="Toggle right sidebar"
+      title={withShortcut('Toggle right sidebar', 'panel.toggle')}
       aria-label="Toggle workspace panel"
       aria-expanded={visible && open}
       onClick={() => {
@@ -959,6 +1047,7 @@ export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onR
   };
   const recovered = useMemo(() => active?.kind === 'files' && root ? recoveryFiles(root) : [],
     [root, active?.kind, fileRevision]);
+  const menuTab = tabMenu ? tabs.find(tab => tab.id === tabMenu) : undefined;
   const panel = <aside ref={panelRef} hidden={!open || !visible} style={{ '--workspace-panel-size': `${size}%` } as React.CSSProperties} className={`workspace-panel ${expanded ? 'panel-expanded' : ''} ${resizing ? 'panel-resizing' : ''}`} data-dock={dock} data-empty={tabs.length === 0 || undefined} data-native-browser={nativeAvailable && active?.kind === 'browser' || undefined} aria-label="Workspace inspector">
       {!expanded && <div className="workspace-resize-handle" role="separator" tabIndex={0} aria-label="Resize workspace panel" aria-orientation={isBottom ? 'horizontal' : 'vertical'} aria-valuemin={25} aria-valuemax={70} aria-valuenow={size} aria-valuetext={`${Math.round(size)} percent`} title="Drag to resize · Arrow keys to adjust" onDoubleClick={() => setSize(45)} onKeyDown={event => {
         const increase = isBottom ? 'ArrowUp' : 'ArrowLeft';
@@ -1059,7 +1148,9 @@ export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onR
                       : tab.root && tab.kind === 'review'
                         ? `Diff — ${tab.root}`
                         : tab.title;
-              return <div key={tab.id} className={`workspace-tab ${tab.id === activeId && !isFloating ? 'active' : ''} ${isFloating ? 'is-floating' : ''}`}>
+              return <div key={tab.id} className={`workspace-tab ${tab.id === activeId && !isFloating ? 'active' : ''} ${isFloating ? 'is-floating' : ''}`}
+                onContextMenu={event => { event.preventDefault(); tabMenuAnchor.current = event.currentTarget; setTabMenu(tab.id); }}
+                onAuxClick={event => { if (event.button === 1) { event.preventDefault(); void closeTab(tab); } }}>
                 <button role="tab" tabIndex={tab.id === activeId && !isFloating ? 0 : -1} aria-selected={tab.id === activeId && !isFloating} id={`tab-${tab.id}`} aria-controls={`workspace-content-${tab.id}`} onClick={() => { if (isFloating) dockBrowser(tab.id); else setActiveId(tab.id); }} onKeyDown={event => {
                   const index = tabs.findIndex(item => item.id === tab.id);
                   const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft' ? (index - 1 + tabs.length) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : -1;
@@ -1077,9 +1168,18 @@ export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onR
             });
           })()}
         </div>}
+        {menuTab && <Popover open onClose={() => setTabMenu(undefined)} anchor={tabMenuAnchor} role="menu" label={`Actions for ${menuTab.title}`} className="ui-menu" onKeyDown={menuKeys}>
+          {[
+            { label: 'Close', icon: <X size={14} />, shortcut: menuTab.id === activeId ? 'panel.closeTab' : undefined, run: () => void closeTab(menuTab) },
+            { label: 'Close the others', disabled: tabs.length < 2, run: () => void closeOthers(menuTab, tabs.filter(tab => tab.id !== menuTab.id)) },
+            { label: 'Close those to the right', disabled: tabs[tabs.length - 1]?.id === menuTab.id, run: () => void closeOthers(menuTab, tabs.slice(tabs.findIndex(tab => tab.id === menuTab.id) + 1)) },
+            { label: 'Reopen the last closed tab', icon: <RotateCcw size={14} />, shortcut: 'panel.reopenTab', disabled: !closedCount, run: () => void reopenTab() },
+            ...(menuTab.url || menuTab.path ? [{ label: menuTab.url ? 'Copy address' : 'Copy path', icon: <Copy size={14} />, run: () => void navigator.clipboard.writeText(menuTab.url ?? (menuTab.root ? `${menuTab.root}/${menuTab.path}` : menuTab.path!)).catch(e => setError(errorMessage(e))) }] : []),
+          ].map(item => <button key={item.label} type="button" role="menuitem" disabled={item.disabled} onClick={() => { setTabMenu(undefined); item.run(); }}>{item.icon ?? <span className="ui-menu-space" />}{item.label}{item.shortcut && labelFor(item.shortcut) && <kbd>{labelFor(item.shortcut)}</kbd>}</button>)}
+        </Popover>}
         <details className="app-menu workspace-add" name="application-menu">
           <summary className="icon-button" aria-label="New workspace tab" title="New workspace tab"><Plus size={16} /></summary>
-          <nav className="menu" aria-label="Workspace shortcuts">{LAUNCHERS.map(item => <button key={item.kind} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); openKind(item.kind, true); }}><item.icon size={15} /><span>{item.label}</span><kbd>{item.shortcut}</kbd></button>)}</nav>
+          <nav className="menu" aria-label="Workspace shortcuts">{LAUNCHERS.map(item => <button key={item.kind} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); openKind(item.kind, true); }}><item.icon size={15} /><span>{item.label}</span><kbd>{labelFor(item.command)}</kbd></button>)}</nav>
         </details>
         {tabOverflow.needed && (
           <div className="workspace-tab-scroll-controls">
@@ -1107,9 +1207,9 @@ export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onR
       </div>
       {error && <div className="workspace-error" role="alert"><span>{error}</span><button className="icon-button" aria-label="Dismiss workspace error" onClick={() => setError('')}><X size={14} /></button></div>}
       <div className="workspace-body">
-        <WorkspaceTree root={treeRoot} hidden={!open || !visible || !fileContext} revision={fileRevision} selectedPath={active?.path} disabled={mutating || busy || !nativeAvailable} onOpenFile={openFile} onChooseWorkspace={() => void choose()} onAction={(...args) => void treeAction(...args)} onError={setError} />
+        {treeUsed && <Suspense fallback={null}><WorkspaceTree root={treeRoot} hidden={!open || !visible || !fileContext} revision={fileRevision} selectedPath={active?.path} disabled={mutating || busy || !nativeAvailable} onOpenFile={openFile} onChooseWorkspace={() => void choose()} onAction={(...args) => void treeAction(...args)} onError={setError} /></Suspense>}
         <div className="workspace-tab-content">
-          {tabs.length === 0 && <nav className="workspace-empty" aria-label="Workspace shortcuts"><h2>Workspace tools</h2><div className="workspace-surface-list">{LAUNCHERS.map(item => <button key={item.kind} title={`${item.label} (${item.key} or ${item.shortcut})`} onClick={() => openKind(item.kind, false)}><item.icon size={16} strokeWidth={1.75} /><span>{item.label}</span><kbd>{item.key}</kbd></button>)}</div></nav>}
+          {tabs.length === 0 && <nav className="workspace-empty" aria-label="Workspace shortcuts"><h2>Workspace tools</h2><div className="workspace-surface-list">{LAUNCHERS.map(item => <button key={item.kind} title={[item.label, `(${[item.key, labelFor(item.command)].filter(Boolean).join(' or ')})`].join(' ')} onClick={() => openKind(item.kind, false)}><item.icon size={16} strokeWidth={1.75} /><span>{item.label}</span><kbd>{item.key}</kbd></button>)}</div></nav>}
           {active && active.kind !== 'file' && active.kind !== 'sidechat' && active.kind !== 'pdf' && active.kind !== 'image' && active.kind !== 'viewer' && active.kind !== 'document' && <div className="workspace-feature-content" role="tabpanel" id={`workspace-content-${active.id}`} aria-labelledby={`tab-${active.id}`}>
           <Section key={active.id} name={active.title}>
             {open && visible && active?.kind === 'terminal' && (
@@ -1130,6 +1230,7 @@ export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onR
             )}
             {open && visible && active?.kind === 'media' && <MediaLibrary key={root} root={root} revision={`${revision}:${fileRevision}`}
               onOpen={path => openFile(path, root)} onAttachImage={onAttachImage} onAttachContext={onAttachContext} onChooseWorkspace={() => void choose()} />}
+            {open && visible && active?.kind === 'device' && <DevicePanel key={active.id} onAttachImage={onAttachImage} />}
             {open && visible && active?.kind === 'browser' && <BrowserPanel
               key={active.id}
               tabId={active.id}
@@ -1139,6 +1240,7 @@ export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onR
               onError={setError}
               onFloat={() => floatBrowser(active.id)}
               onAttachImage={onAttachImage}
+              onAttachContext={onAttachContext}
               onStateChange={meta => applyBrowserMeta(active.id, meta)}
               onNavigate={url => applyBrowserMeta(active.id, { url })}
             />}
@@ -1252,7 +1354,7 @@ export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onR
     </aside>;
 
   const floatingPreview = visible && floatingTab ? (
-    <FloatingBrowserPreview
+    <Suspense fallback={null}><FloatingBrowserPreview
       tab={floatingTab}
       reloadSeq={floatingReloadSeq}
       onReload={() => setFloatingReloadSeq(n => n + 1)}
@@ -1261,7 +1363,7 @@ export const WorkspacePanel = memo(function WorkspacePanel({ busy, revision, onR
       onError={setError}
       onAttachImage={onAttachImage}
       onStateChange={meta => applyBrowserMeta(floatingTab.id, meta)}
-    />
+    /></Suspense>
   ) : null;
 
   return <div className="workspace-panel-container">

@@ -5,11 +5,17 @@ Tauri app: Rust backend in `src-tauri/`, React/TypeScript frontend in `src/`.
 ## Verification commands
 
 - Rust library suite: `cd src-tauri && cargo test --lib` (current checkpoint:
-  1374 passed, 0 failed, 39 ignored)
-- Rust check: `cd src-tauri && cargo check --lib`
-- Frontend tests: `npx vitest run` (1488 passed, 30 skipped); focused:
+  1495 passed, 0 failed, 41 ignored)
+- Rust check: `cd src-tauri && cargo check --lib`. The pipeline also runs
+  `cargo clippy --lib --all-targets -- -D warnings`, which builds the examples.
+- Frontend tests: `npx vitest run` (1706 passed, 30 skipped); focused:
   `npx vitest run src/components/ToolControls.test.tsx`
 - Typecheck: `npm run typecheck` (`tsc --noEmit`)
+- Size of the main window: `npx vite build --manifest && node scripts/check-bundle.mjs`
+  (at most 900 KB; code that is not needed to start goes through `lib/onDemand.ts`)
+- Windows and macOS: `.github/workflows/cross-platform.yml`. New code has to compile
+  there; gate what is only Unix or only Linux, in tests too. On macOS run the Rust
+  suite with a resolved temporary folder: `TMPDIR="$(cd "$TMPDIR" && pwd -P)"`.
 
 ## Enterprise edition
 
@@ -90,6 +96,18 @@ Tauri app: Rust backend in `src-tauri/`, React/TypeScript frontend in `src/`.
   so never keep a copy of them; read again or subscribe.
 - A settings control the search should open is listed in `settings/controls.ts`
   by its label. A test fails when the page renames it.
+- Settings pages are built from `settings/ui.tsx` (`SettingsPage`, `SettingsSection`,
+  `SettingsRow`) and `components/ui/` (`Switch`, `Select`, `Choice`, `NumberField`,
+  `TextField`, `ConfirmButton`, …). A list written with `<option>` uses `OptionSelect`.
+  Do not add a native `<select>` or a page layout of its own. Tests pick from these
+  lists with `src/test/choose.ts`. A value saves when it changes; there is no Save button.
+- `SettingsRouter` keeps the last page until the next one is ready. Read `shows` in
+  `components/Section.tsx` before changing that.
+- A setting that is saved has to do something. Before adding one, find the place that
+  reads it.
+- Every time and date in the app is written by `lib/clock.ts`, so one setting changes all.
+- Commands and their keys are listed in `lib/keybindings.ts`. A component offers one with
+  `useCommands`. Do not add `keydown` listeners for shortcuts.
 - A provider test in the editor uses the draft (`draft_connection`). A saved key
   is only used for the URL and API format it was saved for.
 - Native smoke scripts choose tools through `scripts/smoke-tools.mjs`. A test
@@ -125,6 +143,40 @@ Tauri app: Rust backend in `src-tauri/`, React/TypeScript frontend in `src/`.
   search, ranked facts, summaries and notes reach a model only through
   `retrieval/sharing.rs`, per project and provider endpoint. Connected notes
   folders are not workspace roots. Guide: `docs/LOCAL_CODE_SEARCH.md`.
+- A turn nobody composed in the window (a scheduled task, a delegated task, a paired
+  device, the voice agent) passes no tools, and `send_message` then takes those saved
+  with its thread. A thread made outside the window gets `Store::new_thread_tools`.
+- `scheduler.rs` keeps the tasks, their runs and webhook deliveries in the database. Text
+  from a request reaches a prompt only through `webhook.rs`, which marks it as data.
+  Guide: `docs/SCHEDULED_TASKS.md`.
+- `sharing.rs` answers paired devices. Every call goes through `entry()` and `may()`, and a
+  new one needs a scope. The page is `src/device/`: it is built on its own, imports only
+  code that runs in a plain browser, and shows text as text. Guide: `docs/SHARING.md`.
+- An app's key (`sharing/apps.rs`) opens only `/mcp`. It may read or write, never approve. Keep it so.
+- A guest link (`sharing.rs`) is for one thread. What a guest suggests waits for the user and
+  is never sent by itself.
+- `tunnels.rs` uses the user's own `ssh`. The host is checked and follows `--`, and it runs
+  through `execution::managed_spawn`, so nothing outlives the app.
+- `telemetry.rs` sends numbers about answers to a receiver the person entered. Never add text,
+  names, paths, IDs of threads or error messages to it, and keep it off by default.
+- `devices.rs` uses the person's own `adb` and `simctl`, and only while the Device panel is open.
+  Everything typed is quoted for the shell of the phone. The tools of API models (`device_tools.rs`)
+  are the source `__device`, off by default, and go through `Executor::call`.
+- `lmcode://` addresses (`prompt_links.rs`, `lib/promptLink.ts`) are untrusted. They may only
+  fill the composer after the person saw the text. Never let one send, or change a setting.
+- Stacks are read from the branch names of open pull requests (`lib/pullStack.ts`), so they work
+  on every host. Skip branches of forks. Changing a base branch needs the ability `changeBase`.
+- `command_line.rs` splits shell lines for permission rules. An allow rule needs every
+  command of a line to match; an ask or deny rule needs one. Do not match whole lines again.
+- A key may be an `op://` reference (`secret_refs.rs`). Read it through `Vault::open`.
+- Page answers (`browser_pick.rs`) are untrusted: pass on known fields only, and cut them.
+- `environment::adopt()` sets `PATH` before any thread exists. Nothing may run before it.
+  Guide: `docs/ENVIRONMENTS.md`.
+- `inspector_browser.rs` knows nothing of the rest of the crate, because an example
+  includes it as a file. Profiles are in `browser_profiles.rs`. Guide: `docs/BROWSER.md`.
+- A guard must never be skipped quietly. Hooks that cannot be read, or cannot run in a
+  moved folder, refuse the call. Rules hold for a folder under every name it has.
+- A project folder is stored resolved (`canonicalize`). Data folders may be behind a link.
 - A thread window (`thread_windows.rs`, `src/lib/threadWindow.ts`) shows one
   conversation. App-wide work (saved workspace, settings, quitting, voice, pull
   request watches) stays in the main window. A thread is open for editing in one

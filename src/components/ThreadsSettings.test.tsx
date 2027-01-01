@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderHub } from '../hooks/useProviderHub';
-import type { Project } from '../lib/types';
+import type { Project, ProviderConnection } from '../lib/types';
 import {
   PROJECT_SETTINGS_STORAGE_KEY,
   loadProjectSettingsMap,
@@ -20,6 +20,9 @@ const PROJECTS: Project[] = [
   { id: 'p1', name: 'dynavec', path: '/home/papan/Desktop/Projects/dynavec' },
   { id: 'p2', name: 'lm-code', path: '/home/papan/Desktop/Projects/lm-code' },
 ];
+
+const SMALL = { id: 'small', name: 'Small models', apiFormat: 'openai-chat-completions', baseUrl: 'https://models.example/v1', verified: true,
+  models: [{ id: 'quick', contextLength: 32000, maxOutputTokens: 4000, toolSupport: 'supported' }] } as unknown as ProviderConnection;
 
 function makeHub(): ProviderHub {
   return {
@@ -129,177 +132,67 @@ describe('ThreadsSettings', () => {
     expect(onPage).toHaveBeenCalledWith('threads');
   });
 
-  it('renders the scope bar and all five sections matching the reference layout', () => {
-    render(
-      <ThreadsSettings
-        projects={PROJECTS}
-        activeProjectId="p1"
-        accessMode="fullAccess"
-        providerHub={makeHub()}
-      />,
-    );
+  const page = (extra: Partial<Parameters<typeof ThreadsSettings>[0]> = {}) => <ThreadsSettings projects={PROJECTS} sources={{ hub: makeHub(), providers: [SMALL], preferredModel: undefined }} {...extra} />;
+  async function pick(user: ReturnType<typeof userEvent.setup>, name: string, option: RegExp | string) {
+    await user.click(screen.getByRole('combobox', { name }));
+    await user.click(screen.getByRole('option', { name: option }));
+  }
 
-    expect(screen.getByText('Applying settings for')).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Select project' })).toHaveTextContent('dynavec');
-    expect(screen.getByRole('button', { name: 'Select environment' })).toHaveTextContent('All environments');
-
-    expect(screen.getByRole('heading', { name: 'New projects' })).toBeVisible();
-    expect(screen.getByRole('heading', { name: 'New threads' })).toBeVisible();
-    expect(screen.getByRole('heading', { name: 'Usage limits' })).toBeVisible();
-    expect(screen.getByRole('heading', { name: 'Auto-settle' })).toBeVisible();
-    expect(screen.getByRole('heading', { name: 'Text generation' })).toBeVisible();
-
-    expect(screen.getByPlaceholderText('~/')).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Model for new threads' })).toHaveTextContent('4 Hydrogen');
-    expect(screen.getByRole('button', { name: 'Reasoning effort for new threads' })).toHaveTextContent('Extra');
-    expect(screen.getByRole('button', { name: 'Permissions for new threads' })).toHaveTextContent('Full access');
-    expect(screen.getByLabelText('Workspace')).toHaveValue('current');
-
-    expect(screen.getByRole('switch', { name: 'Auto-settle merged threads' })).toBeChecked();
-    expect(screen.getByRole('switch', { name: 'Auto-settle inactive threads' })).toBeChecked();
-    expect(screen.getByRole('spinbutton', { name: 'Days of inactivity before auto-settle' })).toHaveValue(7);
-    expect(screen.getByRole('switch', { name: 'Keep threads with a PR' })).not.toBeChecked();
-
-    expect(screen.getByRole('button', { name: 'Text generation effort and speed' })).toHaveTextContent('Low · Standard');
-    expect(screen.getByPlaceholderText('Keep titles to a few words. Lead with the main subject.')).toBeVisible();
-    expect(screen.getByLabelText('Response streaming')).toHaveValue('paragraphs');
-    expect(screen.getByText('Each paragraph or code block appears as soon as it is complete.')).toBeVisible();
+  it('changes the defaults for every project, and resets them', async () => {
+    const user = userEvent.setup();
+    const onSetDefault = vi.fn(async () => {});
+    render(page({ onSetDefault }));
+    expect(screen.getByRole('combobox', { name: 'Agent and model' })).toHaveTextContent('4 Hydrogen');
+    await pick(user, 'Agent and model', '6 Luna');
+    expect(onSetDefault).toHaveBeenCalledWith('antigravity-main', { modelId: 'gemini-6-luna', applyToDraft: true });
+    await pick(user, 'Permissions', /Ask for approval/);
+    await user.click(screen.getByRole('radio', { name: 'Ask each time' }));
+    await pick(user, 'Show answers', /finished paragraphs/);
+    await user.click(screen.getByRole('switch', { name: 'Continue when the limit resets' }));
+    const saved = loadThreadSettings();
+    expect(saved.defaults).toMatchObject({ newThreadPermissions: 'ask', newThreadWorkspace: 'ask', responseStreaming: 'paragraphs' });
+    expect(saved.resumeAfterUsageLimits).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'Reset show answers to default' }));
+    expect(loadThreadSettings().defaults.responseStreaming).toBe('token');
   });
 
-  it('persists global settings, project overrides, and syncs new-thread defaults with projectSettings', () => {
-    const { unmount } = render(
-      <ThreadsSettings
-        projects={PROJECTS}
-        activeProjectId="p1"
-        accessMode="fullAccess"
-        providerHub={makeHub()}
-      />,
-    );
-
-    // Global settings
-    fireEvent.change(screen.getByPlaceholderText('~/'), { target: { value: '~/code' } });
-    fireEvent.click(screen.getByRole('switch', { name: 'Resume after usage limits' }));
-    fireEvent.click(screen.getByRole('switch', { name: 'Snooze until limits reset' }));
-
-    // Project-scoped New projects / New threads
-    fireEvent.click(screen.getByRole('switch', { name: 'Clone into host folders' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Model for new threads' }));
-    fireEvent.click(screen.getByRole('option', { name: '6 Luna' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Permissions for new threads' }));
-    fireEvent.click(screen.getByRole('option', { name: /Ask for approval/ }));
-    fireEvent.change(screen.getByLabelText('Workspace'), { target: { value: 'worktree' } });
-
-    // Auto-settle
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'Days of inactivity before auto-settle' }), {
-      target: { value: '14' },
-    });
-    fireEvent.click(screen.getByRole('switch', { name: 'Keep threads with a PR' }));
-
-    // Text generation
-    fireEvent.click(screen.getByRole('button', { name: 'Text generation model' }));
-    fireEvent.click(screen.getByRole('option', { name: '6 Luna' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Text generation effort and speed' }));
-    fireEvent.click(screen.getByRole('option', { name: 'Fast' }));
-    fireEvent.change(screen.getByPlaceholderText('Keep titles to a few words. Lead with the main subject.'), {
-      target: { value: 'Start with a verb.' },
-    });
-    fireEvent.change(screen.getByLabelText('Response streaming'), { target: { value: 'token' } });
-    expect(screen.getByText('Text appears incrementally as tokens are generated.')).toBeVisible();
-
-    // Advanced panel
-    fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
-    fireEvent.click(screen.getByRole('switch', { name: 'Auto-generate thread titles' }));
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'Max title length' }), { target: { value: '48' } });
-
-    const savedThreads = loadThreadSettings();
-    expect(savedThreads.addProjectStartsIn).toBe('~/code');
-    expect(savedThreads.resumeAfterUsageLimits).toBe(true);
-    expect(savedThreads.snoozeUntilLimitsReset).toBe(true);
-
-    const p1 = resolveThreadSettings(savedThreads, 'p1');
-    expect(p1.cloneIntoHostFolders).toBe(true);
-    expect(p1.newThreadPermissions).toBe('ask');
-    expect(p1.autoSettleInactiveDays).toBe(14);
-    expect(p1.keepThreadsWithPr).toBe(true);
-    expect(p1.textGenerationModel?.modelId).toBe('gemini-6-luna');
-    expect(p1.textGenerationModel?.tier).toBe('fast');
-    expect(p1.autoGenerateTitles).toBe(false);
-    expect(p1.maxTitleLength).toBe(48);
-    expect(p1.titleInstructions).toBe('Start with a verb.');
-    expect(p1.responseStreaming).toBe('token');
-
-    // Shared fields synced into projectSettings
-    const savedProjects = loadProjectSettingsMap();
-    expect(savedProjects.p1.newThreadModel?.modelId).toBe('gemini-6-luna');
-    expect(savedProjects.p1.newThreadWorkspace).toBe('worktree');
-
-    // Reset override via layers badge
-    fireEvent.click(screen.getByRole('button', { name: 'Reset Keep threads with a PR override for dynavec' }));
-    expect(loadThreadSettings().overrides.p1?.keepThreadsWithPr).toBeUndefined();
-
-    // Switch project — p2 inherits defaults
-    fireEvent.click(screen.getByRole('button', { name: 'Select project' }));
-    fireEvent.click(screen.getByRole('option', { name: 'lm-code' }));
-    expect(screen.getByRole('spinbutton', { name: 'Days of inactivity before auto-settle' })).toHaveValue(7);
-    expect(screen.getByLabelText('Response streaming')).toHaveValue('paragraphs');
-
-    // Remount back on p1 and verify persistence
-    unmount();
-    render(
-      <ThreadsSettings
-        projects={PROJECTS}
-        activeProjectId="p1"
-        accessMode="fullAccess"
-        providerHub={makeHub()}
-      />,
-    );
-    expect(screen.getByPlaceholderText('~/')).toHaveValue('~/code');
-    expect(screen.getByRole('spinbutton', { name: 'Days of inactivity before auto-settle' })).toHaveValue(14);
-    expect(screen.getByRole('button', { name: 'Text generation effort and speed' })).toHaveTextContent('Low · Fast');
-    expect(screen.getByLabelText('Response streaming')).toHaveValue('token');
+  it('gives one project its own values and takes them back', async () => {
+    const user = userEvent.setup();
+    render(page());
+    await pick(user, 'Project', /lm-code/);
+    await pick(user, 'Agent and model', '6 Luna');
+    await pick(user, 'Reasoning effort', 'High');
+    const days = screen.getByRole('spinbutton', { name: 'Days before a quiet thread settles' });
+    await user.clear(days);
+    await user.type(days, '14{Enter}');
+    await user.click(screen.getByRole('switch', { name: 'Keep threads with an open pull request' }));
+    expect(loadProjectSettingsMap().p2.newThreadModel).toMatchObject({ instanceId: 'antigravity-main', modelId: 'gemini-6-luna', effort: 'high' });
+    expect(resolveThreadSettings(loadThreadSettings(), 'p2')).toMatchObject({ autoSettleInactiveDays: 14, keepThreadsWithPr: true });
+    expect(resolveThreadSettings(loadThreadSettings(), 'p1').autoSettleInactiveDays).toBe(7);
+    expect(screen.getAllByText('Set for this project')).toHaveLength(3);
+    for (const button of screen.getAllByRole('button', { name: 'Use the same as all projects' })) await user.click(button);
+    expect(screen.queryByText('Set for this project')).toBeNull();
+    expect(loadThreadSettings().overrides.p2).toBeUndefined();
+    expect(loadProjectSettingsMap().p2.newThreadModel ?? null).toBeNull();
   });
 
-  it('handles zero projects by editing global defaults and disabling project-only fields', () => {
-    render(
-      <ThreadsSettings
-        projects={[]}
-        activeProjectId={null}
-        accessMode="ask"
-        providerHub={makeHub()}
-      />,
-    );
-
-    expect(screen.getByRole('button', { name: 'Select project' })).toHaveTextContent('All projects');
-    expect(screen.getByRole('button', { name: 'Model for new threads' })).toBeDisabled();
-    expect(screen.getByLabelText('Workspace')).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Permissions for new threads' })).toHaveTextContent('Ask for approval');
-
-    fireEvent.change(screen.getByLabelText('Response streaming'), { target: { value: 'complete' } });
-    expect(loadThreadSettings().defaults.responseStreaming).toBe('complete');
-    expect(screen.getByText('Wait until the full response completes before displaying it.')).toBeVisible();
+  it('names threads with an API model, and offers no agent for it', async () => {
+    const user = userEvent.setup();
+    render(page());
+    await user.click(screen.getByRole('combobox', { name: 'Model for names' }));
+    expect(screen.queryByRole('option', { name: /Luna/ })).toBeNull();
+    await user.click(screen.getByRole('option', { name: /quick/i }));
+    fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: ' Start with a verb. ' } });
+    fireEvent.blur(screen.getByLabelText('Instructions'));
+    expect(loadThreadSettings().defaults).toMatchObject({ textGenerationModel: { instanceId: 'lmcode', providerId: 'small', modelId: 'quick' }, titleInstructions: 'Start with a verb.' });
+    await user.click(screen.getByRole('switch', { name: 'Name threads automatically' }));
+    expect(screen.getByRole('combobox', { name: 'Model for names' })).toBeDisabled();
+    expect(screen.getByRole('spinbutton', { name: 'Longest name' })).toBeDisabled();
   });
 
-  it('disables inactive days input when auto-settle inactive threads is turned off and resets text gen overrides', () => {
-    render(
-      <ThreadsSettings
-        projects={PROJECTS}
-        activeProjectId="p1"
-        accessMode="fullAccess"
-        providerHub={makeHub()}
-      />,
-    );
-
-    const inactiveToggle = screen.getByRole('switch', { name: 'Auto-settle inactive threads' });
-    const daysInput = screen.getByRole('spinbutton', { name: 'Days of inactivity before auto-settle' });
-    expect(daysInput).toBeEnabled();
-    fireEvent.click(inactiveToggle);
-    expect(daysInput).toBeDisabled();
-
-    fireEvent.change(screen.getByPlaceholderText('Keep titles to a few words. Lead with the main subject.'), {
-      target: { value: 'Short noun phrase.' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Reset text generation overrides' }));
-    expect(screen.getByPlaceholderText('Keep titles to a few words. Lead with the main subject.')).toHaveValue('');
+  it('keeps the choice of a new worktree that older versions saved with the project', () => {
+    window.localStorage.setItem(PROJECT_SETTINGS_STORAGE_KEY, JSON.stringify({ p1: { newThreadWorkspace: 'worktree' }, p2: { newThreadWorkspace: 'current' } }));
+    window.localStorage.setItem(THREAD_SETTINGS_STORAGE_KEY, JSON.stringify({ version: 2, defaults: {}, overrides: { p1: { keepThreadsWithPr: true } } }));
+    expect(loadThreadSettings().overrides).toEqual({ p1: { newThreadWorkspace: 'worktree', keepThreadsWithPr: true } });
   });
 });

@@ -1,8 +1,6 @@
 /* Source control panel. Diff rendering stays in workspace.css and DiffView. */
 .sc-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.sc-branch { display: inline-flex; align-items: center; gap: 7px; flex: 1 1 150px; min-width: 0; margin: 0; padding-inline-start: 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--input); color: var(--muted); }
-.sc-branch:focus-within { border-color: var(--focus-border); }
-.sc-branch select { flex: 1; min-width: 0; min-height: 32px; border: 0; outline: 0; background-color: transparent; color: var(--text); font: 500 13px var(--font-ui); text-overflow: ellipsis; }
+.sc-bar .ui-select.sc-branch { flex: 1 1 150px; min-width: 0; max-width: none; height: 34px; }
 .sc-remote { display: inline-flex; align-items: center; gap: 4px; }
 .sc-sync { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--input); color: var(--secondary); font-size: 12.5px; }
 .sc-sync:hover:not(:disabled) { background: var(--hover); color: var(--text); }
@@ -16,7 +14,7 @@
 .sc-tabs small { padding: 0 6px; border-radius: 999px; background: var(--hover); color: var(--secondary); font-size: 11px; line-height: 1.6; }
 
 .review-commit.sc-commit { gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--elevated); }
-.review-commit.sc-commit textarea { padding: 4px 6px; border: 0; outline: 0; background: transparent; resize: vertical; font-size: 13px; line-height: 1.5; }
+.review-commit.sc-commit textarea { max-height: 220px; min-height: 46px; padding: 4px 6px; border: 0; outline: 0; background: transparent; resize: vertical; field-sizing: content; font-size: 13px; line-height: 1.5; }
 .review-commit.sc-commit:focus-within { border-color: var(--focus-border); }
 .sc-commit-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .review-commit .sc-commit-actions label { display: inline-flex; align-items: center; gap: 6px; margin: 0 auto 0 0; color: var(--secondary); font-size: 12px; }

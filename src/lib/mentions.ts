@@ -1,5 +1,5 @@
 export interface ActiveMention {
-  trigger: '@' | '$';
+  trigger: '@' | '$' | '#';
   query: string;
   start: number;
   end: number;
@@ -35,13 +35,28 @@ const IGNORED_AT_PREFIXES = new Set([
   'override', 'derive', 'cfg', 'allow', 'warn', 'deny', 'test', 'tokio',
 ]);
 
-/** Find an active `@` or `$` mention immediately before `caret` (works mid-sentence). */
+/** Another thread that a message can mention. */
+export interface ThreadChoice { id: string; title: string; updatedAt: number; project?: string }
+
+/** Threads whose title or project has every word. The latest come first. */
+export function findThreads(threads: readonly ThreadChoice[], query: string, limit = 5): ThreadChoice[] {
+  const words = query.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const score = (thread: ThreadChoice) => {
+    const title = thread.title.toLowerCase(), all = `${title} ${thread.project?.toLowerCase() ?? ''}`;
+    if (!words.every(word => all.includes(word))) return 0;
+    return words.length && title.startsWith(words[0]) ? 3 : words.some(word => title.includes(word)) ? 2 : 1;
+  };
+  return threads.map(thread => ({ thread, rank: score(thread) })).filter(item => item.rank)
+    .sort((a, b) => b.rank - a.rank || b.thread.updatedAt - a.thread.updatedAt).slice(0, limit).map(item => item.thread);
+}
+
+/** Find an active `@`, `$` or `#` mention immediately before `caret` (works mid-sentence). */
 export function findActiveMention(text: string, caret = text.length): ActiveMention | null {
   const safeCaret = Math.min(text.length, Math.max(0, caret));
   const before = text.slice(0, safeCaret);
-  const match = /(?:^|[\s([{"'])([@$])([^\s@$]*)$/.exec(before);
+  const match = /(?:^|[\s([{"'])([@$#])([^\s@$#]*)$/.exec(before);
   if (!match) return null;
-  const trigger = match[1] as '@' | '$';
+  const trigger = match[1] as ActiveMention['trigger'];
   const offsetInMatch = match[0].startsWith(trigger) ? 0 : 1;
   return {
     trigger,

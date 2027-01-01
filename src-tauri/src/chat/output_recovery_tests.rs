@@ -1888,3 +1888,33 @@ async fn registered_turns_queue_and_cancel_independently_against_scripted_provid
         1
     );
 }
+
+#[tokio::test]
+#[ignore = "Requires a permitted host with loopback TCP; no browser is launched"]
+async fn a_turn_that_names_no_tools_uses_those_of_its_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = crate::test_support::app_state(dir.path());
+    crate::test_support::select_fixture_model(&state, dir.path());
+    let (base, requests, server) = crate::test_support::scripted_sse(vec![
+        text_wire("Nothing to use.", "stop"),
+        call_wire("made", r#"{"path":"saved.txt","content":"created"}"#, "tool_calls"),
+        text_wire("Saved saved.txt.", "stop"),
+    ]).await;
+    let id = conversation(&state, base).await;
+    let send = |text: &str| {
+        send_registered_turn(&state, None, id.clone(), text.into(), None, None, Some(false), None, Channel::new(|_| Ok(())), None, None, None)
+    };
+    let choose = |sources: &[&str]| {
+        let tools = crate::store::ConversationTools { sources: sources.iter().map(ToString::to_string).collect(), ..Default::default() };
+        state.database().unwrap().save_conversation_tools(&id, &crate::store::ConversationTools { access_mode: crate::permissions::AccessMode::FullAccess, ..tools }).unwrap();
+    };
+    choose(&[]);
+    send("Hello").await.unwrap();
+    choose(&["__workspace"]);
+    send("Create saved.txt").await.unwrap();
+    server.await.unwrap();
+    assert_eq!(std::fs::read_to_string(dir.path().join("saved.txt")).unwrap(), "created");
+    let requests = requests.lock().unwrap();
+    let names = |at: usize| requests[at].body["tools"].as_array().into_iter().flatten().filter_map(|tool| tool["function"]["name"].as_str()).any(|name| name == "workspace_create_file");
+    assert!(!names(0) && names(1));
+}

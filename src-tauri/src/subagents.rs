@@ -578,7 +578,7 @@ pub async fn snapshot_for_conversation(
                 &provider,
                 state
                     .vault
-                    .load_blocking(&crate::providers::credential_id(&provider_id))
+                    .open_blocking(&crate::providers::credential_id(&provider_id))
                     .await?,
             )?;
             snapshot.kind = "remote".into();

@@ -587,7 +587,8 @@ mod tests {
         path
     }
 
-    #[cfg(unix)]
+    // Two Antigravity accounts side by side need the keyring of Linux.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn native_agents_round_trip_approval_and_resume_per_account() {
         let dir = tempfile::tempdir().unwrap();

@@ -1,3 +1,9 @@
+import { useCommands } from '../hooks/useKeybindings';
+import { useRunAnnouncements } from '../hooks/useRunAnnouncements';
+import { Streaming } from '../lib/responseStreaming';
+import { hasMarkup } from '../lib/composerMarkup';
+import { ComposerMirror } from './ComposerMirror';
+import { resolveThreadSettings, useThreadSettings } from '../lib/threadSettings';
 import { AttachmentChips } from './AttachmentChips';
 import { FindBar } from './FindBar';
 import { ComposerMentions, ComposerQuotes } from './ComposerChips';
@@ -9,6 +15,8 @@ import { usePromptStash } from '../hooks/usePromptStash';
 const PromptStashMenu = lazy(() => import('./PromptStashMenu').then(m => ({ default: m.PromptStashMenu })));
 import type { AgentCommands } from '../hooks/useAgentCommands';
 import { useComposerSuggestions } from '../hooks/useComposerSuggestions';
+import { useNextPrompt } from '../hooks/useNextPrompt';
+import { usePromptRecall } from '../hooks/usePromptRecall';
 import { useDraftHistory } from '../hooks/useDraftHistory';
 import { usePasteFiles } from '../hooks/usePasteFiles';
 import { FollowUpQueue } from './FollowUpQueue';
@@ -22,24 +30,28 @@ import { reduceTurnItems } from '../lib/turnItems';
 import { turnKey } from '../lib/turnKeys';
 import { useTranscript } from '../hooks/useTranscript';
 import { useStableList } from '../hooks/useStableList';
-import { ImageLightboxAttachContext, ImagePreviewDialog, type EditedImageAttachInput } from './ImageLightbox';
-import { applyImageEditSave, restoreImageEditVersion } from '../lib/imageEditor';
+import { ImageLightboxAttachContext, type EditedImageAttachInput } from '../lib/imageAttach';
+import { applyImageEditSave, restoreImageEditVersion } from '../lib/imageEdits';
+import { ImagePreviewDialog } from './imageCode';
 import { Suspense, lazy, type Dispatch, type SetStateAction, type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Clock, GitBranch, Mic, Play, Square, Upload, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Clock, Mic, Play, Square, Upload, X } from 'lucide-react';
 import { collectKnownFiles, sameFileMap } from '../lib/fileLinks';
 import { useSidebarRouter } from '../lib/sidebarContext';
 import { friendlyResponseError } from '../lib/friendlyError';
-import { attachmentAccept, clipboardImageToFile, composeMessage, extractDroppedFiles, isFileDrag, readAttachment, type Attachment } from '../lib/attachments';
+import { attachmentAccept, clipboardImageToFile, composeMessage, draftFromMessage, extractDroppedFiles, isFileDrag, readAttachment, type Attachment } from '../lib/attachments';
+import { appSettings } from '../lib/appSettings';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
-import { GIT_BRANCH_CHANGED_EVENT } from '../lib/gitEvents';
+import { draftPlace, useNewThreadPlace } from '../lib/newThreadPlace';
 import { prefersReducedMotion } from '../lib/appearance';
 import { afterMotion, canAnimate } from '../lib/motion';
 import type { Message, Project, ContextUsage, ModelSelection, ProviderConnection, PreflightBreakdown, ToolSelection, ExternalHarnessConfig, FavoriteModel, HarnessDetectionStatus, HarnessKind, HarnessSelectionChange, VoiceStateSnapshot } from '../lib/types';
 import { HarnessModelPicker } from './HarnessModelPicker';
 import { ProjectPicker } from './ProjectPicker';
+import { WorkspaceChoice } from './WorkspaceChoice';
 import { ComposerTools } from './ComposerTools';
 import { activityTools } from '../lib/activityTools';
-import { QuotaRecovery } from './QuotaRecovery';
+import { UsedUpNote, type AccountRest } from './UsedUpNote';
+import { GuestSuggestions } from './GuestSuggestions';
 import { useSessionActivity } from '../hooks/useSessionActivity';
 import { isModelActivity, pauseHiddenMotion } from './ActivityIndicator';
 import { LiveStatus } from './LiveStatus';
@@ -51,15 +63,19 @@ import { TurnNavigator } from './TurnNavigator';
 import { transcriptCode } from './transcriptCode';
 const ConversationTurn = transcriptCode.component('ConversationTurn');
 const MessageBody = transcriptCode.component('MessageBody');
+const AlsoModels = lazy(() => import('./AlsoModels').then(m => ({ default: m.AlsoModels })));
+const QuotaRecovery = lazy(() => import('./QuotaRecovery').then(m => ({ default: m.QuotaRecovery })));
 const CanvasPanel = lazy(() => import('./CanvasPanel').then(m => ({ default: m.CanvasPanel })));
 import { artifactVersions, extractArtifacts, findArtifact } from '../lib/canvas';
 import type { PendingTurn, RunRecord, SessionEvent, TaskOutcome } from '../lib/types';
 import { usePresentationMode } from '../hooks/usePresentationMode';
 import { usePopoverFit } from '../hooks/usePopoverFit';
 import { parseLeadingSlashCommand, stripLeadingSketchCommand, type KnowledgeSlashCommand } from '../knowledge/artifacts/slashCommands';
-import { removeFileMention } from '../lib/mentions';
+import { removeFileMention, type ThreadChoice } from '../lib/mentions';
+import type { Reference } from '../lib/references';
 import { useChatSettings } from '../lib/chatSettings';
-import { nextSketchFilename, type SketchElement, type SketchRenderResult } from '../lib/sketch';
+import type { SketchElement, SketchRenderResult } from '../lib/sketch';
+import { nextSketchFilename } from '../lib/sketchName';
 const SketchPad = lazy(() => import('./SketchPad').then(module => ({ default: module.SketchPad })));
 import { SelectionQuoteToolbar } from './SelectionQuoteToolbar';
 import { MAX_QUOTES_PER_DRAFT, appendQuote, prependQuotesToDraft, type QuotedSelection } from '../lib/quotes';
@@ -85,6 +101,12 @@ interface Props {
   loadOlderMessages?: () => Promise<void>;
   loadingOlderMessages?: boolean;
   draftOwner?: string;
+  /** Other threads that a message can mention. */
+  threads?: readonly ThreadChoice[];
+  /** The chosen account has no usage left. */
+  accountRest?: AccountRest;
+  /** What the first message can be sent to besides the chosen model. */
+  modelSources?: import('./ModelChoice').ModelSources;
   draftProjectId?: string | null;
   pendingTurn?: PendingTurn | null;
   recoveryBusy?: boolean;
@@ -184,6 +206,9 @@ export const Chat = memo(function Chat({
   conversationKey = 'new',
   searchHit, sourceToolId, onSearchHitShown, loadNewerMessages, openTranscript, findRequest = 0, loadOlderMessages, loadingOlderMessages,
   draftOwner = conversationKey,
+  threads,
+  modelSources,
+  accountRest,
   draftProjectId,
   contextUsage,
   modelLabel = 'Choose a model',
@@ -405,29 +430,13 @@ export const Chat = memo(function Chat({
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const isHome = !loading && !messages.length && !generating && !pendingTurn;
   const showComposerMeta = isHome && conversationKey === 'new';
-  const [gitBranch, setGitBranch] = useState<string | null>(null);
-  useEffect(() => {
-    setGitBranch(null);
-    if (!showComposerMeta || !nativeAvailable || !projectPath || !api.workspaceGitAction) return;
-    let revision = 0;
-    const refreshBranch = async () => {
-      const request = ++revision;
-      try {
-        const { branch } = await api.workspaceGitAction<{ branch: string }>(projectPath, { action: 'currentBranch' });
-        if (request === revision) setGitBranch(branch.trim() || null);
-      } catch {
-        if (request === revision) setGitBranch(null);
-      }
-    };
-    void refreshBranch();
-    window.addEventListener('focus', refreshBranch);
-    window.addEventListener(GIT_BRANCH_CHANGED_EVENT, refreshBranch);
-    return () => {
-      revision++;
-      window.removeEventListener('focus', refreshBranch);
-      window.removeEventListener(GIT_BRANCH_CHANGED_EVENT, refreshBranch);
-    };
-  }, [showComposerMeta, projectPath]);
+  /** The last turn failed because the account has no usage left. */
+  const recovering = atLatest && latestRun?.status === 'failed' && latestRun.conversationId === conversationKey && latestRun.modelProvider === activeHarness
+    && !!activeHarness && !!onQuotaSnooze && !generating && /usage limit|rate limit|quota exceeded/i.test(latestRun.error ?? '')
+    && messages[messages.length - 1]?.status === 'error';
+  // A thread whose worktree could not be made still has to choose again.
+  const waitingPlace = useNewThreadPlace(conversationKey);
+  const placeProject = projectPath && (showComposerMeta || (isHome && waitingPlace)) ? draftProjectId ?? activeProjectId ?? projects?.find(item => item.path === projectPath)?.id ?? null : null;
   const fileInput = useRef<HTMLInputElement>(null);
   const reading = useRef(false);
   const dragDepth = useRef(0);
@@ -454,6 +463,31 @@ export const Chat = memo(function Chat({
     }
   }
 
+  /** One after the other: each is read when it is picked, and `attach` takes one group at a time. */
+  const references = useRef(Promise.resolve());
+  const attachReference = useCallback((reference: Reference) => {
+    const owner = latestDraftOwner.current;
+    references.current = references.current.then(async () => {
+      setReadingFiles(true);
+      try {
+        const file = await (await import('../lib/references')).referenceFile(reference);
+        if (latestDraftOwner.current === owner) await latestAttach.current([file]);
+      } catch (error) {
+        if (latestDraftOwner.current === owner) setAttachmentError(errorMessage(error));
+      } finally { setReadingFiles(false); }
+    });
+  }, []);
+  const latestAttach = useRef(attach);
+  latestAttach.current = attach;
+
+  async function attachScreenshot() {
+    if (!nativeAvailable || loading || disabled) return;
+    try {
+      const image = await api.captureScreen();
+      if (image && latestDraftOwner.current === draftOwner) await latestAttach.current([clipboardImageToFile(image)]);
+    } catch (error) { if (latestDraftOwner.current === draftOwner) setAttachmentError(errorMessage(error)); }
+  }
+
   async function attachFromNativeClipboard() {
     if (!nativeAvailable || reading.current || loading || disabled || (!generating && submitting.current.has(draftOwner))) return;
     try {
@@ -474,6 +508,8 @@ export const Chat = memo(function Chat({
   const { handlePaste, handlePasteShortcut } = usePasteFiles({ owner: draftOwner, input, setDraft, onError: setAttachmentError, attach, attachFromNativeClipboard });
   const history = useDraftHistory(draftOwner, draft, setDraft);
   const chatSettings = useChatSettings();
+  const threadSettings = useThreadSettings();
+  const styled = chatSettings.richTextComposer && hasMarkup(draft);
   const [sketchOpen, setSketchOpen] = useState(false);
   const [sketchError, setSketchError] = useState('');
   const [sketchDrafts, setSketchDrafts] = useState<Record<string, SketchElement[]>>({});
@@ -536,13 +572,25 @@ export const Chat = memo(function Chat({
   const connectedAgent = activeHarness !== 'lmcode';
   const {
     slashItems, activeSlashIndex, showSlashPopover, agentNote, slashPopoverRef, setSlashIndex, setSlashDismissedFor,
-    mentionMatch, mentionSuggestions, activeMentionIndex, showMentionPopover, showNoProjectMentionHint, mentionPopoverRef, setMentionIndex, setMentionDismissedFor,
+    mentionMatch, mentionSuggestions, activeMentionIndex, showMentionPopover, mentionNote, mentionPopoverRef, setMentionIndex, setMentionDismissedFor,
     mentionedFiles, setCaret, applyMention, insertShortcut,
   } = useComposerSuggestions({
     draft, setDraft, input, generating, loading: Boolean(loading), projectPath, knownFiles, connectedAgent,
     agentName: externalHarnesses?.find(status => status.id === activeHarness)?.name || activeHarness, agentCommands,
-    showSkills: chatSettings.showSkillsInSlashMenu,
+    showSkills: chatSettings.showSkillsInSlashMenu, threads, onReference: nativeAvailable ? attachReference : undefined,
   });
+
+  const recallPrompt = usePromptRecall(draftOwner, conversationKey === 'new' ? null : conversationKey, draft, text => {
+    setDraft(text);
+    // What was sent may start like a command or a mention. The arrows go on through the list.
+    setSlashDismissedFor(text);
+    setMentionDismissedFor(text);
+  });
+  const textSettings = resolveThreadSettings(threadSettings, activeProjectId ?? null);
+  const nameModel = textSettings.textGenerationModel;
+  const next = useNextPrompt({ conversationId: conversationKey, on: textSettings.suggestNext && atLatest, generating, last: messages[messages.length - 1],
+    model: nameModel?.providerId && nameModel.modelId ? { providerId: nameModel.providerId, modelId: nameModel.modelId } : undefined });
+  const offer = !draft && !attachments.length && !quotes.length && !pendingTurn && !disabled && !loading ? next.text : '';
 
   function openSketchPadFromDraft() {
     setSketchError('');
@@ -615,6 +663,19 @@ export const Chat = memo(function Chat({
       setCaret(next.draft.length);
     }, () => input.current?.focus());
   const canStash = nativeAvailable && !!api.stashPrompt;
+  useCommands({
+    'composer.stash': () => canStash && void stash.run('shortcut'),
+    'composer.screenshot': () => nativeAvailable && void attachScreenshot(),
+    'composer.model': () => {
+      if (!modelTrigger.current || modelTrigger.current.disabled) return false;
+      if (showModelPicker) closeModelPicker();
+      else openPicker();
+    },
+    'composer.focus': () => {
+      if (!input.current) return false;
+      input.current.focus();
+    },
+  });
 
   async function handleCompact() {
     if (conversationKey === 'new' || compacting || loading || generating) return;
@@ -777,6 +838,9 @@ export const Chat = memo(function Chat({
     if (follow.current && (resized || Math.abs(element.scrollTop - aligned.current) <= 1)) return;
     settleFollow();
   }, [settleFollow]);
+  /** The thread was just opened at its last question, and nobody moved it yet.
+   * It stays there while the text around it is still being laid out. */
+  const opening = useRef(false);
   const leaveEnd = useCallback(() => {
     if (!scroll.current?.scrollTop) return;
     browsingTurns.current = true;
@@ -786,12 +850,22 @@ export const Chat = memo(function Chat({
   useLayoutEffect(() => {
     follow.current = true;
     browsingTurns.current = false;
+    opening.current = !running.current && appSettings().openAt === 'question';
     setShowJumpToLatest(false);
   }, [conversationKey]);
 
   useLayoutEffect(() => {
-    if (searchHit) follow.current = false;
+    if (searchHit) follow.current = opening.current = false;
   }, [conversationKey, searchHit]);
+  useEffect(() => { if (generating) opening.current = false; }, [generating]);
+  useEffect(() => {
+    const viewport = scroll.current;
+    if (!viewport) return;
+    const moved = () => { opening.current = false; };
+    const signs = ['wheel', 'pointerdown', 'touchstart', 'keydown'] as const;
+    for (const sign of signs) viewport.addEventListener(sign, moved, { passive: true });
+    return () => { for (const sign of signs) viewport.removeEventListener(sign, moved); };
+  }, []);
 
   // One writer, before paint. Token changes that don't resize the transcript
   // should never force a synchronous layout or interrupt a user's scroll.
@@ -817,6 +891,17 @@ export const Chat = memo(function Chat({
     };
     const align = () => {
       const bottom = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+      const asked = opening.current ? [...content.querySelectorAll('.message-user')].pop() : undefined;
+      if (asked) {
+        const top = viewport.scrollTop + asked.getBoundingClientRect().top - viewport.getBoundingClientRect().top - 20;
+        // An answer that fits below its question is simply read to its end.
+        follow.current = top >= bottom;
+        browsingTurns.current = !follow.current;
+        viewport.scrollTop = Math.max(0, Math.min(top, bottom));
+        aligned.current = viewport.scrollTop;
+        setShowJumpToLatest(!follow.current);
+        return;
+      }
       if (!follow.current || browsingTurns.current) {
         // Content that shrank may have brought the end into view.
         if (bottom - viewport.scrollTop <= 1) settleFollow();
@@ -1016,6 +1101,9 @@ export const Chat = memo(function Chat({
     : { from: answering, ...(isModelActivity(liveActivity?.activity, external ? accountName : undefined) ? {} : statusWords(liveActivity?.activity)) },
   [liveActivity?.state, liveActivity?.activity, external, accountName, answering]);
 
+  useRunAnnouncements(conversationKey, generating ? waiting || awaitingApproval ? 'waiting' : 'working' : 'idle',
+    lastResponse?.status === 'error' || chatError ? 'failed' : lastResponse?.status === 'interrupted' ? 'stopped' : 'done');
+
   const isDropActive = dragging || externalDragActive;
 
   // Draft edits and composer popovers do not alter the visible transcript.
@@ -1039,6 +1127,7 @@ export const Chat = memo(function Chat({
   ]);
 
   return (
+    <Streaming.Provider value={textSettings.responseStreaming}>
     <ImageLightboxAttachContext.Provider value={attachEditedImage}>
     <div
       className="chat-shell"
@@ -1225,12 +1314,12 @@ export const Chat = memo(function Chat({
       </div>
 
       <div className="composer-region">
-        {atLatest && latestRun?.status === 'failed' && latestRun.conversationId === conversationKey && latestRun.modelProvider === activeHarness
-          && activeHarness && onQuotaSnooze && !generating && /usage limit|rate limit|quota exceeded/i.test(latestRun.error ?? '')
-          && messages[messages.length - 1]?.status === 'error' &&
-          <QuotaRecovery key={latestRun.id} run={latestRun} account={activeHarness}
+        {conversationKey !== 'new' && <GuestSuggestions thread={conversationKey} onUse={text => { setDraft([draft.trim(), text].filter(Boolean).join('\n\n')); input.current?.focus(); }} />}
+        {!recovering && accountRest && !generating && <UsedUpNote rest={accountRest} />}
+        {recovering && latestRun && onQuotaSnooze &&
+          <Suspense fallback={null}><QuotaRecovery key={latestRun.id} run={latestRun} account={activeHarness}
             blocked={!!(currentTools.length || currentItems.some(item => item.kind === 'tool') || voiceActive || pendingTurn || awaitingApproval || disabled || loading || !ready || draft || attachments.length || quotes.length || followUps.length || planMode || (latestRun.modelId && activeHarnessModel && latestRun.modelId !== activeHarnessModel))}
-            onSend={() => onSend('Continue')} onSnooze={onQuotaSnooze} />}
+            onSend={() => onSend('Continue')} onSnooze={onQuotaSnooze} /></Suspense>}
         {chatNotice && <div className="setup-hint" role="status">{chatNotice}</div>}
         {chatError && (
           <div className="error-banner composer-error" role="alert">
@@ -1302,20 +1391,23 @@ export const Chat = memo(function Chat({
               setDraft(current => removeFileMention(current, raw));
               input.current?.focus();
             }} />
-            {showNoProjectMentionHint && (
-              <div className="kw-slash-popover" role="note" aria-label="Workspace files">
-                <div className="kw-slash-empty">Open a project folder to mention workspace files with @.</div>
+            {mentionNote && (
+              <div className="kw-slash-popover" role="note" aria-label="Mentions">
+                <div className="kw-slash-empty">{mentionNote}</div>
               </div>
             )}
             {showMentionPopover && mentionMatch && <MentionSuggestions ref={mentionPopoverRef} trigger={mentionMatch.trigger}
               items={mentionSuggestions} active={activeMentionIndex} onHover={setMentionIndex} onPick={applyMention} />}
             {(showSlashPopover || agentNote) && <SlashSuggestions ref={slashPopoverRef} items={showSlashPopover ? slashItems : []} active={activeSlashIndex} note={agentNote}
               onHover={setSlashIndex} onPick={applySlashItem} />}
+          <div className="composer-field" data-rich={styled || undefined}>
+          {styled && <ComposerMirror text={draft} input={input} />}
           <textarea
             ref={input}
             aria-label="Message"
             aria-activedescendant={showSlashPopover ? `kw-slash-opt-${activeSlashIndex}` : showMentionPopover ? `mention-opt-${activeMentionIndex}` : undefined}
-            placeholder={planMode ? 'Describe the task to plan…' : generating ? (steerDefault ? (canSteer ? 'Steer now or queue a follow-up…' : 'Stop and send or queue a follow-up…') : 'Queue a follow-up…') : isHome ? 'Ask anything…' : 'Ask a follow-up…'}
+            aria-description={offer ? `Suggestion: ${offer}. Press Tab to use it.` : undefined}
+            placeholder={offer || (planMode ? 'Describe the task to plan…' : generating ? (steerDefault ? (canSteer ? 'Steer now or queue a follow-up…' : 'Stop and send or queue a follow-up…') : 'Queue a follow-up…') : isHome ? 'Ask anything…' : 'Ask a follow-up…')}
             value={draft}
             rows={1}
             maxLength={100000}
@@ -1333,14 +1425,21 @@ export const Chat = memo(function Chat({
             onKeyUp={e => setCaret(e.currentTarget.selectionStart ?? draft.length)}
             onSelect={e => setCaret(e.currentTarget.selectionStart ?? draft.length)}
             onKeyDown={e => {
-              if (canStash && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey &&
-                  e.key.toLowerCase() === 's' && !e.nativeEvent.isComposing) {
+              if (history.keyDown(e)) return;
+              if (offer && !e.nativeEvent.isComposing && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                if (e.key === 'Tab' || e.key === 'ArrowRight') { e.preventDefault(); setDraft(offer); return; }
+                if (e.key === 'Escape') { e.preventDefault(); next.dismiss(); return; }
+              }
+              if (!(showMentionPopover || showSlashPopover) && recallPrompt(e)) return;
+              if (e.altKey && e.key === 'ArrowUp' && !e.nativeEvent.isComposing && !draft && !attachments.length && followUps.length && onChangeQueue) {
+                // The newest queued message comes back for a change.
                 e.preventDefault();
-                e.stopPropagation();
-                if (!e.repeat) void stash.run('shortcut');
+                const taken = draftFromMessage(followUps[followUps.length - 1].content);
+                onChangeQueue(followUps.slice(0, -1));
+                setDraft(taken.text);
+                if (taken.attachments.length) setAttachmentDrafts(current => ({ ...current, [draftOwner]: taken.attachments }));
                 return;
               }
-              if (history.keyDown(e)) return;
               if (showMentionPopover && !e.nativeEvent.isComposing) {
                 if (e.key === 'ArrowDown') {
                   e.preventDefault();
@@ -1410,6 +1509,8 @@ export const Chat = memo(function Chat({
               }
             }}
           />
+          {offer && <kbd className="next-prompt-key" title="Tab takes the suggestion, Esc hides it" aria-hidden="true" onClick={() => { setDraft(offer); input.current?.focus(); }}>Tab</kbd>}
+          </div>
           {showModelPicker && (
             <div
               ref={modelPopover}
@@ -1448,10 +1549,12 @@ export const Chat = memo(function Chat({
                 disabled={disabled || loading}
                 canAttach={!readingFiles}
                 onAttach={() => fileInput.current?.click()}
+                onScreenshot={nativeAvailable ? () => void attachScreenshot() : undefined}
                 onStash={canStash && stash.hasPrompt ? () => void stash.run('save') : undefined}
                 onOpenStash={canStash ? () => void stash.run('open') : undefined}
                 onLiveVoice={!generating && !voicePanel ? onLiveVoice : undefined}
-                onMention={nativeAvailable && projectPath ? () => insertShortcut('@') : undefined}
+                onMention={nativeAvailable && (projectPath || threads?.length) ? () => insertShortcut('@') : undefined}
+                onWork={nativeAvailable && projectPath ? () => insertShortcut('#') : undefined}
                 onSkill={nativeAvailable && !connectedAgent ? () => insertShortcut('$') : undefined}
                 onCommand={!draft && !generating ? () => insertShortcut('/') : undefined}
               />
@@ -1532,13 +1635,13 @@ export const Chat = memo(function Chat({
             </div>
           </div>
         </form>
-          {showComposerMeta && (
+          {(showComposerMeta || placeProject) && (
             <div
               className="composer-meta-bar composer-footer-bar"
               data-has-workspace={projectName ? 'true' : 'false'}
             >
               <div className="composer-meta-group">
-                <ProjectPicker
+                {showComposerMeta && <ProjectPicker
                   projects={projects}
                   activeProjectId={activeProjectId}
                   projectName={projectName}
@@ -1548,7 +1651,7 @@ export const Chat = memo(function Chat({
                   onSelectProject={onSelectProject}
                   onChooseProject={onChooseProject}
                   onError={setAttachmentError}
-                />
+                />}
                 {planMode && (
                   <span className="composer-plan-label">
                     <span className="composer-plan-dot" aria-hidden="true" />
@@ -1556,12 +1659,11 @@ export const Chat = memo(function Chat({
                   </span>
                 )}
               </div>
-              {gitBranch && (
+              {placeProject && (
                 <div className="composer-footer-right">
-                  <span className="composer-branch-meta" title={`Git branch: ${gitBranch}`}>
-                    <GitBranch size={13} strokeWidth={1.8} aria-hidden="true" />
-                    <span>{gitBranch}</span>
-                  </span>
+                  <WorkspaceChoice placeKey={showComposerMeta ? draftPlace(placeProject) : conversationKey} projectId={placeProject}
+                    root={projectPath!} disabled={disabled || generating} onError={setAttachmentError}
+                    after={showComposerMeta && modelSources && <Suspense fallback={null}><AlsoModels placeKey={draftPlace(placeProject)} sources={modelSources} disabled={disabled || generating} /></Suspense>} />
                 </div>
               )}
             </div>
@@ -1606,7 +1708,7 @@ export const Chat = memo(function Chat({
       </Suspense>
     )}
     {previewImage && (
-      <ImagePreviewDialog
+      <Suspense fallback={null}><ImagePreviewDialog
         open={true}
         src={activePreviewAttachment?.imageUrl ?? previewImage.src}
         alt={activePreviewAttachment?.name ?? previewImage.alt}
@@ -1646,9 +1748,10 @@ export const Chat = memo(function Chat({
             : undefined
         }
         onClose={() => setPreviewImage(null)}
-      />
+      /></Suspense>
     )}
     </div>
     </ImageLightboxAttachContext.Provider>
+    </Streaming.Provider>
   );
 });

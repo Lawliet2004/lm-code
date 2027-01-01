@@ -416,8 +416,8 @@ fn state_policy(state: &crate::AppState) -> Result<SearchPolicy, String> {
     SearchPolicy::load(&*state.database()?)
 }
 
-fn search_ranked<'a>(
-    authorized: Vec<&'a AgentTool>,
+fn search_ranked(
+    authorized: Vec<&AgentTool>,
     args: &Value,
     query: &str,
     terms: &[&str],

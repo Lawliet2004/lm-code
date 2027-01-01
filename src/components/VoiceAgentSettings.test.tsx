@@ -1,3 +1,4 @@
+import { choose, chosen } from '../test/choose';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderHub } from '../hooks/useProviderHub';
@@ -226,10 +227,8 @@ describe('VoiceAgentSettings', () => {
     expect(screen.getByRole('button', { name: 'Follow-up shortcut: Alt+Super' })).toBeInTheDocument();
     expect(screen.getByText('Check Dynavec PRs')).toBeInTheDocument();
 
-    const effortSelect = screen.getByLabelText('Reasoning effort') as HTMLSelectElement;
-    expect(effortSelect.value).toBe('medium');
-
-    fireEvent.change(effortSelect, { target: { value: 'high' } });
+    expect(chosen('Reasoning effort')).toHaveTextContent('Medium');
+    choose('Reasoning effort', 'High');
     await waitFor(() => {
       expect(apiMocks.voiceAgentSaveConfig).toHaveBeenCalledWith(
         expect.objectContaining({

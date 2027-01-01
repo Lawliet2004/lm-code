@@ -1608,7 +1608,7 @@ async fn a_larger_model_gets_back_what_a_smaller_one_left_out() {
         assert!(sent[1].contains("Ending 0.") && sent[1].contains("With little room"));
     }
     // What the user summarized stays summarized, whatever the model.
-    crate::compaction::compact_now(&*state.database().unwrap(), &owner, 1).unwrap();
+    crate::compaction::compact_now(&state.database().unwrap(), &owner, 1).unwrap();
     say(&state, &owner, "Still short", Channel::new(|_| Ok(()))).await;
     server.await.unwrap();
     let last = requests.lock().unwrap()[2].body["messages"].to_string();

@@ -66,6 +66,22 @@ impl Store {
         self.messages_where(id, Rows::Named, serde_json::json!(ids).to_string())
     }
 
+    /// What was said last, without the work in between, and whether there is more.
+    pub(crate) fn last_words(&self, id: &str, count: usize) -> Result<(Vec<Message>, bool)> {
+        let sql = "SELECT id,conversation_id,role,content,'',status,created_at,error,NULL FROM messages WHERE conversation_id=?1 AND role IN ('user','assistant') ORDER BY created_at DESC,rowid DESC LIMIT ?2";
+        let mut statement = self.connection.prepare_cached(sql).map_err(db_error)?;
+        let rows = statement
+            .query_map(params![id, count as i64 + 1], read_message)
+            .map_err(db_error)?;
+        let mut found = rows
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(db_error)?;
+        let more = found.len() > count;
+        found.truncate(count);
+        found.reverse();
+        Ok((found, more))
+    }
+
     fn messages_where(
         &self,
         id: &str,

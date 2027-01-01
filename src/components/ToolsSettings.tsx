@@ -1,195 +1,133 @@
-import { useEffect, useState } from 'react';
-import { ChevronRight } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
+import { ChevronRight } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
+import { shortPath } from '../lib/shortPath';
 import type { AccessMode, ConnectorView, ToolSelection } from '../lib/types';
-import { PermissionSelector } from './PermissionSelector';
+import { SettingsPage, SettingsRow, SettingsSection } from '../settings/ui';
+import { ApprovalSegmented, approvalNotes } from './ApprovalSegmented';
+import { Switch } from './ui/Fields';
+import { Select } from './ui/Select';
 
-const connectorName = (item: ConnectorView) => (item.name ?? (item.authType === 'local' ? item.description : item.id));
-const workspaceName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path;
-const WORKSPACE_TOOL_COUNT = 28;
+const connectorName = (item: ConnectorView) => item.name ?? (item.authType === 'local' ? item.description : item.id);
+const WORKSPACE_TOOLS = 28, BROWSER_TOOLS = 11, DEVICE_TOOLS = 8, LIMIT = 64;
+const TOOLSETS = [
+  { value: 'standard', label: 'Standard', hint: 'A lean set for everyday help' },
+  { value: 'coding', label: 'Coding', hint: 'Editing, commands and checking the result' },
+  { value: 'research', label: 'Research', hint: 'Searches and reads the web' },
+  { value: 'creator', label: 'Creator', hint: 'Workflows, subagents and writing plugins' },
+  { value: 'minimal', label: 'Minimal', hint: 'A command line and file edits, for small models' },
+  { value: 'chat', label: 'Chat', hint: 'Mostly talking, very few tools' },
+] as const;
+type Destination = 'connectors' | 'execution' | 'skills' | 'browser-use' | 'permission-rules' | 'hooks';
 
-interface ToolsSettingsProps {
+export interface ToolsSettingsProps {
   selected: string[]; onChange: (ids: string[]) => void;
   selectedTools?: ToolSelection[]; onToolsChange?: (tools: ToolSelection[]) => void;
   accessMode?: AccessMode; onAccessModeChange?: (mode: AccessMode) => void;
   preset?: string; onPresetChange?: (preset: string) => void;
   busy: boolean; loading?: boolean; saving?: boolean;
   scopeLabel?: string; onBack?: () => void;
-  onNavigate?: (page: 'connectors' | 'execution' | 'skills' | 'browser-use') => void;
+  onNavigate?: (page: Destination) => void;
   onChooseWorkspace?: (path: string) => Promise<string>;
 }
 
 export function ToolsSettings({ scopeLabel, onBack, selected, onChange, selectedTools = [], onToolsChange, accessMode = 'ask', onAccessModeChange, preset = 'standard', onPresetChange, busy, loading = false, saving = false, onNavigate, onChooseWorkspace }: ToolsSettingsProps) {
   const [items, setItems] = useState<ConnectorView[]>([]);
-  const [activeSkills, setActiveSkills] = useState<string[]>([]);
-  const [workspace, setWorkspace] = useState('');
-  const [automation, setAutomation] = useState({ browserEnabled: false, computerEnabled: false });
+  const [skills, setSkills] = useState<string[]>([]);
+  const [folder, setFolder] = useState('');
+  const [browser, setBrowser] = useState(false);
+  const [rules, setRules] = useState<number>();
   const [choosing, setChoosing] = useState(false);
   const [error, setError] = useState('');
-  const [pending, setPending] = useState(true);
+  const [pending, setPending] = useState(nativeAvailable);
   useEffect(() => {
-    if (!nativeAvailable) { setPending(false); return; }
-    let disposed = false;
-    let remaining = 3;
-    const settle = () => { remaining -= 1; if (remaining === 0 && !disposed) setPending(false); };
-    const fail = (e: unknown) => { if (!disposed) setError(current => current || errorMessage(e)); };
-    if (api.getAutomationConfig) api.getAutomationConfig().then(value => { if (!disposed) setAutomation(value); }).catch(fail);
-    api.listConnectors().then(value => { if (!disposed) setItems(value); }).catch(fail).finally(settle);
-    api.listSkills().then(value => { if (!disposed) setActiveSkills(value.filter(item => item.active).map(item => item.id)); }).catch(fail).finally(settle);
-    api.getWorkspace().then(value => { if (!disposed) setWorkspace(value.path); }).catch(fail).finally(settle);
-    return () => { disposed = true; };
+    if (!nativeAvailable) return;
+    let current = true;
+    const keep = <T,>(task: Promise<T> | undefined, use: (value: T) => void) => task?.then(value => { if (current) use(value); }, e => { if (current) setError(before => before || errorMessage(e)); });
+    void keep(api.getAutomationConfig?.(), value => setBrowser(value.browserEnabled));
+    void api.listPermissionRules?.().then(list => { if (current) setRules(list.length); }, () => {});
+    void Promise.all([
+      keep(api.listConnectors(), setItems),
+      keep(api.listSkills(), list => setSkills(list.filter(item => item.active).map(item => item.id))),
+      keep(api.getWorkspace(), value => setFolder(value.path)),
+    ]).then(() => { if (current) setPending(false); });
+    return () => { current = false; };
   }, []);
-  const connectedItems = items.filter(item => item.connected);
-  const toolCount = (selected.includes('__browser') ? 11 : 0) + selectedTools.length + (selected.includes('__workspace') ? WORKSPACE_TOOL_COUNT : 0) + (selected.includes('__execution') ? 1 : 0) + (selected.includes('__daytona') ? 1 : 0) + (activeSkills.length ? 1 : 0);
+
+  const has = (id: string) => selected.includes(id);
+  const set = (id: string, on: boolean) => onChange(on ? [...selected, id] : selected.filter(item => item !== id));
+  const connected = items.filter(item => item.connected);
   /** Plugins and added servers are used as a whole. */
   const servers = selected.filter(id => !id.startsWith('__'));
-  const workspaceMissing = !pending && !workspace;
-  const toolUnavailable = (tool: ToolSelection) => !pending && !connectedItems.some(item => item.id === tool.connectorId && item.tools.some(available => available.name === tool.toolName));
-  const unavailableCount = (selected.includes('__workspace') && workspaceMissing ? 1 : 0)
-    + (selected.includes('__execution') && workspaceMissing ? 1 : 0)
-    + (selected.includes('__daytona') ? 1 : 0)
-    + (selected.includes('__computer') ? 1 : 0)
-    + (selected.includes('__browser') && !automation.browserEnabled ? 1 : 0)
-    + (pending ? 0 : servers.filter(id => !connectedItems.some(item => item.id === id)).length)
-    + selectedTools.filter(toolUnavailable).length;
-  const selectionSummary = [
-    selected.length ? `${selected.length} ${selected.length === 1 ? 'source' : 'sources'}` : '',
-    selectedTools.length ? `${selectedTools.length} connector ${selectedTools.length === 1 ? 'tool' : 'tools'}` : '',
-  ].filter(Boolean).join(' · ');
-  const summary = loading ? 'Tools · Loading…' : selectionSummary ? `Tools · ${selectionSummary}` : 'Tools · No sources selected';
-  const summaryDetails = `${unavailableCount ? ` · ${unavailableCount} unavailable` : ''}${activeSkills.length ? ` · ${activeSkills.length} active skills` : ''}${saving ? ' · Saving…' : ''}`;
-  async function chooseWorkspace() {
+  const count = (has('__browser') ? BROWSER_TOOLS : 0) + (has('__device') ? DEVICE_TOOLS : 0) + selectedTools.length + (has('__workspace') ? WORKSPACE_TOOLS : 0) + (has('__execution') ? 1 : 0) + (has('__daytona') ? 1 : 0) + (skills.length ? 1 : 0);
+  const room = (more: number) => count + more <= LIMIT;
+  const noFolder = !pending && !folder;
+  const gone = (tool: ToolSelection) => !pending && !connected.some(item => item.id === tool.connectorId && item.tools.some(other => other.name === tool.toolName));
+  const lostServers = pending ? [] : servers.filter(id => !connected.some(item => item.id === id));
+  const unusable = (has('__workspace') && noFolder ? 1 : 0) + (has('__execution') && noFolder ? 1 : 0) + (has('__daytona') ? 1 : 0) + (has('__computer') ? 1 : 0)
+    + (has('__browser') && !browser ? 1 : 0) + lostServers.length + selectedTools.filter(gone).length;
+  const what = [selected.length && `${selected.length} ${selected.length === 1 ? 'source' : 'sources'}`, selectedTools.length && `${selectedTools.length} connector ${selectedTools.length === 1 ? 'tool' : 'tools'}`].filter(Boolean).join(' · ');
+  const summary = `Tools · ${loading ? 'Loading…' : what || 'No sources selected'}`;
+  const small = ['chat', 'minimal'].includes(preset);
+  const locked = busy || pending;
+
+  async function chooseFolder() {
     setChoosing(true); setError('');
-    try { const path = await open({ directory: true, multiple: false, title: 'Choose workspace folder' }); if (typeof path === 'string') { const nextPath = onChooseWorkspace ? await onChooseWorkspace(path) : (await api.setWorkspace(path), path); setWorkspace(nextPath); } }
-    catch (e) { setError(errorMessage(e)); }
+    try {
+      const path = await open({ directory: true, multiple: false, title: 'Choose a project folder' });
+      if (typeof path === 'string') setFolder(onChooseWorkspace ? await onChooseWorkspace(path) : (await api.setWorkspace(path), path));
+    } catch (e) { setError(errorMessage(e)); }
     finally { setChoosing(false); }
   }
-  return <div className="settings-page tools-settings">
-    <div className="page-heading"><h1>Tools</h1><p>Choose what your assistant can use to work with files and run code.</p></div>
-    <div className="tools-scope"><div><strong>{scopeLabel ? `Editing tools for: ${scopeLabel}` : 'Tools for your next thread'}</strong><p>Changes save automatically and become the defaults for new threads. Other existing threads keep their own choices.</p></div>{onBack && <button type="button" className="secondary" onClick={onBack}>Back to thread</button>}</div>
-    <p className="tools-summary" aria-live="polite">{summary}{summaryDetails}</p>{toolCount > 0 && <p className="preference-footnote">{toolCount} selected source tools. A thread can use up to 64, including built-in ones.</p>}
-    {unavailableCount > 0 && <p className="tool-unavailable">Remove unavailable selections below or complete their setup before sending a message.</p>}
-    <section className="preference-section" aria-labelledby="tools-workspace-heading">
-      <div className="preference-section-heading"><h2 id="tools-workspace-heading">Workspace</h2><p>Choose a folder, then enable file access.</p></div>
-      <div className="preference-group">
-        <div className="preference-row preference-toggle">
-          <div className="preference-copy"><span className="preference-title">Workspace files</span><span className="preference-desc">Read, search, and edit files in the workspace folder.</span></div>
-          <input type="checkbox" className="switch" aria-label="Workspace files" checked={selected.includes('__workspace')} disabled={busy || pending || (!selected.includes('__workspace') && (!workspace || toolCount + WORKSPACE_TOOL_COUNT > 64))} onChange={event => onChange(event.target.checked ? [...selected, '__workspace'] : selected.filter(id => id !== '__workspace'))} />
-        </div>
-        <div className="preference-row">
-          <div className="preference-copy"><span className="preference-title">Folder</span>
-            {workspace ? <div className="workspace-choice"><strong>{workspaceName(workspace)}</strong><details className="workspace-path"><summary>Full path</summary><code>{workspace}</code></details></div>
-              : <span className="preference-desc">{pending ? 'Checking for a workspace folder…' : 'Choose a folder to let the assistant read and edit files there.'}</span>}
-          </div>
-          <button type="button" className="secondary" disabled={!nativeAvailable || busy || choosing} onClick={() => void chooseWorkspace()}>{choosing ? 'Choosing…' : workspace ? 'Change folder' : 'Choose folder'}</button>
-        </div>
-      </div>
-    </section>
-    <section className="preference-section" aria-labelledby="tools-execution-heading">
-      <div className="preference-section-heading"><h2 id="tools-execution-heading">Code execution</h2><p>Local code runs unsandboxed, with this account’s files and network.</p></div>
-      <div className="preference-group">
-        <div className="preference-row preference-toggle">
-          <div className="preference-copy"><span className="preference-title">Local code</span><span className="preference-desc">Unsandboxed · {accessMode === 'fullAccess' ? 'follows tool approval settings' : 'approval required'}</span></div>
-          <input type="checkbox" className="switch" aria-label="Local code" checked={selected.includes('__execution')} disabled={busy || pending || (!selected.includes('__execution') && (!workspace || toolCount >= 64))} onChange={event => onChange(event.target.checked ? [...selected, '__execution'] : selected.filter(id => id !== '__execution'))} />
-        </div>
-        {selected.includes('__execution') && workspaceMissing && <div className="settings-note"><p className="tool-unavailable" role="status">Selected but unavailable: choose a workspace folder above.</p></div>}
-        {selected.includes('__daytona') && (
-          <>
-            <div className="preference-row preference-toggle">
-              <div className="preference-copy"><span className="preference-title">Daytona cloud code</span><span className="preference-desc">Unavailable in this build. Uncheck to remove from this thread.</span></div>
-              <input type="checkbox" className="switch" aria-label="Daytona cloud code" checked onChange={() => onChange(selected.filter(id => id !== '__daytona'))} disabled={busy || pending} />
-            </div>
-            <div className="settings-note"><p className="tool-unavailable">This thread still has cloud execution selected. Uncheck it; historical records stay readable.</p></div>
-          </>
-        )}
-      </div>
-    </section>
-    <section className="preference-section" aria-labelledby="tools-automation-heading">
-      <div className="preference-section-heading"><h2 id="tools-automation-heading">Browser automation</h2><p>Browser actions and screenshots ask for approval unless Full access is selected.</p></div>
-      <div className="preference-group">
-        <div className="preference-row preference-toggle">
-          <div className="preference-copy"><span className="preference-title">Browser use</span><span className="preference-desc">{automation.browserEnabled ? '11 tools' : 'Set up in Browser settings'}</span></div>
-          <input type="checkbox" className="switch" aria-label="Browser use" checked={selected.includes('__browser')} disabled={busy || pending || (!selected.includes('__browser') && (!automation.browserEnabled || ['chat', 'minimal'].includes(preset) || toolCount + 11 > 64))} onChange={event => onChange(event.target.checked ? [...selected, '__browser'] : selected.filter(source => source !== '__browser'))} />
-        </div>
-        {selected.includes('__computer') && (
-          <div className="preference-row preference-toggle">
-            <div className="preference-copy"><span className="preference-title">Computer use</span><span className="preference-desc">Not enabled in this build. Uncheck to remove from this thread.</span></div>
-            <input type="checkbox" className="switch" aria-label="Computer use" checked disabled={busy || pending} onChange={() => onChange(selected.filter(source => source !== '__computer'))} />
-          </div>
-        )}
-        <button type="button" className="preference-row preference-nav" aria-labelledby="tools-browser-nav" onClick={() => onNavigate?.('browser-use')} disabled={busy}>
-          <span className="preference-copy"><span className="preference-title" id="tools-browser-nav">Configure browser use</span></span>
-          <ChevronRight size={17} className="preference-nav-chevron" />
-        </button>
-        {['chat', 'minimal'].includes(preset) && <div className="settings-note"><p>Choose Standard, Research, or Coding to use browser automation.</p></div>}
-      </div>
-    </section>
-    <section className="preference-section" aria-labelledby="tools-preset-heading">
-      <div className="preference-section-heading"><h2 id="tools-preset-heading">Tool profile preset</h2><p>Choose which tools LM Code offers API models. Connected agents use their own tools and permissions.</p></div>
-      <div className="preference-group" role="radiogroup" aria-label="Tool preset">
-        {[
-          { id: 'standard', name: 'Standard', desc: 'Lean local toolset for general assistance' },
-          { id: 'chat', name: 'Chat', desc: 'Conversational assistant with minimal tool surface' },
-          { id: 'research', name: 'Research', desc: 'Live search and fetch tools' },
-          { id: 'coding', name: 'Coding', desc: 'Code editing, shell execution, and verification tools' },
-          { id: 'minimal', name: 'Minimal', desc: 'Persistent shell and file editing for lightweight runs' },
-          { id: 'creator', name: 'Creator', desc: 'Workflows, subagents, and plugin authoring tools' },
-        ].map(p => (
-          <label key={p.id} className="preference-row preference-radio">
-            <input
-              type="radio"
-              name="tool-preset"
-              value={p.id}
-              checked={preset === p.id}
-              disabled={busy || !onPresetChange}
-              onChange={() => onPresetChange?.(p.id)}
-            />
-            <span className="preference-copy"><span className="preference-title">{p.name}</span><span className="preference-desc">{p.desc}</span></span>
-          </label>
-        ))}
-      </div>
-    </section>
-    <section className="preference-section" aria-labelledby="tools-permissions-heading">
-      <div className="preference-section-heading"><h2 id="tools-permissions-heading">Permissions</h2><p>When the assistant should ask before using a tool.</p></div>
-      <div className="preference-group overflow-visible">
-        <div className="preference-row">
-          <div className="preference-copy"><span className="preference-title">Permission mode</span><span className="preference-desc">Ask stays ask — the model cannot grant access.</span></div>
-          <PermissionSelector accessMode={accessMode} onAccessModeChange={onAccessModeChange} busy={busy} nativeAvailable={nativeAvailable} />
-        </div>
-        <div className="settings-note"><p>Public web read, workspace read/write, local code, and shell are separate. Offline mode turns off external retrieval without making shell or local MCP network-isolated.</p></div>
-      </div>
-    </section>
-    {selectedTools.length + servers.length > 0 && <section className="preference-section" aria-labelledby="tools-connectors-heading"><div className="preference-section-heading"><h2 id="tools-connectors-heading">Selected connector tools</h2></div>
-      <div className="preference-group">
-        {servers.map(id => {
-          const item = items.find(value => value.id === id);
-          const name = item ? connectorName(item) : id;
-          return <div className="preference-row" key={id}>
-            <div className="preference-copy"><span className="preference-title">{name} · {item?.connected ? `All ${item.tools.length} tools` : 'Not connected'}</span></div>
-            <button type="button" className="secondary" aria-label={`Remove ${name}`} disabled={busy} onClick={() => onChange(selected.filter(value => value !== id))}>Remove</button>
-          </div>;
-        })}
-        {selectedTools.map(tool => <div className="preference-row" key={`${tool.connectorId}:${tool.toolName}`}>
-          <div className="preference-copy"><span className="preference-title">{tool.connectorId} · {tool.toolName}{toolUnavailable(tool) ? ' · Not connected' : ''}</span></div>
-          <button type="button" className="secondary" aria-label={`Remove ${tool.connectorId} · ${tool.toolName}`} disabled={busy || !onToolsChange} onClick={() => onToolsChange?.(selectedTools.filter(item => item.connectorId !== tool.connectorId || item.toolName !== tool.toolName))}>Remove</button>
-        </div>)}
-        {onNavigate && <button type="button" className="preference-row preference-nav" aria-labelledby="tools-open-connectors" onClick={() => onNavigate('connectors')}>
-          <span className="preference-copy"><span className="preference-title" id="tools-open-connectors">Open Connectors</span></span>
-          <ChevronRight size={17} className="preference-nav-chevron" />
-        </button>}
-      </div>
-    </section>}
-    {activeSkills.length > 0 && <p className="preference-footnote">Active skills: {activeSkills.join(', ')}. One tool enables reading their package files. Deactivate skills in Skills to remove it.</p>}
-    <section className="preference-section" aria-labelledby="tools-services-heading"><div className="preference-section-heading"><h2 id="tools-services-heading">Connected services</h2></div>
-      <div className="preference-group">
-        <div className="settings-note"><p>{connectedItems.length ? `Connected: ${connectedItems.map(item => connectorName(item)).join(', ')}.` : 'No services connected yet.'} Add or reconnect services in Connectors.</p></div>
-        {onNavigate && <button type="button" className="preference-row preference-nav" aria-labelledby="tools-manage-connectors" onClick={() => onNavigate('connectors')}>
-          <span className="preference-copy"><span className="preference-title" id="tools-manage-connectors">Manage connectors</span></span>
-          <ChevronRight size={17} className="preference-nav-chevron" />
-        </button>}
-      </div>
-    </section>
+  const nav = (page: Destination, title: string, text: string) => onNavigate && <button type="button" className="preference-row preference-nav" disabled={busy} onClick={() => onNavigate(page)}>
+    <span className="preference-copy"><span className="preference-title">{title}</span><span className="preference-desc">{text}</span></span><ChevronRight size={16} className="preference-nav-chevron" aria-hidden="true" /></button>;
+
+  return <SettingsPage title="Tools and permissions" description={scopeLabel ? `For “${scopeLabel}” and for new threads. Other threads keep their own choices.` : 'For your next thread and the ones after it. Existing threads keep their own choices.'}
+    actions={onBack && <button type="button" className="secondary" onClick={onBack}>Back to thread</button>}>
     {error && <p role="alert" className="error-banner">{error}</p>}
-  </div>;
+    <SettingsSection title="When to ask you">
+      <SettingsRow title="Permission mode" description={`${approvalNotes[accessMode]} A model can never give itself more access.`}
+        control={<ApprovalSegmented value={accessMode} onChange={mode => onAccessModeChange?.(mode)} disabled={busy || !nativeAvailable || !onAccessModeChange} name="tools-access" label="Permission mode" />} />
+      {nav('permission-rules', 'Permission rules', rules ? `${rules} ${rules === 1 ? 'rule decides' : 'rules decide'} before the mode does.` : 'Always allow, ask or refuse certain commands, files and sites.')}
+      {nav('hooks', 'Hooks', 'Your own scripts before and after tools run.')}
+    </SettingsSection>
+
+    <SettingsSection title="Tools for API models" description="Connected agents bring their own tools."
+      action={<span className="tools-summary" aria-live="polite">{summary}{unusable ? ` · ${unusable} unavailable` : ''}{saving ? ' · Saving…' : ''}</span>}>
+      {unusable > 0 && <p className="settings-foot" role="status">Something here cannot be used right now. Turn it off or finish its setup before you send a message.</p>}
+      <SettingsRow title="Toolset" description="Smaller sets leave more room for the conversation."
+        control={id => <Select id={id} label="Toolset" value={preset as (typeof TOOLSETS)[number]['value']} options={TOOLSETS} disabled={busy || !onPresetChange} onChange={value => onPresetChange?.(value)} />} />
+      <SettingsRow title="Files in the project" note={has('__workspace') && noFolder ? 'Choose a folder first' : undefined}
+        description={folder ? <>Reads, searches and edits <span className="settings-path" title={folder}>{shortPath(folder)}</span></> : pending ? 'Checking the project folder…' : 'Reads, searches and edits files once a folder is chosen.'}
+        control={id => <span className="settings-pair">
+          <button type="button" className="secondary" disabled={!nativeAvailable || busy || choosing} onClick={() => void chooseFolder()}>{choosing ? 'Choosing…' : folder ? 'Change folder' : 'Choose folder'}</button>
+          <Switch id={id} label="Files in the project" checked={has('__workspace')} disabled={locked || (!has('__workspace') && (!folder || !room(WORKSPACE_TOOLS)))} onChange={on => set('__workspace', on)} /></span>} />
+      <SettingsRow title="Commands and code" note={has('__execution') && noFolder ? 'Choose a folder first' : undefined}
+        description={`Runs with your account’s own files and network. There is no sandbox. ${accessMode === 'fullAccess' ? 'It follows the permission mode.' : 'It asks each time.'}`}
+        control={id => <Switch id={id} label="Commands and code" checked={has('__execution')} disabled={locked || (!has('__execution') && (!folder || !room(1)))} onChange={on => set('__execution', on)} />} />
+      <SettingsRow title="Browser" note={has('__browser') && !browser ? 'Not set up' : undefined}
+        description={small ? 'Not part of this toolset.' : browser ? 'Opens pages, clicks and takes pictures in a browser of its own.' : 'Set it up on the Browser page first.'}
+        control={id => <span className="settings-pair">{!browser && onNavigate && <button type="button" className="secondary" disabled={busy} onClick={() => onNavigate('browser-use')}>Set up</button>}
+          <Switch id={id} label="Browser" checked={has('__browser')} disabled={locked || (!has('__browser') && (!browser || small || !room(BROWSER_TOOLS)))} onChange={on => set('__browser', on)} /></span>} />
+      <SettingsRow title="Phones and emulators" description={small ? 'Not part of this toolset.' : 'Looks at, taps and types on Android devices connected to this computer. Each step follows the permission mode.'}
+        control={id => <Switch id={id} label="Phones and emulators" checked={has('__device')} disabled={locked || (!has('__device') && (small || !room(DEVICE_TOOLS)))} onChange={on => set('__device', on)} />} />
+      {has('__daytona') && <SettingsRow title="Cloud code" note="Not available any more" description="Turn it off for this thread. What it did before can still be read." control={id => <Switch id={id} label="Cloud code" checked disabled={locked} onChange={() => set('__daytona', false)} />} />}
+      {has('__computer') && <SettingsRow title="Computer" note="Not available in this version" description="Turn it off for this thread." control={id => <Switch id={id} label="Computer" checked disabled={locked} onChange={() => set('__computer', false)} />} />}
+      {skills.length > 0 && nav('skills', 'Skills', `${skills.length} active: ${skills.slice(0, 4).join(', ')}${skills.length > 4 ? ` and ${skills.length - 4} more` : ''}. They use one tool together.`)}
+      {count > 0 && <p className="settings-foot">{count} of {LIMIT} tools in use, besides the built-in ones.</p>}
+    </SettingsSection>
+
+    <SettingsSection title="Connected services" description="Servers and plugins an API model can use as a whole."
+      action={onNavigate && <button type="button" className="secondary" disabled={busy} onClick={() => onNavigate('connectors')}>Manage</button>}>
+      {connected.map(item => <SettingsRow key={item.id} title={connectorName(item)} description={`${item.tools.length} ${item.tools.length === 1 ? 'tool' : 'tools'}`}
+        control={id => <Switch id={id} label={connectorName(item)} checked={has(item.id)} disabled={locked} onChange={on => set(item.id, on)} />} />)}
+      {lostServers.map(id => <SettingsRow key={id} title={items.find(item => item.id === id) ? connectorName(items.find(item => item.id === id)!) : id} note="Not connected"
+        control={<button type="button" className="secondary" aria-label={`Remove ${id}`} disabled={busy} onClick={() => set(id, false)}>Remove</button>} />)}
+      {selectedTools.map(tool => <SettingsRow key={`${tool.connectorId}:${tool.toolName}`} title={`${tool.connectorId} · ${tool.toolName}`} note={gone(tool) ? 'Not connected' : 'Single tool'}
+        control={<button type="button" className="secondary" aria-label={`Remove ${tool.connectorId} · ${tool.toolName}`} disabled={busy || !onToolsChange}
+          onClick={() => onToolsChange?.(selectedTools.filter(item => item.connectorId !== tool.connectorId || item.toolName !== tool.toolName))}>Remove</button>} />)}
+      {!connected.length && !selectedTools.length && !lostServers.length && <p className="settings-foot">{pending ? 'Looking for services…' : 'No service is connected yet.'}</p>}
+    </SettingsSection>
+  </SettingsPage>;
 }

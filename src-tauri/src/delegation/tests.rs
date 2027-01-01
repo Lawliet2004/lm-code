@@ -269,15 +269,16 @@ async fn a_task_never_gets_more_access_and_stops_with_its_parent() {
     let f = Fixture::new(&[("one", "default"), ("two", "full-auto")]);
     let thread = f.thread();
     let ask = f.parent(&thread, "run-b", ApprovalCeiling::Ask);
-    let store = f.state.database().unwrap();
-    let mode = |parent: &Parent, order: &Order| resolve(f.state, &store, parent, order).unwrap().mode;
-    assert_eq!(mode(&ask, &order("x", "two")).as_deref(), Some("default"));
     let full = f.parent(&thread, "run-b", ApprovalCeiling::FullAuto);
-    assert_eq!(mode(&full, &order("x", "two")), None);
-    let look = Order { read_only: true, ..order("x", "two") };
-    assert_eq!(mode(&full, &look).as_deref(), Some("plan"));
-    assert!(resolve(f.state, &store, &full, &order("x", "nobody")).unwrap_err().contains("list_agents"));
-    drop(store);
+    {
+        let store = f.state.database().unwrap();
+        let mode = |parent: &Parent, order: &Order| resolve(f.state, &store, parent, order).unwrap().mode;
+        assert_eq!(mode(&ask, &order("x", "two")).as_deref(), Some("default"));
+        assert_eq!(mode(&full, &order("x", "two")), None);
+        let look = Order { read_only: true, ..order("x", "two") };
+        assert_eq!(mode(&full, &look).as_deref(), Some("plan"));
+        assert!(resolve(f.state, &store, &full, &order("x", "nobody")).unwrap_err().contains("list_agents"));
+    }
 
     f.flag("two.slow");
     let task = start(&f.host(), &full, order("Take your time", "two")).unwrap();

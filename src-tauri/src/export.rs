@@ -139,7 +139,7 @@ fn write_snapshot(snapshot: &Snapshot, path: &Path) -> Result<(), String> {
     save_bytes(path, &bytes)
 }
 
-fn save_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn save_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path.parent().ok_or("Choose an export folder.")?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)
         .map_err(|error| format!("Could not create export: {error}"))?;
@@ -171,6 +171,18 @@ pub async fn export_conversation(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// About 25,000 tokens, which leaves room for other files in the message.
+const REFERENCE: usize = 100_000;
+
+/// A thread as text, for a message in another thread. Only the user asks for it.
+#[tauri::command]
+pub async fn thread_reference(state: tauri::State<'_, crate::AppState>, id: String) -> Result<String, String> {
+    let path = state.db_path.clone();
+    tokio::task::spawn_blocking(move || crate::provider_hub::handoff::reference(&Store::open_secondary(&path)?, &id, REFERENCE))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

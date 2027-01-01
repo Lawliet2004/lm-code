@@ -216,9 +216,8 @@ use turn_policy::*;
 
 mod assembly;
 pub use assembly::TurnPlan;
-use assembly::{
-    assemble_turn_for_task, build_turn_messages, direct_api_backend, frozen_system_for, TurnOptions,
-};
+pub(crate) use assembly::direct_api_backend;
+use assembly::{assemble_turn_for_task, build_turn_messages, frozen_system_for, TurnOptions};
 #[cfg(test)]
 pub(crate) use assembly::assemble_turn;
 #[cfg(test)]
@@ -273,6 +272,41 @@ impl<'a> Drop for TurnBlockedRegistration<'a> {
     }
 }
 
+/// The model that writes short texts about a thread: names and suggestions.
+///
+/// A CLI conversation must not leak its messages to a separate HTTP provider
+/// just because that provider is also configured. A model the person picked for
+/// short texts is another matter.
+pub(crate) fn short_text_model(
+    state: &AppState,
+    id: &str,
+    chosen: Option<&crate::providers::ModelSelection>,
+) -> Result<Option<crate::providers::ModelSelection>, String> {
+    let store = state.database()?;
+    let chosen = chosen.filter(|model| model.provider_id.is_some() && !model.model_id.is_empty());
+    if chosen.is_none()
+        && crate::external_harnesses::effective_instance(&store, id)? != crate::external_harnesses::HarnessKind::Native.id()
+    {
+        return Ok(None);
+    }
+    let missing = |model: &crate::providers::ModelSelection| -> Result<bool, String> { Ok(!store.provider_exists(model.provider_id.as_deref().unwrap_or(""))?) };
+    let (mut selection, mut required) = match chosen {
+        Some(model) => (model.clone(), missing(model)?),
+        None => store.conversation_model(id)?,
+    };
+    if !required && selection.provider_id.is_none() {
+        let preferred = store.preferred_model()?;
+        if preferred.provider_id.is_some() {
+            required = missing(&preferred)?;
+            selection = preferred;
+        }
+    }
+    if required {
+        return Err("Choose a provider for this thread first.".into());
+    }
+    Ok(selection.provider_id.is_some().then_some(selection))
+}
+
 /// Generate a title from the persisted first user prompt. The two title checks
 /// deliberately bracket the network call: one avoids wasted requests after a
 /// manual rename, and the conditional SQL update closes the response race.
@@ -281,38 +315,18 @@ pub async fn generate_conversation_title(
     state: State<'_, AppState>,
     id: String,
     expected_title: String,
+    options: Option<crate::conversation_title::TitleOptions>,
 ) -> Result<Option<String>, String> {
     let state = state.inner();
-    let (prompt, selection, selection_required) = {
-        let store = state.database()?;
-        let Some(prompt) = store.title_generation_prompt(&id, &expected_title)? else {
-            return Ok(None);
-        };
-        // A CLI conversation must not leak its prompt to a separate HTTP
-        // provider just because that provider is also configured.
-        if crate::external_harnesses::effective_instance(&store, &id)?
-            != crate::external_harnesses::HarnessKind::Native.id()
-        {
-            return Ok(None);
-        }
-        let (mut selection, mut required) = store.conversation_model(&id)?;
-        if !required && selection.provider_id.is_none() {
-            let preferred = store.preferred_model()?;
-            if preferred.provider_id.is_some() {
-                required = !store.provider_exists(preferred.provider_id.as_deref().unwrap_or(""))?;
-                selection = preferred;
-            }
-        }
-        (prompt, selection, required)
-    };
-    if selection_required {
-        return Err("Choose a provider for this thread before generating its title.".into());
-    }
-    if selection.provider_id.is_none() {
+    let options = options.unwrap_or_default();
+    let Some(prompt) = state.database()?.title_generation_prompt(&id, &expected_title)? else {
         return Ok(None);
-    }
+    };
+    let Some(selection) = short_text_model(state, &id, options.model.as_ref())? else {
+        return Ok(None);
+    };
     let (backend, _) = direct_api_backend(state, &selection).await?;
-    let title = crate::conversation_title::generate(&backend, &prompt).await?;
+    let title = crate::conversation_title::generate(&backend, &prompt, &options).await?;
     let renamed = state
         .database()?
         .rename_conversation_if_title(&id, &expected_title, &title)?;
@@ -2175,7 +2189,7 @@ impl<'a> TurnRounds<'a> {
             // automation captures and workspace document reads both strip
             // image parts into conversation-owned artifacts that
             // add_model_images rehydrates only for vision-capable models.
-            if matches!(tool.connector.as_str(), "Browser" | "Computer")
+            if matches!(tool.connector.as_str(), "Browser" | "Computer" | "Device")
                 || (tool.connector == "Workspace" && matches!(tool.tool.name.as_str(), "document_read" | "view_image" | "media_inspect"))
             {
                 if let Err(error) = crate::automation::capture_images(&mut result, &*state.database()?, &conversation_id, &run.id, &tool.tool.name) {
@@ -2605,6 +2619,15 @@ async fn send_message_with_pending(
         .await
         .map(|_| ());
     }
+    // A turn nobody composed in the window names no tools: a scheduled task, a
+    // task of another thread, a phone, the voice agent. Its thread has its own.
+    let (connector_ids, connector_tools) = match connector_ids {
+        Some(ids) => (ids, connector_tools),
+        None => {
+            let saved = state.database()?.conversation_tools(&conversation_id)?;
+            (saved.sources, Some(saved.tools))
+        }
+    };
     let resumed_task = if let Some(id) = pending
         .as_ref()
         .and_then(|request| request.resume_task_id.as_deref())
@@ -2626,7 +2649,7 @@ async fn send_message_with_pending(
         state,
         &conversation_id,
         &content,
-        connector_ids.unwrap_or_default(),
+        connector_ids,
         connector_tools,
         TurnOptions {
             reasoning_override: reasoning_mode,
@@ -3173,6 +3196,7 @@ async fn send_message_with_pending(
         response_metrics.total_ms = response_started.elapsed().as_secs_f64() * 1000.0;
         response_metrics.children = crate::subagents::usage_for_parent(&store, &conversation_id, &run.id)
             .unwrap_or_default();
+        crate::telemetry::answered("api", status == "complete", &response_metrics);
         if !response_metrics.rounds.is_empty() {
             if let Err(err) = store.save_message_metrics(&assistant.id, &response_metrics) {
                 eprintln!("Could not save message metrics for {}: {err}", assistant.id);

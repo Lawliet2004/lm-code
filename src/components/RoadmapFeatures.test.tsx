@@ -1,4 +1,5 @@
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { choose } from '../test/choose';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { BranchCompare } from './BranchCompare';
 import { GitHubAccount } from './GitHubAccount';
@@ -42,9 +43,10 @@ it('never shows workspace changes in place of a missing record', async () => {
 it('compares the branch with a chosen base', async () => {
   mocks.action.mockImplementation(async (_root: string, request: { base?: string }) => ({
     base: request.base ?? 'main', bases: ['main', 'release'], commits: 2, diff: patch('a.ts') }));
-  render(<BranchCompare root="/r" revision="1" split={false} />);
+  render(<BranchCompare root="/r" revision="1" />);
   expect(await screen.findByText('2 commits · 1 file')).toBeVisible();
-  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'release' } });
+  fireEvent.click(screen.getByRole('combobox', { name: 'Compare with' }));
+  fireEvent.click(screen.getByRole('option', { name: 'release' }));
   await waitFor(() => expect(mocks.action).toHaveBeenLastCalledWith('/r', { action: 'branchCompare', base: 'release' }));
 });
 
@@ -53,7 +55,8 @@ it('saves the GitHub account for this folder only', async () => {
   mocks.action.mockResolvedValue({ accounts, chosen: null });
   const changed = vi.fn();
   render(<GitHubAccount root="/r" onChanged={changed} />);
-  fireEvent.change(await screen.findByLabelText('GitHub account'), { target: { value: 'github.com home' } });
+  await screen.findByRole('combobox', { name: 'GitHub account' });
+  choose('GitHub account', 'home');
   await waitFor(() => expect(changed).toHaveBeenCalled());
   expect(mocks.action).toHaveBeenCalledWith('/r', { action: 'ghChooseAccount', account: { host: 'github.com', login: 'home' } });
 });
@@ -81,8 +84,7 @@ it('previews repository commands and imports only the chosen ones', async () => 
     ? { entries: [...Object.keys(files), 'yarn.lock'].map(name => ({ name, kind: 'file' })) }
     : { content: JSON.stringify(files[path]) });
   const done = vi.fn();
-  render(<ImportActions root="/r" actions={[{ id: '1', name: 'Dev', command: 'old' }]} onImport={done} />);
-  fireEvent.click(screen.getByRole('button', { name: /Find actions/ }));
+  render(<ImportActions root="/r" actions={[{ id: '1', name: 'Dev', command: 'old' }]} onImport={done} onClose={() => {}} />);
   expect(await screen.findByText('make dev')).toBeVisible();
   expect(screen.getByText('Replaces: old')).toBeVisible();
   expect(screen.getByText('yarn run test')).toBeVisible();

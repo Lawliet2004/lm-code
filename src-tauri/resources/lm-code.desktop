@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name={{name}}
+{{#if comment}}
+Comment={{comment}}
+{{/if}}
+Categories=Development;
+Exec={{exec}} %u
+Icon={{icon}}
+StartupWMClass={{exec}}
+Terminal=false
+{{#if mime_type}}
+MimeType={{mime_type}}
+{{/if}}

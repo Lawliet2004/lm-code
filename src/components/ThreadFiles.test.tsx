@@ -42,8 +42,9 @@ it('adds, reviews and removes a repository', async () => {
   mocks.git.mockResolvedValue({ diff: 'diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-old\n+new\n' });
   render(<ThreadRepositories conversationId="chat" workspacePath="/app" busy={false} revision="1" />);
   const add = await screen.findByLabelText('Add a repository to this thread');
-  expect(screen.queryByRole('option', { name: 'app' })).toBeNull();
-  fireEvent.change(add, { target: { value: '/web' } });
+  fireEvent.click(add);
+  expect(screen.queryByRole('option', { name: /app/ })).toBeNull();
+  fireEvent.click(screen.getByRole('option', { name: /web/ }));
   fireEvent.click(await screen.findByRole('button', { name: 'Review changes in web' }));
   expect(await screen.findByText('x.ts')).toBeInTheDocument();
   expect(mocks.git).toHaveBeenCalledWith(undefined, '/web');

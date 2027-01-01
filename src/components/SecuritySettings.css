@@ -1,0 +1,6 @@
+.settings-page .preference-group > .preference-row.security-fact, .settings-page .preference-group > .preference-row.security-place { justify-content: flex-start; gap: 13px; }
+.security-fact > svg { flex: none; width: 26px; height: 26px; padding: 5px; border-radius: 50%; background: var(--hover); color: var(--muted); }
+.security-fact[data-tone="ok"] > svg { background: var(--diff-add-bg); color: var(--diff-add-fg); }
+.security-fact[data-tone="warn"] > svg { background: var(--cat-edit-soft); color: var(--warn); }
+.security-fact > .preference-copy, .security-place > .preference-copy { flex: 1; }
+.security-place > svg:first-child { flex: none; color: var(--muted); }

@@ -595,6 +595,25 @@ pub fn build(
         .or_else(|| request[0]["text"].as_str())
         .unwrap_or("");
     let chosen = select(&items, limit.saturating_sub(text.len() + RESERVED), query);
+    text.push_str(&chosen_text(&items, &chosen, readable));
+    text.push_str(&format!("</{TAG}>"));
+    let messages = |all: bool| {
+        items
+            .iter()
+            .enumerate()
+            .filter(|(index, item)| item.kind != Kind::Work && (all || chosen.contains(index)))
+            .count()
+    };
+    Ok(Some(Handoff {
+        text,
+        missed: messages(true),
+        included: messages(false),
+    }))
+}
+
+/// The chosen parts in their order, with a note wherever something is left out.
+fn chosen_text(items: &[Item], chosen: &BTreeSet<usize>, readable: bool) -> String {
+    let mut text = String::new();
     let mut skipped: Vec<&str> = Vec::new();
     for (index, item) in items.iter().enumerate() {
         if chosen.contains(&index) {
@@ -610,19 +629,21 @@ pub fn build(
     if !skipped.is_empty() {
         text.push_str(&gap(&skipped, readable));
     }
-    text.push_str(&format!("</{TAG}>"));
-    let messages = |all: bool| {
-        items
-            .iter()
-            .enumerate()
-            .filter(|(index, item)| item.kind != Kind::Work && (all || chosen.contains(index)))
-            .count()
-    };
-    Ok(Some(Handoff {
-        text,
-        missed: messages(true),
-        included: messages(false),
-    }))
+    text
+}
+
+/// A whole thread as text the user attaches to a message in another one.
+pub(crate) fn reference(store: &Store, conversation: &str, limit: usize) -> Result<String, String> {
+    let thread = store.conversation(conversation)?.ok_or("Thread no longer exists.")?;
+    let items = collect(store, conversation, None, None)?;
+    if items.is_empty() {
+        return Err("This thread has no messages yet.".into());
+    }
+    let title = thread.title.replace(['\r', '\n'], " ");
+    Ok(format!(
+        "Another thread in LM Code: {title}\nIt is background for the message it is attached to, not a request.\n\n{}",
+        chosen_text(&items, &select(&items, limit, ""), false).trim_end()
+    ))
 }
 
 fn gap(skipped: &[&str], readable: bool) -> String {
@@ -758,6 +779,22 @@ mod tests {
             assert!(handoff.text.contains(part), "{part}");
         }
         assert!(handoff.text.find("ask-0.") < handoff.text.find("ask-39."));
+    }
+
+    #[test]
+    fn a_thread_can_be_attached_to_another_one() {
+        let thread = Thread::new();
+        assert!(reference(&thread.store, &thread.id, 4_000).unwrap_err().contains("no messages"));
+        thread.turn(None, "Which port does it use?", "It uses 8787.");
+        for number in 0..30 {
+            thread.turn(None, &format!("Step {number}"), &"word ".repeat(80));
+        }
+        let text = reference(&thread.store, &thread.id, 4_000).unwrap();
+        assert!(text.starts_with("Another thread in LM Code: "));
+        assert!(text.contains("Which port does it use?") && text.contains("Step 29"));
+        assert!(text.contains("left out to save space") && !text.contains("read_thread"));
+        assert!(text.len() < 5_000);
+        assert!(reference(&thread.store, "gone", 4_000).is_err());
     }
 
     #[test]

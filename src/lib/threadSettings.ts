@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ProjectDefaultModel } from './projectSettings';
+import { loadProjectSettingsMap, type ProjectDefaultModel, type ProjectWorkspaceMode } from './projectSettings';
 import type { AccessMode } from './types';
 
 export const THREAD_SETTINGS_STORAGE_KEY = 'lmcode.threadSettings.v1';
@@ -14,7 +14,11 @@ export interface TextGenerationModelConfig extends ProjectDefaultModel {
 
 export interface ThreadScopedSettings {
   cloneIntoHostFolders: boolean;
+  /** Where a new thread works: the project folder, a worktree of its own, or a question each time. */
+  newThreadWorkspace: ProjectWorkspaceMode;
   newThreadPermissions: AccessMode | null;
+  /** Starts new threads while the usual account has no usage left. */
+  fallbackModel: ProjectDefaultModel | null;
   autoSettleMerged: boolean;
   autoSettleInactive: boolean;
   autoSettleInactiveDays: number;
@@ -24,12 +28,16 @@ export interface ThreadScopedSettings {
   maxTitleLength: number;
   titleInstructions: string;
   responseStreaming: ResponseStreamingMode;
+  /** A suggestion for the next message, in the empty message box. */
+  suggestNext: boolean;
 }
 
 export type ThreadScopedKey = keyof ThreadScopedSettings;
 export type ThreadProjectOverride = Partial<ThreadScopedSettings>;
 
 export interface ThreadSettingsState {
+  /** Raised when a saved value would now mean something else. */
+  version: number;
   addProjectStartsIn: string;
   resumeAfterUsageLimits: boolean;
   snoozeUntilLimitsReset: boolean;
@@ -39,7 +47,9 @@ export interface ThreadSettingsState {
 
 export const DEFAULT_THREAD_SCOPED_SETTINGS: ThreadScopedSettings = {
   cloneIntoHostFolders: false,
+  newThreadWorkspace: 'current',
   newThreadPermissions: null,
+  fallbackModel: null,
   autoSettleMerged: true,
   autoSettleInactive: true,
   autoSettleInactiveDays: 7,
@@ -48,10 +58,14 @@ export const DEFAULT_THREAD_SCOPED_SETTINGS: ThreadScopedSettings = {
   autoGenerateTitles: true,
   maxTitleLength: 60,
   titleInstructions: '',
-  responseStreaming: 'paragraphs',
+  responseStreaming: 'token',
+  suggestNext: false,
 };
 
+const VERSION = 3;
+
 export const DEFAULT_THREAD_SETTINGS: ThreadSettingsState = {
+  version: VERSION,
   addProjectStartsIn: '',
   resumeAfterUsageLimits: false,
   snoozeUntilLimitsReset: false,
@@ -65,14 +79,14 @@ export const RESPONSE_STREAMING_OPTIONS: readonly {
   description: string;
 }[] = [
   {
+    id: 'token',
+    label: 'Stream as it arrives',
+    description: 'Text appears while it is being written.',
+  },
+  {
     id: 'paragraphs',
     label: 'Show finished paragraphs',
     description: 'Each paragraph or code block appears as soon as it is complete.',
-  },
-  {
-    id: 'token',
-    label: 'Stream as it arrives',
-    description: 'Text appears incrementally as tokens are generated.',
   },
   {
     id: 'complete',
@@ -135,9 +149,16 @@ function sanitizeScopedPartial(value: unknown): ThreadProjectOverride {
   if (typeof raw.cloneIntoHostFolders === 'boolean') {
     out.cloneIntoHostFolders = raw.cloneIntoHostFolders;
   }
+  if (raw.newThreadWorkspace === 'current' || raw.newThreadWorkspace === 'worktree' || raw.newThreadWorkspace === 'ask') {
+    out.newThreadWorkspace = raw.newThreadWorkspace;
+  }
   const permissions = sanitizeAccessMode(raw.newThreadPermissions);
   if (permissions !== undefined) {
     out.newThreadPermissions = permissions;
+  }
+  const fallback = sanitizeTextGenModel(raw.fallbackModel);
+  if (fallback !== undefined) {
+    out.fallbackModel = fallback;
   }
   if (typeof raw.autoSettleMerged === 'boolean') {
     out.autoSettleMerged = raw.autoSettleMerged;
@@ -166,6 +187,9 @@ function sanitizeScopedPartial(value: unknown): ThreadProjectOverride {
   if (typeof raw.titleInstructions === 'string') {
     out.titleInstructions = raw.titleInstructions.slice(0, 2000);
   }
+  if (typeof raw.suggestNext === 'boolean') {
+    out.suggestNext = raw.suggestNext;
+  }
   const streaming = sanitizeStreamingMode(raw.responseStreaming);
   if (streaming !== undefined) {
     out.responseStreaming = streaming;
@@ -173,30 +197,39 @@ function sanitizeScopedPartial(value: unknown): ThreadProjectOverride {
   return out;
 }
 
+/** Until version 3 this choice was kept with the project's other settings. */
+function earlierWorkspaceChoices(): Record<string, ThreadProjectOverride> {
+  return Object.fromEntries(Object.entries(loadProjectSettingsMap()).flatMap(([id, saved]) =>
+    saved.newThreadWorkspace && saved.newThreadWorkspace !== 'current' ? [[id, { newThreadWorkspace: saved.newThreadWorkspace }]] : []));
+}
+
 function sanitizeState(value: unknown): ThreadSettingsState {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return {
       ...DEFAULT_THREAD_SETTINGS,
       defaults: { ...DEFAULT_THREAD_SCOPED_SETTINGS },
-      overrides: {},
+      overrides: earlierWorkspaceChoices(),
     };
   }
   const raw = value as Record<string, unknown>;
   const defaults = {
     ...DEFAULT_THREAD_SCOPED_SETTINGS,
     ...sanitizeScopedPartial(raw.defaults),
+    // Version 1 saved every default and showed answers as they arrived whatever it said.
+    ...(raw.version === undefined && { responseStreaming: DEFAULT_THREAD_SCOPED_SETTINGS.responseStreaming }),
   };
-  const overrides: Record<string, ThreadProjectOverride> = {};
+  const overrides: Record<string, ThreadProjectOverride> = typeof raw.version === 'number' && raw.version >= 3 ? {} : earlierWorkspaceChoices();
   if (raw.overrides && typeof raw.overrides === 'object' && !Array.isArray(raw.overrides)) {
     for (const [projectId, entry] of Object.entries(raw.overrides as Record<string, unknown>)) {
       if (!projectId) continue;
       const cleaned = sanitizeScopedPartial(entry);
       if (Object.keys(cleaned).length > 0) {
-        overrides[projectId] = cleaned;
+        overrides[projectId] = { ...overrides[projectId], ...cleaned };
       }
     }
   }
   return {
+    version: VERSION,
     addProjectStartsIn: typeof raw.addProjectStartsIn === 'string' ? raw.addProjectStartsIn.slice(0, 512) : '',
     resumeAfterUsageLimits: Boolean(raw.resumeAfterUsageLimits),
     snoozeUntilLimitsReset: Boolean(raw.snoozeUntilLimitsReset),

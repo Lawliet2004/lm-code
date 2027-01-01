@@ -3,6 +3,7 @@ import { api, errorMessage, nativeAvailable } from '../lib/api';
 import type { AttachContext } from '../lib/quotes';
 import { composeMessage, droppedItemToAttachment, readAttachment, type Attachment } from '../lib/attachments';
 import { deliverToDropTarget } from '../lib/dropTargets';
+import { isThreadFile } from '../lib/threadFile';
 import type { WorkspaceIndex } from '../lib/types';
 import { useNativeFileDrop, type ResolvedDropTarget } from './useNativeFileDrop';
 import type { SessionRun } from './useSessionRuns';
@@ -29,6 +30,8 @@ interface DropActions {
   useWorkspaceTools: () => void;
   /** Names a file in the draft. Returns a problem, if there is one. */
   attachContext: AttachContext;
+  /** Opens a thread that came from another computer. */
+  openThreadFile: (path: string) => void;
 }
 
 /** Files attach to the open draft. Folders open as a workspace or join the projects. */
@@ -69,6 +72,7 @@ export function useDroppedFiles(context: DropContext, actions: DropActions) {
 
   const handleNativeDropPaths = useCallback(async (paths: string[], target: ResolvedDropTarget) => {
     if (!nativeAvailable || !paths.length) return;
+    if (paths.length === 1 && isThreadFile(paths[0])) { latest.current.actions.openThreadFile(paths[0]); return; }
     const owner = latest.current.context.sessionKey;
     const conversationId = latest.current.context.activeId;
     try {

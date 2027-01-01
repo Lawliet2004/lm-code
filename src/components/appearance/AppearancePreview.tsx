@@ -4,6 +4,7 @@ import type { ResolvedTheme } from '../../lib/appearance';
 import { ThinkingIndicator } from '../ActivityIndicator';
 import { ChatMark } from '../ChatMark';
 import { CodeBlock } from '../CodeBlock';
+import { OptionSelect } from '../ui/OptionSelect';
 
 const samples = {
   typescript: `// Welcome a new teammate
@@ -50,9 +51,9 @@ export function AppearancePreview({ theme, codeFirst, run }: { theme: ResolvedTh
     </div>
     <div className="appearance-mini-code">
       {codeFirst && <label>Sample
-        <select value={language} onChange={event => setLanguage(event.target.value as keyof typeof samples)}>
+        <OptionSelect label="Sample" value={language} onChange={next => setLanguage(next as keyof typeof samples)}>
           <option value="typescript">TypeScript</option><option value="python">Python</option><option value="rust">Rust</option><option value="json">JSON</option><option value="xml">HTML</option>
-        </select></label>}
+        </OptionSelect></label>}
       <CodeBlock code={samples[language]} language={language} ariaLabel="Syntax color preview" lineNumbers />
     </div>
   </div>;

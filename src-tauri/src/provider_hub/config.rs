@@ -572,12 +572,17 @@ pub fn resolve_instance_env(
                 out.push((var.name.clone(), var.value.clone()));
             } else if let Some(v) = vault {
                 let key = env_vault_key(&instance.id, &var.name);
-                if let Ok(Some(bytes)) = v.load(&key) {
-                    if let Ok(secret) = String::from_utf8(bytes) {
-                        if !secret.is_empty() {
-                            out.push((var.name.clone(), secret));
+                match v.open(&key) {
+                    Ok(Some(bytes)) => {
+                        if let Ok(secret) = String::from_utf8(bytes) {
+                            if !secret.is_empty() {
+                                out.push((var.name.clone(), secret));
+                            }
                         }
                     }
+                    Ok(None) => {}
+                    // The agent then says that its key is missing. The log says why.
+                    Err(error) => eprintln!("{} for {}: {error}", var.name, instance.id),
                 }
             }
         } else if !var.value.is_empty() {

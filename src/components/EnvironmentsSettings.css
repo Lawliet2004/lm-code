@@ -1,0 +1,22 @@
+.environment-icon { display: grid; flex: none; place-items: center; width: 40px; height: 40px; border-radius: 11px; background: var(--accent-soft); color: var(--accent); }
+.settings-page .preference-group > .environment-card { gap: 14px; }
+.environment-card code { font: 11.5px var(--font-mono); }
+.environment-problem { color: var(--error); }
+.environment-path { color: var(--secondary); text-align: right; overflow-wrap: anywhere; }
+.environment-restart { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 18px; background: var(--accent-soft); font-size: 12.5px; }
+.environment-folders { padding: 11px 18px; border-top: 1px solid var(--border); font-size: 12.5px; }
+.environment-folders ol { display: grid; gap: 3px; margin: 9px 0 0; padding: 0 0 0 22px; color: var(--muted); }
+.environment-folders li > code { color: var(--text); font: 11.5px var(--font-mono); overflow-wrap: anywhere; }
+.environment-folders li > span { margin-inline-start: 9px; color: var(--secondary); }
+.environment-folders li[data-missing] > code { color: var(--muted); text-decoration: line-through; }
+.settings-page .preference-group > .environment-add { display: grid; justify-content: stretch; gap: 8px; }
+.environment-add form { display: flex; gap: 8px; }
+.environment-add .ui-text { flex: 1; width: auto; }
+.environment-add p { margin: 0; color: var(--secondary); font-size: 12.5px; }
+.environment-link::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-inline-end: 6px; border-radius: 50%; background: var(--muted); }
+.environment-link[data-state="on"]::before { background: var(--sidebar-done); }
+.environment-link[data-state="connecting"]::before, .environment-link[data-state="waiting"]::before { background: var(--warn); }
+.settings-page .preference-group > .environment-ports { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: flex-start; gap: 10px 26px; background: var(--overlay); }
+.environment-ports label { display: grid; justify-items: start; gap: 6px; font-size: 12.5px; }
+.environment-ports small { color: var(--muted); font-size: 11.5px; }
+.environment-ports > button { margin-inline-start: auto; align-self: center; }

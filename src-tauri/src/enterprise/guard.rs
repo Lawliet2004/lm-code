@@ -596,7 +596,7 @@ pub fn command(name: &str, args: &Value) -> Result<(), String> {
     let read = |path: &str| file(root.map(Path::new), path, Access::Read);
     let category = match name {
         "terminal_open" | "terminal_input" => Terminal,
-        "export_conversation" | "export_project" | "save_artifact_copy" => WorkspaceExport,
+        "export_conversation" | "export_project" | "save_thread_file" | "save_artifact_copy" | "save_diagnostic_report" => WorkspaceExport,
         "install_skill" => Skill,
         "set_skill_active" if args["active"] != false => Skill,
         "save_plugin" | "install_plugin_bundle" => Plugin,
@@ -608,27 +608,41 @@ pub fn command(name: &str, args: &Value) -> Result<(), String> {
         {
             Hook
         }
+        "try_hook" => Hook,
         "scheduled_tasks"
             if !matches!(
                 args["action"].as_str(),
-                Some("list" | "delete" | "stop" | "pause" | "cancel")
+                Some("list" | "delete" | "disable" | "cancel" | "clear" | "deliveries" | "preview" | "import")
             ) =>
         {
             ScheduledTask
         }
         "install_browser_engine" => Browser,
-        "workspace_git" => GitRead,
+        // It leaves a file outside the project.
+        "browser_record" if args["action"] == "start" => WorkspaceExport,
+        "workspace_git" | "draft_change_text" => GitRead,
         "workspace_git_action" => {
             let action = args["request"]["action"].as_str().unwrap_or_default();
             if action.starts_with("gh") {
                 Integration
-            } else if matches!(action, "history" | "commitDiff" | "hostInfo") {
+            } else if matches!(
+                action,
+                "history" | "commitDiff" | "hostInfo" | "branchInfo" | "currentBranch" | "branchCompare" | "syncToken" | "worktreeStatus"
+            ) {
                 GitRead
             } else {
                 GitWrite
             }
         }
-        "enter_conversation_worktree" | "repository_clone" => GitWrite,
+        "enter_conversation_worktree"
+        | "start_thread_worktree"
+        | "join_thread_worktree"
+        | "leave_thread_worktree"
+        | "remove_worktree"
+        | "clean_worktrees"
+        | "repository_clone" => GitWrite,
+        // Its commits go into the project's repository.
+        "open_thread_file" if args["code"] == true && !args["projectId"].is_null() => GitWrite,
         // It creates a repository on a server and pushes to it.
         "repository_publish" => {
             feature(GitWrite)?;
@@ -918,6 +932,9 @@ mod tests {
             json!({"root":"/work","request":{"action":"history"}})
         ));
         assert!(blocked("repository_publish", json!({"root":"/work","request":{}})));
+        assert!(blocked("browser_record", json!({"action":"start"})) && !blocked("browser_record", json!({"action":"stop"})));
+        assert!(blocked("open_thread_file", json!({"path":"/tmp/a.lmthread","projectId":"p","code":true})));
+        assert!(!blocked("open_thread_file", json!({"path":"/tmp/a.lmthread","projectId":"p","code":false})));
         assert!(blocked("repository_clone", json!({"url":"https://github.com/a/b"})));
         assert!(!blocked("source_connections", json!({"request":{"action":"connect"}})));
         assert!(blocked(

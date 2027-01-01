@@ -282,7 +282,7 @@ impl Forge for Azure {
             // The answer is in the order of the numbers, not of the search.
             rows = page
                 .iter()
-                .filter_map(|id| list(&found["value"]).find(|w| w["id"].to_string() == *id))
+                .filter_map(|id| list(&found["value"]).find(|w| w["id"].as_u64() == id.parse().ok()))
                 .map(|w| item_row(cx, w, &closed))
                 .collect();
         }

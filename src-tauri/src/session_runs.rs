@@ -44,6 +44,8 @@ pub struct ActiveRun {
     state: Option<String>,
     activity: Option<String>,
     approvals: Vec<serde_json::Value>,
+    /// Started by a scheduled task, which has its own notifications.
+    scheduled: bool,
 }
 
 impl Signals {
@@ -244,6 +246,7 @@ impl Registry {
                     state: visible.state.clone(),
                     activity: visible.activity.clone(),
                     approvals,
+                    scheduled: crate::scheduler::owns(id),
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;

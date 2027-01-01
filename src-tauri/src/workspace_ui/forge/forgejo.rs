@@ -36,6 +36,7 @@ fn pull_row(item: &Value) -> Value {
     row["state"] = json!(if merged { "MERGED" } else if item["state"] == "closed" { "CLOSED" } else { "OPEN" });
     row["isDraft"] = json!(item["draft"] == true || without_draft(title).len() < title.trim_start().len());
     row["mergedAt"] = item["merged_at"].clone();
+    row["isCrossRepository"] = json!(item.pointer("/head/repo_id") != item.pointer("/base/repo_id"));
     for (key, pointer) in [
         ("headRefName", "/head/ref"),
         ("baseRefName", "/base/ref"),
@@ -384,6 +385,10 @@ impl Forge for Forgejo {
             json!({ "state": state })
         };
         cx.api.patch(&path, body).await.map(drop)
+    }
+
+    async fn pull_base(&self, cx: &Cx, number: u64, base: &str) -> R<()> {
+        cx.api.patch(&format!("{}/pulls/{number}", repository(cx)), json!({ "base": base })).await.map(drop)
     }
 
     async fn merge(&self, cx: &Cx, number: u64, method: &str, head: &str) -> R<()> {

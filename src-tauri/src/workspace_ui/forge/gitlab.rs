@@ -49,8 +49,17 @@ fn pull_row(item: &Value, known: &[Value]) -> Value {
         "isDraft": item["draft"] == true || item["work_in_progress"] == true,
         "author": user(&item["author"]), "labels": labels(&item["labels"], known),
         "headRefName": item["source_branch"], "baseRefName": item["target_branch"],
+        "isCrossRepository": item["source_project_id"] != item["target_project_id"],
         "commentsCount": item["user_notes_count"],
     })
+}
+
+/// `3/6a9c…`: the merge request and one of its conversations.
+fn talk(id: &str) -> R<(u64, &str)> {
+    id.split_once('/')
+        .and_then(|(number, talk)| Some((number.parse().ok()?, talk)))
+        .filter(|(_, talk)| !talk.is_empty() && talk.len() <= 100 && talk.bytes().all(|c| c.is_ascii_alphanumeric()))
+        .ok_or_else(|| "Load the merge request again.".into())
 }
 
 fn job(status: &str) -> &'static str {
@@ -405,6 +414,75 @@ impl Forge for GitLab {
         self.pull_comment(cx, number, body).await.map_err(|e| format!("Approved, but the comment was not added. {e}"))
     }
 
+    async fn threads(&self, cx: &Cx, number: u64) -> R {
+        let path = format!("{}/merge_requests/{number}/discussions", project(cx));
+        let (mut found, mut page) = (Vec::new(), Some(1));
+        while let Some(at) = page.filter(|_| found.len() < 1000) {
+            let reply = cx.api.reply(&path, &[("per_page", "100".to_string()), ("page", at.to_string())]).await?;
+            found.extend(list(&reply.value).cloned());
+            page = reply.number("x-next-page");
+        }
+        let threads: Vec<_> = found.iter().filter_map(|talk| {
+            let first = &talk["notes"][0];
+            let place = &first["position"];
+            if first["type"] != "DiffNote" || place["position_type"] != "text" {
+                return None;
+            }
+            let after = !place["new_line"].is_null();
+            let comments: Vec<_> = list(&talk["notes"]).filter(|note| note["system"] != true).map(|note| json!({
+                "id": note["id"].to_string(), "author": note["author"]["username"], "body": note["body"], "createdAt": note["created_at"],
+                "url": format!("{}/-/merge_requests/{number}#note_{}", cx.url(), note["id"]),
+            })).collect();
+            Some(json!({
+                "id": format!("{number}/{}", text(talk, "/id")), "path": place[if after { "new_path" } else { "old_path" }],
+                "line": place[if after { "new_line" } else { "old_line" }], "startLine": place["line_range"]["start"][if after { "new_line" } else { "old_line" }],
+                "side": if after { "after" } else { "before" }, "resolved": first["resolved"] == true, "outdated": false,
+                "canResolve": first["resolvable"] == true, "canReply": true, "hunk": "", "comments": comments,
+            }))
+        }).collect();
+        Ok(json!({ "threads": threads, "more": 0 }))
+    }
+
+    async fn thread_reply(&self, cx: &Cx, id: &str, body: &str) -> R<()> {
+        let (number, talk) = talk(id)?;
+        cx.api.post(&format!("{}/merge_requests/{number}/discussions/{talk}/notes", project(cx)), json!({ "body": body })).await.map(drop)
+    }
+
+    async fn thread_resolve(&self, cx: &Cx, id: &str, resolved: bool) -> R<()> {
+        let (number, talk) = talk(id)?;
+        cx.api.put(&format!("{}/merge_requests/{number}/discussions/{talk}", project(cx)), json!({ "resolved": resolved })).await.map(drop)
+    }
+
+    /// Notes stay drafts until all of them are there, so nobody sees half a review.
+    async fn line_review(&self, cx: &Cx, number: u64, body: &str, comments: &[LineComment]) -> R<()> {
+        let request = format!("{}/merge_requests/{number}", project(cx));
+        let drafts = format!("{request}/draft_notes");
+        let refs = if comments.is_empty() { Value::Null } else { cx.api.get(&request, &[]).await?["diff_refs"].clone() };
+        let mut notes: Vec<Value> = comments.iter().map(|said| {
+            let (new, old) = if said.side == "after" { (Some(said.line), said.other_line) } else { (said.other_line, Some(said.line)) };
+            json!({ "note": said.body, "position": {
+                "position_type": "text", "base_sha": refs["base_sha"], "start_sha": refs["start_sha"], "head_sha": refs["head_sha"],
+                "new_path": said.path, "old_path": said.old_path.as_deref().unwrap_or(&said.path), "new_line": new, "old_line": old,
+            } })
+        }).collect();
+        if !body.is_empty() {
+            notes.push(json!({ "note": body }));
+        }
+        let mut made = Vec::new();
+        for note in notes {
+            match cx.api.post(&drafts, note).await {
+                Ok(draft) => made.push(draft["id"].to_string()),
+                Err(error) => {
+                    for id in made {
+                        let _ = cx.api.call(reqwest::Method::DELETE, &format!("{drafts}/{id}"), &[], None).await;
+                    }
+                    return Err(format!("Nothing was sent. {error}"));
+                }
+            }
+        }
+        cx.api.post(&format!("{drafts}/bulk_publish"), json!({})).await.map(drop)
+    }
+
     async fn pull_state(&self, cx: &Cx, number: u64, state: &str) -> R<()> {
         let path = format!("{}/merge_requests/{number}", project(cx));
         let body = match state {
@@ -416,6 +494,10 @@ impl Forge for GitLab {
             }
         };
         cx.api.put(&path, body).await.map(drop)
+    }
+
+    async fn pull_base(&self, cx: &Cx, number: u64, base: &str) -> R<()> {
+        cx.api.put(&format!("{}/merge_requests/{number}", project(cx)), json!({ "target_branch": base })).await.map(drop)
     }
 
     async fn merge(&self, cx: &Cx, number: u64, method: &str, head: &str) -> R<()> {

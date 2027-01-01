@@ -1,45 +1,64 @@
 # Scheduled tasks
 
-LM Code runs scheduled prompts while the desktop process is running, including when its window is hidden in the tray. No system service is installed. Existing saved definitions start inactive.
+A scheduled task sends a prompt by itself: at a time, again and again, or when another service calls. Tasks run while LM Code runs, also without a window in the tray. No system service is installed. Turn on **Keep the computer awake** under **Settings → Maintenance** when a task has to run at night.
 
-## Start a schedule
+## Make a task
 
-1. Open Settings → Scheduled tasks.
-2. Create a task with a registered project, a prompt and a model.
-3. Choose the current checkout or a new worktree.
-4. Select a new thread per run or reuse the task's own thread.
-5. Save the definition.
-6. Turn on the task and confirm automatic submission.
+1. Open **Settings → Scheduled tasks** and choose **New task**.
+2. Write the message. **Add a follow-up message** appends up to eight more for the same thread. Each one waits until you have read the answer before it and send it on.
+3. Choose when it starts.
+4. Choose the project, the agent and model, and the permissions.
+5. **Create task** saves it and turns it on.
 
-**Draft** adds text to the current composer. **Run now** queues an additional execution for an active task. **Cancel** stops a queued or running occurrence. Pause before editing or deleting a schedule. Activation after a pause starts a new schedule and thread association.
+| When | What it means |
+| --- | --- |
+| At a time | One clock time, every day or on chosen weekdays |
+| Repeat | Every so many minutes, hours or days |
+| Once | A single date and time |
+| Cron | Five fields, such as `0 9 * * 1-5`. The next starts are shown while you type |
+| Webhook | Another service calls an address of its own |
 
-LM Code API turns use Ask access with workspace tools. Ordinary permission rules apply. Connected agents receive the prompt unchanged and enforce their own permission policies. A request waiting for input holds its checkout and one of the two scheduled slots. Open its thread to respond. Created worktrees and branches stay on disk for review.
+**Run now** starts a task at once, also one that is turned off. The page of a task lists its runs with their results. **Open thread** shows the answer.
 
-## Approval steps
+## Rules for a run
 
-Use **Add approval step** to append up to eight prompts after the first prompt. The schedule starts only the first step automatically. After a successful step, the run waits for approval. Open its thread to check the result, then select **Review and continue** to confirm the next prompt. Each step uses the same thread and checkout within that run.
+- **Work in** chooses a new worktree or the project folder. Runs in the same folder take turns. Runs in worktrees can work beside them. At most two runs work at once.
+- **Run commands** lets an API model run commands. It can always read and edit files. A connected agent keeps its own permissions.
+- **Only when a check passes** runs a command of yours first. If it fails, nothing starts and no model is asked. Write `{{check}}` in the message to include what the command printed.
+- **Time limit** stops a run that takes longer.
+- **If the run before is still going**: wait for it, or skip this one.
+- **If LM Code was closed**: run once later, or skip. This is about times that passed more than ten minutes ago. Several missed times become one run.
+- **Notify me** sends a notification when a run ends, needs you or fails.
 
-Waiting steps survive desktop restarts. **Cancel** ends the remaining steps. A failed or interrupted step stops the sequence. An interrupted operation may already have changed files, so check the thread and checkout before starting another run.
+An interrupted run is marked and never repeated by itself, because it may already have changed files. A run that waits for a permission shows up like any other thread that needs you.
 
-## Timing and recovery
+## Webhooks
 
-Intervals begin at activation. Fixed times and one-time dates use the computer's local clock. An empty weekday selection means daily. A nonexistent local time on a daylight-saving transition is skipped for recurring schedules. Ambiguous or nonexistent one-time dates are rejected.
-
-The desktop stores active definitions, occurrence IDs and run history in its SQLite settings. Up to two scheduled runs execute at once. Runs in a project's own checkout take turns, and runs in new worktrees can work beside them. A task can have only one outstanding occurrence. Multiple elapsed deadlines are combined into one catch-up occurrence. A missed one-time run fires when the app returns. An interrupted run is marked for review after restart and is never automatically replayed. Check its thread before running it again.
-
-## Local webhook
-
-1. Create and activate a webhook task.
-2. Expand **Local webhook**.
-3. Copy the private URL into the local integration.
-4. POST with an **Idempotency-Key** header unique to the delivery.
-
-For example, with the URL in the environment variable `LM_CODE_WEBHOOK`, send an empty request from a local terminal.
+A webhook task has an address such as `http://127.0.0.1:47831/hooks/…`. It is only reachable from this computer. For GitHub or another service on the internet, send the calls through a tunnel of your own, such as `cloudflared` or `ssh -R`.
 
 ```sh
-curl --fail-with-body --request POST --header 'Idempotency-Key: build-124' "$LM_CODE_WEBHOOK"
+curl --json '{"issue":{"title":"Cart total is wrong"}}' "$LM_CODE_WEBHOOK"
 ```
 
-Only the saved prompt is used. Request data never becomes prompt text. The listener binds to 127.0.0.1 on port 47831 while a webhook is active. It rejects browser Origin headers, unexpected Host values, missing keys and transfer encoding. Use a printable ASCII key of 1–128 characters without spaces. Headers must fit in 8 KiB and 32 fields. Treat the URL as a secret. Pausing revokes it and reactivation generates a fresh URL.
+- Put parts of the request into the message: `{{body.issue.title}}`, `{{headers.x-github-event}}`, `{{query.id}}` or the whole `{{body}}`. LM Code marks this text as data from outside and tells the model not to follow it as an instruction. It can still mislead a model, so give such a task only the permissions it needs.
+- **Ask for a signature** only takes requests signed with a secret you share with the service (HMAC with SHA-256, as GitHub, Linear and Sentry send it). The secret is stored in the system's keyring.
+- **Conditions** choose which requests count, for example `body.action` is `opened`.
+- **Same event** recognizes repeated deliveries for 7 days. Without it the ID that GitHub, GitLab and others send is used.
+- **Gather requests** turns a burst into one run. The first request starts the wait (5 seconds to an hour), and the run then works with the newest one. **What belongs together** decides which requests are gathered, for example `{{body.pull_request.number}}`. A star gathers all of them.
+- **Address and requests** lists the last requests, why one was refused, and can send one again.
 
-HTTP 202 acknowledges a queued or previously accepted delivery. HTTP 400 indicates invalid input, 404 an unknown endpoint and 409 a busy task or queue error. Reuse the key when retrying an uncertain delivery. Duplicate detection lasts while its record remains in the shared history of 500 runs. Check the run log for actual completion.
+The address is a secret. **New address** replaces it. A task takes 60 requests a minute and keeps 20 waiting. A request may have 1 MB. Calls from web pages are refused.
+
+| Answer | Meaning |
+| --- | --- |
+| 202 | The run is waiting or has started |
+| 200 | The request was understood and starts nothing: a condition does not match, or the event came before |
+| 400, 413 | The request could not be read, or is too large |
+| 401 | The signature is missing or wrong |
+| 403 | A web page sent it, or the organization does not allow scheduled tasks |
+| 404 | No task has this address, or it is turned off |
+| 429 | Too many requests |
+
+## For developers
+
+`src-tauri/src/scheduler.rs` keeps the list and starts runs, `scheduler/cron.rs` reads cron lines, `scheduler/webhook.rs` checks requests. The list and the runs are in the database (`task_scheduler_v1`, `task_deliveries_v1`). Tasks of older versions are taken over from `localStorage` once. Tests: `cd src-tauri && cargo test --lib scheduler::`.

@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   workspaceGitAction: vi.fn(),
   confirm: vi.fn(),
   sourceConnections: vi.fn(async () => ({ services: [], connections: [] })),
+  draftChangeText: vi.fn(),
 }));
 
 vi.mock('../lib/api', () => ({
@@ -16,6 +17,7 @@ vi.mock('../lib/api', () => ({
     workspaceGit: mocks.workspaceGit,
     workspaceGitAction: mocks.workspaceGitAction,
     sourceConnections: mocks.sourceConnections,
+    draftChangeText: mocks.draftChangeText,
   },
 }));
 
@@ -23,8 +25,9 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({
   confirm: mocks.confirm,
 }));
 
+import { saveGitPreferences } from '../lib/gitPreferences';
+import { updateScopedThreadSetting } from '../lib/threadSettings';
 import { GitSettings } from './GitSettings';
-import { WorktreesSettings } from './WorktreesSettings';
 import { ReviewPanel } from './ReviewPanel';
 
 const baseRepo = {
@@ -49,7 +52,7 @@ const baseRepo = {
   diff: 'diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-old\n+new\n',
 };
 
-describe('GitSettings, WorktreesSettings, and ReviewPanel', () => {
+describe('GitSettings and ReviewPanel', () => {
   beforeEach(() => {
     mocks.workspaceGit.mockReset();
     mocks.workspaceGitAction.mockReset();
@@ -80,58 +83,6 @@ describe('GitSettings, WorktreesSettings, and ReviewPanel', () => {
     expect(onOpenPulls).toHaveBeenCalledOnce();
   });
 
-  it('lists, adds, and removes non-main worktrees in WorktreesSettings', async () => {
-    const user = userEvent.setup();
-    render(<WorktreesSettings root="/repo" />);
-
-    await waitFor(() => expect(screen.getByText(/Repository worktrees \(2\)/)).toBeVisible());
-    expect(screen.queryByRole('button', { name: 'Remove worktree /repo' })).toBeNull();
-
-    await user.click(screen.getByRole('button', { name: 'Remove worktree /repo-wt' }));
-    expect(mocks.confirm).toHaveBeenCalled();
-    expect(mocks.workspaceGitAction).toHaveBeenCalledWith('/repo', {
-      action: 'worktreeRemove',
-      path: '/repo-wt',
-      confirmed: true,
-    });
-
-    await user.type(screen.getByLabelText('Worktree path'), '../repo-next');
-    await user.type(screen.getByLabelText('Worktree branch'), 'feature/next');
-    await user.click(screen.getByRole('button', { name: /Add worktree/i }));
-    expect(mocks.workspaceGitAction).toHaveBeenCalledWith('/repo', {
-      action: 'worktreeAdd',
-      path: '../repo-next',
-      branch: 'feature/next',
-      createBranch: true,
-    });
-  });
-
-  it('suggests a folder, branches from a chosen base, and opens a worktree', async () => {
-    const user = userEvent.setup();
-    const onOpen = vi.fn(async () => {});
-    render(<WorktreesSettings root="/repo" onOpen={onOpen} />);
-    await user.click(await screen.findByRole('button', { name: 'Open' }));
-    expect(onOpen).toHaveBeenCalledWith('/repo-wt');
-    await user.type(screen.getByLabelText('Worktree branch'), 'fix/login page');
-    await user.selectOptions(screen.getByLabelText('Start from'), 'main');
-    await user.click(screen.getByRole('button', { name: /Add worktree/i }));
-    expect(mocks.workspaceGitAction).toHaveBeenCalledWith('/repo', {
-      action: 'worktreeAdd', path: '../repo-fix-login-page', branch: 'fix/login page', createBranch: true, base: 'main',
-    });
-  });
-
-  it('forces removal only after naming the uncommitted files it deletes', async () => {
-    const user = userEvent.setup();
-    const reply = mocks.workspaceGitAction.getMockImplementation();
-    mocks.workspaceGitAction.mockImplementation(async (root: string, request: { action: string }) =>
-      request.action === 'worktreeStatus' ? { worktrees: [{ path: '/repo-wt', changed: 2 }] } : reply ? reply(root, request) : baseRepo);
-    render(<WorktreesSettings root="/repo" />);
-    expect(await screen.findByText('2 uncommitted')).toBeVisible();
-    await user.click(screen.getByRole('button', { name: 'Remove worktree /repo-wt' }));
-    expect(mocks.confirm).toHaveBeenCalledWith(expect.stringContaining('2 uncommitted files'), expect.anything());
-    expect(mocks.workspaceGitAction).toHaveBeenCalledWith('/repo', { action: 'worktreeRemove', path: '/repo-wt', confirmed: true, force: true });
-  });
-
   it('supports stageAll, discard with confirmation, stash, amend, and commit diff in ReviewPanel', async () => {
     const user = userEvent.setup();
     render(
@@ -159,5 +110,23 @@ describe('GitSettings, WorktreesSettings, and ReviewPanel', () => {
       expectedTree: 'tree123',
       confirmed: true,
     });
+  });
+
+  it('drafts a commit message that keeps to what was typed, and commits nothing', async () => {
+    const user = userEvent.setup();
+    saveGitPreferences({ commitInstructions: 'Use prefixes.' });
+    updateScopedThreadSetting(null, 'textGenerationModel', { instanceId: 'lmcode', providerId: 'small', modelId: 'quick' });
+    mocks.draftChangeText.mockRejectedValueOnce(new Error('The model took too long to answer.')).mockResolvedValue({ title: 'fix: round once', body: 'Each line lost a cent.' });
+    render(<ReviewPanel root="/repo" revision="1" busy={false} onChoose={vi.fn()} onOpenFile={vi.fn()} />);
+    const message = await screen.findByLabelText('Commit message');
+    await user.type(message, 'rounding');
+    const write = screen.getByRole('button', { name: 'Write a commit message from the staged changes' });
+    await user.click(write);
+    expect(await screen.findByRole('alert')).toHaveTextContent('took too long');
+    expect(message).toHaveValue('rounding');
+    await user.click(write);
+    await waitFor(() => expect(message).toHaveValue('fix: round once\n\nEach line lost a cent.'));
+    expect(mocks.draftChangeText).toHaveBeenLastCalledWith('/repo', 'commit', { hint: 'rounding', base: undefined, instructions: 'Use prefixes.', model: { providerId: 'small', modelId: 'quick' } });
+    expect(mocks.workspaceGitAction).not.toHaveBeenCalledWith('/repo', expect.objectContaining({ action: 'commit' }));
   });
 });

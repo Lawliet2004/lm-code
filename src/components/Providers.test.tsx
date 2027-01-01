@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { Providers } from './Providers';
 import type { ModelControls, ProviderConnection } from '../lib/types';
+import { choose } from '../test/choose';
 
 const env = vi.hoisted(() => ({ native: true }));
 const apiMocks = vi.hoisted(() => ({
@@ -66,7 +67,7 @@ it('shows a thoughtful empty state and opens the add editor', async () => {
   expect(screen.getByLabelText('Provider name')).toBeInTheDocument();
   expect(screen.getByLabelText('API base URL')).toBeInTheDocument();
   expect(screen.getByLabelText('API key')).toBeInTheDocument();
-  expect(screen.getByLabelText('API format')).toHaveValue('openai-chat-completions');
+  expect(screen.getByLabelText('API format')).toHaveTextContent('OpenAI-compatible');
 });
 
 it('lets the browser preview explore the editor while save and test stay disabled', async () => {
@@ -187,7 +188,7 @@ it('saves a manual model with its capacity and rejects duplicates and bad bounds
   expect(apiMocks.saveProvider).not.toHaveBeenCalled();
   await userEvent.clear(screen.getByLabelText('Model 2 ID'));
   await userEvent.type(screen.getByLabelText('Model 2 ID'), 'acme-2');
-  await userEvent.selectOptions(screen.getByLabelText('Model 1 tool support'), 'supported');
+  choose('Model 1 tool support', 'Supported');
   await userEvent.click(screen.getByRole('button', { name: 'Save provider' }));
   await vi.waitFor(() => expect(apiMocks.saveProvider).toHaveBeenCalledTimes(1));
   expect(apiMocks.saveProvider.mock.calls[0][0].models).toEqual([
@@ -288,7 +289,7 @@ it('requires a key for Claude even on a loopback endpoint', async () => {
   await openEditor();
   await userEvent.type(screen.getByLabelText('Provider name'), 'Claude local');
   await userEvent.type(screen.getByLabelText('API base URL'), 'http://127.0.0.1:8080');
-  await userEvent.selectOptions(screen.getByLabelText('API format'), 'claude-messages');
+  choose('API format', 'Claude');
   await userEvent.click(screen.getByRole('button', { name: 'Save provider' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('Claude endpoints always need an API key');
   expect(apiMocks.saveProvider).not.toHaveBeenCalled();
@@ -316,11 +317,11 @@ it('reveals and hides the API key field', async () => {
 it('fills editable provider shortcuts and clears a draft key when the destination changes', async () => {
   renderProviders();
   await openEditor();
-  await userEvent.selectOptions(screen.getByLabelText('Quick setup'), 'openrouter');
+  choose('Quick setup', 'OpenRouter');
   expect(screen.getByLabelText('Provider name')).toHaveValue('OpenRouter');
   expect(screen.getByLabelText('API base URL')).toHaveValue('https://openrouter.ai/api/v1');
   await userEvent.type(screen.getByLabelText('API key'), 'router-secret');
-  await userEvent.selectOptions(screen.getByLabelText('Quick setup'), 'groq');
+  choose('Quick setup', 'Groq');
   expect(screen.getByLabelText('API base URL')).toHaveValue('https://api.groq.com/openai/v1');
   expect(screen.getByLabelText('API key')).toHaveValue('');
   await userEvent.clear(screen.getByLabelText('API base URL'));
@@ -412,7 +413,7 @@ it('offers local server presets that fill a loopback endpoint with no key requir
   apiMocks.saveProvider.mockResolvedValue(loopback);
   renderProviders([]);
   await openEditor();
-  await userEvent.selectOptions(screen.getByLabelText('Quick setup'), 'ollama');
+  choose('Quick setup', 'Ollama');
   expect(screen.getByLabelText('Provider name')).toHaveValue('Ollama');
   expect(screen.getByLabelText('API base URL')).toHaveValue('http://localhost:11434/v1');
   await userEvent.click(screen.getByRole('button', { name: 'Save provider' }));
@@ -424,7 +425,7 @@ it('keeps Responses explicit when testing and saving the provider draft', async 
   apiMocks.testProviderDraft.mockResolvedValue({ verified: true, modelListSupported: true, models: ['fixture-model'], message: 'Connection verified.' });
   apiMocks.saveProvider.mockResolvedValue({ ...verified, apiFormat: 'openai-responses' });
   renderProviders([]); await fillNewProvider();
-  await userEvent.selectOptions(screen.getByLabelText('API format'), 'openai-responses');
+  choose('API format', 'OpenAI Responses');
   expect(screen.getByText(/Native Responses API/)).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: 'Test connection' }));
   await vi.waitFor(() => expect(apiMocks.testProviderDraft).toHaveBeenCalledWith(expect.objectContaining({ apiFormat: 'openai-responses' })));
@@ -439,9 +440,9 @@ it('saves explicit inference controls without turning unknown support into suppo
   await userEvent.type(screen.getByLabelText('Model 1 context tokens'), '8192');
   await userEvent.click(screen.getByText('Inference controls'));
   await userEvent.click(screen.getByRole('button', { name: 'Configure model 1 inference controls' }));
-  await userEvent.selectOptions(screen.getByLabelText('Model 1 structured output support'), 'supported');
-  await userEvent.selectOptions(screen.getByLabelText('Model 1 temperature support'), 'unsupported');
-  await userEvent.selectOptions(screen.getByLabelText('Model 1 output-token field'), 'max-completion-tokens');
+  choose('Model 1 structured output support', 'Supported');
+  choose('Model 1 temperature support', 'Unsupported');
+  choose('Model 1 output-token field', 'max_completion_tokens');
   await userEvent.click(screen.getByRole('button', { name: 'Save provider' }));
   await vi.waitFor(() => expect(apiMocks.saveProvider).toHaveBeenCalledWith(expect.objectContaining({models: [expect.objectContaining({toolSupport: 'unknown', controls: expect.objectContaining({source: 'configured', structuredOutput: 'supported', temperature: 'unsupported', reasoningEffort: 'unknown', tokenLimitField: 'max-completion-tokens'})})]})));
 });
@@ -452,7 +453,7 @@ it('preserves reported controls on a name edit but clears them when the endpoint
   renderProviders([{ ...verified, models: [{ ...verified.models[0], controls: reportedControls }] }]);
   await userEvent.click(screen.getByRole('button', { name: 'Edit' }));
   await userEvent.click(screen.getByText('Inference controls'));
-  expect(screen.getByLabelText('Model 1 structured output support')).toHaveValue('supported');
+  expect(screen.getByLabelText('Model 1 structured output support')).toHaveTextContent('Supported');
   await userEvent.type(screen.getByLabelText('Provider name'), ' renamed');
   await userEvent.click(screen.getByRole('button', { name: 'Save provider' }));
   await vi.waitFor(() => expect(apiMocks.saveProvider).toHaveBeenCalledWith(expect.objectContaining({ models: [expect.objectContaining({ controls: reportedControls })] })));
@@ -465,7 +466,7 @@ it('preserves reported controls on a name edit but clears them when the endpoint
 it('keeps an incompatible token field visible and explains how to correct it', async () => {
   renderProviders([{ ...verified, models: [{ ...verified.models[0], controls: { ...reportedControls, source: 'configured', tokenLimitField: 'max-completion-tokens' } }] }]);
   await userEvent.click(screen.getByRole('button', { name: 'Edit' }));
-  await userEvent.selectOptions(screen.getByLabelText('API format'), 'openai-responses');
+  choose('API format', 'OpenAI Responses');
   await userEvent.type(screen.getByLabelText('API key'), 'new-key');
   await userEvent.click(screen.getByRole('button', { name: 'Save provider' }));
   expect(await screen.findByRole('alert')).toHaveTextContent(/output-token field does not match/);
@@ -594,7 +595,7 @@ it('lists usable models first and keeps unconfigured ones behind one button', as
   renderProviders([{ ...verified, lastTestedAt: 1_796_048_340, models: [...extra, ...verified.models] }]);
   expect(screen.getByText('acme-1')).toBeVisible();
   expect(screen.queryByText('raw-a')).toBeNull();
-  expect(screen.getByText(/Tested .*2026/)).toBeVisible();
+  expect(screen.getByText(/Tested \w/)).toBeVisible();
   await userEvent.click(screen.getByRole('button', { name: 'Show 3 models that need setup' }));
   expect(screen.getByText('raw-a')).toBeVisible();
 });

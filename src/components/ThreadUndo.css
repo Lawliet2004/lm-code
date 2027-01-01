@@ -1,0 +1,12 @@
+.thread-undo {
+  display: flex; align-items: center; gap: 2px; margin: 0 10px 8px; padding: 3px;
+  border: 1px solid var(--border); border-radius: 9px; background: var(--elevated); box-shadow: var(--shadow-sm);
+  color: var(--text); font-size: 12.5px; animation: thread-undo-in var(--dur) var(--ease);
+}
+.thread-undo > span { flex: 1; min-width: 0; padding-left: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-undo > button { display: flex; align-items: center; gap: 5px; flex: none; padding: 5px 7px; border-radius: 6px; color: var(--secondary); }
+.thread-undo > .thread-undo-action { color: var(--accent); font-weight: 550; }
+.thread-undo > button:hover { background: var(--hover); }
+.thread-undo.is-floating { position: fixed; z-index: 40; left: 14px; bottom: 14px; margin: 0; max-width: min(420px, calc(100vw - 28px)); }
+@keyframes thread-undo-in { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) { .thread-undo { animation: none; } }

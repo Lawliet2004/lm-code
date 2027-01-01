@@ -1,4 +1,4 @@
-import { AppWindow, Archive, CheckCheck, Clock3, Layers, Pencil, Pin, Trash2, Undo2 } from 'lucide-react';
+import { AppWindow, Archive, CheckCheck, MonitorUp, UserPlus, Clock3, Layers, Pencil, Pin, SquareCheck, Trash2, Undo2 } from 'lucide-react';
 import { nativeAvailable } from '../lib/api';
 import type { TaskMeta } from '../lib/types';
 import { SnoozeOptions } from './SnoozeOptions';
@@ -6,7 +6,7 @@ import { SnoozeOptions } from './SnoozeOptions';
 /** What the options menu of a sidebar thread holds: the actions, or one of the
  * two forms that replace them. The sidebar owns the menu itself. */
 export function ThreadOptions({ title, meta, settled, snoozed, canDefer, saving, busy, navigationBusy, group, groups, groupDraft, onGroupDraft, onGroup,
-  snoozing, onSnoozing, onSnooze, onSettle, onClose, onRename, onMeta, onOpenWindow, trash, onDelete }: {
+  snoozing, onSnoozing, onSnooze, onSettle, onClose, onRename, onStep, onSelect, onOpenWindow, onMoveAway, onGuest, trash, onDelete }: {
   title: string;
   meta: TaskMeta;
   settled: boolean;
@@ -29,8 +29,14 @@ export function ThreadOptions({ title, meta, settled, snoozed, canDefer, saving,
   onSettle: () => void;
   onClose: () => void;
   onRename: () => void;
-  onMeta: (patch: Partial<TaskMeta>) => void;
+  onStep: (kind: 'pin' | 'unpin' | 'archive' | 'restore') => void;
+  /** Starts picking several threads with this one. */
+  onSelect: () => void;
   onOpenWindow?: () => void;
+  /** Makes a link to this thread for somebody else. */
+  onGuest?: () => void;
+  /** Saves the thread to a file for another computer. */
+  onMoveAway?: () => void;
   /** Deleting moves the thread to the Trash. */
   trash: boolean;
   onDelete?: () => void;
@@ -103,7 +109,7 @@ export function ThreadOptions({ title, meta, settled, snoozed, canDefer, saving,
       role="menuitem"
       aria-label={`${meta.pinned ? 'Unpin' : 'Pin'} ${title}`}
       disabled={saving || busy || !nativeAvailable}
-      onClick={() => onMeta({ pinned: !meta.pinned })}
+      onClick={() => onStep(meta.pinned ? 'unpin' : 'pin')}
     >
       <Pin size={13} />
       <span>{meta.pinned ? 'Unpin' : 'Pin'}</span>
@@ -112,10 +118,22 @@ export function ThreadOptions({ title, meta, settled, snoozed, canDefer, saving,
       role="menuitem"
       aria-label={`${meta.archived ? 'Restore' : 'Archive'} ${title}`}
       disabled={saving || busy || !nativeAvailable}
-      onClick={() => onMeta({ archived: !meta.archived, ...(snoozed && { snoozedAt: null, snoozedUntil: null }) })}
+      onClick={() => onStep(meta.archived ? 'restore' : 'archive')}
     >
       <Archive size={13} />
       <span>{meta.archived ? 'Restore' : 'Archive'}</span>
+    </button>
+    {onGuest && !meta.archived && <button role="menuitem" aria-label={`Share ${title} with a guest`} disabled={!nativeAvailable} onClick={onGuest}>
+      <UserPlus size={14} />
+      <span>Share with a guest…</span>
+    </button>}
+    {onMoveAway && <button role="menuitem" aria-label={`Continue ${title} on another computer`} disabled={busy || !nativeAvailable} onClick={onMoveAway}>
+      <MonitorUp size={14} />
+      <span>Continue elsewhere…</span>
+    </button>}
+    <button role="menuitem" aria-label={`Select ${title} and others`} onClick={onSelect}>
+      <SquareCheck size={13} />
+      <span>Select…</span>
     </button>
     {onDelete && (
       <button

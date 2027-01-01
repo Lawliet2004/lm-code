@@ -4,8 +4,9 @@
   "version": "0.1.2",
   "type": "module",
   "scripts": {
-    "dev": "node --import ./scripts/register-test-loader.mjs scripts/build-genui-prompt.mjs && vite",
-    "build": "node --import ./scripts/register-test-loader.mjs scripts/build-genui-prompt.mjs && tsc && vite build",
+    "dev": "node --import ./scripts/register-test-loader.mjs scripts/build-genui-prompt.mjs && npm run build:device && vite",
+    "build": "node --import ./scripts/register-test-loader.mjs scripts/build-genui-prompt.mjs && tsc && vite build && npm run build:device",
+    "build:device": "vite build --config src/device/vite.config.ts --logLevel warn",
     "build:prompt": "node --import ./scripts/register-test-loader.mjs scripts/build-genui-prompt.mjs",
     "build:console": "vite build --config enterprise/admin/vite.config.ts",
     "dev:console": "vite --config enterprise/admin/vite.config.ts",

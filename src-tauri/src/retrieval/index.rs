@@ -16,14 +16,18 @@ pub fn digest(data: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(data.as_ref()))
 }
 
+/// The file itself is never a link. The folders above it may be, because some
+/// people keep their data on another disk.
+pub fn connect(path: &Path, flags: rusqlite::OpenFlags) -> Result<Connection> {
+    let folder = path.parent().and_then(|folder| std::fs::canonicalize(folder).ok());
+    let place = folder.zip(path.file_name()).map_or_else(|| path.to_path_buf(), |(folder, name)| folder.join(name));
+    let db = Connection::open_with_flags(place, flags | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW).map_err(err)?;
+    db.busy_timeout(std::time::Duration::from_secs(2)).map_err(err)?;
+    Ok(db)
+}
+
 pub fn open(path: &Path) -> Result<Connection> {
-    let db = Connection::open_with_flags(
-        path,
-        rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .map_err(err)?;
-    db.busy_timeout(std::time::Duration::from_secs(2))
-        .map_err(err)?;
+    let db = connect(path, rusqlite::OpenFlags::default())?;
     db.execute_batch("PRAGMA foreign_keys=ON;
         PRAGMA max_page_count=131072;
         PRAGMA cache_size=-4096;
@@ -633,4 +637,21 @@ pub(super) fn include_changes(
     result.hits.sort_by(|a, b| b.score.total_cmp(&a.score));
     result.hits.truncate(limit.clamp(1, 8));
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_may_live_behind_a_link_but_the_file_may_not_be_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (real, link) = (dir.path().join("disk"), dir.path().join("data"));
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        drop(open(&link.join("index.sqlite")).unwrap());
+        assert!(real.join("index.sqlite").is_file());
+        std::os::unix::fs::symlink(real.join("index.sqlite"), real.join("other.sqlite")).unwrap();
+        assert!(open(&real.join("other.sqlite")).is_err());
+    }
 }

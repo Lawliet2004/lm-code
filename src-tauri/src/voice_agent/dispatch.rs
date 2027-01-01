@@ -386,6 +386,16 @@ pub fn dispatch_transcript(
     })
 }
 
+/// The approval choices of connected agents, for threads on an API model.
+fn access_mode(chosen: &str) -> crate::permissions::AccessMode {
+    use crate::permissions::AccessMode;
+    match chosen {
+        "auto" | "auto-edit" => AccessMode::AutoApprove,
+        "turbo" | "full-auto" | "full-access" => AccessMode::FullAccess,
+        _ => AccessMode::Ask,
+    }
+}
+
 fn create_voice_conversation(
     state: &AppState,
     transcript: &str,
@@ -431,6 +441,11 @@ fn create_voice_conversation(
     let title = derive_conversation_title(transcript);
     let _ = store.rename_conversation(&conv.id, &title);
 
+    if instance_id == ProviderDriverKind::Native.id() {
+        let mut tools = store.new_thread_tools(!matches!(resolved_ws, ResolvedWorkspace::None))?;
+        tools.access_mode = access_mode(config.target_approval_mode.trim());
+        store.save_conversation_tools(&conv.id, &tools)?;
+    }
     match resolved_ws {
         ResolvedWorkspace::RegisteredProject { project_id, .. } => {
             let _ = crate::workspace_ui::bind_background_task_workspace(

@@ -260,12 +260,14 @@ async fn gitlab_reads_and_writes() {
     ok(&cx, json!({ "action": "ghIssueState", "number": 7, "state": "closed" })).await;
     ok(&cx, json!({ "action": "ghIssueReaction", "subjectId": "issue-7", "content": "THUMBS_UP", "remove": true })).await;
     ok(&cx, json!({ "action": "ghPullRequestState", "number": 3, "state": "ready" })).await;
+    ok(&cx, json!({ "action": "ghPullRequestBase", "number": 3, "base": "main" })).await;
     ok(&cx, json!({ "action": "ghPullRequestMerge", "number": 3, "method": "squash", "headOid": "abc123", "confirmed": true })).await;
     assert_eq!(server.writes(), [
         r#"PUT /api/v4/projects/o/r/issues/7 {"assignee_ids":[1,2]}"#,
         r#"PUT /api/v4/projects/o/r/issues/7 {"state_event":"close"}"#,
         "DELETE /api/v4/projects/o/r/issues/7/award_emoji/11 null",
         r#"PUT /api/v4/projects/o/r/merge_requests/3 {"title":"Fix"}"#,
+        r#"PUT /api/v4/projects/o/r/merge_requests/3 {"target_branch":"main"}"#,
         r#"PUT /api/v4/projects/o/r/merge_requests/3/merge {"sha":"abc123","should_remove_source_branch":false,"squash":true}"#,
     ]);
     // The project's name is one segment of the address.
@@ -275,6 +277,50 @@ async fn gitlab_reads_and_writes() {
         json!({ "action": "ghPullRequestMerge", "number": 3, "method": "squash", "headOid": "abc123", "confirmed": false }),
         json!({ "action": "ghPullRequestReview", "number": 3, "event": "requestChanges", "body": "No" }),
         json!({ "action": "ghIssueState", "number": 7, "state": "not_planned" }),
+    ] {
+        assert!(run(&cx, action(refused.clone())).await.is_err(), "{refused}");
+    }
+}
+
+#[tokio::test]
+async fn gitlab_line_comments_are_sent_together_or_not_at_all() {
+    let mr = "/api/v4/projects/o/r/merge_requests/3";
+    let route = |text: &str| -> &'static str { Box::leak(text.replace("{m}", mr).into_boxed_str()) };
+    let note = |kind: &str, position: Value| json!({ "id": 1, "type": kind, "body": "Why?", "author": { "username": "lee" }, "created_at": "2026-01-01T00:00:00Z", "resolvable": true, "resolved": false, "position": position });
+    let server = Server::start(vec![
+        (route("GET {m}/discussions"), json!([
+            { "id": "abc1", "notes": [note("DiffNote", json!({ "position_type": "text", "new_path": "a.rs", "old_path": "a.rs", "new_line": 2, "old_line": null })), { "id": 2, "system": true, "body": "changed this line" }] },
+            { "id": "abc2", "notes": [note("DiscussionNote", Value::Null)] },
+        ]), ""),
+        (route("GET {m}"), json!({ "diff_refs": { "base_sha": "b", "start_sha": "s", "head_sha": "h" } }), ""),
+        (route("POST {m}/discussions/abc1/notes"), json!({}), ""),
+        (route("PUT {m}/discussions/abc1"), json!({}), ""),
+        (route("POST {m}/draft_notes/bulk_publish"), json!(""), "204 No Content|X: y"),
+        (route("POST {m}/draft_notes"), json!({ "id": 40 }), ""),
+        (route("POST {m}/approve"), json!({}), ""),
+    ])
+    .await;
+    let cx = server.cx(Kind::GitLab, "o/r");
+    let found = ok(&cx, json!({ "action": "ghPullRequestThreads", "number": 3 })).await;
+    assert_eq!(found["threads"].as_array().unwrap().len(), 1, "a remark about the whole is not a line comment");
+    let thread = &found["threads"][0];
+    assert_eq!((&thread["id"], &thread["line"], &thread["side"], thread["comments"].as_array().unwrap().len()), (&json!("3/abc1"), &json!(2), &json!("after"), 1));
+    ok(&cx, json!({ "action": "ghPullRequestThreadReply", "threadId": "3/abc1", "body": "Because" })).await;
+    ok(&cx, json!({ "action": "ghPullRequestThreadResolve", "threadId": "3/abc1", "resolved": true })).await;
+    ok(&cx, json!({ "action": "ghPullRequestReview", "number": 3, "event": "approve", "body": "Nice", "comments": [{ "path": "a.rs", "line": 2, "side": "after", "otherLine": 1, "body": "Rename this" }] })).await;
+    assert_eq!(server.writes(), [
+        r#"POST /api/v4/projects/o/r/merge_requests/3/discussions/abc1/notes {"body":"Because"}"#,
+        r#"PUT /api/v4/projects/o/r/merge_requests/3/discussions/abc1 {"resolved":true}"#,
+        r#"POST /api/v4/projects/o/r/merge_requests/3/draft_notes {"note":"Rename this","position":{"base_sha":"b","head_sha":"h","new_line":2,"new_path":"a.rs","old_line":1,"old_path":"a.rs","position_type":"text","start_sha":"s"}}"#,
+        r#"POST /api/v4/projects/o/r/merge_requests/3/draft_notes {"note":"Nice"}"#,
+        "POST /api/v4/projects/o/r/merge_requests/3/draft_notes/bulk_publish {}",
+        "POST /api/v4/projects/o/r/merge_requests/3/approve {}",
+    ]);
+    for refused in [
+        json!({ "action": "ghPullRequestThreadReply", "threadId": "../3/abc1", "body": "x" }),
+        json!({ "action": "ghPullRequestReview", "number": 3, "event": "requestChanges", "body": "x", "comments": [{ "path": "a.rs", "line": 2, "side": "after", "body": "x" }] }),
+        json!({ "action": "ghPullRequestReview", "number": 3, "event": "comment", "comments": [] }),
+        json!({ "action": "ghPullRequestReview", "number": 3, "event": "comment", "comments": [{ "path": "a.rs", "line": 0, "side": "after", "body": "x" }] }),
     ] {
         assert!(run(&cx, action(refused.clone())).await.is_err(), "{refused}");
     }

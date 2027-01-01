@@ -1,9 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  ArrowLeft, AudioLines, BookOpen, Box, Boxes, Bug, ChartNoAxesCombined, Check, Clapperboard, CloudUpload, CreditCard, Database, Film, FlaskConical, Flame, FolderGit2, Frame,
-  GitCommitHorizontal, GitPullRequest, Globe, Hammer, ImageMinus, Images, LayoutTemplate, ListTodo, NotebookPen, Palette, PenTool, Plug, Plus, Scissors, ScrollText, Search,
-  Sparkles, SquareKanban, Telescope, Type, UserRound, type LucideIcon,
-} from 'lucide-react';
+import { ArrowLeft, BookOpen, Check, Plug, Plus, ScrollText, Search } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 import catalog from '../lib/catalog.json';
 import pluginCatalog from '../lib/pluginCatalog.json';
@@ -14,6 +10,7 @@ import { McpServers } from './McpServers';
 import type { Page } from './Sidebar';
 import { MarkdownView } from './MarkdownView';
 import { PluginSettings } from './PluginSettings';
+import { ServiceIcon, serviceName } from './ServiceIcon';
 import './Plugins.css';
 
 /** The person's own copy of a server that a plugin suggests. */
@@ -23,23 +20,8 @@ const draftOf = (server: NonNullable<PluginBundle['servers']>[number]): McpDraft
   : { kind: 'local', name: server.name, command: server.command ?? '', args: server.args ?? [], env: {} };
 
 const PRESETS: PluginBundle[] = pluginCatalog.plugins.map(plugin => ({ ...plugin, installed: false }));
-const ICONS: Record<string, [LucideIcon, string]> = {
-  github: [GitPullRequest, 'reasoning'], linear: [ListTodo, 'command'], atlassian: [SquareKanban, 'command'], notion: [NotebookPen, 'tool'],
-  sentry: [Bug, 'reasoning'], supabase: [Database, 'read'], stripe: [CreditCard, 'command'], posthog: [ChartNoAxesCombined, 'edit'],
-  'web-research': [Telescope, 'web'], 'web-search': [Globe, 'web'], firecrawl: [Flame, 'edit'], deepwiki: [FolderGit2, 'read'],
-  notebooks: [FlaskConical, 'edit'], 'web-artifacts': [LayoutTemplate, 'web'], 'extension-builder': [Hammer, 'tool'], 'git-workflow': [GitCommitHorizontal, 'read'],
-  'video-editing': [Scissors, 'reasoning'], hyperframes: [Clapperboard, 'command'], canva: [Palette, 'web'], runway: [Film, 'reasoning'], fal: [Sparkles, 'edit'],
-  replicate: [Boxes, 'tool'], heygen: [UserRound, 'command'], elevenlabs: [AudioLines, 'reasoning'], recraft: [PenTool, 'edit'], ideogram: [Type, 'command'],
-  photoroom: [ImageMinus, 'web'], cloudinary: [Images, 'command'], vimeo: [CloudUpload, 'web'], blender: [Box, 'edit'], figma: [Frame, 'reasoning'],
-};
-const title = (id: string) => id.split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
 const connectorInfo = (id: string) => catalog.connectors.find(item => item.name === id);
 const skillInfo = (id: string) => catalog.skills.find(item => item.name === id);
-
-function PluginIcon({ id, size = 18 }: { id: string; size?: number }) {
-  const [Icon, tone] = ICONS[id] ?? [Plug, 'tool'];
-  return <span className="plugin-icon" data-tone={tone} aria-hidden="true"><Icon size={size} /></span>;
-}
 
 /** What the bundle holds, in a few words. */
 function contents(plugin: PluginBundle) {
@@ -115,7 +97,7 @@ export function PluginsPage({ selectedConnectors, onSelectConnectors, busy, dire
     const failed: string[] = [];
     const ready: string[] = [];
     for (const id of open) {
-      try { await connect(id); ready.push(id); } catch { failed.push(title(id)); }
+      try { await connect(id); ready.push(id); } catch { failed.push(serviceName(id)); }
     }
     useInChat(ready);
     if (plugin.servers?.length) {
@@ -144,7 +126,7 @@ export function PluginsPage({ selectedConnectors, onSelectConnectors, busy, dire
       <button type="button" className="plugin-back" onClick={() => { setOpenId(undefined); setNotice(''); }}><ArrowLeft size={15} aria-hidden="true" /> Plugins</button>
       <PluginDetail key={open.id} plugin={open} connectors={connectors} skills={skills} pending={pending} signingIn={signingIn} busy={busy} messages={messages} selectedConnectors={selectedConnectors}
         onAdd={() => void add(open)} onRemove={() => void remove(open)} onNavigate={onNavigate} onStartInChat={onStartInChat}
-        onConnect={(id, token) => void run(id, async () => { await connect(id, token); useInChat([id]); return `${title(id)} is connected.`; })}
+        onConnect={(id, token) => void run(id, async () => { await connect(id, token); useInChat([id]); return `${serviceName(id)} is connected.`; })}
         directory={directory}
         onServer={item => { setConnectors(current => [...(current ?? []).filter(other => other.id !== item.id), item]); useInChat([item.id]); }}
         onUse={(id, on) => on ? useInChat([id]) : onSelectConnectors(selected.current.filter(item => item !== id))}
@@ -152,7 +134,7 @@ export function PluginsPage({ selectedConnectors, onSelectConnectors, busy, dire
           if (active && !skills?.find(skill => skill.id === id)?.installed) await api.installSkill(id);
           await api.setSkillActive(id, active);
           await refresh();
-          return `${title(id)} is ${active ? 'on' : 'off'}.`;
+          return `${serviceName(id)} is ${active ? 'on' : 'off'}.`;
         })} />
     </div>;
   }
@@ -184,7 +166,7 @@ export function PluginsPage({ selectedConnectors, onSelectConnectors, busy, dire
       </div>}
       {visible.length ? <ul className="plugin-grid">{visible.map(plugin => <li key={plugin.id}>
         <button type="button" className="plugin-card" aria-label={`About ${plugin.name}`} onClick={() => { setOpenId(plugin.id); setNotice(''); setError(''); }}>
-          <PluginIcon id={plugin.id} />
+          <ServiceIcon id={plugin.id} />
           <span><strong>{plugin.name}</strong><span>{plugin.description}</span><small>{contents(plugin)}</small></span>
         </button>
         {plugin.installed
@@ -210,13 +192,13 @@ function PluginDetail({ plugin, connectors, skills, pending, signingIn, busy, me
   const servers = plugin.servers ?? [];
   const tabs: [Tab, string, number][] = [['overview', 'Overview', 0], ['mcp', 'MCP servers', plugin.connectors.length + servers.length], ['skills', 'Skills', plugin.skills.length], ['rules', 'Rules', plugin.rules.length]];
   const waiting = plugin.installed && connectors ? [
-    ...plugin.connectors.filter(id => !connectors.find(item => item.id === id)?.connected).map(title),
+    ...plugin.connectors.filter(id => !connectors.find(item => item.id === id)?.connected).map(serviceName),
     ...servers.filter(server => !ownServer(server.name, connectors)?.connected).map(server => server.name),
   ] : [];
   const locked = !nativeAvailable || !!pending;
   return <>
     <header className="plugin-head">
-      <PluginIcon id={plugin.id} size={24} />
+      <ServiceIcon id={plugin.id} size={24} />
       <div><h1>{plugin.name}</h1><p>{plugin.description}</p></div>
       {plugin.installed
         ? <button type="button" className="secondary" disabled={locked} onClick={onRemove}>{pending === plugin.id ? 'Working…' : 'Remove'}</button>
@@ -233,9 +215,9 @@ function PluginDetail({ plugin, connectors, skills, pending, signingIn, busy, me
     {tab === 'overview' && <div className="plugin-overview">
       <p>{plugin.overview}</p>
       <ul className="plugin-includes">
-        {plugin.connectors.map(id => <li key={'m' + id}><Plug size={15} aria-hidden="true" /><span><strong>{title(id)}</strong> {connectorInfo(id)?.description}</span></li>)}
+        {plugin.connectors.map(id => <li key={'m' + id}><Plug size={15} aria-hidden="true" /><span><strong>{serviceName(id)}</strong> {connectorInfo(id)?.description}</span></li>)}
         {servers.map(server => <li key={'l' + server.name}><Plug size={15} aria-hidden="true" /><span><strong>{server.name}</strong> {server.note}</span></li>)}
-        {plugin.skills.map(id => <li key={'s' + id}><BookOpen size={15} aria-hidden="true" /><span><strong>{title(id)}</strong> {skillInfo(id)?.description}</span></li>)}
+        {plugin.skills.map(id => <li key={'s' + id}><BookOpen size={15} aria-hidden="true" /><span><strong>{serviceName(id)}</strong> {skillInfo(id)?.description}</span></li>)}
         {plugin.rules.map(rule => <li key={'r' + rule.name}><ScrollText size={15} aria-hidden="true" /><span><strong>{rule.name}</strong> Guidance the agent follows in every API thread.</span></li>)}
       </ul>
       {!!plugin.prompts.length && <><h2>Try asking</h2>
@@ -249,12 +231,12 @@ function PluginDetail({ plugin, connectors, skills, pending, signingIn, busy, me
       const needsToken = auth === 'header' && !item?.hasCredential;
       return <section key={id} className="plugin-item">
         <header>
-          <div><h2>{title(id)}</h2><p>{info?.description}</p></div>
+          <div><h2>{serviceName(id)}</h2><p>{info?.description}</p></div>
           <span className="plugin-status" data-on={!!item?.connected}>{!nativeAvailable ? 'Desktop app only' : !connectors ? 'Checking…' : item?.connected ? 'Connected' : 'Not connected'}</span>
         </header>
         {item?.connectionError && <p className="settings-error">Could not reconnect: {item.connectionError}</p>}
         {!item?.connected && <form onSubmit={event => { event.preventDefault(); onConnect(id, tokens[id]?.trim() || undefined); setTokens(current => ({ ...current, [id]: '' })); }}>
-          {needsToken && <input type="password" autoComplete="off" aria-label={`${title(id)} API token`} placeholder="API token" value={tokens[id] ?? ''} onChange={event => setTokens(current => ({ ...current, [id]: event.target.value }))} />}
+          {needsToken && <input type="password" autoComplete="off" aria-label={`${serviceName(id)} API token`} placeholder="API token" value={tokens[id] ?? ''} onChange={event => setTokens(current => ({ ...current, [id]: event.target.value }))} />}
           <button className="primary" disabled={locked || !plugin.installed || !connectors || (needsToken && !tokens[id]?.trim())}>
             {pending === id ? signingIn ? 'Waiting for sign-in…' : 'Connecting…' : auth === 'dcr' && !item?.hasCredential ? 'Sign in' : 'Connect'}</button>
           {pending === id && signingIn && <button type="button" className="secondary" onClick={() => void api.cancelConnectorSignIn().catch(() => {})}>Cancel</button>}
@@ -289,8 +271,8 @@ function PluginDetail({ plugin, connectors, skills, pending, signingIn, busy, me
       const skill = skills?.find(item => item.id === id);
       return <section key={id} className="plugin-item">
         <header>
-          <div><h2>{title(id)}</h2><p>{skillInfo(id)?.description}</p></div>
-          <input type="checkbox" className="switch" aria-label={`Use ${title(id)}`} checked={!!skill?.active} disabled={locked || !plugin.installed} onChange={event => onSkill(id, event.target.checked)} />
+          <div><h2>{serviceName(id)}</h2><p>{skillInfo(id)?.description}</p></div>
+          <input type="checkbox" className="switch" aria-label={`Use ${serviceName(id)}`} checked={!!skill?.active} disabled={locked || !plugin.installed} onChange={event => onSkill(id, event.target.checked)} />
         </header>
         {skill?.installed && <SkillText id={id} />}
       </section>;

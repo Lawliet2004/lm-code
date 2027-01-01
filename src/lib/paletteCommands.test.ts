@@ -9,7 +9,7 @@ const actions = () => new Proxy({} as PaletteActions, {
 });
 const state = (change: Partial<PaletteState> = {}): PaletteState => ({
   threads, workspace: { projects: [{ id: 'p', name: 'Tools', path: '/tools' }], tasks: {} }, projects: [], settings: SETTINGS_REGISTRY, bookmarks: [],
-  activeId: 't0', scope: 'p', hasPrompt: true, hasReply: true, onChatPage: true, native: true, connectedAgent: false, managed: false, threadWindow: false,
+  activeId: 't0', scope: 'p', hasPrompt: true, hasDraft: true, hasReply: true, onChatPage: true, native: true, connectedAgent: false, managed: false, threadWindow: false,
   generating: false, anyGenerating: false, loading: false, exporting: false, busy: false, navigationBusy: false, globalBusy: false,
   planMode: false, projectHasTools: false, dark: true, projectPath: '/tools', zoom: { canZoomIn: true, canZoomOut: true, isDefaultZoom: true }, ...change,
 });

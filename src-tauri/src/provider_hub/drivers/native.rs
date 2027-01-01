@@ -686,6 +686,20 @@ impl<'a> Turn<'a> {
         self.result
     }
 
+    /// What the person's permission rules say about a request. Rules that cannot
+    /// be read answer nothing, so the person is asked.
+    pub fn ruled(&self, id: &str, name: &str, arguments: &Value) -> Option<crate::permission_rules::Decision> {
+        use crate::permission_rules::{decide_for_connected_agent, load_checked, Decision};
+        let rules = self.ctx.state.database().ok().and_then(|store| load_checked(&store).ok())?;
+        let mut arguments = arguments.clone();
+        if let Some(tool) = self.tools.get(id).filter(|tool| !tool.changes.is_null()) {
+            arguments["changes"] = tool.changes.clone();
+        }
+        // An organization may want to see what a rule here would wave through.
+        decide_for_connected_agent(&rules, name, &arguments, std::path::Path::new(self.ctx.cwd))
+            .filter(|decision| !matches!(decision, Decision::Allow(_)) || crate::enterprise::current().is_none())
+    }
+
     pub async fn approve(
         &mut self,
         id: &str,
@@ -697,6 +711,14 @@ impl<'a> Turn<'a> {
         {
             self.deny(id, name, arguments);
             return Ok(false);
+        }
+        match self.ruled(id, name, arguments) {
+            Some(crate::permission_rules::Decision::Allow(_)) => return Ok(true),
+            Some(crate::permission_rules::Decision::Deny(_)) => {
+                self.deny(id, name, arguments);
+                return Ok(false);
+            }
+            _ => {}
         }
         let (key, decision) = self.ctx.state.approvals.request()?;
         let _guard = self.ctx.state.approvals.guard(&key);

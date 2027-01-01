@@ -2,6 +2,7 @@ import {
   computeAccountBadges,
   formatInstanceSubtitle,
   formatDriverLabel,
+  formatProviderVersion,
   isInstanceEnabledForScope,
 } from '../../lib/providerHub';
 import type {
@@ -65,11 +66,12 @@ export function ProviderInstanceList({
               <span className="ph-instance-item-copy">
                 <span className="ph-instance-item-top">
                   <span className="ph-instance-item-name">{label}</span>
+                  {formatProviderVersion(status?.version) && <span className="ph-instance-version">{formatProviderVersion(status?.version)}</span>}
                   {isDefault && (
                     <span className="t3-pill active ph-instance-default-pill">Default</span>
                   )}
                 </span>
-                <span className="ph-instance-sub">{label !== provider && !subtitle.includes(provider) ? provider + ' · ' : ''}{subtitle}</span>
+                <span className="ph-instance-sub" data-state={!effectiveEnabled || !status ? 'off' : subtitle === 'Needs attention' ? 'bad' : status.installed && status.auth.status === 'authenticated' && !status.verification && !status.error ? 'good' : 'wait'}>{label !== provider && !subtitle.includes(provider) ? provider + ' · ' : ''}{subtitle}</span>
               </span>
             </button>
 

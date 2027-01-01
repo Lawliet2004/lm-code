@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { errorMessage } from '../lib/api';
 import type { Page } from '../components/Sidebar';
@@ -8,7 +8,7 @@ import { Models, Providers } from './Providers';
 import { Deployment, EffectiveSettings, Policies } from './Policies';
 import { SECTIONS, type Json } from './policyFields';
 import { refreshEnterprise, useManaged, type Limits, type ManagedStatus } from './status';
-import { Badge, Confirm, DataTable, FormDialog, Load, Modal, PageHead, Panel, Problem, Stat, Tabs } from './ui';
+import { Badge, Confirm, DataTable, FormDialog, Load, Modal, PageHead, Panel, Parts, Problem, Stat, Tabs } from './ui';
 import { native } from './native';
 
 export interface DevicePolicy { layers: { name: string; scope: string; version: number; document: Json }[]; projects: string[]; expired: boolean; limits: Limits }
@@ -140,10 +140,10 @@ function Organization({ managed, navigate }: { managed: ManagedStatus; navigate:
       <Panel>
         <dl className="ent-pairs">
           <dt>State</dt><dd><Badge tone={tone}>{label}</Badge> {managed.expired && <Badge tone="warn">Offline limits apply</Badge>}</dd>
-          <dt>Account</dt><dd>{managed.user ? `${managed.user.name || managed.user.email} (${managed.user.email})` : 'None'}{!managed.signedIn && ' · signed out'}</dd>
+          <dt>Account</dt><dd>{managed.user ? managed.user.name && managed.user.name !== managed.user.email ? `${managed.user.name} (${managed.user.email})` : managed.user.email : 'None'}{!managed.signedIn && ' · signed out'}</dd>
           <dt>Server</dt><dd>{managed.server ?? 'None. The policy comes from a file on this device.'}</dd>
           <dt>Managed by</dt><dd>{managed.deviceManaged ? 'An administrator of this computer' : 'Your sign-in'}</dd>
-          <dt>Threads</dt><dd>{count(managed.conversations)} belong to this organization</dd>
+          <dt>Threads</dt><dd>{managed.conversations ? `${count(managed.conversations)} belong to this organization` : 'None belong to this organization yet'}</dd>
         </dl>
         <div className="ent-modal-actions">
           <button type="button" className="secondary" onClick={() => navigate('org-sync')}>Synchronization</button>
@@ -174,8 +174,18 @@ function Account() {
   const { me } = useSession();
   return <Panel title="Your access"><dl className="ent-pairs">
     <dt>Roles</dt><dd>{me?.roles.map(words).join(', ') || 'None'}{me?.scoped.map(grant => `, ${words(grant.role)} for one ${grant.scope}`)}</dd>
-    <dt>Permissions</dt><dd>{me?.permissions.map(words).join(', ') || 'None'}</dd>
+    {groupPermissions(me?.permissions ?? []).map(([area, actions]) => <Fragment key={area}><dt>{area}</dt><dd>{actions}</dd></Fragment>)}
+    {!me?.permissions.length && <><dt>Permissions</dt><dd>None</dd></>}
   </dl></Panel>;
+}
+/** `policies.read` and `policies.write` as one line: Policies, read and write. */
+export function groupPermissions(permissions: string[]): [string, string][] {
+  const areas = new Map<string, string[]>();
+  for (const permission of permissions) {
+    const [area, action = 'use'] = permission.split('.');
+    areas.set(area, [...areas.get(area) ?? [], words(action).toLowerCase()]);
+  }
+  return [...areas].map(([area, actions]) => [words(area), actions.length > 1 ? `${actions.slice(0, -1).join(', ')} and ${actions[actions.length - 1]}` : actions[0]]);
 }
 
 // --- Administration --------------------------------------------------------
@@ -186,8 +196,9 @@ function People() {
   const [tab, setTab] = useState<string>(tabs[0][0]);
   return (
     <>
+      <PageHead title="Members and teams" note="Who belongs to the organization, and what each person may do." />
       {tabs.length > 1 && <Tabs label="Members and teams" value={tab} onChange={setTab} tabs={tabs.map(([id, label]) => ({ id, label }))} />}
-      {tab === 'members' ? <Members /> : tab === 'roles' ? <Roles /> : <Teams />}
+      <Parts>{tab === 'members' ? <Members /> : tab === 'roles' ? <Roles /> : <Teams />}</Parts>
     </>
   );
 }
@@ -235,7 +246,7 @@ function PolicyAdministration() {
 }
 
 function Upstream() {
-  return useCan()('providers.read') ? <><Providers /><Models /></> : null;
+  return useCan()('providers.read') ? <Parts><Providers /><Models /></Parts> : null;
 }
 
 function Synchronization({ managed }: { managed: ManagedStatus }) {

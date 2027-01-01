@@ -41,7 +41,7 @@ Ask for a diagram, quiz, flashcards or an interactive math plot in any chat. For
 - **Settings → Chat** configures the default **Response presentation** (`Auto`, `Text`, or `Visual` using OpenUI Lang) and default API generation parameters (reasoning mode, temperature, top-p, max response tokens, and system prompt). The home and chat composers intentionally keep no response-mode selector.
 - **Live Voice** (composer microphone button or `Alt+Shift+V`) opens an inline bidirectional voice session with ChatGPT Realtime or Gemini Live (Gemini Live works with or without a project folder).
 - **Steer now** sends text to a running Codex turn. The send icon on a queued text message also steers that turn and preserves the current draft. If delivery is uncertain, review the paused queue before resending. **Stop and send** interrupts the current response and sends your follow-up first. **Queue follow-up** waits for the response to finish.
-- Choose the default under **Settings → Chat → Follow-up behavior**. During a response, Enter uses that choice and Ctrl+Enter uses the other one. Shift+Enter inserts a line break.
+- Choose the default under **Settings → Chat → Messages while it works**. During a response, Enter uses that choice and Ctrl+Enter uses the other one. Shift+Enter inserts a line break.
 
 ## Reviewing and continuing work
 
@@ -63,33 +63,43 @@ Ask for a diagram, quiz, flashcards or an interactive math plot in any chat. For
 - **Rewind files to before this message**, on a message you sent, undoes the file changes made since then in a Git project. Review the list first. See [rewinding](docs/SNAPSHOTS.md#rewinding-to-an-earlier-message).
 - **Open in new window**, in a thread's menu, gives a thread its own window. Selecting it in the main window brings that window forward. Closing it does not stop a response.
 - **Settings → Connected agents → Add account → More agents** adds agents from the public ACP registry, such as Gemini, Goose, Kimi and Qwen Code. **Custom ACP** runs a trusted ACP v1 executable of your own. Both start with your OS permissions. See [connected agents](docs/CONNECTED_AGENTS.md).
-- [Scheduled tasks](docs/SCHEDULED_TASKS.md) can pause for approval between prompts.
+- [Scheduled tasks](docs/SCHEDULED_TASKS.md) start at a time, by cron, or when another service calls, each in a worktree of its own if you like.
+- **[Sharing & access](docs/SHARING.md)** lets a paired phone or computer read threads, send messages and answer requests.
+- **Continue elsewhere** in a thread's menu writes it to a file for another computer, with unpushed work if you like. **Settings → Environments** opens such files, and reaches LM Code on another computer [through SSH](docs/ENVIRONMENTS.md#other-computers).
+- **Screenshot** in the message box's tools menu (Alt+Shift+S) opens your system's own screenshot tool and attaches what you choose.
+- In the browser panel, [pick an element or record the page](docs/BROWSER.md). **Read aloud** under a reply uses the voice of your system.
+- **Settings → Threads** sets the model for new threads, where they work, their names, when they settle and what the snooze menu offers. A project can have its own.
 
 ## Workspace panels & Thread details
 
 Open the workspace panel to use:
 
-- **Review** (`Ctrl+Shift+G`): Git status, unified or split diffs (configurable in **Settings → Git**), staging/unstaging, reviewed commits, branch creation/switching, and commit history.
+- **Review** (`Ctrl+Shift+G`): Git status, unified or split diffs (configurable in **Settings → Diffs**), staging/unstaging, reviewed commits, branch creation/switching, and commit history.
 - **Terminal** (``Ctrl+` ``): persistent integrated PTY shells scoped to the active project.
 - **Files / Editor** (`Ctrl+P`): folder explorer, create/rename/delete, syntax-highlighted CodeMirror editor, find/replace, undo/redo, and `Ctrl+S` atomic save.
-- **Browser** (`Ctrl+T`): embedded browser panel synced with window zoom and overlay dialogs.
+- **Browser** (`Ctrl+T`): pages and local servers beside the thread, with profiles, device sizes and a light or dark page. See [docs/BROWSER.md](docs/BROWSER.md).
 - **Side Chat** (`Ctrl+Shift+S`): quick side-by-side thread with expandable tool logs, clipboard image paste, and one-click promotion to the main chat.
 
-**[Search by meaning](docs/LOCAL_CODE_SEARCH.md)** finds code by description or identifier in the workspace file explorer. Enable it per project in **Settings → General**. Jina runs locally on CPU. Results stay out of chat unless you share them with a provider. The same guide covers project memory and Markdown notes.
+**[Search by meaning](docs/LOCAL_CODE_SEARCH.md)** finds code by description or identifier in the workspace file explorer. Enable it per project in **Settings → Context & memory**. Jina runs locally on CPU. Results stay out of chat unless you share them with a provider. The same guide covers project memory and Markdown notes.
 
 **Thread details** (`Ctrl+Shift+B`) shows the active workspace, Git worktree controls, workspace snapshots and staged revert review, active subagents, and saved **Project scripts** that can be run directly in the integrated terminal or copied.
 
 ## Tools, permissions, skills & offline mode
 
-- **Permissions**: Every conversation supports **Ask**, **Auto-approve reads**, and **Full access** modes, plus **Settings → Permission rules** (`deny`, `ask`, `allow` rules evaluated before the access mode; the last matching rule wins).
-- **Connectors & Skills**: Connect remote or local stdio MCP servers in **Settings → Connectors** and install pinned skill packages in **Settings → Skills**.
+- **Permissions**: Every conversation supports **Ask**, **Auto-approve reads**, and **Full access** modes, plus **Settings → Tools & permissions → Permission rules** (`deny`, `ask`, `allow` rules evaluated before the access mode; the last matching rule wins) and **Hooks**, commands of yours that can stop a call. See [docs/PERMISSIONS.md](docs/PERMISSIONS.md).
+- **Connectors & Skills**: Connect remote or local stdio MCP servers in **Settings → Plugins → Connectors** and install pinned skill packages under **Skills** beside it.
 - **Plugins**: Add ready-made bundles of MCP servers, skills and rules with one click in **Settings → Plugins**.
 - **MCP servers**: Paste an address, a command or a JSON config in **Settings → Plugins → MCP servers** and connect it in one step.
 - **Media**: Play video and sound, step through frames, cut, resize and export, and compare pictures in the **Media** panel (`Ctrl+Shift+M`). Uses the FFmpeg on your computer. See [docs/MEDIA.md](docs/MEDIA.md).
 - **Command tools**: Author custom argv-based commands in **Settings → Plugins → Command tools** (supports quoted arguments with spaces and always asks for approval).
-- **Repositories and issues** (**Settings → Pull requests / Issues / Source control**): review changes and checks, comment, approve, merge, check out and create pull requests, and triage issues on GitHub, GitLab, Forgejo, Bitbucket, Azure DevOps and others, with Linear and Jira as issue trackers. Clone and publish repositories. See [docs/SOURCE_CONTROL_HOSTS.md](docs/SOURCE_CONTROL_HOSTS.md).
+- **Repositories and issues** (**Settings → Pull requests / Issues / Source control**): review changes and checks, comment, approve, merge, check out and create pull requests, and triage issues on GitHub, GitLab, Forgejo, Bitbucket, Azure DevOps and others, with Linear and Jira as issue trackers. Stacked pull requests are shown together. Clone and publish repositories. See [docs/SOURCE_CONTROL_HOSTS.md](docs/SOURCE_CONTROL_HOSTS.md).
+- **Devices**: an Android phone, an emulator or an iOS simulator beside your thread. See [docs/DEVICES.md](docs/DEVICES.md).
+- **Your own monitoring**: numbers about answers for an OpenTelemetry receiver you run, off by default. See [docs/MONITORING.md](docs/MONITORING.md).
+- **Prompt links**: an `lmcode://` address opens LM Code with a text for the message box, and never sends it. See [docs/PROMPT_LINKS.md](docs/PROMPT_LINKS.md).
 - **Offline mode** (**Settings → Security**): Blocks remote MCP connectors, skill downloads, browser automation, and Gemini Live voice.
-- **Diagnostics** (**Settings → Diagnostics**): Reports backend status, offline mode, connected agents, API providers, and active runs with a secret-free copyable summary.
+- **Environments** (**Settings → Environments**): which programs were found, their versions, and where LM Code looks for them. See [docs/ENVIRONMENTS.md](docs/ENVIRONMENTS.md).
+- **Maintenance** (**Settings → Maintenance**): keep the computer awake while agents work, continue threads after a restart, clean up archived threads and worktrees, and compact the database.
+- **Diagnostics** (**Settings → Maintenance → Diagnostics**): processes with their load, the app's log, failed responses, and a report without secrets.
 
 ## Enterprise edition (optional)
 

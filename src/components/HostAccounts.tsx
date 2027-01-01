@@ -69,9 +69,9 @@ export function HostAccounts({ onOpenIssues }: { onOpenIssues?: () => void }) {
           {service.form.email && <label>Account email
             <input type="email" value={draft.login} autoComplete="off" maxLength={320} onChange={e => setDraft({ ...draft, login: e.target.value })} /></label>}
           <label>{service.kind === 'linear' ? 'Personal API key' : 'Access token'}
-            <input type="password" value={draft.token} autoComplete="off" spellCheck={false} maxLength={4096} autoFocus onChange={e => setDraft({ ...draft, token: e.target.value })} /></label>
+            <input type={draft.token.trimStart().startsWith('op://') ? 'text' : 'password'} value={draft.token} autoComplete="off" spellCheck={false} maxLength={4096} autoFocus onChange={e => setDraft({ ...draft, token: e.target.value })} /></label>
           <p className="preference-desc">
-            {service.form.permissions && <>Permissions: {service.form.permissions}. </>}The token is kept in this computer's secure storage.
+            {service.form.permissions && <>Permissions: {service.form.permissions}. </>}The token is kept in this computer's secure storage. A 1Password reference (op://…) works too.
             {service.form.tokenPage && <> <a href={service.form.tokenPage} target="_blank" rel="noreferrer">{service.kind === 'azure' ? 'How to create one' : 'Create one'} <ExternalLink size={12} aria-hidden="true" /></a></>}
           </p>
           <div className="host-actions">

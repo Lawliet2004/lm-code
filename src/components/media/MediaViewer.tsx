@@ -8,6 +8,7 @@ import { formatBytes, SidebarNotice, SidebarViewerHeader } from '../sidebar/Side
 import { MediaExports } from './MediaExports';
 import { useMediaJob } from './useMediaJob';
 import './media.css';
+import { OptionSelect } from '../ui/OptionSelect';
 
 /** Where each file was left, so switching tabs does not lose the place. */
 const places = new Map<string, { time: number; selection?: MediaSpan }>();
@@ -124,7 +125,7 @@ export function MediaViewer({ root, path, active, onOpenFile, onAttachImage, onA
 
   function keys(event: KeyboardEvent) {
     const target = event.target as HTMLElement;
-    if (event.ctrlKey || event.metaKey || event.altKey || target.closest('input, select, textarea, .media-exports')) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || target.closest('input, textarea, .ui-select, .ui-popover, .media-exports')) return;
     const big = event.shiftKey ? 1 : step;
     const act: Record<string, () => void> = {
       ' ': toggle, k: toggle, i: () => mark('start'), o: () => mark('end'),
@@ -226,7 +227,7 @@ export function MediaViewer({ root, path, active, onOpenFile, onAttachImage, onA
           <button type="button" className="icon-button" aria-label={video ? 'Next frame' : 'Forward a little'} title={video ? 'Next frame (→)' : 'Forward (→)'} disabled={!source} onClick={() => { element.current?.pause(); seek(time + step); }}><SkipForward size={15} /></button>
           <span className="media-time"><strong>{timecode(time)}</strong> / {timecode(duration)}</span>
           <span className="media-transport-end">
-            <select aria-label="Playback speed" value={speed} onChange={event => setSpeed(Number(event.target.value))}>{SPEEDS.map(value => <option key={value} value={value}>{value}×</option>)}</select>
+            <OptionSelect label="Playback speed" value={String(speed)} onChange={next => setSpeed(Number(next))}>{SPEEDS.map(value => <option key={value} value={String(value)}>{value}×</option>)}</OptionSelect>
             <button type="button" className="icon-button" aria-label="Loop" title={selection ? 'Loop the selected part' : 'Loop'} aria-pressed={loop} onClick={() => setLoop(value => !value)}><Repeat size={15} /></button>
             {media.details.audioCodec !== null && <button type="button" className="icon-button" aria-label={muted ? 'Unmute' : 'Mute'} title={muted ? 'Unmute' : 'Mute'} aria-pressed={muted} onClick={() => setMuted(value => !value)}>{muted ? <VolumeX size={15} /> : <Volume2 size={15} />}</button>}
           </span>

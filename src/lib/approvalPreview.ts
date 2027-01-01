@@ -173,7 +173,7 @@ export function approvalPreview(request: ToolApproval, { root, fromAgent = false
   const command = text(input.command, input.CommandLine);
   // The project folder is where things run unless something else is said.
   const directory = text(input.cwd, input.Cwd);
-  const folder = directory?.replace(/(?<=.)[\\/]+$/, '');
+  const folder = directory?.replace(/(.)[\\/]+$/, '$1');
   const cwd = !folder || folder === '.' || folder === root?.replace(/[\\/]+$/, '') ? undefined : relativePath(folder, root);
 
   const known = !request.localServerName && (fromAgent || SUBAGENT.test(connector) || toolOwner({ connector }) === undefined);

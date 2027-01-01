@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import type { Project } from '../lib/types';
+import { OptionSelect } from '../components/ui/OptionSelect';
 
 /** Scope selector bar at the top of T3 Code-style settings views ("Applying settings for [All projects]"). */
 export function SettingsScopeBar({
@@ -14,11 +15,11 @@ export function SettingsScopeBar({
   return (
     <div className="ph-scope-bar" role="region" aria-label="Settings scope">
       <span className="ph-scope-text">Account access</span>
-      <select
+      <OptionSelect
         className="ph-scope-select"
-        aria-label="Settings project scope"
+        label="Settings project scope"
         value={selectedProjectId ?? ''}
-        onChange={e => onSelectProjectId(e.target.value || null)}
+        onChange={id => onSelectProjectId(id || null)}
       >
         <option value="">All projects</option>
         {(projects ?? []).map(project => (
@@ -26,7 +27,7 @@ export function SettingsScopeBar({
             {project.name}
           </option>
         ))}
-      </select>
+      </OptionSelect>
     </div>
   );
 }
@@ -77,7 +78,7 @@ export function SettingsFieldRow({
         ) : (
           <span className="ph-field-label">{label}</span>
         )}
-        {description && <p className="ph-field-desc">{description}</p>}
+        {description && <p className="ph-field-desc">{description.split('`').map((part, index) => (index % 2 ? <code key={index}>{part}</code> : part))}</p>}
       </div>
       <div className="ph-field-control">{control}</div>
     </div>

@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { message, useCan, useLoad, useSession, when } from './api';
 import { Badge, Confirm, FormDialog, Load, Modal, PageHead, Panel, Problem, Tabs, download } from './ui';
+import { OptionSelect } from '../components/ui/OptionSelect';
 import { SECTIONS, read, settingLabel, valueLabel, write, type Json, type Option, type Setting } from './policyFields';
 import type { Device, Member, Page, Project, Team } from './People';
 
@@ -20,12 +21,12 @@ export interface Review {
   changes?: { setting: string; before: unknown; after: unknown }[];
 }
 
-function Choice({ id, label, value, options, unset, onChange }: { id?: string; label?: string; value: unknown; options: Option[]; unset?: boolean; onChange: (value: string | undefined) => void }) {
+function Choice({ id, label, value, options, unset, onChange }: { id?: string; label: string; value: unknown; options: Option[]; unset?: boolean; onChange: (value: string | undefined) => void }) {
   return (
-    <select id={id} aria-label={label} value={(value as string | undefined) ?? ''} onChange={event => onChange(event.target.value || undefined)}>
+    <OptionSelect id={id} label={label} value={(value as string | undefined) ?? ''} onChange={next => onChange(next || undefined)}>
       {unset && <option value="">Not set</option>}
       {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-    </select>
+    </OptionSelect>
   );
 }
 
@@ -42,7 +43,7 @@ export function SettingInput({ setting, value, onChange }: { setting: Setting; v
   const help = setting.help && <p>{setting.help}</p>;
   switch (setting.kind) {
     case 'choice':
-      return <div className="ent-field"><label htmlFor={id}>{setting.label}</label><Choice id={id} value={value} options={setting.options!} unset onChange={onChange} />{help}</div>;
+      return <div className="ent-field"><label htmlFor={id}>{setting.label}</label><Choice id={id} label={setting.label} value={value} options={setting.options!} unset onChange={onChange} />{help}</div>;
     case 'number':
       return <div className="ent-field"><label htmlFor={id}>{setting.label}</label><input id={id} type="number" min={1} step={1} placeholder="Not set" value={(value as number | undefined) ?? ''}
         onChange={event => onChange(event.target.value === '' ? undefined : event.target.valueAsNumber)} />{help}</div>;
@@ -71,7 +72,7 @@ export function SettingInput({ setting, value, onChange }: { setting: Setting; v
           <div className="ent-map">
             {setting.keys!.map(key => (
               <label key={key.value}><span>{key.label}</span>
-                <Choice value={map[key.value]} options={setting.options!} unset onChange={next => {
+                <Choice label={key.label} value={map[key.value]} options={setting.options!} unset onChange={next => {
                   const copy = write(map, key.value, next);
                   onChange(Object.keys(copy).length ? copy : undefined);
                 }} />
@@ -303,13 +304,13 @@ function Assign({ policy, onSaved, onClose }: { policy: Policy; onSaved: () => v
         {items.length === 0 && <li>Nowhere</li>}
       </ul>
       <div className="ent-filters">
-        <select aria-label="Scope" value={scope} onChange={event => { setScope(event.target.value); setTarget(''); }}>
+        <OptionSelect label="Scope" value={scope} onChange={next => { setScope(next); setTarget(''); }}>
           {['organization', 'department', 'team', 'project', 'user', 'device'].map(value => <option key={value} value={value}>{value === 'organization' ? 'Whole organization' : value}</option>)}
-        </select>
+        </OptionSelect>
         {scope !== 'organization' && (
-          <select aria-label="Name" value={target} onChange={event => setTarget(event.target.value)}>
+          <OptionSelect label="Name" value={target} onChange={next => setTarget(next)}>
             <option value="">Choose…</option>{choices[scope].map(choice => <option key={choice.id} value={choice.id}>{choice.name}</option>)}
-          </select>
+          </OptionSelect>
         )}
         <button type="button" className="secondary" onClick={add}>Add</button>
       </div>

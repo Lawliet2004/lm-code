@@ -61,7 +61,7 @@ impl Config {
     }
     fn browser_entry(&self) -> Result<PathBuf, String> {
         let root = Path::new(&self.browser_package_path);
-        let bytes = std::fs::read(root.join("package.json")).map_err(|_| "Set up the browser engine in Execution → Browser & computer, or choose its @playwright/mcp package folder.")?;
+        let bytes = std::fs::read(root.join("package.json")).map_err(|_| "Set up the engine first.")?;
         if bytes.len() > 65536 {
             return Err("Browser package manifest exceeds 64 KiB.".into());
         }
@@ -290,6 +290,11 @@ impl Executor {
                 }
             }
             return self.manager.browser(self, name, args).await;
+        }
+        if name.starts_with("device_") {
+            let known = crate::devices::agent::tools().into_iter().find(|tool| tool.name == name).ok_or("Unknown device tool.")?;
+            validate_input(&args, &known.input_schema)?;
+            return crate::devices::agent::call(name, args).await;
         }
         if !self.config.computer_enabled {
             return Err("Desktop computer-use automation is not enabled in this build.".into());
@@ -1092,10 +1097,10 @@ mod tests {
         });
         for view in browser_tools()
             .into_iter()
-            .chain(std::iter::empty::<ToolView>())
+            .chain(crate::devices::agent::tools())
         {
-            let computer = view.name.starts_with("computer_");
-            let tool = crate::connectors::AgentTool::automation(executor.clone(), view, computer);
+            let connector = if view.name.starts_with("device_") { "Device" } else { "Browser" };
+            let tool = crate::connectors::AgentTool::automation(executor.clone(), view, connector);
             assert!(!tool.trusted_read());
             for mode in [
                 crate::permissions::AccessMode::Ask,

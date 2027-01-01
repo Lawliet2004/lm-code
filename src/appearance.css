@@ -4,6 +4,7 @@
   font-family: var(--chat-font);
   font-size: var(--chat-font-size);
 }
+.desktop-app .codex-composer-body textarea { font-family: var(--prompt-font, var(--chat-font)); }
 .desktop-app .markdown pre code,
 .desktop-app .markdown .code-block-pre,
 .desktop-app .markdown .code-block-pre code {
@@ -145,7 +146,7 @@
   background-image: linear-gradient(to bottom, var(--gloss-highlight), transparent 22%, var(--gloss-wash));
   border-right: 0;
 }
-:root[data-finish=glossy] .desktop-app :is(.settings-page :is(.preference-group, .projects-card), .settings-navigation-group > button.selected,
+:root[data-finish=glossy] .desktop-app :is(.settings-page .preference-group, .settings-navigation-group > button.selected,
   .appearance-chat-input, .appearance-chat-sample p, .chat-transcript .message-user-bubble, .sidechat-message-user) {
   background-image: var(--gloss-surface);
   border-color: var(--gloss-edge);
@@ -231,7 +232,7 @@
   box-shadow: var(--crystal-depth);
 }
 :root[data-glass] .desktop-app .workspace-panel.panel-expanded { background: var(--background); }
-:root[data-glass]:not([data-home-wallpaper=none]) .desktop-app :is(.setup-hint, .composer-note, .composer-branch-meta) {
+:root[data-glass]:not([data-home-wallpaper=none]) .desktop-app :is(.setup-hint, .composer-note, .workspace-choice) {
   width: fit-content;
   max-width: 100%;
   margin-inline: auto;
@@ -242,6 +243,7 @@
   -webkit-backdrop-filter: var(--crystal-blur);
   backdrop-filter: var(--crystal-blur);
 }
+:root[data-glass]:not([data-home-wallpaper=none]) .desktop-app .workspace-choice { margin-inline: 0; padding: 1px 3px; }
 :root[data-glass]:not([data-home-wallpaper=none]) .desktop-app .setup-hint { margin-block: 8px; }
 :root[data-glass] .desktop-app .setup-hint button { color: var(--accent-strong); }
 :root[data-glass] .desktop-app .workspace-empty button:hover { background: var(--crystal-field); }

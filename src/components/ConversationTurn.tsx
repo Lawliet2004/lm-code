@@ -1,7 +1,11 @@
+import { reportProblem } from '../lib/problems';
+import { useAppSettings } from '../lib/appSettings';
 import { MessageBookmark } from './MessageBookmark';
+import { ReadAloud } from './ReadAloud';
 import { SaveToMemory } from './SaveToMemory';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { useFlow } from '../hooks/useFlow';
+import { Streaming, visibleAnswer } from '../lib/responseStreaming';
 import { useStableList } from '../hooks/useStableList';
 import { processOfStep, useOwnedProcess } from '../lib/ownedProcess';
 import { useToolOutput } from '../lib/toolOutput';
@@ -209,6 +213,7 @@ class MessageErrorBoundary extends Component<
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('Message render error:', error, info.componentStack);
+    reportProblem('A message', error, info.componentStack ?? '');
     this.setState({ failedKey: this.props.resetKey });
   }
 
@@ -238,7 +243,10 @@ export const MessageBody = memo(function MessageBody({ message, endSaid = false,
     : { text: message.content, attachments: [] }, [message.role, message.content]);
   const streaming = message.status === 'streaming';
   const fresh = useRef(Date.now() - message.createdAt < 1500);
-  const flowed = useFlow(displayContent, streaming && message.role === 'assistant', fresh.current);
+  const mode = useContext(Streaming);
+  const shownContent = visibleAnswer(displayContent, mode, streaming && message.role === 'assistant');
+  // Whole paragraphs appear at once. Only text shown as it arrives flows.
+  const flowed = useFlow(shownContent, streaming && message.role === 'assistant' && mode === 'token', fresh.current);
   const displayMessage = useMemo(
     () => (flowed === message.content ? message : { ...message, content: flowed }),
     [message, flowed],
@@ -267,7 +275,7 @@ export const MessageBody = memo(function MessageBody({ message, endSaid = false,
       <MessageRenderer
         message={displayMessage}
         assistant={message.role === 'assistant'}
-        streaming={streaming || flowed !== displayContent}
+        streaming={streaming || flowed !== shownContent}
         sourceLinks={sourceLinks}
         onSendPrompt={onSendPrompt}
         onOpenCanvas={onOpenCanvas}
@@ -453,6 +461,7 @@ export const MessageBody = memo(function MessageBody({ message, endSaid = false,
           >
             <MessageCopyIcon copied={Boolean(copied)} />
           </button>
+          {message.role === 'assistant' && <ReadAloud id={message.id} text={displayContent} />}
           {message.role === 'assistant' && <MessageBookmark message={message} />}
           {message.role === 'assistant' && message.status === 'complete' && <SaveToMemory message={message} />}
           {message.role === 'assistant' && onForkMessage && (
@@ -500,6 +509,12 @@ export function handoffText({ agent = 'The agent', messages = 0, included = mess
   return included < messages
     ? `${agent} had not seen ${all}. The ${included} that fit went along.`
     : `${agent} had not seen ${all}. ${messages === 1 ? 'It' : 'They'} went along.`;
+}
+
+/** Turns are drawn once, so the time follows its setting by itself. */
+function TurnTime({ at }: { at: number }) {
+  useAppSettings();
+  return <time dateTime={new Date(at).toISOString()}>{formatTurnTimestamp(at)}</time>;
 }
 
 export const ConversationTurn = memo(function ConversationTurn({ searchHit, findText, messages, events, liveItems, liveTools, run, latest, generating, waiting, status, isFollowing, canAct, canFork, forkBusy, workspacePath, knownFiles, previousUserCreatedAt, onSendPrompt, onOpenCanvas, onOpenFile, onOpenReview, onForkMessage, onResume }: {
@@ -562,7 +577,7 @@ export const ConversationTurn = memo(function ConversationTurn({ searchHit, find
   return <div className="conversation-turn" data-search-turn={searchHit} data-latest={latest}>
     {showTurnTimestamp && user && userEpochMs !== null && (
       <div className="turn-timestamp">
-        <time dateTime={new Date(userEpochMs).toISOString()}>{formatTurnTimestamp(userEpochMs)}</time>
+        <TurnTime at={userEpochMs} />
       </div>
     )}
     {user && <MessageBody message={user} onSendPrompt={onSendPrompt} onOpenFile={onOpenFile} workspacePath={workspacePath} knownFiles={knownFiles} canAct={canAct} onForkMessage={onForkMessage} canFork={canFork} forkBusy={forkBusy} />}

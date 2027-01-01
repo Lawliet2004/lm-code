@@ -1,6 +1,5 @@
 import {
   Suspense,
-  createContext,
   lazy,
   useCallback,
   useContext,
@@ -18,8 +17,9 @@ import { ChevronDown, History, Pencil, RotateCcw, X, ZoomIn, ZoomOut } from 'luc
 import {
   suggestedEditedName,
   type ImageEditHistory,
-  type ImageEditState,
 } from '../lib/imageEditor';
+import { ImageLightboxAttachContext, type EditedImageAttachInput } from '../lib/imageAttach';
+export { ImageLightboxAttachContext, type EditedImageAttachInput } from '../lib/imageAttach';
 import type { ImageEditorSavePayload } from './ImageEditor';
 
 const ImageEditor = lazy(() => import('./ImageEditor').then(m => ({ default: m.ImageEditor })));
@@ -27,17 +27,6 @@ const ImageEditor = lazy(() => import('./ImageEditor').then(m => ({ default: m.I
 export const ZOOM_LEVELS = [1, 2, 3.5] as const;
 
 const DRAG_THRESHOLD_PX = 4;
-
-export interface EditedImageAttachInput {
-  name: string;
-  imageUrl: string;
-  size: number;
-  editState: ImageEditState;
-  baseImageUrl: string;
-  baseSize: number;
-}
-
-export const ImageLightboxAttachContext = createContext<((input: EditedImageAttachInput) => boolean | void) | null>(null);
 
 interface DragState {
   active: boolean;

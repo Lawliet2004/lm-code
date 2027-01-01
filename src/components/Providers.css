@@ -47,7 +47,10 @@
 .provider-more:hover { background: var(--hover); color: var(--text); }
 
 /* Add or edit a provider. The fieldset gap sets the spacing between fields. */
+.provider-editor { padding: 18px; }
+.desktop-app .provider-editor > h2 { margin: 0 0 6px; font-size: 16px; line-height: 1.4; }
 .provider-editor label { margin-bottom: 0; }
+.provider-editor label > .ui-select { width: 100%; max-width: none; height: 38px; }
 .provider-key-row,
 .provider-model-head { display: flex; align-items: center; gap: 8px; }
 .provider-key-row input,

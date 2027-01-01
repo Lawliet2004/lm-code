@@ -3,7 +3,6 @@
 .gh-muted, .gh-empty { color: var(--secondary); font-size: 13px; }
 .gh-empty { display: grid; justify-items: center; gap: 6px; margin: 0; padding: 48px 16px; text-align: center; }
 .gh-empty strong { color: var(--text); font-size: 14px; font-weight: 500; }
-.gh-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .github-page :is(.primary, .secondary) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none; min-height: 32px; font-size: 13px; }
 .github-page .gh-icon-button { width: 32px; padding: 0; }
 .github-page :is(select, input:not([type=checkbox]), textarea) {
@@ -18,12 +17,11 @@
 }
 .github-page :is(input:not([type=checkbox]), textarea) { width: 100%; padding: 7px 11px; }
 .github-page textarea { resize: vertical; line-height: 1.55; }
-.github-page select { max-width: 200px; }
 .github-page code { padding: 0; border: 0; background: transparent; color: inherit; font-family: var(--font-mono); font-size: .93em; overflow-wrap: anywhere; }
 
 .gh-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; font-size: 13px; }
 .gh-toolbar-end { display: flex; align-items: center; gap: 6px; flex: none; }
-.gh-search { display: flex; align-items: center; gap: 8px; flex: 1 1 200px; padding-inline-start: 11px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--elevated); color: var(--muted); }
+.gh-search { display: flex; align-items: center; gap: 8px; flex: 1 1 240px; padding-inline-start: 11px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--elevated); color: var(--muted); }
 .gh-search:focus-within { border-color: var(--focus-border); }
 .github-page .gh-search input { padding-inline-start: 0; border: 0; outline: 0; background: transparent; }
 .gh-tabs { display: inline-flex; gap: 2px; padding: 3px; border-radius: var(--radius-md); background: var(--hover); }
@@ -149,8 +147,9 @@
 .gh-states button[aria-pressed=false] .gh-state { color: var(--muted); }
 .gh-states small { padding: 0 6px; border-radius: 999px; background: var(--hover); color: var(--secondary); font-size: 11px; font-weight: 500; line-height: 1.6; }
 .gh-filters { display: flex; gap: 4px; min-width: 0; }
-.github-page .gh-filters select { min-height: 30px; max-width: 168px; border-color: transparent; background-color: transparent; color: var(--secondary); font-size: 12.5px; }
-.github-page .gh-filters select:hover { background-color: var(--hover); color: var(--text); }
+.gh-filters .ui-select:not(:hover, [aria-expanded=true]) { border-color: transparent; background: transparent; box-shadow: none; }
+.gh-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 8px; }
+.gh-field { display: grid; gap: 6px; min-width: 0; }
 .gh-board > .error-banner { margin: 12px; }
 .gh-board > .gh-list { margin: 0; border: 0; border-radius: 0; }
 .gh-board .gh-row { align-items: center; }
@@ -257,3 +256,21 @@
 .clone-dialog .error-banner { margin: 14px 0 0; }
 .clone-progress { display: grid; gap: 6px; margin-top: 16px; color: var(--secondary); font-size: 12.5px; }
 .clone-progress progress { width: 100%; height: 6px; accent-color: var(--accent); }
+
+/* Pull requests that build on each other, the lowest at the bottom. */
+.gh-stacked > header { display: flex; align-items: center; gap: 8px; padding: 10px 16px; font-size: 13px; font-weight: 500; }
+.gh-stacked > header > svg { color: var(--muted); }
+.gh-stacked > header span { margin-left: auto; color: var(--secondary); font-size: 12px; font-weight: 400; }
+.gh-stacked ol { margin: 0; padding: 6px; border-top: 1px solid var(--border); list-style: none; }
+.gh-stacked li { position: relative; display: block; min-height: 0; }
+.gh-stacked li:not(.gh-stack-base)::after { content: ''; position: absolute; z-index: 1; top: 26px; bottom: -8px; left: 17px; width: 1px; background: var(--border-strong); }
+.gh-stacked li > button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 34px; padding: 5px 10px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); font-size: 13px; text-align: left; }
+.gh-stacked li > button:hover:enabled { background: var(--hover); }
+.gh-stacked li > button:disabled { opacity: 1; cursor: default; }
+.gh-stacked li[aria-current] > button { background: var(--accent-subtle); font-weight: 500; }
+.gh-stacked li i { display: inline-flex; flex: none; }
+.gh-stacked li button > span:first-of-type { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gh-stacked li small { color: var(--secondary); font-size: 12px; font-weight: 400; }
+.gh-stacked li button > svg { flex: none; color: var(--muted); }
+.gh-stack-base { padding: 5px 10px 4px; }
+.github-page .gh-base { height: 26px; min-width: 0; padding: 0 7px 0 9px; font: 500 12px/1 var(--font-mono); }

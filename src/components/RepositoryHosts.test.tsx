@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { choose, chosen } from '../test/choose';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { HostAbilities, HostInfo } from '../lib/types';
 import { GITHUB, hostsChanged, itemName, numberFromUrl } from '../lib/repositoryHost';
@@ -61,7 +62,9 @@ it('speaks the words of the host and hides what it cannot do', async () => {
   fireEvent.click(screen.getByRole('button', { name: /Fix login/ }));
   expect(await screen.findByText('GitLab is still checking whether this can merge.')).toBeVisible();
   expect(screen.queryByRole('button', { name: 'Request changes' })).toBeNull();
-  expect(within(screen.getByLabelText('Merge method')).getAllByRole('option').map(o => o.textContent)).toEqual(['Squash and merge', 'Merge commit']);
+  fireEvent.click(chosen('Merge method'));
+  expect(screen.getAllByRole('option').map(o => o.textContent)).toEqual(['Squash and merge', 'Merge commit']);
+  fireEvent.click(chosen('Merge method'));
   fireEvent.click(screen.getByRole('button', { name: 'Merge' }));
   await waitFor(() => expect(mocks.confirm).toHaveBeenCalledWith('Merge #4 into main on GitLab as ada?', { title: 'Merge merge request', kind: 'warning' }));
   expect(await screen.findByText('Merge request merged.')).toBeVisible();
@@ -97,7 +100,7 @@ it('reads issues from a tracker, names them its way and moves them between its s
   expect(screen.getByText('moved this to', { exact: false })).toHaveTextContent('Ada moved this to Doing');
   expect(screen.queryByRole('button', { name: 'Add reaction' })).toBeNull();
   expect(screen.getByRole('button', { name: 'Close issue' })).toBeVisible();
-  fireEvent.change(screen.getByLabelText('Status'), { target: { value: '31' } });
+  choose('Status', 'Done');
   await waitFor(() => expect(mocks.action).toHaveBeenCalledWith('/work', { action: 'ghIssueState', number: 5, state: 'status:31' }, 't1'));
   await waitFor(() => expect(screen.getByRole('button', { name: 'Edit' })).toBeEnabled());
   fireEvent.click(screen.getByRole('button', { name: 'Fix in chat' }));
@@ -113,14 +116,15 @@ it('connects a team to a project and shows its issues', async () => {
     return services;
   });
   render(<GitHubSettings pulls={false} root="/bind" projects={[]} />);
-  fireEvent.change(await screen.findByLabelText('Source of issues'), { target: { value: '+' } });
-  await screen.findByRole('option', { name: 'Engine (ENG)' });
-  fireEvent.change(screen.getByLabelText('Team or project'), { target: { value: 's1' } });
+  await screen.findByRole('combobox', { name: 'Source of issues' });
+  choose('Source of issues', 'Linear and Jira…');
+  await waitFor(() => expect(chosen('Team or project')).toBeEnabled());
+  choose('Team or project', 'Engine (ENG)');
   await waitFor(() => expect(screen.getByRole('button', { name: 'Show its issues' })).toBeEnabled());
   fireEvent.click(screen.getByRole('button', { name: 'Show its issues' }));
   await waitFor(() => expect(mocks.sources).toHaveBeenCalledWith({ action: 'bind', root: '/bind', id: 'c1', scope: 's1' }));
   await waitFor(() => expect(mocks.action).toHaveBeenCalledWith('/bind', { action: 'ghIssues' }, 't1'));
-  expect(screen.getByLabelText('Source of issues')).toHaveValue('t1');
+  expect(chosen('Source of issues')).toHaveTextContent('Jira: Engine');
 });
 
 const service = (kind: string, label: string, more = {}) => ({ kind, label, tracker: false, can: GITHUB.can, environment: false, tool: null,
@@ -174,10 +178,12 @@ it('publishes a project privately to the chosen owner', async () => {
   const done = vi.fn();
   render(<PublishRepository root="/home/me/my app" ghAvailable onPublished={done} />);
   fireEvent.click(screen.getByRole('button', { name: /Publish repository/ }));
-  await screen.findByRole('option', { name: 'team' });
+  await waitFor(() => expect(chosen('Owner')).toBeEnabled());
   // Jira holds issues, not code.
-  expect(within(screen.getByLabelText('Host')).getAllByRole('option')).toHaveLength(1);
-  fireEvent.change(screen.getByLabelText('Owner'), { target: { value: 'team' } });
+  fireEvent.click(chosen('Host'));
+  expect(screen.getAllByRole('option')).toHaveLength(1);
+  fireEvent.click(chosen('Host'));
+  choose('Owner', 'team');
   expect(screen.getByLabelText('Name')).toHaveValue('my-app');
   fireEvent.click(screen.getByRole('button', { name: 'Publish privately' }));
   await waitFor(() => expect(done).toHaveBeenCalledWith('https://github.com/team/my-app'));

@@ -202,6 +202,14 @@ const WORDS = new Map(Object.entries<Entry>({
   browser_scroll: ['web', 'Scroll the page', 'Scrolling the page', 'Scrolled the page'],
   browser_tabs: ['web', 'Check the browser tabs', 'Checking the browser tabs', 'Checked the browser tabs'],
   browser_take_screenshot: screenshot, computer_screenshot: screenshot, take_screenshot: screenshot,
+  device_list: ['system', 'Look for devices', 'Looking for devices', 'Looked for devices'],
+  device_screenshot: screenshot,
+  device_read_screen: ['system', 'Read the screen of', 'Reading the screen of', 'Read the screen of', args => first(args.device)],
+  device_tap: ['system', 'Tap on', 'Tapping on', 'Tapped on', args => first(args.device)],
+  device_swipe: ['system', 'Swipe on', 'Swiping on', 'Swiped on', args => first(args.device)],
+  device_type: ['system', 'Type on', 'Typing on', 'Typed on', args => first(args.device)],
+  device_press: ['system', 'Press', 'Pressing', 'Pressed', args => first(args.key)],
+  device_open_url: ['web', 'Open on a device', 'Opening on a device', 'Opened on a device', args => first(args.url)],
   browser_run_code_unsafe: ['web', 'Run a page script', 'Running a page script', 'Ran a page script'],
 }));
 

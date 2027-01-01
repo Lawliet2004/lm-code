@@ -20,6 +20,8 @@ export interface SessionRun {
   approvals: ToolApproval[];
   unread: boolean;
   planMode: boolean;
+  /** A scheduled task works here and tells the user about it itself. */
+  scheduled?: boolean;
 }
 
 export const EMPTY_SESSION_RUN: SessionRun = Object.freeze({ followUps: [], queuePaused: false, messages: [], generating: false, error: '', notice: '', activity: null, approvals: [], unread: false, planMode: false });
@@ -169,11 +171,11 @@ export function useSessionRuns() {
     window.addEventListener('storage', changed);
     return () => window.removeEventListener('storage', changed);
   }, [reloadQueue]);
-  const markAllRead = useCallback(() => {
+  const markAllRead = useCallback((ids?: readonly string[]) => {
     let changed = false;
     const next = { ...current.current };
     for (const [id, run] of Object.entries(next)) {
-      if (run.unread) {
+      if (run.unread && (!ids || ids.includes(id))) {
         next[id] = { ...run, unread: false };
         changed = true;
       }

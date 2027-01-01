@@ -165,11 +165,13 @@ mod smoke {
         super::inspector_browser::browser_show(
             app.clone(),
             window.clone(),
+            app.state(),
             "layout-test".into(),
             180.,
             100.,
             650.,
             450.,
+            None,
         )
         .await?;
         super::inspector_browser::browser_navigate(app.clone(), app.state(), "layout-test".into(), url)?;
@@ -213,11 +215,13 @@ mod smoke {
         super::inspector_browser::browser_show(
             app.clone(),
             window.clone(),
+            app.state(),
             "layout-test".into(),
             20.,
             60.,
             860.,
             520.,
+            None,
         )
         .await?;
         settle().await;
@@ -226,11 +230,13 @@ mod smoke {
         super::inspector_browser::browser_show(
             app.clone(),
             window.clone(),
+            app.state(),
             "second-test".into(),
             200.,
             90.,
             620.,
             430.,
+            None,
         )
         .await?;
         settle().await;
@@ -253,11 +259,13 @@ mod smoke {
         super::inspector_browser::browser_show(
             app.clone(),
             window.clone(),
+            app.state(),
             "layout-test".into(),
             180.,
             100.,
             650.,
             450.,
+            None,
         )
         .await?;
         window
@@ -267,11 +275,13 @@ mod smoke {
         super::inspector_browser::browser_show(
             app.clone(),
             window.clone(),
+            app.state(),
             "layout-test".into(),
             220.,
             110.,
             800.,
             530.,
+            None,
         )
         .await?;
         settle().await;

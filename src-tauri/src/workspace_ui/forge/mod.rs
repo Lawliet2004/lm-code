@@ -4,7 +4,7 @@
 //! written here over its web API and answers in the same shape, so one interface
 //! shows them all. What a service cannot do is listed in `capabilities`, and the
 //! interface hides it.
-use super::*;
+use super::{reviews::LineComment, *};
 use async_trait::async_trait;
 
 mod adf;
@@ -426,7 +426,14 @@ pub(crate) trait Forge: Send + Sync {
     async fn diff(&self, cx: &Cx, _: u64) -> R<(String, bool, Value, Value)> { cx.cannot("pull requests") }
     async fn pull_comment(&self, cx: &Cx, _: u64, _body: &str) -> R<()> { cx.cannot("comments on pull requests") }
     async fn review(&self, cx: &Cx, _: u64, _approve: bool, _body: &str) -> R<()> { cx.cannot("reviews") }
+    /// Conversations about lines, in the shape `reviews.rs` gives GitHub's.
+    async fn threads(&self, cx: &Cx, _: u64) -> R { cx.cannot("comments on lines") }
+    async fn thread_reply(&self, cx: &Cx, _id: &str, _body: &str) -> R<()> { cx.cannot("comments on lines") }
+    async fn thread_resolve(&self, cx: &Cx, _id: &str, _resolved: bool) -> R<()> { cx.cannot("resolving comments") }
+    /// Line comments and what is said about the whole, sent together or not at all.
+    async fn line_review(&self, cx: &Cx, _: u64, _body: &str, _comments: &[LineComment]) -> R<()> { cx.cannot("comments on lines") }
     async fn pull_state(&self, cx: &Cx, _: u64, _state: &str) -> R<()> { cx.cannot("changing the state of pull requests") }
+    async fn pull_base(&self, cx: &Cx, _: u64, _base: &str) -> R<()> { cx.cannot("another base branch") }
     async fn merge(&self, cx: &Cx, _: u64, _method: &str, _head: &str) -> R<()> { cx.cannot("merging") }
     async fn pull_create(&self, cx: &Cx, _: &NewPull) -> R<String> { cx.cannot("new pull requests") }
     async fn head(&self, cx: &Cx, _: u64) -> R<Head> { cx.cannot("checking out pull requests") }
@@ -483,6 +490,9 @@ pub(crate) fn capabilities(kind: Kind) -> Value {
         "pulls": !tracker,
         "requestChanges": !is(&[GitLab, Linear, Jira]),
         "draft": !tracker,
+        "lineComments": is(&[GitHub, GitLab]),
+        "checkRuns": is(&[GitHub]),
+        "changeBase": is(&[GitHub, GitLab, Forgejo]),
         "reopen": !is(&[Bitbucket, Linear, Jira]),
         "mergeMethods": merge,
         "publish": !is(&[Origin, Linear, Jira]),
@@ -686,7 +696,34 @@ pub(crate) async fn run(cx: &Cx, request: GitAction) -> R {
             validate_gh_body(&body, true)?;
             host.pull_comment(cx, number, &body).await.map(done)
         }
-        GitAction::GhPullRequestReview { number, event, body } => {
+        GitAction::GhPullRequestThreads { number } => {
+            validate_pull_number(number)?;
+            host.threads(cx, number).await
+        }
+        GitAction::GhPullRequestThreadReply { thread_id, body } => {
+            validate_gh_body(&body, true)?;
+            host.thread_reply(cx, &thread_id, &body).await.map(done)
+        }
+        GitAction::GhPullRequestThreadResolve { thread_id, resolved } => host.thread_resolve(cx, &thread_id, resolved).await.map(done),
+        GitAction::GhPullRequestReview { number, event, body, comments, .. } if !comments.is_empty() || event == "comment" => {
+            validate_pull_number(number)?;
+            validate_gh_body(&body, comments.is_empty())?;
+            if !matches!(event.as_str(), "approve" | "requestChanges" | "comment") || comments.len() > 100 {
+                return Err("Invalid review decision.".into());
+            }
+            for comment in &comments {
+                comment.check()?;
+            }
+            if event == "requestChanges" && capabilities(cx.place.kind)["requestChanges"] != true {
+                return cx.cannot("requesting changes");
+            }
+            host.line_review(cx, number, body.trim(), &comments).await?;
+            match event.as_str() {
+                "comment" => Ok(done(())),
+                verdict => host.review(cx, number, verdict == "approve", "").await.map(done).map_err(|e| format!("The comments were sent, but not the verdict. {e}")),
+            }
+        }
+        GitAction::GhPullRequestReview { number, event, body, .. } => {
             validate_pull_number(number)?;
             let approve = match event.as_str() {
                 "approve" => true,
@@ -703,7 +740,12 @@ pub(crate) async fn run(cx: &Cx, request: GitAction) -> R {
             }
             host.pull_state(cx, number, &state).await.map(done)
         }
-        GitAction::GhPullRequestMerge { number, method, head_oid, confirmed } => {
+        GitAction::GhPullRequestBase { number, base } => {
+            validate_pull_number(number)?;
+            validate_branch_name(base.trim())?;
+            host.pull_base(cx, number, base.trim()).await.map(done)
+        }
+        GitAction::GhPullRequestMerge { number, method, head_oid, confirmed, .. } => {
             if !confirmed {
                 return Err("Confirm the merge first.".into());
             }

@@ -23,7 +23,10 @@ export function effectiveFolder(index: WorkspaceIndex, conversationId: string | 
   const task = conversationId ? index.tasks[conversationId] : undefined;
   const path = task?.workspacePath?.trim();
   if (path) {
-    return { path, name: path.split(/[\\/]/).filter(Boolean).pop() || path };
+    const project = findProject(index, task?.projectId);
+    const folder = path.split(/[\\/]/).filter(Boolean).pop() || path;
+    // A thread in a worktree still belongs to its project.
+    return project && project.path !== path ? { path, name: project.name, worktree: folder } : { path, name: folder, worktree: undefined };
   }
   if (task?.detached && !task.projectId) return undefined;
   return findProject(index, projectId);

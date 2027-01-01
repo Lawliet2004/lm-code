@@ -52,6 +52,30 @@ impl Store {
         Ok(None)
     }
 
+    /// What the person sent last, the newest first and each text once. Without a
+    /// thread, from every thread that is not in the Trash.
+    pub(crate) fn recent_prompts(&self, conversation: Option<&str>, limit: usize) -> Result<Vec<String>> {
+        let sql = format!("SELECT conversation_id, substr({},1,20000) FROM messages WHERE role='user' AND (?1 IS NULL OR conversation_id=?1) ORDER BY created_at DESC,rowid DESC LIMIT 400", message_text("content", false));
+        let index: crate::workspace_ui::WorkspaceIndex = self.setting("workspace_index_v1")?;
+        let mut statement = self.connection.prepare(&sql).map_err(db_error)?;
+        let rows = statement.query_map([conversation], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).map_err(db_error)?;
+        let mut found: Vec<String> = Vec::new();
+        for row in rows {
+            let (thread, text) = row.map_err(db_error)?;
+            // A thread that another agent gave a task was not written by the person.
+            let hidden = conversation.is_none() && index.tasks.get(&thread).is_some_and(|task| task.trashed_at.is_some() || task.parent_thread.is_some());
+            let text = text.split("\n\nAttached files (reference data;").next().unwrap_or("").trim();
+            let only_files = matches!(text, "Review the attached files." | "Please review the attached files.");
+            if !hidden && !only_files && !text.is_empty() && !found.iter().any(|known| known == text) {
+                found.push(text.to_string());
+                if found.len() == limit {
+                    break;
+                }
+            }
+        }
+        Ok(found)
+    }
+
     /// The messages of a thread that follow one of them, or all of them when it
     /// is unknown.
     pub(crate) fn thread_text_after(

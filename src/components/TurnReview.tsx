@@ -1,7 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 import type { ChangeKind } from '../lib/fileChange';
-import { readGitPreferences } from '../lib/gitPreferences';
 import type { AttachContext } from '../lib/quotes';
 import { splitDiffByFile } from '../lib/splitDiff';
 import type { TurnTree } from '../lib/types';
@@ -36,13 +35,12 @@ export function TurnReview({ turn, onLive, onAttachContext, onSource }: {
   const query = filter.trim().toLowerCase();
   const files = turn.files.filter(file => file.path.toLowerCase().includes(query)
     || file.diffs.some(patch => patch.diff.toLowerCase().includes(query)));
-  const split = readGitPreferences().diffLayout === 'split';
   return <section className="turn-review" aria-label="Turn changes">
     <header className="review-tools"><strong>This turn</strong>
       {nativeAvailable && <button className="secondary" aria-pressed={whole} onClick={() => setWhole(!whole)}>Whole checkout</button>}
       <button className="secondary" onClick={onLive}>Workspace changes</button>
     </header>
-    {whole ? <WholeCheckout turn={turn} split={split} onAttachContext={onAttachContext} /> : <>
+    {whole ? <WholeCheckout turn={turn} onAttachContext={onAttachContext} /> : <>
     <p className="muted">Recorded edits only. Counts include repeated edits and may omit changes made in a shell.</p>
     <input type="search" aria-label="Filter turn changes" placeholder="Filter by file or patch text" value={filter} onChange={e => setFilter(e.target.value)} />
     {!files.length && <p role="status">No matching changes</p>}
@@ -60,14 +58,14 @@ export function TurnReview({ turn, onLive, onAttachContext, onSource }: {
             aria-label={`Show edit ${i + 1} of ${file.path} in chat`}
             onClick={() => onSource(turn.turnId, patch.toolId!)}>Show in chat</button>}
         </div>
-        <DiffLines path={file.openPath} diff={patch.diff} defaultSplit={split} onAttachContext={onAttachContext} />
+        <DiffLines path={file.openPath} diff={patch.diff} onAttachContext={onAttachContext} />
       </div>)}
     </details>)}
     </>}
   </section>;
 }
 
-function WholeCheckout({ turn, split, onAttachContext }: { turn: TurnReviewData; split: boolean; onAttachContext?: AttachContext }) {
+function WholeCheckout({ turn, onAttachContext }: { turn: TurnReviewData; onAttachContext?: AttachContext }) {
   const [tree, setTree] = useState<TurnTree>();
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
@@ -78,12 +76,12 @@ function WholeCheckout({ turn, split, onAttachContext }: { turn: TurnReviewData;
       .catch(e => { if (active) setError(errorMessage(e)); });
     return () => { active = false; };
   }, [turn.conversationId, turn.turnId, retry]);
+  const files = useMemo(() => splitDiffByFile(tree?.diff ?? ''), [tree?.diff]);
   if (error) return <p role="alert">{error} <button className="secondary" onClick={() => setRetry(retry + 1)}>Retry</button></p>;
   if (!tree) return <p role="status">Comparing the checkout…</p>;
   if (tree.status === 'unavailable') return <p role="status">
     No checkout comparison is available for this turn. {tree.problem ?? 'Comparisons are recorded for Git projects and kept for 30 days after the thread was last used.'}
   </p>;
-  const files = splitDiffByFile(tree.diff);
   return <>
     <p className="muted">{tree.status === 'open'
       ? 'This turn never recorded its end. The comparison runs from its start to the checkout as it is now, so it includes later edits.'
@@ -91,6 +89,6 @@ function WholeCheckout({ turn, split, onAttachContext }: { turn: TurnReviewData;
     {tree.overlap && <p role="status">Another thread worked in this checkout at the same time. Some of these changes may be from that thread.</p>}
     {tree.truncated && <p className="muted">This comparison is too large to show in full.</p>}
     {!files.length && <p role="status">No files changed.</p>}
-    <PatchFiles files={files} split={split} onAttachContext={onAttachContext} />
+    <PatchFiles files={files} onAttachContext={onAttachContext} />
   </>;
 }

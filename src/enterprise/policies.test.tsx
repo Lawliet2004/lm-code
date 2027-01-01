@@ -7,6 +7,7 @@ import { EffectiveSettings } from './Policies';
 import { PolicyEditor } from './PolicyEditor';
 import { SECTIONS, read, settingLabel, write } from './policyFields';
 import { DataTable } from './ui';
+import { choose } from '../test/choose';
 
 const me = (permissions: string[]): Me => ({ user: { id: 'u', email: 'a@acme.test', name: 'A' }, organization: { id: 'o', name: 'Acme', slug: 'acme' }, roles: [], permissions, scoped: [], teams: [], client: 'console', unreadNotifications: 0 });
 const document = { schema: 'lmcode.policy/1', tools: { categories: { shell: 'ask' } } };
@@ -49,7 +50,7 @@ describe('PolicyEditor', () => {
     await user.click(await screen.findByRole('tab', { name: 'Tool permissions' }));
     const save = screen.getByRole('button', { name: 'Save version' });
     expect(save).toBeDisabled();
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Shell commands' }), 'deny');
+    choose('Shell commands', 'Block');
     await waitFor(() => expect(save).toBeEnabled());
     const changes = screen.getByRole('region', { name: 'Changes' });
     expect(within(changes).getByText('Tools: Shell commands')).toBeVisible();
@@ -63,7 +64,7 @@ describe('PolicyEditor', () => {
     const user = userEvent.setup();
     editor(['policies.read', 'policies.write'], { valid: false, problems: [{ setting: 'tools.shel', message: 'Unknown setting.' }] });
     await user.click(await screen.findByRole('tab', { name: 'Tool permissions' }));
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Shell commands' }), 'deny');
+    choose('Shell commands', 'Block');
     expect(await screen.findByText(/Unknown setting/)).toBeVisible();
     expect(screen.getByRole('button', { name: 'Save version' })).toBeDisabled();
   });

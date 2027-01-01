@@ -45,6 +45,7 @@
   --sidebar-selected-text: color-mix(in srgb, var(--accent-strong) 64%, var(--text));
   --sidebar-done: var(--diff-add-fg);
   --pv-thumb: #ffffff;
+  --switch-thumb: #ffffff;
   --pv-on: var(--accent);
   --button-bg: #2454c4;
   --button-text: #ffffff;
@@ -183,7 +184,7 @@
   --diff-add-edge: #13984a;
   --diff-del-fg: #ba211b;
   --diff-del-bg: #ffebe8;
-  --diff-del-mark: #ffc8c1;
+  --diff-del-mark: #ffd1cb;
   --diff-del-edge: #d5322b;
   --diff-hdr-fg: #536153;
   --diff-hdr-bg: #f3f4f6;
@@ -347,7 +348,7 @@
 
   --diff-add-fg: #b2d99e;
   --diff-add-bg: #163427;
-  --diff-add-mark: #21573b;
+  --diff-add-mark: #1e5036;
   --diff-add-edge: #43c777;
   --diff-del-fg: #ffb7af;
   --diff-del-bg: #402427;
@@ -505,6 +506,28 @@
   --syn-string: #a5dfc5;
 }
 
+/* Added and removed lines without green and red (Settings → Diffs). */
+:root[data-diff-colors=blue] {
+  --diff-add-fg: #1250a8;
+  --diff-add-bg: #e7f1fd;
+  --diff-add-mark: #bcd9fb;
+  --diff-add-edge: #2b7de1;
+  --diff-del-fg: #a04600;
+  --diff-del-bg: #fdf0e3;
+  --diff-del-mark: #fbd5ab;
+  --diff-del-edge: #e07b1f;
+}
+:root[data-diff-colors=blue][data-theme=dark] {
+  --diff-add-fg: #a9cdf7;
+  --diff-add-bg: #15283f;
+  --diff-add-mark: #1f4a7a;
+  --diff-add-edge: #4b9bf0;
+  --diff-del-fg: #f7c998;
+  --diff-del-bg: #3d2a15;
+  --diff-del-mark: #6b451a;
+  --diff-del-edge: #ef9a3d;
+}
+
 :root { --motion-scale: 1; }
 :root[data-motion-speed=fast] { --motion-scale: .65; }
 :root[data-motion-speed=slow] { --motion-scale: 1.65; }
@@ -612,8 +635,6 @@
   :root, :root[data-glass] { --gloss-frost: 0; --gloss-blur: none; --gloss-input: var(--input); }
 }
 
-:root[data-code-font=system] { --font-mono: ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace; }
-:root[data-code-font=courier] { --font-mono: 'Courier New', Courier, 'Liberation Mono', monospace; }
 
 /* Syntax schemes follow the resolved theme independently of the frame.
    Individual token edits are inline properties and take precedence. */

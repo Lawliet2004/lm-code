@@ -1,6 +1,25 @@
 fn main() {
     link_clang_runtime();
+    name_this_build();
     tauri_build::build()
+}
+
+/// Settings → About shows which commit a build came from.
+fn name_this_build() {
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git").args(args).output().ok().filter(|output| output.status.success())?;
+        Some(String::from_utf8_lossy(&output.stdout).trim().to_string()).filter(|text| !text.is_empty())
+    };
+    let commit = std::env::var("GITHUB_SHA").ok().map(|sha| sha.chars().take(9).collect()).or_else(|| git(&["rev-parse", "--short=9", "HEAD"]));
+    let built = git(&["log", "-1", "--format=%cs"]);
+    println!("cargo:rustc-env=LMCODE_COMMIT={}", commit.as_deref().unwrap_or("unknown"));
+    println!("cargo:rustc-env=LMCODE_BUILT={}", built.as_deref().unwrap_or("unknown"));
+    println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+    // Only a new commit changes the answer. Watching more would rebuild on every edit.
+    if let Some(head) = git(&["rev-parse", "--git-path", "logs/HEAD"]).filter(|path| std::path::Path::new(path).exists()) {
+        println!("cargo:rerun-if-changed={head}");
+    }
+    println!("cargo:rerun-if-changed=build.rs");
 }
 
 /// The prebuilt ONNX Runtime for macOS calls `__isPlatformVersionAtLeast`, which

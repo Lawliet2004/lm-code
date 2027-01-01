@@ -1,37 +1,13 @@
 import { useEffect, useMemo, useRef, type RefObject } from 'react';
+import { notify } from '../lib/notify';
+import { historyTitle } from '../lib/threadTitle';
 import type { Conversation } from '../lib/types';
 import type { SessionRun } from './useSessionRuns';
 
-function notifyUser(titleText: string, bodyText: string) {
-  try {
-    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-      new Notification(titleText, { body: bodyText });
-    }
-  } catch { /* Notification API unavailable in this environment. */ }
-  try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (AudioCtx && !document.hidden) return;
-    if (AudioCtx) {
-      const ctx = new AudioCtx();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.value = 660;
-      gain.gain.setValueAtTime(0.04, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.16);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.onended = () => { void ctx.close().catch(() => {}); };
-      osc.start();
-      osc.stop(ctx.currentTime + 0.16);
-    }
-  } catch { /* Web Audio unavailable or blocked. */ }
-}
-
-/** Notify when a background run finishes or requests approval while unfocused. */
+/** Tells when a response is ready, failed or needs an answer while nobody looks at it. */
 export function useRunNotifications(runs: Record<string, SessionRun>, conversations: Conversation[],
   activeId: RefObject<string | null>, notifiesHere: (id: string) => boolean) {
-  const previous = useRef<Record<string, { generating: boolean; approvals: number }>>({});
+  const previous = useRef<Record<string, { generating: boolean; approvals: number; scheduled?: boolean }>>({});
   const summary = useMemo(() => Object.entries(runs)
     .map(([id, run]) => `${id}:${run.generating ? 1 : 0}:${run.approvals.length}`).join('|'), [runs]);
   const titles = useRef(conversations);
@@ -39,14 +15,20 @@ export function useRunNotifications(runs: Record<string, SessionRun>, conversati
   useEffect(() => {
     const next: typeof previous.current = {};
     for (const [id, run] of Object.entries(runs)) {
-      const prior = previous.current[id];
+      const before = previous.current[id];
       const approvals = run.approvals.length;
-      const finished = prior ? prior.generating && !run.generating && !run.error : false;
-      const needsApproval = prior ? approvals > prior.approvals : false;
-      if ((finished || needsApproval) && notifiesHere(id) && (document.hidden || id !== activeId.current)) {
-        notifyUser(finished ? 'Response ready' : 'Approval needed', titles.current.find(c => c.id === id)?.title ?? 'LM Code');
+      if (before && notifiesHere(id)) {
+        const body = historyTitle(titles.current.find(item => item.id === id)?.title ?? '') || 'LM Code';
+        const about = { body, thread: id, shown: id === activeId.current };
+        if (approvals > before.approvals) notify('needed', { ...about, title: 'A thread needs you' });
+        else if (before.generating && !run.generating && !before.scheduled) {
+          const answer = [...run.messages].reverse().find(message => message.role === 'assistant');
+          if (run.error) notify('failed', { ...about, title: 'A response failed', text: run.error });
+          // Stopping it was the person's own decision.
+          else if (answer?.status !== 'interrupted') notify('done', { ...about, title: 'A response is ready', text: answer?.content });
+        }
       }
-      next[id] = { generating: run.generating, approvals };
+      next[id] = { generating: run.generating, approvals, scheduled: run.scheduled };
     }
     previous.current = next;
   // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -1,3 +1,4 @@
+import { OptionSelect } from '../../components/ui/OptionSelect';
 import { getDriverModeOptions, resolveEffectiveModeId } from '../../lib/agentModes';
 import type {
   DriverDescriptor,
@@ -113,19 +114,19 @@ export function ProviderRuntimeForm({
           'Permission policy passed to this provider on session start.'
         }
         control={
-          <select
+          <OptionSelect
             id={`ph-${instance.id}-approval`}
-            aria-label={`${instance.displayName} approval mode`}
+            label={`${instance.displayName} approval mode`}
             value={selectedModeId}
             disabled={disabled}
-            onChange={e => onChangeApprovalMode(e.target.value as HarnessApprovalMode)}
+            onChange={mode => onChangeApprovalMode(mode as HarnessApprovalMode)}
           >
             {modeOptions.map(opt => (
               <option key={opt.id} value={opt.id}>
-                {opt.label} ({opt.badge})
+                {`${opt.label} (${opt.badge})`}
               </option>
             ))}
-          </select>
+          </OptionSelect>
         }
       />
 

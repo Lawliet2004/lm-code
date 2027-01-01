@@ -1,12 +1,6 @@
 /* Plugin marketplace, plugin details, and the icons they share. */
 .desktop-app .settings-modal .settings-page.plugins-page,
 .settings-modal .settings-page.plugins-page { container: plugins / inline-size; max-width: 900px; }
-.plugin-icon { --tone: var(--cat-tool); display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: var(--radius-md); background: color-mix(in srgb, var(--tone) 13%, var(--surface)); color: var(--tone); }
-.plugin-icon[data-tone=reasoning] { --tone: var(--cat-reasoning); }
-.plugin-icon[data-tone=command] { --tone: var(--cat-command); }
-.plugin-icon[data-tone=web] { --tone: var(--cat-web); }
-.plugin-icon[data-tone=read] { --tone: var(--cat-read); }
-.plugin-icon[data-tone=edit] { --tone: var(--cat-edit); }
 
 .plugin-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
 .plugin-toolbar .search-field { flex: 0 1 260px; min-width: 0; }

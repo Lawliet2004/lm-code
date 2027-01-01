@@ -36,7 +36,7 @@ try {
   await openThread('B');
   const { settings } = await expectTools(ASK, READ);
   // A change in Settings is saved for this thread and for new ones, not for A.
-  await settings.getByRole('combobox', { name: 'Permission mode' }).selectOption('autoApprove');
+  await settings.getByRole('radiogroup', { name: 'Permission mode', exact: true }).getByRole('radio', { name: 'Auto-approve reads', exact: true }).click();
   await expect.poll(() => invoke('get_conversation_tools', { id: chats[1].id })).toEqual({ accessMode: 'autoApprove', sources: [], tools: [ASK] });
   await expect.poll(() => invoke('get_remembered_tools')).toEqual({ accessMode: 'autoApprove', sources: [], tools: [ASK] });
   expect(await invoke('get_conversation_tools', { id: chats[0].id })).toEqual({ accessMode: 'ask', sources: [], tools: [READ] });

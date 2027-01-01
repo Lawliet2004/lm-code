@@ -1,0 +1,46 @@
+.diff-under { position: sticky; left: 0; display: grid; gap: 8px; max-width: min(760px, 100%); padding: 8px 12px 10px; white-space: normal; font-family: var(--font-ui); }
+.review-card { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--elevated); color: var(--text); font-size: 13px; overflow: hidden; }
+.review-card[data-draft] { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.review-card > h3 { display: flex; align-items: center; gap: 10px; margin: 0; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--overlay); font-size: 12.5px; font-weight: 500; }
+.review-card > h3 code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.review-card > h3 small { margin-left: auto; color: var(--warn); font-weight: 400; }
+.review-card > .diff-lines { margin: 0; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; }
+.review-card > header { display: flex; align-items: center; gap: 2px; padding: 6px 8px 0 12px; color: var(--accent); font-size: 12px; font-weight: 550; }
+.review-card > header > span { flex: 1; }
+.review-card > .markdown { padding: 4px 12px 10px; }
+.review-card > summary { display: flex; align-items: center; gap: 8px; padding: 8px 12px; color: var(--secondary); cursor: pointer; list-style: none; }
+.review-card > summary > svg { flex: none; color: var(--diff-add-fg); }
+.review-card > summary > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.review-said { padding: 9px 12px; }
+.review-said + .review-said { border-top: 1px solid var(--border); }
+.review-said > header { display: flex; align-items: center; gap: 7px; margin-bottom: 4px; font-size: 12.5px; }
+.review-said strong { font-weight: 550; }
+.review-said time { color: var(--secondary); }
+.review-card > footer { display: flex; flex-wrap: wrap; gap: 2px; padding: 4px 6px; border-top: 1px solid var(--border); }
+.review-card > footer button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 6px; color: var(--secondary); font-size: 12.5px; }
+.review-card > footer button:hover:enabled { background: var(--hover); color: var(--text); }
+.review-write { display: grid; gap: 8px; padding: 10px; }
+.review-card > .review-write { border-top: 1px solid var(--border); }
+.review-write textarea, .review-finish textarea { width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--input); color: var(--text); font: inherit; resize: vertical; }
+.review-write > div { display: flex; justify-content: flex-end; align-items: center; gap: 6px; }
+.review-write > div > button:not(.primary, .secondary) { padding: 5px 10px; border-radius: 6px; color: var(--secondary); }
+.review-problem { margin: 0; padding: 8px 12px; color: var(--error); font-size: 12.5px; }
+.review-problem p { margin: 0 0 4px; }
+.review-problem ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.review-problem li { display: flex; align-items: baseline; gap: 8px; color: var(--text); }
+.review-problem li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.review-problem button { color: var(--accent); }
+.review-finish { display: grid; gap: 10px; flex: 1 1 100%; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--elevated); font-size: 13px; }
+.review-finish > div:last-child { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.review-list { display: grid; gap: 10px; min-width: 0; }
+.review-list > header { display: flex; align-items: center; gap: 10px; min-height: 30px; }
+.review-list > header h2 { margin: 0; font-size: 14px; font-weight: 550; }
+.review-list > header span { flex: 1; color: var(--secondary); font-size: 12.5px; }
+.review-waiting { margin: 0; padding: 9px 12px; border-radius: 9px; background: var(--accent-soft); color: var(--accent-strong); font-size: 13px; }
+.review-waiting button { color: inherit; font-weight: 600; text-decoration: underline; }
+.gh-file .diff-lines button.comment-line { padding: 0; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; text-align: inherit; cursor: pointer; }
+.gh-file .diff-lines button.comment-line:hover { background: var(--accent-soft); color: var(--accent); }
+.gh-file-said { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; color: var(--accent); font-size: 12px; font-weight: 550; }
+.gh-section li.gh-log-row { display: block; padding: 4px 0 8px; }
+.gh-section li.gh-log-row > button { display: inline-flex; align-items: center; gap: 6px; }
+.gh-log { max-height: 320px; margin: 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--code-bg); color: var(--text); font: 12px/1.55 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }

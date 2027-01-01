@@ -1,11 +1,21 @@
-import { Fragment, memo, useEffect, useMemo, useState } from 'react';
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Columns2 } from 'lucide-react';
 import { diffPath } from '../lib/diffPath';
+import { useDiffSettings } from '../lib/diffSettings';
 import { MAX_QUOTE_CHARS, type AttachContext } from '../lib/quotes';
+import type { LinePlace } from '../lib/reviewDrafts';
 import { ReviewCommentForm } from './ReviewCommentForm';
 import { ensureLanguageLoaded, hasLazyLanguage, HIGHLIGHT_MAX_CHARS, highlightCode, languageFromPath } from '../lib/highlight';
 
 const PAGE_ROWS = 400;
+
+/** A review of the file on its host: what stands under a line, and starting something there. */
+export interface DiffReview {
+  /** Lines with something under them, as `side:number`. They are never folded away. */
+  lines: ReadonlySet<string>;
+  under: (side: LinePlace['side'], line: number) => ReactNode;
+  onLine: (place: LinePlace, extend: boolean) => void;
+}
 
 type DiffRow = {
   language?: string;
@@ -61,6 +71,68 @@ function diffRows(diff: string, excerpt: boolean): DiffRow[] {
     if (excerpt && rows.length >= 12) break;
   }
   return rows;
+}
+
+const bare = (row: DiffRow) => row.text.slice(1).replace(/\s+/g, '');
+/** Longer runs would take noticeable time to compare. */
+const MAX_PAIRS = 250_000;
+
+/** Lines that only differ in spaces become unchanged ones, and parts with nothing else in them go. */
+function withoutSpaces(rows: DiffRow[]): DiffRow[] {
+  const merged: DiffRow[] = [];
+  for (let i = 0; i < rows.length;) {
+    const start = i;
+    while (rows[i]?.kind === 'del') i++;
+    const middle = i;
+    while (rows[i]?.kind === 'add') i++;
+    if (i === start) { merged.push(rows[i++]); continue; }
+    const removed = rows.slice(start, middle), added = rows.slice(middle, i);
+    if (!removed.length || !added.length || removed.length * added.length > MAX_PAIRS) { merged.push(...removed, ...added); continue; }
+    // The longest common sequence keeps as many lines unchanged as possible.
+    const a = removed.map(bare), b = added.map(bare), width = b.length + 1;
+    const lengths = new Uint32Array((a.length + 1) * width);
+    for (let x = a.length - 1; x >= 0; x--) for (let y = b.length - 1; y >= 0; y--) {
+      lengths[x * width + y] = a[x] === b[y] ? lengths[(x + 1) * width + y + 1] + 1 : Math.max(lengths[(x + 1) * width + y], lengths[x * width + y + 1]);
+    }
+    let x = 0, y = 0, firstRemoved = 0, firstAdded = 0;
+    const flush = () => { merged.push(...removed.slice(firstRemoved, x), ...added.slice(firstAdded, y)); };
+    while (x < a.length && y < b.length) {
+      if (a[x] === b[y]) {
+        flush();
+        merged.push({ ...added[y], kind: '', text: ` ${added[y].text.slice(1)}`, oldLine: removed[x].oldLine });
+        firstRemoved = ++x; firstAdded = ++y;
+      } else if (lengths[(x + 1) * width + y] >= lengths[x * width + y + 1]) x++; else y++;
+    }
+    x = a.length; y = b.length;
+    flush();
+  }
+  const kept: DiffRow[] = [];
+  for (let i = 0; i < merged.length;) {
+    if (merged[i].kind !== 'hdr') { kept.push(merged[i++]); continue; }
+    let end = i + 1, changed = false;
+    while (end < merged.length && merged[end].kind !== 'hdr' && (merged[end].oldLine !== '' || merged[end].newLine !== '')) {
+      if (merged[end].kind !== '') changed = true;
+      end++;
+    }
+    if (changed) kept.push(...merged.slice(i, end));
+    i = end;
+  }
+  return kept;
+}
+
+/** Whether the view is wide enough for two versions. */
+const SIDE_BY_SIDE = 860;
+function useRoom(watch: boolean) {
+  const ref = useRef<HTMLPreElement>(null);
+  const [wide, setWide] = useState(false);
+  useEffect(() => {
+    const element = ref.current;
+    if (!watch || !element || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => setWide(entry.contentRect.width >= SIDE_BY_SIDE));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [watch]);
+  return { ref, wide };
 }
 
 /** The same change for a reader who already knows which file it is: no file
@@ -149,10 +221,27 @@ function emphasize(html: string, change?: Change) {
 
 /** One diff surface, with real source coordinates and safe syntax highlighting.
  * The source +/- markers remain visible so meaning never depends on color. */
-export const DiffLines = memo(function DiffLines({ diff: latest, path, excerpt = false, compact = false, defaultSplit = false, onAttachContext, commit }: {
-  diff: string; path?: string; excerpt?: boolean; defaultSplit?: boolean; onAttachContext?: AttachContext; commit?: string;
+/** What a change without any lines is about. */
+export function wordlessChange(diff: string): string {
+  const from = /^rename from (.+)$/m.exec(diff)?.[1];
+  if (/^(?:Binary files |GIT binary patch)/m.test(diff)) return from ? `Binary file, renamed from ${from}.` : 'Binary file. Its content cannot be shown as text.';
+  if (from) return `Renamed from ${from}. The content is the same.`;
+  if (/^new file mode/m.test(diff)) return 'A new, empty file.';
+  if (/^deleted file mode/m.test(diff)) return 'An empty file was deleted.';
+  if (/^old mode/m.test(diff)) return 'Only its permissions changed.';
+  return 'No lines changed.';
+}
+
+export const DiffLines = memo(function DiffLines({ diff: latest, path, excerpt = false, compact = false, titled = false, defaultSplit, onAttachContext, commit, review }: {
+  diff: string; path?: string; excerpt?: boolean;
+  /** The caller's own layout. Left out, the settings decide. */
+  defaultSplit?: boolean;
+  /** The caller shows the file's name and the switch for the layout. */
+  titled?: boolean;
+  onAttachContext?: AttachContext; commit?: string;
   /** Inside a step that names the file. The caller owns the layout switch. */
   compact?: boolean;
+  review?: DiffReview;
 }) {
   // Keep a review anchored to the exact source the user saw during a background Git refresh.
   const [comment, setComment] = useState<{ index: number; source: string; snapshot: string; button: HTMLButtonElement }>();
@@ -163,14 +252,25 @@ export const DiffLines = memo(function DiffLines({ diff: latest, path, excerpt =
     return () => clearTimeout(timeout);
   }, [added]);
   const diff = comment?.snapshot ?? latest;
-  const rows = useMemo(() => compact ? compactRows(diffRows(diff, excerpt)) : diffRows(diff, excerpt), [diff, excerpt, compact]);
+  const settings = useDiffSettings();
+  const [allSpaces, setAllSpaces] = useState(false);
+  const hideSpaces = settings.hideSpaces && !excerpt && !allSpaces;
+  const { rows, onlySpaces } = useMemo(() => {
+    const full = diffRows(diff, excerpt);
+    const found = hideSpaces ? withoutSpaces(full) : full;
+    const changed = (list: DiffRow[]) => list.some(row => row.kind === 'add' || row.kind === 'del');
+    return { rows: compact || titled ? compactRows(found) : found, onlySpaces: hideSpaces && changed(full) && !changed(found) };
+  }, [diff, excerpt, compact, titled, hideSpaces]);
   const [limit, setLimit] = useState(PAGE_ROWS);
   useEffect(() => { setLimit(PAGE_ROWS); }, [diff]);
   const changes = useMemo(() => diff.length <= HIGHLIGHT_MAX_CHARS ? inlineChanges(rows) : new Map<DiffRow, Change>(), [rows, diff.length]);
-  const [split, setSplit] = useState(defaultSplit);
-  useEffect(() => { setSplit(defaultSplit); }, [defaultSplit]);
+  const { ref, wide } = useRoom(defaultSplit === undefined && settings.layout === 'auto' && !compact && !excerpt);
+  const usual = defaultSplit ?? (!compact && (settings.layout === 'split' || (settings.layout === 'auto' && wide)));
+  const [split, setSplit] = useState(usual);
+  useEffect(() => { setSplit(usual); }, [usual]);
   const display = useMemo<RowPair[]>(() => split ? pairRows(rows) : rows.map(before => ({ before })), [rows, split]);
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
+  const reviewed = review?.lines;
   const regions = useMemo(() => {
     const regions = new Map<number, number>();
     for (let index = 0; index < display.length;) {
@@ -178,13 +278,14 @@ export const DiffLines = memo(function DiffLines({ diff: latest, path, excerpt =
       while (index < display.length) {
         const row = display[index].before;
         if (!row || row.oldLine === '' || row.newLine === '') break;
+        if (reviewed && (reviewed.has(`before:${row.oldLine}`) || reviewed.has(`after:${row.newLine}`))) break;
         index++;
       }
       if (index - start > 8) regions.set(start + 3, index - 3);
       if (index === start) index++;
     }
     return regions;
-  }, [display]);
+  }, [display, reviewed]);
   const page = useMemo(() => {
     const indices: number[] = [];
     const visible = new Set<DiffRow>();
@@ -229,6 +330,11 @@ export const DiffLines = memo(function DiffLines({ diff: latest, path, excerpt =
   function gutter(row: DiffRow, index: number, side: 'before' | 'after') {
     const number = side === 'before' ? row.oldLine : row.newLine;
     const file = (side === 'before' ? row.beforePath : row.afterPath) ?? path;
+    if (review && file && number && !excerpt) {
+      return <button type="button" className="diff-gutter comment-line" aria-label={`Comment on line ${number}${side === 'before' ? ' before the change' : ''}`} title="Comment on this line. Shift-click for several lines."
+        onClick={event => review.onLine({ path: row.afterPath ?? file, side, line: number, text: row.text.slice(1), ...(row.beforePath && row.afterPath && row.beforePath !== row.afterPath && { oldPath: row.beforePath }),
+          ...(row.oldLine !== '' && row.newLine !== '' && { otherLine: side === 'before' ? row.newLine : row.oldLine }) }, event.shiftKey)}>{number}</button>;
+    }
     if (!onAttachContext || !file || !number || excerpt) {
       return <span className="diff-gutter" aria-hidden="true">{number}</span>;
     }
@@ -260,9 +366,12 @@ export const DiffLines = memo(function DiffLines({ diff: latest, path, excerpt =
       </>}</span>
     </div>;
   }
-  const canSplit = !excerpt && !compact && rows.some(row => row.kind === 'add' || row.kind === 'del');
+  const canSplit = !excerpt && !compact && !titled && rows.some(row => row.kind === 'add' || row.kind === 'del');
 
-  return <pre className="tool-diff diff-lines" data-compact={compact || undefined} tabIndex={excerpt ? undefined : 0} aria-label={excerpt ? 'File changes excerpt' : 'File changes'}>
+  if (titled && !rows.length && !onlySpaces) return <div className="diff-only-spaces">{wordlessChange(diff)}</div>;
+  if (onlySpaces) return <div className="diff-only-spaces" role="status">Only spaces changed. <button type="button" onClick={() => setAllSpaces(true)}>Show them</button></div>;
+  return <pre ref={ref} className="tool-diff diff-lines" data-compact={compact || undefined} data-wrap={settings.wrap || undefined} tabIndex={excerpt ? undefined : 0} aria-label={excerpt ? 'File changes excerpt' : 'File changes'}>
+    {titled && added && <div className="diff-layout"><span role="status">Added to chat draft</span></div>}
     {canSplit && <div className="diff-layout">
       {onAttachContext && (added ? <span role="status">Added to chat draft</span>
         : <span>Click a line number to comment</span>)}
@@ -284,6 +393,7 @@ export const DiffLines = memo(function DiffLines({ diff: latest, path, excerpt =
         {(regionEnd === undefined || isExpanded) && (split && (after || before?.kind === 'del')
           ? <div className="diff-pair">{renderLine(idx, before, 'before')}{renderLine(idx, after, 'after')}</div>
           : renderLine(idx, before))}
+        {review && (regionEnd === undefined || isExpanded) && <Under review={review} before={before} after={after} />}
         {comment?.index === idx && onAttachContext && <ReviewCommentForm source={comment.source}
           changed={comment.snapshot !== latest} onCancel={closeComment} onSave={value => {
             const issue = onAttachContext(comment.source, value);
@@ -297,6 +407,13 @@ export const DiffLines = memo(function DiffLines({ diff: latest, path, excerpt =
       onClick={() => setLimit(current => current + PAGE_ROWS)}>Show more changes</button></div>}
   </pre>;
 });
+
+/** What a review holds for one line. An unchanged line stands on both sides. */
+function Under({ review, before, after }: { review: DiffReview; before?: DiffRow; after?: DiffRow }) {
+  const old = before?.oldLine || after?.oldLine, now = after?.newLine || before?.newLine;
+  const here = [old && review.lines.has(`before:${old}`) && review.under('before', old), now && review.lines.has(`after:${now}`) && review.under('after', now)].filter(Boolean);
+  return here.length ? <div className="diff-under">{here.map((node, index) => <Fragment key={index}>{node}</Fragment>)}</div> : null;
+}
 
 export { diffCounts } from '../lib/diffCounts';
 

@@ -1,196 +1,72 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({ maintenance: vi.fn(), showNotification: vi.fn(async () => {}) }));
+vi.mock('../lib/api', () => ({ nativeAvailable: true, errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)), api: mocks }));
+
+import { appSettings } from '../lib/appSettings';
+import { formatDateTime, formatTime } from '../lib/clock';
+import { notify, plainText } from '../lib/notify';
 import { GeneralSettings } from './GeneralSettings';
-import type { ProviderHub } from '../hooks/useProviderHub';
-import type { ProviderConnection, ProviderHubSnapshot } from '../lib/types';
 
-const sampleHubSnapshot: ProviderHubSnapshot = {
-  checkedAt: 1,
-  drivers: [],
-  config: {
-    defaultInstanceId: 'opencode',
-    projectOverrides: {},
-    favorites: [],
-    instances: [
-      {
-        id: 'opencode',
-        driver: 'opencode',
-        displayName: 'OpenCode',
-        enabled: true,
-        binaryPath: 'opencode',
-        homePath: '',
-        shadowHomePath: '',
-        launchArgs: [],
-        env: [],
-        model: 'opencode/beam-free',
-        reasoningEffort: '',
-        approvalMode: 'default',
-        customModels: [],
-        hiddenModels: [],
-      },
-      {
-        id: 'codex',
-        driver: 'codex',
-        displayName: 'ChatGPT',
-        enabled: true,
-        binaryPath: 'codex',
-        homePath: '',
-        shadowHomePath: '',
-        launchArgs: [],
-        env: [],
-        model: 'gpt-5.4',
-        reasoningEffort: '',
-        approvalMode: 'default',
-        customModels: [],
-        hiddenModels: [],
-      },
-    ],
-  },
-  statuses: [
-    {
-      instanceId: 'opencode',
-      driver: 'opencode',
-      displayName: 'OpenCode',
-      enabled: true,
-      isDefault: true,
-      installed: true,
-      resolvedPath: '/usr/bin/opencode',
-      version: '2.2.6',
-      protocol: 'CLI JSON',
-      safetyNote: '',
-      auth: { status: 'authenticated', email: null, planLabel: 'OpenCode', method: 'opencode', hint: '' },
-      models: [
-        {
-          id: 'opencode/beam-free',
-          name: 'beam-free (opencode)',
-          description: '',
-          isDefault: true,
-          isCustom: false,
-          hidden: false,
-          supportedEfforts: [],
-          defaultEffort: null,
-        },
-      ],
-      supportedModes: ['default'],
-      checkedAt: 1,
-      error: null,
-      connected: true,
-    },
-    {
-      instanceId: 'codex',
-      driver: 'codex',
-      displayName: 'ChatGPT',
-      enabled: true,
-      isDefault: false,
-      installed: true,
-      resolvedPath: '/usr/bin/codex',
-      version: '0.174.0',
-      protocol: 'App Server',
-      safetyNote: '',
-      auth: { status: 'authenticated', email: 'me@example.com', planLabel: 'ChatGPT', method: 'oauth', hint: '' },
-      models: [
-        {
-          id: 'gpt-5.4',
-          name: 'GPT-5.4',
-          description: '',
-          isDefault: true,
-          isCustom: false,
-          hidden: false,
-          supportedEfforts: [],
-          defaultEffort: null,
-        },
-        {
-          id: 'gpt-5.4-mini',
-          name: 'GPT-5.4 Mini',
-          description: '',
-          isDefault: false,
-          isCustom: false,
-          hidden: false,
-          supportedEfforts: [],
-          defaultEffort: null,
-        },
-      ],
-      supportedModes: ['default'],
-      checkedAt: 1,
-      error: null,
-      connected: true,
-    },
-  ],
-};
+const saved = { awake: 'working', screen: false, emptyTrash: null, trashArchived: null, compact: true, continueThreads: false, closeToTray: false };
+beforeEach(() => {
+  localStorage.clear();
+  mocks.maintenance.mockReset().mockResolvedValue({ settings: saved });
+  mocks.showNotification.mockClear();
+});
 
-const sampleProviders: ProviderConnection[] = [
-  {
-    id: 'openai-api',
-    name: 'OpenAI',
-    apiFormat: 'openai-responses',
-    baseUrl: 'https://api.openai.com/v1',
-    hasApiKey: true,
-    verified: true,
-    lastTestedAt: 1,
-    models: [
-      { id: 'gpt-4o', contextLength: 128000, maxOutputTokens: 16384, toolSupport: 'supported' },
-    ],
-  },
-];
+it('saves how LM Code gets attention and when it asks first', async () => {
+  const user = userEvent.setup();
+  const onPage = vi.fn();
+  render(<GeneralSettings onPage={onPage} />);
+  await user.click(await screen.findByRole('switch', { name: 'Keep running without a window' }));
+  expect(mocks.maintenance).toHaveBeenLastCalledWith({ ...saved, closeToTray: true });
+  const ready = screen.getByRole('radiogroup', { name: 'A response is ready' });
+  await user.click(ready.querySelectorAll('button')[0]);
+  await user.click(screen.getByRole('switch', { name: 'Ask before moving a thread to Trash' }));
+  expect(appSettings()).toMatchObject({ notifyDone: 'never', askTrash: true, askQuit: true });
+  await user.click(screen.getByRole('button', { name: 'Reset a response is ready to default' }));
+  expect(appSettings().notifyDone).toBe('away');
+  await user.click(screen.getByRole('button', { name: 'Send a test' }));
+  expect(await screen.findByText(/^Sent\./)).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: /^Threads/ }));
+  expect(onPage).toHaveBeenCalledWith('threads');
+});
 
-describe('GeneralSettings default provider and model controls', () => {
-  it('shows the current default provider and model and switches between OpenCode, ChatGPT, and LM Code', async () => {
-    const onSetDefaultProvider = vi.fn(async () => {});
-    const hub = {
-      snapshot: sampleHubSnapshot,
-      setSnapshot: vi.fn(),
-      loading: false,
-      refresh: vi.fn(async () => {}),
-      error: '',
-    } satisfies ProviderHub;
+it('puts a rejected choice back and says why', async () => {
+  const user = userEvent.setup();
+  render(<GeneralSettings onPage={vi.fn()} />);
+  const tray = await screen.findByRole('switch', { name: 'Keep running without a window' });
+  mocks.maintenance.mockRejectedValueOnce(new Error('The disk is full.'));
+  await user.click(tray);
+  expect(await screen.findByRole('alert')).toHaveTextContent('The disk is full.');
+  await waitFor(() => expect(tray).not.toBeChecked());
+});
 
-    const { rerender } = render(
-      <GeneralSettings
-        accessMode="ask"
-        onAccessMode={vi.fn()}
-        busy={false}
-        nativeAvailable={true}
-        providerHub={hub}
-        providers={sampleProviders}
-        preferredModel={{ providerId: null, modelId: '' }}
-        onSetDefaultProvider={onSetDefaultProvider}
-        onPage={vi.fn()}
-      />,
-    );
+it('changes every time in the app', async () => {
+  const user = userEvent.setup();
+  const evening = new Date(2026, 11, 31, 19, 5);
+  expect(formatTime(evening)).toBe('19:05');
+  render(<GeneralSettings onPage={vi.fn()} />);
+  await user.click(screen.getByRole('radio', { name: '12-hour' }));
+  expect(formatTime(evening)).toMatch(/^0?7:05\sPM$/i);
+  expect(formatDateTime(evening)).toMatch(/Dec.*7:05\sPM$/i);
+  expect(formatTime(Number.NaN)).toBe('');
+});
 
-    expect(screen.getByLabelText('Default provider')).toHaveValue('opencode');
-    expect(screen.getByLabelText('Default model')).toHaveValue('opencode/beam-free');
-    expect(screen.getByText(/New threads start with/)).toHaveTextContent('OpenCode · beam-free (opencode)');
-
-    await userEvent.selectOptions(screen.getByLabelText('Default provider'), 'codex');
-    expect(onSetDefaultProvider).toHaveBeenCalledWith('codex', { applyToDraft: true });
-
-    const codexDefaultSnap: ProviderHubSnapshot = {
-      ...sampleHubSnapshot,
-      config: { ...sampleHubSnapshot.config, defaultInstanceId: 'codex' },
-    };
-    rerender(
-      <GeneralSettings
-        accessMode="ask"
-        onAccessMode={vi.fn()}
-        busy={false}
-        nativeAvailable={true}
-        providerHub={{ ...hub, snapshot: codexDefaultSnap }}
-        providers={sampleProviders}
-        preferredModel={{ providerId: null, modelId: '' }}
-        onSetDefaultProvider={onSetDefaultProvider}
-        onPage={vi.fn()}
-      />,
-    );
-
-    await userEvent.selectOptions(screen.getByLabelText('Default model'), 'gpt-5.4-mini');
-    expect(onSetDefaultProvider).toHaveBeenCalledWith('codex', {
-      modelId: 'gpt-5.4-mini',
-      applyToDraft: true,
-    });
-
-    await userEvent.selectOptions(screen.getByLabelText('Default provider'), 'lmcode');
-    expect(onSetDefaultProvider).toHaveBeenCalledWith('lmcode', { applyToDraft: true });
-  });
+it('notifies only when nobody looks at the thread, and keeps the answer private', () => {
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const about = { title: 'A response is ready', body: 'Fix the cart', text: '## Done\n- **All** tests pass', thread: 't1' };
+  expect(notify('done', { ...about, shown: true })).toBe(false);
+  expect(notify('done', { ...about, shown: false })).toBe(true);
+  expect(mocks.showNotification).toHaveBeenLastCalledWith('A response is ready', 'Fix the cart', 't1', false);
+  focus.mockReturnValue(false);
+  localStorage.setItem('lmcode.appSettings.v1', JSON.stringify({ notifyText: true, notifyFailed: 'never' }));
+  expect(notify('needed', { ...about, shown: true })).toBe(true);
+  expect(mocks.showNotification).toHaveBeenLastCalledWith('A response is ready', 'Fix the cart\nDone All tests pass', 't1', true);
+  expect(notify('failed', { ...about, shown: false })).toBe(false);
+  expect(plainText(`Read [the docs](https://example.com) \`now\`\n\`\`\`js\ncode\n\`\`\`\n${'x'.repeat(300)}`)).toHaveLength(160);
+  focus.mockRestore();
 });

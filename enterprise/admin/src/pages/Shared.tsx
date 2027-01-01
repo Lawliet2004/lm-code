@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { OptionSelect } from '../../../../src/components/ui/OptionSelect';
 import { count, message, useCan, useLoad, useSession, when, words } from '../../../../src/enterprise/api';
 import { AudiencePicker, LEVELS, PersonPicker, type Project, type Target, type Team } from '../../../../src/enterprise/People';
 import { Badge, Confirm, DataTable, FormDialog, Load, Modal, PageHead, Panel, Problem, Tabs, type Field, type Tone, type Values } from '../../../../src/enterprise/ui';
@@ -68,7 +69,7 @@ function Library() {
     <>
       <div className="ent-filters">
         <Pick label="Type" all="Every type" value={kind} options={Object.entries(KINDS).map(([value, label]) => ({ value, label }))} onChange={setKind} />
-        {can('resources.write') && <label>Add<select value="" onChange={event => setAdding(event.target.value)}><option value="">Choose a type…</option>{Object.entries(KINDS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
+        {can('resources.write') && <label>Add<OptionSelect label="Add" value="" onChange={setAdding}><option value="">Choose a type…</option>{Object.entries(KINDS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</OptionSelect></label>}
       </div>
       <Panel><Load from={list}>{rows => (
         <DataTable label="Resources" rows={rows.filter(row => !kind || row.kind === kind)} rowKey={row => row.id} search={row => `${row.name} ${row.description} ${row.category} ${KINDS[row.kind]}`} empty="Nothing here yet." onOpen={row => setOpen(row.id)} columns={[

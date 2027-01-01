@@ -97,6 +97,8 @@ export interface ActiveRunSnapshot {
   state: string | null;
   activity: string | null;
   approvals: ToolApproval[];
+  /** Started by a scheduled task, which has its own notifications. */
+  scheduled?: boolean;
 }
 export interface ContextUsage {
   inputTokens: number; responseReserve: number; contextLength: number; estimated?: boolean;
@@ -132,6 +134,14 @@ export interface CompactionStatus {
 }
 export interface Project { id: string; name: string; path: string }
 export interface TaskMeta { trashedAt?: number | null; detached?: boolean; workspacePath?: string; projectId: string | null; archived: boolean; pinned: boolean; sideChat?: boolean; /** The thread that gave this one its task. */ parentThread?: string; settledAt?: number | null; snoozedAt?: number | null; snoozedUntil?: number | null; activeAt?: number | null }
+/** Where a thread is listed. An undo puts exactly this back. */
+export type ThreadPlace = Required<Pick<TaskMeta, 'archived' | 'pinned' | 'trashedAt' | 'settledAt' | 'activeAt' | 'snoozedAt' | 'snoozedUntil'>>;
+export type ThreadStep =
+  | { kind: 'archive' | 'restore' | 'trash' | 'settle' | 'reopen' | 'wake' | 'pin' | 'unpin' }
+  | { kind: 'snooze'; until: number | null }
+  | { kind: 'back'; places: Record<string, ThreadPlace> };
+/** `busy` threads stayed where they were, because they are working. */
+export interface ThreadsMoved { index: WorkspaceIndex; before: Record<string, ThreadPlace>; busy: string[] }
 export interface WorkspaceIndex { removedProjects?: { project: Project; chats: string[] }[]; projects: Project[]; tasks: Record<string, TaskMeta>; lastProjectId?: string | null; projectUsedAt?: Record<string, number> }
 export type RunState =
   | 'preparing'
@@ -317,6 +327,8 @@ export interface GitHubListItem extends GitIssueSummary {
   deletions?: number;
   headRefName?: string;
   baseRefName?: string;
+  /** It comes from a fork. */
+  isCrossRepository?: boolean;
   reviewDecision?: string | null;
   checks?: 'SUCCESS' | 'FAILURE' | 'ERROR' | 'PENDING' | 'EXPECTED' | null;
 }
@@ -364,7 +376,22 @@ export interface HostAbilities {
   statuses: boolean; labels: boolean; assignees: boolean; singleAssignee: boolean;
   pulls: boolean; requestChanges: boolean; draft: boolean; reopen: boolean;
   mergeMethods: ('squash' | 'merge' | 'rebase')[]; publish: boolean;
+  /** Comments on single lines of a pull request. */
+  lineComments?: boolean;
+  /** Logs of failed jobs, and running them again. */
+  checkRuns?: boolean;
+  /** Pointing a pull request at another branch. */
+  changeBase?: boolean;
 }
+/** A conversation about a line of a pull request. */
+export interface ReviewThread {
+  id: string; path: string; line: number | null; startLine?: number | null; side: 'before' | 'after';
+  resolved: boolean; outdated: boolean; canResolve: boolean; canReply: boolean;
+  /** The piece of the diff it was written on. Empty when the host does not say. */
+  hunk: string;
+  comments: { id: string; author?: string | null; body: string; createdAt: string; url?: string | null }[];
+}
+export interface ChangeTemplate { name: string; about?: string | null; title?: string | null; labels: string[]; body: string }
 export interface RepositoryHost {
   kind: HostKind; label: string; host?: string | null; repo?: string | null; url?: string | null;
   login?: string | null; signIn?: 'saved' | 'environment' | 'cli' | null; can: HostAbilities;
@@ -387,6 +414,53 @@ export interface TurnTree {
   overlap: boolean;
   problem?: string | null;
 }
+/** How worktrees for threads are made and cleaned up. */
+export interface WorktreeSettings {
+  /** Empty for the app's own folder. */
+  location: string;
+  branchPrefix: string;
+  startFromRemote: boolean;
+  submodules: 'recursive' | 'topLevel' | 'none';
+  copyFiles: string[];
+  cleanup: {
+    deletedThreads: boolean; merged: boolean; unchanged: boolean;
+    inactiveDays: number | null; settledDays: number | null;
+    keep: 'uncommitted' | 'tracked' | 'any';
+  };
+}
+export interface WorktreeOutcome { path: string; branch: string; reason: string; bytes: number }
+export interface WorktreeReport { at: number; removed: WorktreeOutcome[]; kept: WorktreeOutcome[]; failed: WorktreeOutcome[] }
+export interface WorktreeSettingsView { settings: WorktreeSettings; defaultLocation: string; report?: WorktreeReport | null }
+/** A worktree LM Code made for a thread. */
+export interface MadeWorktree {
+  repository: string; path: string; folder: string; branch: string; base: string; start: string;
+  conversation: string; createdAt: number; removedAt?: number | null;
+}
+export interface ThreadWorktree extends MadeWorktree {
+  /** Cleaned up. It comes back with the next message. */
+  resting: boolean;
+  /** Title of the thread it was made for, when that is another one. */
+  owner?: string | null;
+  /** Other threads that work in it. */
+  guests?: number;
+}
+/** What a thread file holds, before it is opened. */
+export interface ThreadFile { title: string; project?: string | null; messages: number; exportedAt: number; branch?: string | null; remote?: string | null; edits: boolean }
+export interface StartedWorktree { path: string; folder: string; branch: string; base: string; warning?: string | null; workspace: WorkspaceIndex }
+export interface WorktreeEntry {
+  path: string; branch: string; head: string; main: boolean; detached: boolean; locked: boolean; missing: boolean;
+  threads: { id: string; title: string; archived: boolean; running: boolean }[];
+  made?: MadeWorktree | null;
+}
+export interface WorktreeRepository { name: string; root: string; projectId: string; worktrees: WorktreeEntry[]; resting: number }
+export interface WorktreeDetails {
+  edited: number; new: number; ignored: number; bytes: number; more: boolean;
+  subject: string; date: string; ahead?: number | null; merged: boolean;
+  /** The first changed files, each after Git's two letters. */
+  files: string[];
+}
+/** How titles for threads are written. */
+export interface TitleOptions { maxLength?: number; instructions?: string; model?: ModelSelection }
 export type GitAction =
   | { action: 'stage' | 'unstage'; paths: string[] }
   | { action: 'stageAll' }
@@ -414,9 +488,19 @@ export type GitAction =
   | { action: 'ghPullRequestDetail' | 'ghPullRequestDiff' | 'ghPullRequestCheckout'; number: number }
   | { action: 'ghPullRequestCreate'; title: string; body?: string; base?: string; draft?: boolean }
   | { action: 'ghPullRequestComment'; number: number; body: string }
-  | { action: 'ghPullRequestReview'; number: number; event: 'approve' | 'requestChanges'; body?: string }
+  | { action: 'ghPullRequestReview'; number: number; event: 'approve' | 'requestChanges' | 'comment'; body?: string; headOid?: string;
+      comments?: { path: string; oldPath?: string; line: number; startLine?: number; otherLine?: number; side: 'before' | 'after'; body: string }[] }
+  | { action: 'ghPullRequestThreads'; number: number }
+  | { action: 'ghPullRequestThreadReply'; threadId: string; body: string }
+  | { action: 'ghPullRequestThreadResolve'; threadId: string; resolved: boolean }
+  | { action: 'ghCheckLog'; job: number }
+  | { action: 'ghCheckRerun'; run: number }
+  | { action: 'templates'; pulls: boolean }
+  | { action: 'stackBase'; branches: string[] }
+  | { action: 'ghPullRequestBase'; number: number; base: string }
+  | { action: 'autoPull' }
   | { action: 'ghPullRequestState'; number: number; state: 'open' | 'closed' | 'ready' }
-  | { action: 'ghPullRequestMerge'; number: number; method: 'merge' | 'squash' | 'rebase'; headOid: string; confirmed: boolean }
+  | { action: 'ghPullRequestMerge'; number: number; method: 'merge' | 'squash' | 'rebase'; headOid: string; confirmed: boolean; withoutAgents?: boolean }
   | { action: 'ghIssues'; state?: 'open' | 'closed' | 'all'; search?: string; sort?: 'updated' | 'newest' | 'oldest'; after?: string }
   | { action: 'ghIssueDetail'; number: number }
   | { action: 'ghIssueMeta' }
@@ -503,6 +587,33 @@ export interface RuntimeDiagnostics {
   queued: number;
   shells: number | null;
   processes: number | null;
+}
+
+/** Upkeep LM Code does by itself. */
+export interface MaintenanceSettings {
+  awake: 'never' | 'working' | 'always'; screen: boolean;
+  emptyTrash: number | null; trashArchived: number | null; compact: boolean; continueThreads: boolean;
+  /** Closing the window leaves LM Code in the system tray. */
+  closeToTray: boolean;
+}
+export interface MaintenanceReport { at: number; worktrees: number; deletedThreads: number; trashedThreads: number; bytes: number; problems: string[] }
+export interface MaintenanceView {
+  settings: MaintenanceSettings; awake: { holding: boolean; problem?: string | null }; last?: MaintenanceReport | null;
+  databaseBytes: number; reusableBytes: number;
+}
+export interface AppProcess {
+  pid: number; parent: number; level: number; name: string; command: string; cpu: number; memory: number; started: number;
+  /** Parts of LM Code itself cannot be stopped. */
+  kind: 'app' | 'view' | 'child';
+}
+export interface ResourceSample { at: number; cpu: number; memory: number; processes: number }
+export interface AppResources { processes: AppProcess[]; history: ResourceSample[]; cores: number; totalMemory: number }
+export interface FailedResponse { conversation: string; title: string; model?: string | null; error: string; at: number }
+export interface AboutApp { version: string; commit: string; built: string; debug: boolean; system: string; webView: string; dataFolder: string }
+export interface UpdatesView {
+  current: string; automatic: boolean; checkedAt: number; skipped: boolean;
+  /** Only set when it is newer than this app. */
+  update?: { version: string; name: string; notes: string; page: string; published: string; fits: boolean } | null;
 }
 
 export interface StorageReport {
@@ -1024,6 +1135,8 @@ export interface VoiceAgentConfig {
   microphone: string;
   language: string;
   removeFillerWords: boolean;
+  /** One word a line, or `heard = written`. */
+  dictionary?: string;
   shortcutNew: string;
   shortcutFollowup: string;
   holdToTalk: boolean;
@@ -1088,3 +1201,15 @@ export interface AgentCommand {
   kind: 'command' | 'skill';
   aliases?: string[];
 }
+
+export interface BrowserProfile { id: string; name: string }
+/** Something in the project that answers on this computer, such as `vite`. */
+export interface DevServer { port: number; name: string; pid: number; url: string; folder: string }
+
+export interface EnvironmentInfo {
+  name: string; system: string; shell: string | null; processors: number; memory: number; data: string;
+  shellPath: boolean; extra: string[]; folders: { path: string; from: 'yours' | 'shell' | 'system'; exists: boolean }[];
+  /** What was saved counts from the next start on. */
+  restart: boolean; hasShell: boolean;
+}
+export interface EnvironmentTool { id: string; path: string | null; version: string | null; problem: string | null }

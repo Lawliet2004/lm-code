@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { api, nativeAvailable } from './api';
 import { notifyGitBranchChanged } from './gitEvents';
 import { readGitPreferences } from './gitPreferences';
+import { paceFactor, usePaceFactor } from './pace';
 
 const POLL_MS = 3000;
 const FETCH_MS = 3 * 60_000;
@@ -50,11 +51,15 @@ async function check(root: string, watcher: Watcher) {
       if (changed) for (const listener of [...watcher.listeners]) listener();
       if (switched) notifyGitBranchChanged();
       // A very large repository is checked less often, never back to back.
-      delay = Math.max(POLL_MS, (Date.now() - started) * 10);
-      if (token !== 'none' && readGitPreferences().autoFetch && started - watcher.fetchedAt >= FETCH_MS) {
+      delay = Math.max(POLL_MS * paceFactor(), (Date.now() - started) * 10);
+      if (token !== 'none' && readGitPreferences().autoFetch && started - watcher.fetchedAt >= FETCH_MS * paceFactor()) {
         watcher.fetchedAt = started;
         void Promise.resolve(api.workspaceGitAction<{ fetched?: boolean }>(root, { action: 'autoFetch' }))
-          .then(result => { if (result?.fetched) schedule(root, watcher, 0); })
+          // Refused while an agent works or a file is in the way. It is tried again after the next fetch.
+          .then(async result => {
+            if (result?.fetched && readGitPreferences().autoPull) await api.workspaceGitAction(root, { action: 'autoPull' }).catch(() => {});
+            if (result?.fetched) schedule(root, watcher, 0);
+          })
           // Offline, or no saved credentials. The Fetch button reports errors.
           .catch(() => {});
       }
@@ -120,6 +125,7 @@ export function useGitSync(root: string | undefined, onChange: () => void, enabl
 export function useAutoSync(run: () => Promise<unknown>, interval: number, enabled = true, background = false) {
   const latest = useRef(run);
   latest.current = run;
+  const wait = interval * usePaceFactor();
   useEffect(() => {
     if (!nativeAvailable || !enabled) return;
     let disposed = false;
@@ -139,7 +145,7 @@ export function useAutoSync(run: () => Promise<unknown>, interval: number, enabl
       }
     };
     const returned = () => { if (Date.now() - last >= 10_000) void sync(); };
-    const timer = setInterval(() => void sync(), interval);
+    const timer = setInterval(() => void sync(), wait);
     window.addEventListener('focus', returned);
     document.addEventListener('visibilitychange', returned);
     return () => {
@@ -148,5 +154,5 @@ export function useAutoSync(run: () => Promise<unknown>, interval: number, enabl
       window.removeEventListener('focus', returned);
       document.removeEventListener('visibilitychange', returned);
     };
-  }, [interval, enabled, background]);
+  }, [wait, enabled, background]);
 }

@@ -55,6 +55,9 @@ pub struct VoiceAgentConfig {
     pub language: String,
     #[serde(default)]
     pub remove_filler_words: bool,
+    /// One word a line, or `heard = written`.
+    #[serde(default)]
+    pub dictionary: String,
     #[serde(default = "default_shortcut_new")]
     pub shortcut_new: String,
     #[serde(default = "default_shortcut_followup")]
@@ -137,6 +140,7 @@ impl Default for VoiceAgentConfig {
             microphone: String::new(),
             language: String::new(),
             remove_filler_words: false,
+            dictionary: String::new(),
             shortcut_new: default_shortcut_new(),
             shortcut_followup: default_shortcut_followup(),
             hold_to_talk: true,
@@ -357,11 +361,10 @@ pub fn should_hide_to_tray(app: &AppHandle) -> bool {
     if state.quitting.load(Ordering::SeqCst) || !state.tray_ready.load(Ordering::SeqCst) {
         return false;
     }
-    state
-        .database()
-        .ok()
-        .and_then(|store| load_config(&store).ok())
-        .is_some_and(|cfg| cfg.enabled && cfg.keep_running_in_background)
+    state.database().is_ok_and(|store| {
+        crate::maintenance::settings(&store).is_ok_and(|settings| settings.close_to_tray)
+            || load_config(&store).is_ok_and(|cfg| cfg.enabled && cfg.keep_running_in_background)
+    })
 }
 
 pub fn current_auth_status(app: &AppHandle) -> VoiceAgentAuthStatus {
@@ -729,6 +732,7 @@ impl VoiceAgentManager {
                 dictation::DictationOptions {
                     language: cfg_dict.language.clone(),
                     remove_filler_words: cfg_dict.remove_filler_words,
+                    dictionary: cfg_dict.dictionary.clone(),
                     cancelled: cancelled_dict.clone(),
                 },
                 refresh_fn,

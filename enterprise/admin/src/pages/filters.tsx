@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { OptionSelect } from '../../../../src/components/ui/OptionSelect';
 
 export interface Range { from: string; to: string }
 const day = (offset: number) => { const date = new Date(); date.setDate(date.getDate() + offset); return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 10); };
@@ -20,5 +21,5 @@ export function RangeFields({ range, onChange }: { range: Range; onChange: (rang
 }
 
 export function Pick({ label, value, options, all, onChange }: { label: string; value: string; options: { value: string; label: string }[]; all?: string; onChange: (value: string) => void }) {
-  return <label>{label}<select value={value} onChange={event => onChange(event.target.value)}>{all && <option value="">{all}</option>}{options.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>;
+  return <label>{label}<OptionSelect label={label} value={value} onChange={onChange}>{all && <option value="">{all}</option>}{options.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</OptionSelect></label>;
 }

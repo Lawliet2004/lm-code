@@ -1,0 +1,25 @@
+.storage-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.storage-total { margin-bottom: 24px; padding: 17px 18px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--elevated); }
+.storage-total > p { margin: 0 0 13px; color: var(--secondary); font-size: 13px; }
+.storage-total > p > strong { margin-right: 3px; color: var(--text); font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.storage-bar { display: flex; gap: 2px; height: 12px; margin-bottom: 13px; }
+.storage-bar > span { min-width: 4px; flex-basis: 0; border-radius: 2px; }
+.storage-bar > span:first-child { border-radius: 4px 2px 2px 4px; }
+.storage-bar > span:last-child { border-radius: 2px 4px 4px 2px; }
+.storage-total [data-part="0"] { background: var(--chart-1); }
+.storage-total [data-part="1"] { background: var(--chart-2); }
+.storage-total [data-part="2"] { background: var(--chart-3); }
+.storage-total > ul { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 0; padding: 0; color: var(--secondary); font-size: 12.5px; list-style: none; }
+.storage-total li { display: flex; align-items: center; gap: 7px; }
+.storage-total li > i { width: 9px; height: 9px; border-radius: 2px; }
+.storage-total li > b { color: var(--text); font-weight: 550; font-variant-numeric: tabular-nums; }
+.storage-agree { display: flex; align-items: center; gap: 9px; padding: 11px 18px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); background: var(--hover); font-size: 13px; }
+.storage-agree > span { flex: 1; color: var(--secondary); line-height: 1.5; }
+.storage-agree > button { flex: none; min-height: 30px; padding: 4px 12px; font-size: 12.5px; }
+.storage-find { display: flex; align-items: center; gap: 9px; margin: 0; padding: 0 18px; border-bottom: 1px solid var(--border); color: var(--muted); }
+.settings-modal .settings-page .storage-find > input[type="search"] { flex: 1; height: 42px; min-height: 0; padding: 0; border: 0; outline: none; background: transparent; box-shadow: none; color: var(--text); font-size: 13px; }
+.settings-page .preference-group > .preference-row.storage-row { min-height: 54px; padding-block: 9px; }
+.storage-row > .preference-copy { flex: 1; min-width: 0; }
+.storage-row .preference-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.storage-row > strong { flex: none; min-width: 68px; font-size: 13px; font-weight: 550; font-variant-numeric: tabular-nums; text-align: right; }
+.storage-row > button { flex: none; min-height: 28px; padding: 3px 10px; font-size: 12px; }

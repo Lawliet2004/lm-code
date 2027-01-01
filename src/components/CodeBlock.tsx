@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Check, CodeXml, Copy, SquareTerminal, WrapText } from 'lucide-react';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
+import { loadAppearance } from '../lib/appearance';
 import { FileTypeIcon } from './FileTypeIcon';
 import { ensureLanguageLoaded, hasLazyLanguage, highlightCode, languageLabel } from '../lib/highlight';
 
@@ -50,7 +51,7 @@ function getSharedCodeBlockObserver(): ResizeObserver | null {
  */
 export const CodeBlock = memo(function CodeBlock({ code, language, actions, streaming = false, defaultWrap = false, className, title, ariaLabel, lineNumbers = false, firstLine = 1 }: CodeBlockProps) {
   const { copied, copyError, copyText } = useCopyFeedback();
-  const [wrap, setWrap] = useState(defaultWrap);
+  const [wrap, setWrap] = useState(() => defaultWrap || loadAppearance().wrapCode);
   const [overflows, setOverflows] = useState(false);
   const viewport = useRef<HTMLPreElement>(null);
   const codeRef = useRef(code);

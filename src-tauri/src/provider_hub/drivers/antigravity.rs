@@ -1252,6 +1252,8 @@ pub(super) async fn run_acp_turn(
                     && allow_once.is_some()
                     && turn.ctx.approval_mode == "bypassPermissions"
                     && !*turn.ctx.cancellation.borrow()
+                    // A rule of the person also counts in full access.
+                    && !matches!(turn.ruled(call, name, tool), Some(crate::permission_rules::Decision::Ask | crate::permission_rules::Decision::Deny(_)))
                 {
                     true
                 } else if allow_once.is_some() {
@@ -2288,7 +2290,7 @@ done
     }
 
     #[test]
-    fn maps_antigravity_modes_and_cli_flags() {
+    fn maps_antigravity_modes() {
         let setup = json!({
             "configOptions": [{
                 "id": "mode",
@@ -2303,7 +2305,11 @@ done
         });
         let (_models, modes) = parse_acp_session_setup(&setup);
         assert_eq!(modes, vec!["default", "accept-edits", "auto", "plan"]);
+    }
 
+    #[cfg(unix)]
+    #[test]
+    fn starts_antigravity_with_the_flags_of_its_mode() {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
         let fake_bin = temp.path().join("agy");

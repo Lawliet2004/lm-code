@@ -73,7 +73,7 @@ impl Access {
     pub async fn secret(&self, connection: &Connection) -> R<Auth> {
         let bytes = self
             .vault
-            .load_blocking(&vault_id(&connection.id))
+            .open_blocking(&vault_id(&connection.id))
             .await?
             .ok_or_else(|| format!("The saved {} sign-in is missing. Connect it again.", connection.kind.label()))?;
         let token = String::from_utf8(bytes).map_err(|_| "The saved sign-in cannot be read. Connect it again.")?;
@@ -174,8 +174,10 @@ pub(super) fn installed(program: &str) -> Option<std::path::PathBuf> {
     crate::provider_hub::process::resolve_binary(Some(program), "")
 }
 
+/// What a program answered for a host, and when.
+type Answers = HashMap<(Kind, String), (Instant, Option<Auth>)>;
 async fn from_tool(kind: Kind, host: &str) -> Option<Auth> {
-    static KNOWN: LazyLock<Mutex<HashMap<(Kind, String), (Instant, Option<Auth>)>>> = LazyLock::new(Default::default);
+    static KNOWN: LazyLock<Mutex<Answers>> = LazyLock::new(Default::default);
     let (program, _) = tool(kind)?;
     let key = (kind, host.to_string());
     if let Some((at, found)) = KNOWN.lock().ok()?.get(&key) {
@@ -429,7 +431,7 @@ pub async fn source_connections(state: tauri::State<'_, crate::AppState>, reques
             if form(kind).is_null() {
                 return Err("This service signs in with its own command line tool.".into());
             }
-            let connection = verify(kind, &url, &login, &token).await?;
+            let connection = verify(kind, &url, &login, &crate::secret_refs::open_typed(token.trim()).await?).await?;
             // The same account at the same server is replaced, so its projects stay connected.
             let mut connection = connection;
             if let Some(old) = access.saved.iter().find(|c| c.kind == kind && c.url == connection.url

@@ -1,0 +1,4 @@
+.update-notice { display: flex; align-items: center; gap: 2px; margin: 0 10px 8px; border-radius: 9px; background: var(--accent-soft); color: var(--accent-strong); font-size: 12.5px; }
+.update-notice > button { padding: 7px; border-radius: 9px; color: inherit; }
+.update-notice > button:first-child { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; padding-left: 10px; font-weight: 550; text-align: start; }
+.update-notice > button:hover { background: var(--accent-soft); }

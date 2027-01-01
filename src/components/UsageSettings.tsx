@@ -1,3 +1,4 @@
+import { formatTime } from '../lib/clock';
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { RefreshCw, SlidersHorizontal } from 'lucide-react';
 import type { ProviderHub } from '../hooks/useProviderHub';
@@ -23,6 +24,7 @@ import {
 import { ProviderIcon } from '../settings/providers/ProviderIcon';
 import { ProviderLimits } from './UsageLimits';
 import './UsageSettings.css';
+import { OptionSelect } from './ui/OptionSelect';
 
 const names = { input: 'Uncached input', cached: 'Cached input', output: 'Output', writes: 'Cache writes' };
 const storageKey = 'lmcode-usage-v1';
@@ -51,7 +53,7 @@ const money = (n: number) =>
         maximumFractionDigits: Math.abs(n) < 1 ? 6 : 2,
       });
 const day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format;
-const hour = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format;
+const hour = (time: number | Date) => formatTime(time);
 const metrics = { Turns: 'turns', Tokens: 'tokens', Cost: 'cost' } as const;
 type View = keyof typeof metrics | 'Limits';
 type Metric = (typeof metrics)[keyof typeof metrics];
@@ -401,23 +403,23 @@ export function UsageSettings({ providers, hub }: { providers: ProviderConnectio
             </div>
             {!limits && (
               <div className="usage-filters">
-                <select aria-label="Provider" value={source} onChange={(e) => setFilter(e.target.value)}>
+                <OptionSelect label="Provider" value={source} onChange={(e) => setFilter(e)}>
                   <option value="">All providers</option>
                   {[...sources].map(([id, info]) => (
                     <option key={id} value={id}>
                       {info.name}
                     </option>
                   ))}
-                </select>
-                <select
-                  aria-label="Date range"
+                </OptionSelect>
+                <OptionSelect
+                  label="Date range"
                   value={range}
-                  onChange={(e) => setRange(e.target.value as Period)}
+                  onChange={(e) => setRange(e as Period)}
                 >
                   {periods.map((p) => (
                     <option key={p}>{p}</option>
                   ))}
-                </select>
+                </OptionSelect>
               </div>
             )}
           </div>
@@ -458,11 +460,11 @@ export function UsageSettings({ providers, hub }: { providers: ProviderConnectio
               <section className="preference-section" aria-labelledby="usage-breakdown">
                 <div className="preference-section-heading usage-line">
                   <h2 id="usage-breakdown">Breakdown</h2>
-                  <select aria-label="Group by" value={group} onChange={(e) => setGroup(e.target.value)}>
+                  <OptionSelect label="Group by" value={group} onChange={(e) => setGroup(e)}>
                     <option value="Model">By model</option>
                     <option value="Provider">By provider</option>
                     <option value="Day">{hourly ? 'By hour' : 'By day'}</option>
-                  </select>
+                  </OptionSelect>
                 </div>
                 <div className="preference-group">
                   <table aria-label={'Usage by ' + groupLabel.toLowerCase()}>

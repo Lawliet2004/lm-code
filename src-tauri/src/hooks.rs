@@ -54,15 +54,24 @@ fn validate(hooks: &[Hook]) -> Result<(), String> {
         if hook.command.is_empty() || hook.command.len() > 8192 {
             return Err("Each hook needs a command of 1-8192 characters.".into());
         }
-        if !(1..=60).contains(&hook.timeout_secs) {
-            return Err("Hook timeout must be 1-60 seconds.".into());
+        if !(1..=600).contains(&hook.timeout_secs) {
+            return Err("Hook timeout must be 1-600 seconds.".into());
         }
     }
     Ok(())
 }
 
-pub fn hooks(store: &crate::store::Store) -> Vec<Hook> {
-    store.setting(HOOKS_KEY).unwrap_or_default()
+pub fn hooks(store: &crate::store::Store) -> Result<Vec<Hook>, String> {
+    store.setting(HOOKS_KEY)
+}
+/// What a message calls a hook: the start of its command, which the user wrote.
+fn title(hook: &Hook) -> String {
+    let line = hook.command.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or(&hook.id);
+    let mut title: String = line.chars().take(48).collect();
+    if line.chars().count() > 48 {
+        title.push('…');
+    }
+    title
 }
 fn save(store: &crate::store::Store, hooks: &[Hook]) -> Result<(), String> {
     validate(hooks)?;
@@ -97,10 +106,11 @@ fn matching<'a>(
 }
 
 /// Shell hooks have opaque side effects, including hooks with empty stdout.
+/// A list that cannot be read counts as a hook, so the run reports it.
 fn has_tool_hook(state: &crate::AppState, workspace: &str, alias: &str, event: &str) -> bool {
     workspace_available(workspace)
         && hook_context(state)
-            .is_ok_and(|(hooks, _)| matching(&hooks, event, alias).next().is_some())
+            .map_or(true, |(hooks, _)| matching(&hooks, event, alias).next().is_some())
 }
 pub fn has_post_use(state: &crate::AppState, workspace: &str, alias: &str) -> bool {
     has_tool_hook(state, workspace, alias, EVENT_POST_TOOL)
@@ -183,7 +193,7 @@ fn hook_context(
     let store = state.database()?;
     let config = store.execution_config()?;
     let hooks = if config.bash.enabled {
-        hooks(&store)
+        hooks(&store)?
     } else {
         Vec::new()
     };
@@ -220,14 +230,22 @@ pub async fn pre_use(
         blocked: None,
         notices: Vec::new(),
     };
-    let Ok((hooks, config)) = hook_context(state) else {
-        return verdict;
+    let (hooks, config) = match hook_context(state) {
+        Ok(context) => context,
+        Err(error) => {
+            // A guard that silently stopped guarding would be worse than a refusal.
+            verdict.blocked = Some(format!("Your hooks could not be read, so nothing was run. Open Settings, Hooks. {error}"));
+            return verdict;
+        }
     };
     if !workspace_available(workspace) {
         if matching(&hooks, EVENT_PRE_TOOL, alias).next().is_some() {
-            verdict.notices.push(
-                "Pre-tool hooks skipped because the execution workspace is unavailable.".into(),
-            );
+            if workspace.trim().is_empty() {
+                verdict.notices.push("Pre-tool hooks skipped because this thread has no folder.".into());
+            } else {
+                // The tool may still reach the folder another way, past its guard.
+                verdict.blocked = Some("The project folder was moved or replaced, so your hooks cannot run in it and nothing was done. Open the folder as a project again.".into());
+            }
         }
         return verdict;
     }
@@ -236,7 +254,7 @@ pub async fn pre_use(
         match run_hook(workspace, &config, &hook.command, &stdin, hook.timeout_secs).await {
             Ok((2, _, stderr)) => {
                 verdict.blocked = Some(if stderr.trim().is_empty() {
-                    format!("Hook '{}' blocked the call.", hook.id)
+                    format!("Hook '{}' blocked the call.", title(hook))
                 } else {
                     stderr.trim().chars().take(2048).collect()
                 });
@@ -246,14 +264,14 @@ pub async fn pre_use(
                 if code != 0 {
                     verdict.notices.push(format!(
                         "Hook '{}' exited {code}: {}",
-                        hook.id,
+                        title(hook),
                         stderr.trim().chars().take(300).collect::<String>()
                     ));
                 }
             }
             Err(error) => verdict
                 .notices
-                .push(format!("Hook '{}' failed: {error}", hook.id)),
+                .push(format!("Hook '{}' failed: {error}", title(hook))),
         }
     }
     verdict
@@ -286,8 +304,8 @@ pub async fn post_use(
             .await
         {
             Ok((0, stdout, _)) => stdout,
-            Ok((code, _, stderr)) => format!("Hook '{}' exited {code}: {}", hook.id, stderr.trim()),
-            Err(error) => format!("Hook '{}' failed: {error}", hook.id),
+            Ok((code, _, stderr)) => format!("Hook '{}' exited {code}: {}", title(hook), stderr.trim()),
+            Err(error) => format!("Hook '{}' failed: {error}", title(hook)),
         };
         if !detail.trim().is_empty() && note.chars().count() < 4096 {
             if !note.is_empty() {
@@ -350,6 +368,50 @@ pub fn save_hooks(
 ) -> Result<(), String> {
     let store = state.database()?;
     save(&store, &hooks)
+}
+
+/// What the settings page shows after "Try it".
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Trial {
+    code: i32,
+    stdout: String,
+    stderr: String,
+    millis: u64,
+    /// The event the hook read, so its author can see the fields.
+    input: Value,
+}
+
+/// Runs one hook with an example event. Nothing has to be saved first, and no
+/// tool runs.
+async fn attempt(state: &crate::AppState, hook: Hook) -> Result<Trial, String> {
+    validate(std::slice::from_ref(&hook))?;
+    let (config, workspace) = {
+        let store = state.database()?;
+        (store.execution_config()?, store.workspace_path()?)
+    };
+    if !config.bash.enabled {
+        return Err("Hooks are off because running commands is turned off in Execution.".into());
+    }
+    if !workspace_available(&workspace) {
+        return Err("Choose a project folder first. Hooks run inside it.".into());
+    }
+    let tool = if hook.matcher == "*" { "workspace_edit_file".to_string() } else { hook.matcher.replace('*', "example") };
+    let input = match hook.event.as_str() {
+        EVENT_RUN_FINISHED => json!({"event": hook.event, "conversationId": "example", "workspace": workspace, "result": {"status": "completed"}}),
+        EVENT_POST_TOOL => json!({"event": hook.event, "conversationId": "example", "workspace": workspace, "tool": tool,
+            "arguments": {"path": "README.md"}, "result": {"ok": true}, "decision": "approved"}),
+        _ => json!({"event": hook.event, "conversationId": "example", "workspace": workspace, "tool": tool, "arguments": {"path": "README.md"}}),
+    };
+    let started = std::time::Instant::now();
+    let (code, stdout, stderr) = run_hook(&workspace, &config, &hook.command, &input, hook.timeout_secs).await?;
+    let short = |text: String| text.trim().chars().take(4096).collect::<String>();
+    Ok(Trial { code, stdout: short(stdout), stderr: short(stderr), millis: started.elapsed().as_millis() as u64, input })
+}
+
+#[tauri::command(async)]
+pub async fn try_hook(state: tauri::State<'_, crate::AppState>, hook: Hook) -> Result<Trial, String> {
+    attempt(&state, hook).await
 }
 
 #[cfg(test)]
@@ -557,5 +619,50 @@ mod tests {
         assert!(!global.path().join("cwd").exists());
         tokio::time::sleep(Duration::from_millis(550)).await;
         assert!(!selected.path().join("late").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_guard_that_cannot_run_in_the_moved_folder_stops_the_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::app_state(dir.path());
+        let hook = Hook { id: "guard".into(), event: EVENT_PRE_TOOL.into(), matcher: "workspace_*".into(), command: "exit 0".into(), timeout_secs: 5, enabled: true };
+        save(&state.database().unwrap(), &[hook]).unwrap();
+        let (moved, link) = (dir.path().join("moved"), dir.path().join("project"));
+        std::fs::create_dir(&moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &link).unwrap();
+        for folder in [link.to_str().unwrap(), "/gone/for/good"] {
+            let verdict = pre_use(&state, "conv", folder, "workspace_edit_file", &json!({})).await;
+            assert!(verdict.blocked.unwrap().contains("moved or replaced"), "{folder}");
+        }
+        // Tools the guard is not for go on, and so does a thread without a folder.
+        assert!(pre_use(&state, "conv", link.to_str().unwrap(), "web_search", &json!({})).await.blocked.is_none());
+        let verdict = pre_use(&state, "conv", "", "workspace_edit_file", &json!({})).await;
+        assert!(verdict.blocked.is_none() && verdict.notices[0].contains("no folder"));
+    }
+
+    #[tokio::test]
+    async fn a_hook_can_be_tried_before_it_is_saved() {
+        let (_dir, state) = fixture();
+        let hook = |event: &str, command: &str| Hook { id: "new".into(), event: event.into(), matcher: "workspace_*".into(), command: command.into(), timeout_secs: 10, enabled: false };
+        let trial = attempt(&state, hook(EVENT_PRE_TOOL, "cat; echo no >&2; exit 2")).await.unwrap();
+        assert_eq!((trial.code, trial.stderr.as_str()), (2, "no"));
+        // It read the same fields a real call sends.
+        let seen: Value = serde_json::from_str(&trial.stdout).unwrap();
+        assert_eq!(seen, trial.input);
+        assert_eq!(seen["tool"], "workspace_example");
+        assert_eq!(attempt(&state, hook(EVENT_RUN_FINISHED, "cat")).await.unwrap().input["event"], EVENT_RUN_FINISHED);
+        assert!(attempt(&state, hook(EVENT_PRE_TOOL, "")).await.is_err());
+        assert!(state.database().unwrap().setting::<Vec<Hook>>(HOOKS_KEY).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_list_stops_the_call_instead_of_the_guards() {
+        let (dir, state) = fixture();
+        state.database().unwrap().save_setting(HOOKS_KEY, &json!([{"id": "guard", "later": true}])).unwrap();
+        let workspace = dir.path().to_str().unwrap();
+        assert!(has_pre_use(&state, workspace, "workspace_edit_file"));
+        let verdict = pre_use(&state, "conv", workspace, "workspace_edit_file", &json!({})).await;
+        assert!(verdict.blocked.unwrap().starts_with("Your hooks could not be read"));
     }
 }

@@ -1,4 +1,4 @@
-import { createContext, useContext, Fragment, Children, isValidElement, lazy, memo, Suspense, useMemo, useRef, type ReactNode } from 'react';
+import { createContext, useContext, Fragment, Children, isValidElement, lazy, memo, Suspense, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { PanelRight } from 'lucide-react';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import type { PluggableList } from 'unified';
@@ -10,6 +10,7 @@ import { mathMarkdown } from '../lib/mathMarkdown';
 import { parseFileHref, parseInlineFileMention, resolveKnownFile } from '../lib/fileLinks';
 import { classifyExternalLink, isPlainPrimaryClick } from '../lib/sidebarLinks';
 import { nativeAvailable } from '../lib/api';
+import { loadAppearance, watchAppearance } from '../lib/appearance';
 import { localMediaPath } from '../lib/media';
 import { useSidebarRouter, type SidebarOpenLinkOptions } from '../lib/sidebarContext';
 import { CodeBlock } from './CodeBlock';
@@ -239,6 +240,7 @@ const MARKDOWN_COMPONENTS: Components = {
 
 const MathMarkdown = lazy(() => import('./MathMarkdown'));
 
+const readsMath = () => loadAppearance().math;
 function mightContainMath(text: string): boolean {
   return text.includes('$') || text.includes('\\(') || text.includes('\\[') || text.includes('\\begin{');
 }
@@ -253,7 +255,8 @@ const MarkdownBlockView = memo(function MarkdownBlockView({ content, context, pl
   context: Omit<MarkdownViewProps, 'content'>;
   plainPlugins: PluggableList;
 }) {
-  const hasMath = mightContainMath(content);
+  const math = useSyncExternalStore(watchAppearance, readsMath);
+  const hasMath = math && mightContainMath(content);
   const renderedContent = useMemo(() => (hasMath ? mathMarkdown(content) : content), [content, hasMath]);
   return <MarkdownContext.Provider value={context}><div className="markdown-block">
     {hasMath ? <Suspense fallback={<ReactMarkdown remarkPlugins={plainPlugins} urlTransform={markdownUrlTransform} components={MARKDOWN_COMPONENTS}>{content}</ReactMarkdown>}>

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { count, query, useCan, useLoad, useSession, when, words } from './api';
 import { Badge, Confirm, DataTable, FormDialog, Load, Modal, PageHead, Pager, Panel, Secret, type Field } from './ui';
+import { OptionSelect } from '../components/ui/OptionSelect';
 
 export interface Member {
   id: string; email: string; name: string; status: string; source: string;
@@ -37,12 +38,12 @@ export function Members() {
       <div className="ent-filters">
         <input type="search" aria-label="Search members" placeholder="Search name or email" value={filter.search}
           onChange={event => setFilter({ ...filter, search: event.target.value, offset: 0 })} />
-        <select aria-label="Status" value={filter.status} onChange={event => setFilter({ ...filter, status: event.target.value, offset: 0 })}>
+        <OptionSelect label="Status" value={filter.status} onChange={next => setFilter({ ...filter, status: next, offset: 0 })}>
           <option value="">Every status</option><option value="active">Active</option><option value="invited">Invited</option><option value="deactivated">Deactivated</option>
-        </select>
-        <select aria-label="Sort by" value={filter.sort} onChange={event => setFilter({ ...filter, sort: event.target.value, offset: 0 })}>
+        </OptionSelect>
+        <OptionSelect label="Sort by" value={filter.sort} onChange={next => setFilter({ ...filter, sort: next, offset: 0 })}>
           <option value="email">Email</option><option value="name">Name</option><option value="lastSeen">Last active</option><option value="created">Newest</option>
-        </select>
+        </OptionSelect>
       </div>
       <Panel>
         <Load from={list}>{data => (
@@ -300,7 +301,7 @@ export function PersonPicker({ title, roles, onPick, onClose }: {
     <Modal title={title} onClose={onClose}>
       <div className="ent-filters">
         <input type="search" aria-label="Search people" placeholder="Search name or email" autoFocus value={search} onChange={event => setSearch(event.target.value)} />
-        {roles && <select aria-label="Role in the project" value={role} onChange={event => setRole(event.target.value)}>{roles.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select>}
+        {roles && <OptionSelect label="Role in the project" value={role ?? ''} onChange={next => setRole(next)}>{roles.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</OptionSelect>}
       </div>
       {error && <p role="alert" className="ent-problem">{error}</p>}
       <Load from={found}>{rows => (
@@ -338,9 +339,9 @@ export function AudiencePicker({ value, onChange, everyone = true }: { value: Ta
       ))}</ul>}
       <div className="ent-actions">
         <button type="button" className="secondary" onClick={() => setPerson(true)}>Add person</button>
-        <select aria-label="Add a group" value="" onChange={event => { const found = groups.find(group => group.id === event.target.value); if (found) add(found); }}>
+        <OptionSelect label="Add a group" value="" onChange={next => { const found = groups.find(group => group.id === next); if (found) add(found); }}>
           <option value="">Add a group…</option>{groups.map(group => <option key={group.id} value={group.id}>{group.label}</option>)}
-        </select>
+        </OptionSelect>
       </div>
       {person && <PersonPicker title="Add person" onClose={() => setPerson(false)} onPick={async found => add({ id: `user:${found.id}`, label: found.email })} />}
     </fieldset>
@@ -416,9 +417,9 @@ export function Devices() {
       <PageHead title="Devices" note="Computers that joined this organization. A revoked device blocks AI use the next time it contacts the server." />
       <div className="ent-filters">
         <input type="search" aria-label="Search devices" placeholder="Search device or user" value={filter.search} onChange={event => setFilter({ ...filter, search: event.target.value, offset: 0 })} />
-        <select aria-label="Status" value={filter.status} onChange={event => setFilter({ ...filter, status: event.target.value, offset: 0 })}>
+        <OptionSelect label="Status" value={filter.status} onChange={next => setFilter({ ...filter, status: next, offset: 0 })}>
           <option value="">Every device</option><option value="active">Active</option><option value="outdated">Policy out of date</option><option value="failed">Policy failed</option><option value="revoked">Revoked</option>
-        </select>
+        </OptionSelect>
       </div>
       <Panel>
         <Load from={list}>{data => (

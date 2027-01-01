@@ -41,6 +41,7 @@ export function useRunRecovery(
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const recoveryNotice = 'Reconnected to a running response. Saved output updates shortly.';
+    const scheduledNotice = 'A scheduled task is working here. New output appears as it is saved.';
     const bounded = async <T,>(request: Promise<T>): Promise<T> => {
       let timeout: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -68,10 +69,10 @@ export function useRunRecovery(
           if (pendingSends.current.has(id)) return;
           if (recoveredRuns.current.get(id) !== snapshot.instanceId) cursors.current.delete(id);
           recoveredRuns.current.set(id, snapshot.instanceId);
-          sessions.update(id, { generating: true, approvals: snapshot.approvals,
+          sessions.update(id, { generating: true, scheduled: snapshot.scheduled, approvals: snapshot.approvals,
             activity: { state: snapshot.phase === 'queued' ? 'queued' : snapshot.state ?? undefined,
               activity: snapshot.cancellationRequested ? 'Stopping response…' : snapshot.activity ?? (snapshot.phase === 'queued' ? 'Waiting for a response slot…' : 'Response running…') },
-            notice: recoveryNotice });
+            notice: snapshot.scheduled ? scheduledNotice : recoveryNotice });
           try {
             const delta = api.recoverTranscript
               ? await bounded(api.recoverTranscript(id, cursors.current.get(id), false)) : null;
@@ -100,8 +101,8 @@ export function useRunRecovery(
             if (disposed || pendingSends.current.has(id) || recoveredRuns.current.get(id) !== instance) return;
             recoveredRuns.current.delete(id);
             cursors.current.delete(id);
-            sessions.update(id, run => ({ ...run, messages: [], generating: false, approvals: [], activity: null,
-              notice: run.notice === recoveryNotice ? '' : run.notice, error: '', unread: activeIdRef.current !== id }));
+            sessions.update(id, run => ({ ...run, messages: [], generating: false, scheduled: false, approvals: [], activity: null,
+              notice: [recoveryNotice, scheduledNotice].includes(run.notice) ? '' : run.notice, error: '', unread: activeIdRef.current !== id }));
             if (activeIdRef.current === id) setMessages(saved);
             if (api.getPendingTurn) {
               const pending = await bounded(api.getPendingTurn(id));

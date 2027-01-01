@@ -2,58 +2,42 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { listen } from '@tauri-apps/api/event';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import {
-  AppWindow,
   ArrowLeft,
   ArrowRight,
   BoxSelect,
-  Bug,
   Camera,
   ChevronDown,
-  ChevronRight,
   ChevronUp,
   CircleDot,
-  Cookie,
-  Database,
   Eraser,
-  ExternalLink,
   GitPullRequest,
   Globe,
-  Laptop,
-  Minus,
-  Monitor,
-  MoreVertical,
   MousePointer2,
+  MousePointerClick,
   Pencil,
   PictureInPicture2,
-  Plus,
-  RotateCcw,
   RotateCw,
   Search,
-  Smartphone,
   SquareDashedMousePointer,
-  Tablet,
   Trash2,
   X,
 } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
+import { browserSettings, browserView, fitDevice, forgetBrowserView, keepBrowserView, PRIVATE, searchAddress, type BrowserView } from '../lib/browserSettings';
+import { remember } from '../lib/browserHistory';
+import type { AttachContext } from '../lib/quotes';
+import { BrowserAddress } from './BrowserAddress';
+import { BrowserDeviceBar, BrowserMenu } from './BrowserMenu';
+import { BrowserPick } from './BrowserPick';
+import { RecordingPill, RecordingSaved, useBrowserRecording } from './BrowserRecording';
+import { DevServers } from './DevServers';
 import type { ExternalLinkKind } from '../lib/sidebarLinks';
 import type { BrowserPageMeta } from '../lib/tabLabels';
 import { loadZoom, ZOOM_CHANGE_EVENT } from '../lib/zoom';
 
-// Search engine for address-bar queries: DuckDuckGo (privacy-friendly default,
-// consistent with the app's self-hosted/privacy lean).
-const SEARCH_URL = 'https://duckduckgo.com/?q=';
-const PAGE_ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
-const DEVICE_PRESETS = [
-  { id: 'responsive', label: 'Responsive', width: null, icon: Laptop },
-  { id: 'desktop', label: 'Desktop', width: 1280, icon: Monitor },
-  { id: 'tablet', label: 'Tablet', width: 768, icon: Tablet },
-  { id: 'mobile', label: 'Mobile', width: 390, icon: Smartphone },
-] as const;
-
-type DevicePresetId = (typeof DEVICE_PRESETS)[number]['id'];
+/** The space around a device, both sides together. */
+const FRAME = 24;
 type AnnotationTool = 'select' | 'region' | 'draw' | 'erase';
-type BrowserAppearance = 'system' | 'light' | 'dark';
 
 type AnnotationShape =
   | { id: number; kind: 'select' | 'region'; x: number; y: number; w: number; h: number; label?: string }
@@ -71,6 +55,7 @@ export interface BrowserPanelProps {
   onError: (message: string) => void;
   onFloat?: () => void;
   onAttachImage?: (attachment: { name: string; dataUrl: string }) => void;
+  onAttachContext?: AttachContext;
 }
 
 // Tabs share one native layer. Serialize across tabs as well, so a delayed
@@ -81,7 +66,7 @@ function enqueueView(action: () => Promise<void>) {
   viewOperation = next;
   return next;
 }
-export function closeBrowserForTab(tabId: string) { return enqueueView(() => api.browserClose(tabId)); }
+export function closeBrowserForTab(tabId: string) { forgetBrowserView(tabId); return enqueueView(() => api.browserClose(tabId)); }
 
 // ponytail: heuristic classifier for UX only — checked_url in inspector_browser.rs
 // is the real http/https boundary, so the loose host regexes below (no octet
@@ -124,17 +109,7 @@ export function resolveAddress(raw: string): { url: string } | { error: string }
   if (/^[\w-]+(\.[\w-]+)*\.[a-zA-Z]{2,}(:\d{1,5})?([/?#].*)?$/.test(trimmed)) return { url: `https://${trimmed}` };
   if (trimmed === 'about:blank') return { url: trimmed };
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return { error: 'Only HTTP, HTTPS, and local file addresses can be opened.' };
-  return { url: `${SEARCH_URL}${encodeURIComponent(trimmed)}` };
-}
-
-function nextPageZoom(current: number, direction: 1 | -1): number {
-  if (direction === 1) {
-    return PAGE_ZOOM_STEPS.find(step => step > current + 0.001) ?? PAGE_ZOOM_STEPS[PAGE_ZOOM_STEPS.length - 1];
-  }
-  for (let i = PAGE_ZOOM_STEPS.length - 1; i >= 0; i -= 1) {
-    if (PAGE_ZOOM_STEPS[i] < current - 0.001) return PAGE_ZOOM_STEPS[i];
-  }
-  return PAGE_ZOOM_STEPS[0];
+  return { url: searchAddress(trimmed) };
 }
 
 function hitShape(shape: AnnotationShape, px: number, py: number): boolean {
@@ -165,10 +140,11 @@ export function BrowserPanel({
   onError,
   onFloat,
   onAttachImage,
+  onAttachContext,
 }: BrowserPanelProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const addressInputRef = useRef<HTMLInputElement | null>(null);
-  const menuRef = useRef<HTMLDetailsElement | null>(null);
+  const areaRef = useRef<HTMLDivElement | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const annotateSeq = useRef(0);
@@ -182,6 +158,7 @@ export function BrowserPanel({
   initialUrlRef.current = initialUrl;
 
   const reportMeta = useCallback((meta: BrowserPageMeta) => {
+    if (meta.url && meta.title && viewRef.current.profile !== PRIVATE && browserSettings().suggest) remember(meta.url, meta.title);
     if (stateChangeRef.current) {
       stateChangeRef.current(meta);
     } else if (meta.url) {
@@ -193,14 +170,18 @@ export function BrowserPanel({
   const [current, setCurrent] = useState(initialUrl);
   const [working, setWorking] = useState(false);
   const [statusNote, setStatusNote] = useState('');
-  const [pageZoom, setPageZoom] = useState(1);
-  const [appearance, setAppearance] = useState<BrowserAppearance>('system');
-  const [appearanceOpen, setAppearanceOpen] = useState(false);
-  const [deviceBarOpen, setDeviceBarOpen] = useState(false);
-  const [devicePreset, setDevicePreset] = useState<DevicePresetId>('responsive');
+  const [view, setView] = useState(() => browserView(tabId));
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const [room, setRoom] = useState({ width: 0, height: 0 });
+  /** Counts the native views this tab has had, so each one gets its zoom. */
+  const [made, setMade] = useState(0);
+  const [deviceBarOpen, setDeviceBarOpen] = useState(view.device !== 'fit');
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [annotating, setAnnotating] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const recording = useBrowserRecording(tabId, onError);
   const [snapshotUrl, setSnapshotUrl] = useState<string | null>(null);
   const [annotationTool, setAnnotationTool] = useState<AnnotationTool>('select');
   const [shapes, setShapes] = useState<AnnotationShape[]>([]);
@@ -209,6 +190,9 @@ export function BrowserPanel({
   const pointerActiveRef = useRef(false);
   const readyRef = useRef<(() => Promise<void>) | null>(null);
   const syncLayoutRef = useRef<(() => void) | null>(null);
+  const reopenRef = useRef<(() => void) | null>(null);
+  const currentRef = useRef(current);
+  currentRef.current = current;
   const liveRef = useRef(true);
   const annotatingRef = useRef(false);
   annotatingRef.current = annotating;
@@ -242,7 +226,34 @@ export function BrowserPanel({
 
   useEffect(() => {
     syncLayoutRef.current?.();
-  }, [annotating, devicePreset, deviceBarOpen, findOpen]);
+  }, [annotating, view, room, deviceBarOpen, findOpen]);
+
+  const changeView = useCallback((values: Partial<BrowserView>) => {
+    const next = { ...viewRef.current, ...values };
+    viewRef.current = next;
+    keepBrowserView(tabId, next);
+    setView(next);
+  }, [tabId]);
+  // A device larger than the panel is drawn smaller. The page still sees its real size.
+  const scale = floating ? 1 : fitDevice(view, { width: room.width - FRAME, height: room.height - FRAME });
+  const drawn = Math.round(view.width * scale);
+  // From the drawn size, so the page gets exactly the width it was given.
+  const zoom = Math.round(view.zoom * (view.width && !floating ? drawn / view.width : 1) * 1e5) / 1e5;
+  useEffect(() => {
+    const area = areaRef.current;
+    if (!area) return;
+    const measure = () => setRoom(old => { const next = { width: area.clientWidth, height: area.clientHeight }; return old.width === next.width && old.height === next.height ? old : next; });
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(area);
+    return () => watch.disconnect();
+  }, []);
+  const zoomed = useRef({ made: 0, zoom: 1 });
+  useEffect(() => {
+    if (!nativeAvailable || !made || (zoomed.current.made === made && zoomed.current.zoom === zoom) || (zoomed.current.made !== made && zoom === 1)) return;
+    zoomed.current = { made, zoom };
+    void api.browserSetZoom(tabId, zoom).catch(e => { if (liveRef.current) errorRef.current(errorMessage(e)); });
+  }, [made, zoom, tabId]);
 
   useEffect(() => {
     if (findOpen) findInputRef.current?.focus();
@@ -262,18 +273,6 @@ export function BrowserPanel({
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [annotating]);
-
-  useEffect(() => {
-    const onDocPointer = (event: PointerEvent) => {
-      const menu = menuRef.current;
-      if (menu?.open && !menu.contains(event.target as Node)) {
-        menu.removeAttribute('open');
-        setAppearanceOpen(false);
-      }
-    };
-    document.addEventListener('pointerdown', onDocPointer);
-    return () => document.removeEventListener('pointerdown', onDocPointer);
-  }, []);
 
   useLayoutEffect(() => {
     if (!nativeAvailable || !hostRef.current) return;
@@ -325,9 +324,10 @@ export function BrowserPanel({
           const zoom = loadZoom();
           const nextBounds = [rect.left * zoom, rect.top * zoom, rect.width * zoom, rect.height * zoom].map(Math.round);
           if (shown && bounds?.every((value, index) => value === nextBounds[index])) continue;
-          await api.browserShow(tabId, ...nextBounds as [number, number, number, number]);
+          const { profile, scheme } = viewRef.current;
+          await api.browserShow(tabId, ...nextBounds as [number, number, number, number], ...(created || (!profile && scheme === 'system') ? [] : [{ profile, scheme }] as const));
           shown = true;
-          created = true;
+          if (!created) { created = true; if (!cancelled) setMade(count => count + 1); }
           bounds = nextBounds;
           readyWaiters.splice(0).forEach(waiter => waiter.resolve());
           if (pendingInitialNav && urlChecked && startUrl && startUrl !== 'about:blank') {
@@ -368,6 +368,8 @@ export function BrowserPanel({
     void api.browserUrl(tabId).then(meta => {
       if (cancelled) return;
       urlChecked = true;
+      // An open page keeps the profile it was made with.
+      if (meta.url && meta.profile !== undefined && meta.profile !== viewRef.current.profile) changeView({ profile: meta.profile });
       if (meta.url && meta.url !== 'about:blank') {
         pendingInitialNav = false;
         initialNavDoneRef.current = `${tabId}:${startUrl}`;
@@ -398,14 +400,21 @@ export function BrowserPanel({
     };
     const motionEvents = ['transitionrun', 'transitionend', 'transitioncancel', 'animationstart', 'animationend', 'animationcancel'];
     motionEvents.forEach(name => document.addEventListener(name, motion, true));
-    const OVERLAY_SELECTOR = '.app-menu[open], dialog[open], [role="dialog"], #thread-details-panel, .pv-panel';
-    const OVERLAY_MATCH = '.app-menu, dialog, [role="dialog"], #thread-details-panel, .pv-panel';
+    // The page is a layer above the whole window, so whatever has to be seen over it hides it.
+    const OVERLAY_SELECTOR = '.app-menu[open], dialog[open], [role="dialog"], #thread-details-panel, .pv-panel, .ui-popover';
+    const OVERLAY_MATCH = '.app-menu, dialog, [role="dialog"], #thread-details-panel, .pv-panel, .ui-popover';
+    /** A small menu matters only where it covers the page. */
+    const covers = (el: HTMLElement) => {
+      if (!(el.checkVisibility?.({ checkVisibilityCSS: true }) ?? el.getClientRects().length > 0)) return false;
+      if (!el.matches('.ui-popover')) return true;
+      const a = el.getBoundingClientRect(), b = host.getBoundingClientRect();
+      return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    };
     let overlayFrame: number | null = null;
     const nodeTouchesOverlay = (node: Node): boolean =>
       node instanceof Element && (node.matches(OVERLAY_MATCH) || node.querySelector(OVERLAY_MATCH) !== null);
     const updateVisibility = () => {
-      const next = [...document.querySelectorAll<HTMLElement>(OVERLAY_SELECTOR)]
-        .some(el => el.checkVisibility?.({ checkVisibilityCSS: true }) ?? el.getClientRects().length > 0);
+      const next = [...document.querySelectorAll<HTMLElement>(OVERLAY_SELECTOR)].some(covers);
       if (next !== overlayed) {
         overlayed = next;
         void layout().catch(report);
@@ -455,9 +464,19 @@ export function BrowserPanel({
       }
       reportMeta({ url, title, favicon, loading });
     }).catch(e => { if (!cancelled) errorRef.current(errorMessage(e)); return () => {}; });
+    // Its profile was cleared or changed, so the page starts over with nothing remembered.
+    const unreset = listen<string>('browser-reset', event => { if (!cancelled && event.payload === `inspector-browser-${tabId}`) reopen(); }).catch(() => () => {});
+    const reopen = () => {
+      shown = false; created = false; bounds = null; urlChecked = true;
+      const url = currentRef.current;
+      if (!url || url === 'about:blank') return;
+      void readyRef.current?.().then(() => enqueue(() => api.browserNavigate(tabId, url))).catch(report);
+    };
+    reopenRef.current = reopen;
 
     return () => {
       cancelled = true;
+      reopenRef.current = null;
       liveRef.current = false;
       readyRef.current = null;
       syncLayoutRef.current = null;
@@ -471,9 +490,10 @@ export function BrowserPanel({
       window.removeEventListener(ZOOM_CHANGE_EVENT, resized);
       motionEvents.forEach(name => document.removeEventListener(name, motion, true));
       void unlisten.then(stop => stop());
+      void unreset.then(stop => stop());
       void enqueue(() => api.browserHide(tabId)).catch(() => {});
     };
-  }, [tabId, reportMeta]);
+  }, [tabId, reportMeta, changeView]);
 
   useEffect(() => {
     if (!navigationRequest?.seq || navigationRequest.seq === lastNavSeq.current) return;
@@ -485,6 +505,7 @@ export function BrowserPanel({
     if (!nativeAvailable) return;
     setWorking(true);
     setAnnotating(false);
+    setPicking(false);
     setSnapshotUrl(null);
     void (async () => {
       try {
@@ -503,8 +524,8 @@ export function BrowserPanel({
     })();
   }, [navigationRequest, tabId, onError, reportMeta]);
 
-  async function navigate() {
-    const resolved = resolveAddress(address);
+  async function navigate(to = address) {
+    const resolved = resolveAddress(to);
     if ('error' in resolved) { onError(resolved.error); return; }
     setWorking(true);
     setAnnotating(false);
@@ -527,19 +548,16 @@ export function BrowserPanel({
       .catch(e => { if (liveRef.current) onError(errorMessage(e)); });
   }
 
-  function closeMenu() {
-    menuRef.current?.removeAttribute('open');
-    setAppearanceOpen(false);
+  function chooseScheme(scheme: BrowserView['scheme']) {
+    changeView({ scheme });
+    if (made) run(api.browserSetScheme(tabId, scheme));
   }
-
-  async function applyPageZoom(next: number) {
-    const clamped = Math.max(0.25, Math.min(3, Number(next.toFixed(2))));
-    try {
-      const applied = await api.browserSetZoom(tabId, clamped);
-      if (liveRef.current) setPageZoom(typeof applied === 'number' ? applied : clamped);
-    } catch (e) {
-      if (liveRef.current) onError(errorMessage(e));
-    }
+  async function chooseProfile(profile: string) {
+    if (profile === view.profile) return;
+    changeView({ profile });
+    if (!made && !current) return;
+    // A page cannot change its profile, so it is opened again in the other one.
+    try { await enqueueView(() => api.browserClose(tabId)); reopenRef.current?.(); } catch (e) { onError(errorMessage(e)); }
   }
 
   async function captureScreenshot(attach: boolean): Promise<string | null> {
@@ -578,6 +596,7 @@ export function BrowserPanel({
       onError('Open a page first before annotating.');
       return;
     }
+    setPicking(false);
     const captured = await captureScreenshot(false);
     if (!captured || !liveRef.current) return;
     setSnapshotUrl(captured);
@@ -737,7 +756,6 @@ export function BrowserPanel({
     void api.browserFind(tabId, findQuery, direction).catch(e => onError(errorMessage(e)));
   }
 
-  const activePreset = DEVICE_PRESETS.find(item => item.id === devicePreset) ?? DEVICE_PRESETS[0];
   const allShapes = draftShape ? [...shapes, draftShape] : shapes;
   const isLocalFile = /^file:/i.test(current);
 
@@ -779,7 +797,7 @@ export function BrowserPanel({
 
   if (floating) {
     return (
-      <div className="browser-shell browser-shell-floating" data-browser-appearance={appearance}>
+      <div className="browser-shell browser-shell-floating">
         <div className="browser-host browser-host-floating" ref={hostRef}>
           {!current && (
             <div className="browser-start browser-start-compact">
@@ -792,25 +810,27 @@ export function BrowserPanel({
     );
   }
 
-  return <div className="browser-shell" data-browser-appearance={appearance}>
+  return <div className="browser-shell">
     <div className="browser-toolbar">
       <div className="browser-nav-group">
         <button type="button" className="icon-button" aria-label="Back" title="Back" disabled={!current} onClick={() => run(api.browserGoBack(tabId))}><ArrowLeft size={15} /></button>
         <button type="button" className="icon-button" aria-label="Forward" title="Forward" disabled={!current} onClick={() => run(api.browserGoForward(tabId))}><ArrowRight size={15} /></button>
         <button type="button" className="icon-button" aria-label="Reload" title="Reload" disabled={!current} onClick={() => run(api.browserReload(tabId))}><RotateCw size={14} /></button>
       </div>
-      <form className="browser-address-form" onSubmit={event => { event.preventDefault(); void navigate(); }}>
-        <input
-          ref={addressInputRef}
-          aria-label="Address"
-          placeholder="Search or enter URL"
-          value={address}
-          onChange={event => setAddress(event.target.value)}
-          disabled={working}
-          required
-        />
-      </form>
+      <BrowserAddress inputRef={addressInputRef} value={address} disabled={working} onChange={setAddress} onGo={to => void navigate(to)} />
       <div className="browser-tool-group">
+        {recording.here && <RecordingPill since={recording.here.since} busy={recording.busy} onStop={() => void recording.stop()} />}
+        {onAttachContext && <button
+          type="button"
+          className={`icon-button ${picking ? 'is-active' : ''}`}
+          aria-label="Pick an element"
+          aria-pressed={picking}
+          title="Pick an element for your message"
+          disabled={!current || annotating}
+          onClick={() => setPicking(!picking)}
+        >
+          <MousePointerClick size={15} />
+        </button>}
         <button
           type="button"
           className={`icon-button ${annotating ? 'is-active' : ''}`}
@@ -843,61 +863,18 @@ export function BrowserPanel({
             <PictureInPicture2 size={15} />
           </button>
         )}
-        <details ref={menuRef} className="app-menu browser-more-menu" name="application-menu">
-          <summary className="icon-button" aria-label="More browser actions" title="More browser actions">
-            <MoreVertical size={15} />
-          </summary>
-          <div className="browser-menu-popover" role="menu" aria-label="Browser actions">
-            <button type="button" role="menuitem" disabled={!current} onClick={() => { closeMenu(); setFindOpen(true); }}>
-              <Search size={14} /><span>Find on page</span><kbd>Ctrl+F</kbd>
-            </button>
-            <button type="button" role="menuitem" disabled={!current} onClick={() => { closeMenu(); run(api.browserHardReload(tabId), 'Hard reloaded page.'); }}>
-              <RotateCw size={14} /><span>Hard reload</span>
-            </button>
-            <button type="button" role="menuitem" disabled={!current} onClick={() => { closeMenu(); run(api.browserOpenDevtools(tabId)); }}>
-              <Bug size={14} /><span>Open DevTools</span>
-            </button>
-            <button type="button" role="menuitem" disabled={!current} onClick={() => { closeMenu(); run(api.browserOpenWindow(tabId, current)); }}>
-              <AppWindow size={14} /><span>Open separate preview window</span>
-            </button>
-            <button type="button" role="menuitem" onClick={() => { closeMenu(); setDeviceBarOpen(v => !v); }}>
-              <Monitor size={14} /><span>{deviceBarOpen ? 'Hide device toolbar' : 'Show device toolbar'}</span>
-            </button>
-            <button type="button" role="menuitem" className="browser-menu-submenu-trigger" aria-expanded={appearanceOpen} onClick={() => setAppearanceOpen(v => !v)}>
-              <Laptop size={14} /><span>Appearance</span><ChevronRight size={13} className="browser-menu-chevron" />
-            </button>
-            {appearanceOpen && (
-              <div className="browser-menu-sublist" role="group" aria-label="Preview appearance">
-                {(['system', 'light', 'dark'] as const).map(option => (
-                  <button key={option} type="button" role="menuitemradio" aria-checked={appearance === option} onClick={() => { setAppearance(option); closeMenu(); }}>
-                    <span>{option[0].toUpperCase() + option.slice(1)}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-            <div className="browser-menu-divider" role="separator" />
-            <div className="browser-menu-zoom-row" role="group" aria-label="Page zoom">
-              <span>Zoom</span>
-              <div className="browser-menu-zoom-controls">
-                <button type="button" aria-label="Zoom out page" disabled={!current || pageZoom <= 0.5} onClick={() => void applyPageZoom(nextPageZoom(pageZoom, -1))}><Minus size={12} /></button>
-                <span className="browser-zoom-value">{Math.round(pageZoom * 100)}%</span>
-                <button type="button" aria-label="Zoom in page" disabled={!current || pageZoom >= 3} onClick={() => void applyPageZoom(nextPageZoom(pageZoom, 1))}><Plus size={12} /></button>
-                <button type="button" aria-label="Reset page zoom" disabled={!current || Math.abs(pageZoom - 1) < 0.001} onClick={() => void applyPageZoom(1)}><RotateCcw size={12} /></button>
-              </div>
-            </div>
-            <div className="browser-menu-divider" role="separator" />
-            <div className="browser-menu-meta">Profile: Default</div>
-            <button type="button" role="menuitem" disabled={!current} onClick={() => { closeMenu(); run(api.browserClearCookies(tabId), 'Cleared cookies.'); }}>
-              <Cookie size={14} /><span>Clear cookies</span>
-            </button>
-            <button type="button" role="menuitem" disabled={!current} onClick={() => { closeMenu(); run(api.browserClearCache(tabId), 'Cleared cache.'); }}>
-              <Database size={14} /><span>Clear cache</span>
-            </button>
-            <button type="button" role="menuitem" disabled={!current || isLocalFile} title={isLocalFile ? 'Not available for local files' : undefined} onClick={() => { closeMenu(); run(openUrl(current)); }}>
-              <ExternalLink size={14} /><span>Open in system browser</span>
-            </button>
-          </div>
-        </details>
+        <BrowserMenu view={view} open={!!current} local={isLocalFile} deviceBar={deviceBarOpen}
+          recording={recording.here ? 'here' : recording.elsewhere ? 'elsewhere' : undefined} onRecord={() => void (recording.here ? recording.stop() : recording.start())}
+          onFind={() => setFindOpen(true)}
+          onReload={() => run(api.browserHardReload(tabId), 'Loaded again without the cache.')}
+          onDevtools={() => run(api.browserOpenDevtools(tabId))}
+          onWindow={() => run(api.browserOpenWindow(tabId, current))}
+          onSystem={() => run(openUrl(current))}
+          onDeviceBar={() => { if (deviceBarOpen) changeView({ device: 'fit', width: 0, height: 0 }); setDeviceBarOpen(!deviceBarOpen); }}
+          onZoom={next => changeView({ zoom: next })}
+          onScheme={chooseScheme}
+          onProfile={profile => void chooseProfile(profile)}
+          onClear={what => run(what === 'cookies' ? api.browserClearCookies(tabId) : api.browserClearCache(tabId), what === 'cookies' ? 'Cookies cleared. Load the page again.' : 'Cache cleared.')} />
       </div>
     </div>
 
@@ -928,39 +905,25 @@ export function BrowserPanel({
       </form>
     )}
 
-    {deviceBarOpen && (
-      <div className="browser-device-bar" role="toolbar" aria-label="Device viewport">
-        {DEVICE_PRESETS.map(preset => {
-          const Icon = preset.icon;
-          return (
-            <button
-              key={preset.id}
-              type="button"
-              className={devicePreset === preset.id ? 'active' : ''}
-              aria-pressed={devicePreset === preset.id}
-              onClick={() => setDevicePreset(preset.id)}
-            >
-              <Icon size={13} />
-              <span>{preset.label}{preset.width ? ` ${preset.width}` : ''}</span>
-            </button>
-          );
-        })}
-      </div>
-    )}
+    {deviceBarOpen && <BrowserDeviceBar view={view} scale={scale} onChange={changeView} onClose={() => { changeView({ device: 'fit', width: 0, height: 0 }); setDeviceBarOpen(false); }} />}
+
+    {picking && onAttachContext && <BrowserPick tabId={tabId} url={current} onAttachContext={onAttachContext} onAttachImage={onAttachImage} onError={onError} onDone={note => { setPicking(false); if (note) flashStatus(note); }} />}
+    {recording.saved && !recording.here && <RecordingSaved saved={recording.saved} onClose={recording.dismiss} onError={onError} onAttachImage={onAttachImage} />}
 
     {statusNote && <div className="browser-status-toast" role="status">{statusNote}</div>}
 
-    <div className={`browser-stage ${devicePreset !== 'responsive' ? 'is-device-framed' : ''}`}>
+    <div className={`browser-stage ${view.width ? 'is-device-framed' : ''}`} ref={areaRef}>
       <div
         className="browser-host"
         ref={hostRef}
-        style={activePreset.width ? { width: '100%', maxWidth: `${activePreset.width}px` } : undefined}
+        style={view.width ? { flex: 'none', width: drawn, height: Math.round(view.height * scale) } : undefined}
       >
         {!current && !annotating && (
           <div className="browser-start">
             <div className="browser-empty-icon"><Globe size={22} /></div>
             <h2>No preview yet</h2>
             <p>Type a URL or search term above. Use the preview button to float it over chat.</p>
+            <DevServers onOpen={url => { setAddress(url); void navigate(url); }} />
           </div>
         )}
       </div>

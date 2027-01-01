@@ -6,6 +6,9 @@ vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ onCloseReq
 import type { ActiveRunSnapshot, ChatEvent, Message, SessionEvent } from './lib/types';
 import { toolOutput } from './lib/toolOutput';
 import { saveDraft } from './lib/drafts';
+import { draftPlace, forgetPlace, getPlace, rememberRepository, setPlace } from './lib/newThreadPlace';
+import { alsoModels, setAlsoModels } from './lib/alsoModels';
+import { updateScopedThreadSetting } from './lib/threadSettings';
 const mocks = vi.hoisted(() => ({
   messages: vi.fn(), sendMessage: vi.fn(),
   save: vi.fn(), exportConversation: vi.fn(), bootstrap: vi.fn(),
@@ -13,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   setWorkspace: vi.fn(), workspaceIndex: vi.fn(), removeProject: vi.fn(), confirm: vi.fn(),
   saveTaskMeta: vi.fn(), deleteConversation: vi.fn(), deleteConversations: vi.fn(), createConversation: vi.fn(), forkConversation: vi.fn(),
   renameConversation: vi.fn(), generateConversationTitle: vi.fn(),
+  workspaceGitAction: vi.fn(), startThreadWorktree: vi.fn(), joinThreadWorktree: vi.fn(),
   editorRead: vi.fn(), workspaceSearch: vi.fn(),
   getPreset: vi.fn(), setPreset: vi.fn(),
   steerGeneration: vi.fn(), cancelGeneration: vi.fn(), resolveToolApproval: vi.fn(),
@@ -44,6 +48,7 @@ vi.mock('./lib/api', () => ({ nativeAvailable: true, errorMessage: (e: unknown) 
   setWorkspace: mocks.setWorkspace, workspaceIndex: mocks.workspaceIndex, removeProject: mocks.removeProject,
   saveTaskMeta: mocks.saveTaskMeta, deleteConversation: mocks.deleteConversation, deleteConversations: mocks.deleteConversations, createConversation: mocks.createConversation, forkConversation: mocks.forkConversation,
   renameConversation: mocks.renameConversation, generateConversationTitle: mocks.generateConversationTitle,
+  workspaceGitAction: mocks.workspaceGitAction, startThreadWorktree: mocks.startThreadWorktree, joinThreadWorktree: mocks.joinThreadWorktree,
   editorRead: mocks.editorRead, workspaceSearch: mocks.workspaceSearch,
   getPreset: mocks.getPreset, setPreset: mocks.setPreset,
   steerGeneration: mocks.steerGeneration, cancelGeneration: mocks.cancelGeneration, resolveToolApproval: mocks.resolveToolApproval,
@@ -108,6 +113,9 @@ beforeEach(() => {
   mocks.confirm.mockResolvedValue(true);
   mocks.renameConversation.mockResolvedValue(undefined);
   mocks.generateConversationTitle.mockResolvedValue(null);
+  mocks.workspaceGitAction.mockReset();
+  mocks.workspaceGitAction.mockRejectedValue(new Error('not a git repository'));
+  mocks.startThreadWorktree.mockReset();
   mocks.workspaceIndex.mockResolvedValue({ projects: [], tasks: {} });
   mocks.getWorkspace.mockResolvedValue({ path: 'C:/workspace' });
   mocks.setWorkspace.mockResolvedValue(undefined);
@@ -521,19 +529,20 @@ describe('remembered tool selection', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Saved chat' }));
     await screen.findByText('Export this message');
     await openSettingsSection('Tools & permissions');
-    await userEvent.click(await screen.findByRole('radio', { name }));
+    await userEvent.click(await screen.findByRole('combobox', { name: 'Toolset' }));
+    await userEvent.click(screen.getByRole('option', { name }));
     expect(mocks.setPreset).toHaveBeenCalledExactlyOnceWith('chat', id);
     first.unmount();
     mocks.getPreset.mockResolvedValue({ id });
     await openChat();
     await openSettingsSection('Tools & permissions');
-    expect(await screen.findByRole('radio', { name })).toBeChecked();
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Toolset' })).toHaveTextContent(name));
   });
   it('restores non-workspace remembered selections for an unscoped new chat at startup', async () => {
     mocks.bootstrap.mockResolvedValue({ ...baseBootstrap, rememberedTools: { sources: ['__workspace'], tools: [{ connectorId: 'example', toolName: 'kept_tool' }] } });
     render(<App />);
     await openSettingsSection('Tools & permissions');
-    const workspace = await screen.findByRole('checkbox', { name: 'Workspace files' });
+    const workspace = await screen.findByRole('switch', { name: 'Files in the project' });
     await waitFor(() => expect(workspace).not.toBeChecked());
     expect(screen.getByText('Tools · 1 connector tool')).toBeInTheDocument();
     expect(mocks.saveRememberedTools).not.toHaveBeenCalled();
@@ -541,7 +550,7 @@ describe('remembered tool selection', () => {
   it('saves a change in a fresh chat immediately as the remembered selection', async () => {
     render(<App />);
     await openSettingsSection('Tools & permissions');
-    const workspace = await screen.findByRole('checkbox', { name: 'Workspace files' });
+    const workspace = await screen.findByRole('switch', { name: 'Files in the project' });
     await waitFor(() => expect(workspace).toBeEnabled());
     await userEvent.click(workspace);
     await waitFor(() => expect(mocks.saveRememberedTools).toHaveBeenCalledWith({ sources: ['__workspace'], tools: [], accessMode: 'fullAccess' }));
@@ -553,7 +562,7 @@ describe('remembered tool selection', () => {
     mocks.saveRememberedTools.mockRejectedValue(new Error('The disk is full.'));
     render(<App />);
     await openSettingsSection('Tools & permissions');
-    const workspace = await screen.findByRole('checkbox', { name: 'Workspace files' });
+    const workspace = await screen.findByRole('switch', { name: 'Files in the project' });
     await waitFor(() => expect(workspace).toBeEnabled());
     await userEvent.click(workspace);
     expect(await screen.findByRole('alert')).toHaveTextContent('Your tool selection was not saved: The disk is full.');
@@ -576,14 +585,14 @@ describe('remembered tool selection', () => {
     render(<App />);
     expect(await screen.findByRole('textbox', { name: 'Message' })).toBeVisible();
     await openSettingsSection('Tools & permissions');
-    expect(await screen.findByRole('checkbox', { name: 'Workspace files' })).not.toBeChecked();
-    expect(screen.getByRole('checkbox', { name: 'Local code' })).not.toBeChecked();
+    expect(await screen.findByRole('switch', { name: 'Files in the project' })).not.toBeChecked();
+    expect(screen.getByRole('switch', { name: 'Commands and code' })).not.toBeChecked();
 
     await userEvent.click(screen.getByRole('button', { name: 'Close settings' }));
     await userEvent.click(screen.getByRole('button', { name: 'New thread' }));
     await openSettingsSection('Tools & permissions');
-    expect(await screen.findByRole('checkbox', { name: 'Workspace files' })).not.toBeChecked();
-    expect(screen.getByRole('checkbox', { name: 'Local code' })).not.toBeChecked();
+    expect(await screen.findByRole('switch', { name: 'Files in the project' })).not.toBeChecked();
+    expect(screen.getByRole('switch', { name: 'Commands and code' })).not.toBeChecked();
     expect(mocks.saveRememberedTools).not.toHaveBeenCalled();
   });
   it('existing conversations keep their own selections and leave the remembered one alone', async () => {
@@ -599,7 +608,7 @@ describe('remembered tool selection', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Close settings' }));
     await userEvent.click(screen.getByRole('button', { name: 'Saved chat' }));
     await openSettingsSection('Tools & permissions');
-    const workspace = await screen.findByRole('checkbox', { name: 'Workspace files' });
+    const workspace = await screen.findByRole('switch', { name: 'Files in the project' });
     await waitFor(() => expect(workspace).toBeChecked());
     expect(screen.getByText('Tools · 1 source')).toBeInTheDocument();
     expect(mocks.saveRememberedTools).not.toHaveBeenCalled();
@@ -609,8 +618,8 @@ describe('remembered tool selection', () => {
     await userEvent.click(screen.getByRole('button', { name: 'New thread' }));
     await openSettingsSection('Tools & permissions');
     expect(await screen.findByText('Tools · 2 sources · 1 connector tool')).toBeInTheDocument();
-    expect(screen.getByRole('checkbox', { name: 'Workspace files' })).toBeChecked();
-    expect(screen.getByRole('checkbox', { name: 'Local code' })).toBeChecked();
+    expect(screen.getByRole('switch', { name: 'Files in the project' })).toBeChecked();
+    expect(screen.getByRole('switch', { name: 'Commands and code' })).toBeChecked();
     expect(mocks.saveRememberedTools).not.toHaveBeenCalled();
   });
   it('changing tools in a saved conversation updates it and the remembered selection', async () => {
@@ -621,7 +630,7 @@ describe('remembered tool selection', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Saved chat' }));
     await openSettingsSection('Tools & permissions');
     await screen.findByText('Tools · 1 source');
-    await userEvent.click(screen.getByRole('checkbox', { name: 'Workspace files' }));
+    await userEvent.click(screen.getByRole('switch', { name: 'Files in the project' }));
     await waitFor(() => expect(mocks.saveConversationTools).toHaveBeenCalledWith('chat', { sources: [], tools: [], accessMode: 'ask' }));
     expect(mocks.saveRememberedTools).toHaveBeenCalledWith({ sources: [], tools: [], accessMode: 'ask' });
     expect(screen.getByText('Tools · No sources selected')).toBeInTheDocument();
@@ -663,9 +672,134 @@ describe('tools navigation', () => {
     await waitFor(() => expect(mocks.generateConversationTitle).toHaveBeenCalledWith(
       'generated-title-chat',
       'New conversation',
+      { maxLength: 60, instructions: '', model: undefined },
     ));
     expect(await screen.findByRole('button', { name: 'Fix sidebar title generation' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Repair the sidebar so AI writes concise conversation titles' })).not.toBeInTheDocument();
+  });
+
+  it('follows the title settings, and leaves the title alone when naming is off', async () => {
+    readyToSend();
+    const created = { id: 'named-chat', title: 'New conversation', updatedAt: 0 };
+    mocks.createConversation.mockResolvedValue(created);
+    updateScopedThreadSetting(null, 'maxTitleLength', 32);
+    updateScopedThreadSetting(null, 'titleInstructions', 'Use sentence case.');
+    updateScopedThreadSetting(null, 'textGenerationModel', { instanceId: 'lmcode', providerId: 'small', modelId: 'quick' });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: 'New thread' }));
+    await sendMessage('Name this one');
+    await waitFor(() => expect(mocks.generateConversationTitle).toHaveBeenCalledWith('named-chat', 'New conversation',
+      { maxLength: 32, instructions: 'Use sentence case.', model: { providerId: 'small', modelId: 'quick' } }));
+    mocks.generateConversationTitle.mockClear();
+    updateScopedThreadSetting(null, 'autoGenerateTitles', false);
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop response' })).toBeNull());
+    await userEvent.click(await screen.findByRole('button', { name: 'New thread' }));
+    mocks.createConversation.mockResolvedValue({ ...created, id: 'unnamed-chat' });
+    await sendMessage('Do not name this one');
+    await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(2));
+    expect(mocks.generateConversationTitle).not.toHaveBeenCalled();
+  });
+
+  describe('a new thread in a worktree', () => {
+    const project = { id: 'proj-a', name: 'Website', path: '/website' };
+    const made = (id: string) => ({ path: '/trees/fix', folder: '/trees/fix', branch: 'lmcode/fix', base: 'main', warning: null,
+      workspace: { projects: [project], tasks: { [id]: { projectId: 'proj-a', archived: false, pinned: false, workspacePath: '/trees/fix' } } } });
+    beforeEach(() => {
+      readyToSend();
+      mocks.workspaceIndex.mockResolvedValue({ projects: [project], tasks: {} });
+      mocks.workspaceGitAction.mockImplementation(async () => ({ repository: true, branch: 'main', branches: ['main', 'next'] }));
+      mocks.createConversation.mockResolvedValue({ id: 'tree-chat', title: 'New conversation', updatedAt: 0 });
+      mocks.messages.mockResolvedValue([]);
+      forgetPlace(draftPlace('proj-a'), 'tree-chat');
+    });
+    const begin = async () => {
+      render(<App />);
+      await userEvent.click(await screen.findByRole('button', { name: 'New thread in Website' }));
+      return screen.findByRole('combobox', { name: 'Where this thread works' });
+    };
+
+    it('makes it before the message goes out, from the chosen branch', async () => {
+      const order: string[] = [];
+      mocks.startThreadWorktree.mockImplementation(async (id: string) => { order.push('worktree'); return made(id); });
+      const sent = mocks.sendMessage.getMockImplementation();
+      mocks.sendMessage.mockImplementation(async (...args: unknown[]) => { order.push('message'); return sent?.(...args); });
+      await userEvent.click(await begin());
+      await userEvent.click(screen.getByRole('option', { name: /New worktree/ }));
+      await userEvent.click(screen.getByRole('combobox', { name: 'Start the worktree from' }));
+      await userEvent.click(screen.getByRole('option', { name: 'next' }));
+      await sendMessage('Fix the footer');
+      await waitFor(() => expect(order).toEqual(['worktree', 'message']));
+      expect(mocks.startThreadWorktree).toHaveBeenCalledWith('tree-chat', { message: 'Fix the footer', base: 'next', setup: undefined });
+      expect(getPlace('tree-chat')).toBeUndefined();
+    });
+
+    it('returns the message and keeps the choice when the worktree cannot be made', async () => {
+      mocks.startThreadWorktree.mockRejectedValueOnce(new Error('Git could not create the worktree: disk full')).mockImplementation(async (id: string) => made(id));
+      updateScopedThreadSetting('proj-a', 'newThreadWorkspace', 'worktree');
+      expect(await begin()).toHaveTextContent('New worktree');
+      await sendMessage('Fix the footer');
+      expect((await screen.findAllByText(/disk full/)).length).toBeGreaterThan(0);
+      expect(mocks.sendMessage).not.toHaveBeenCalled();
+      await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('Fix the footer'));
+      expect(await screen.findByRole('combobox', { name: 'Where this thread works' })).toHaveTextContent('New worktree');
+      await userEvent.click(screen.getByRole('button', { name: 'Send message' }));
+      await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(1));
+      expect(mocks.startThreadWorktree).toHaveBeenCalledTimes(2);
+      expect(mocks.createConversation).toHaveBeenCalledTimes(1);
+    });
+
+    it('waits for an answer when the project asks each time', async () => {
+      updateScopedThreadSetting('proj-a', 'newThreadWorkspace', 'ask');
+      const where = await begin();
+      expect(where).toHaveTextContent('Choose where to work');
+      await sendMessage('Fix the footer');
+      expect((await screen.findAllByText(/Choose below where this thread works/)).length).toBeGreaterThan(0);
+      expect(mocks.createConversation).not.toHaveBeenCalled();
+      await userEvent.click(where);
+      await userEvent.click(screen.getByRole('option', { name: /Current checkout/ }));
+      await userEvent.click(screen.getByRole('button', { name: 'Send message' }));
+      await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalled());
+      expect(mocks.startThreadWorktree).not.toHaveBeenCalled();
+    });
+
+    it('works in the worktree of another thread when asked to, once', async () => {
+      mocks.joinThreadWorktree.mockImplementation(async (id: string) => made(id).workspace);
+      await begin();
+      act(() => setPlace(draftPlace('proj-a'), { mode: 'worktree', join: { thread: 'first', branch: 'lmcode/fix' } }));
+      expect(screen.getByRole('combobox', { name: 'Where this thread works' })).toHaveTextContent('lmcode/fix');
+      expect(screen.queryByRole('combobox', { name: 'Start the worktree from' })).toBeNull();
+      await sendMessage('And the header');
+      await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalled());
+      expect(mocks.joinThreadWorktree).toHaveBeenCalledWith('tree-chat', 'first');
+      expect(mocks.startThreadWorktree).not.toHaveBeenCalled();
+      act(() => setPlace(draftPlace('proj-a'), { mode: 'worktree', join: { thread: 'first', branch: 'lmcode/fix' } }));
+      await userEvent.click(screen.getByRole('button', { name: 'New thread in Website' }));
+      expect(await screen.findByRole('combobox', { name: 'Where this thread works' })).toHaveTextContent('Current checkout');
+    });
+
+    it('sends the first message to the other models too', async () => {
+      let thread = 0;
+      mocks.createConversation.mockImplementation(async () => ({ id: `tree-${++thread}`, title: 'New conversation', updatedAt: 0 }));
+      mocks.startThreadWorktree.mockImplementation(async (id: string) => made(id));
+      mocks.renameConversation.mockResolvedValue(undefined);
+      await begin();
+      act(() => { setPlace(draftPlace('proj-a'), { mode: 'worktree' }); setAlsoModels([{ instanceId: 'codex', modelId: 'gpt', label: 'GPT' }]); });
+      await sendMessage('Fix the footer');
+      await waitFor(() => expect(mocks.sendMessage.mock.calls.map((call: unknown[]) => [call[0], call[1]]).sort()).toEqual([['tree-1', 'Fix the footer'], ['tree-2', 'Fix the footer']]));
+      expect(mocks.renameConversation).toHaveBeenCalledWith('tree-2', 'Fix the footer · GPT');
+      expect(alsoModels()).toEqual([]);
+    });
+
+    it('uses the folder itself when it has no repository', async () => {
+      mocks.workspaceGitAction.mockRejectedValue(new Error('not a git repository'));
+      rememberRepository('/website', false);
+      updateScopedThreadSetting('proj-a', 'newThreadWorkspace', 'worktree');
+      render(<App />);
+      await userEvent.click(await screen.findByRole('button', { name: 'New thread in Website' }));
+      await sendMessage('Fix the footer');
+      await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalled());
+      expect(mocks.startThreadWorktree).not.toHaveBeenCalled();
+    });
   });
 
   it('keeps a manual rename when the AI title arrives afterwards', async () => {
@@ -719,6 +853,7 @@ describe('tools navigation', () => {
     await waitFor(() => expect(mocks.generateConversationTitle).toHaveBeenCalledWith(
       'legacy-chat',
       legacyTitle,
+      expect.anything(),
     ));
     expect(await screen.findByRole('button', { name: 'Sidebar folder and hover design' })).toBeInTheDocument();
   });
@@ -728,10 +863,10 @@ describe('tools navigation', () => {
     await screen.findByRole('button', { name: 'Saved chat' });
     const input = screen.getByRole('textbox', { name: 'Message' });
     await userEvent.type(input, 'Keep my draft');
-    expect(screen.queryByRole('checkbox', { name: 'Workspace files' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: 'Files in the project' })).not.toBeInTheDocument();
     await openSettingsSection('Tools & permissions');
-    expect(await screen.findByRole('heading', { name: 'Tools' })).toBeVisible();
-    expect(screen.getByRole('checkbox', { name: 'Workspace files' })).toBeVisible();
+    expect(await screen.findByRole('heading', { name: 'Tools and permissions' })).toBeVisible();
+    expect(screen.getByRole('switch', { name: 'Files in the project' })).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: 'Back to thread' }));
     expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('Keep my draft');
   });
@@ -854,11 +989,11 @@ describe('reference-style settings', () => {
     expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('Review the project structure');
   });
 
-  it('saves permission changes through General and shares the state with chat', async () => {
+  it('saves permission changes in settings and shares the state with chat', async () => {
     render(<App />);
     await screen.findByRole('button', { name: 'Saved chat' });
-    await userEvent.click(screen.getByRole('button', { name: 'Open settings' }));
-    await userEvent.click(screen.getByRole('radio', { name: 'Auto-approve reads' }));
+    await openSettingsSection('Tools & permissions');
+    await userEvent.click(await screen.findByRole('radio', { name: 'Auto-approve reads' }));
     await waitFor(() => expect(mocks.saveRememberedTools).toHaveBeenLastCalledWith({ sources: [], tools: [], accessMode: 'autoApprove' }));
     await userEvent.click(screen.getByRole('radio', { name: 'Full access' }));
     await waitFor(() => expect(mocks.saveRememberedTools).toHaveBeenLastCalledWith({ sources: [], tools: [], accessMode: 'fullAccess' }));
@@ -867,12 +1002,12 @@ describe('reference-style settings', () => {
     expect(screen.getByRole('combobox', { name: 'Permission mode' })).toHaveValue('fullAccess');
   });
 
-  it('keeps the previous permission mode when a General settings save fails', async () => {
+  it('keeps the previous permission mode when saving it fails', async () => {
     mocks.saveRememberedTools.mockRejectedValue(new Error('Could not write settings.'));
     render(<App />);
     await screen.findByRole('button', { name: 'Saved chat' });
-    await userEvent.click(screen.getByRole('button', { name: 'Open settings' }));
-    await userEvent.click(screen.getByRole('radio', { name: 'Ask for approval' }));
+    await openSettingsSection('Tools & permissions');
+    await userEvent.click(await screen.findByRole('radio', { name: 'Ask for approval' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Your tool selection was not saved: Could not write settings.');
     expect(screen.getByRole('radio', { name: 'Full access' })).toBeChecked();
   });
@@ -901,7 +1036,8 @@ describe('reference-style settings', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Settings: Appearance' }));
     await userEvent.click(screen.getByRole('button', { name: 'Ocean app color' }));
     await userEvent.click(screen.getByRole('tab', { name: 'Text & code' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Plex Serif' }));
+    await userEvent.click(screen.getByRole('combobox', { name: 'Chat font' }));
+    await userEvent.click(screen.getByRole('option', { name: 'IBM Plex Serif' }));
     fireEvent.change(screen.getByLabelText('Code size'), { target: { value: '16' } });
     await userEvent.click(screen.getByRole('tab', { name: 'Layout & motion' }));
     await userEvent.click(screen.getByRole('button', { name: 'Compact' }));

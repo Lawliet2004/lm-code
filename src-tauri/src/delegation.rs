@@ -304,7 +304,7 @@ fn resolve(
         parent.access
     };
     let config = load_config(store, Some(&state.vault))?;
-    let project = crate::workspace_ui::project_at_path(store, &parent.cwd.to_string_lossy())?;
+    let project = crate::workspace_ui::thread_project(store, &parent.conversation, &parent.cwd.to_string_lossy())?;
     let instance = config.instance(wanted).or_else(|| {
         let mut named = config
             .instances

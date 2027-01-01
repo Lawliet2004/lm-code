@@ -93,9 +93,11 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// `asked` hides the window because the person just chose that, whatever the settings say.
 #[tauri::command]
-pub fn hide_to_tray(app: AppHandle) -> Result<bool, String> {
-    if !crate::voice_agent::should_hide_to_tray(&app) {
+pub fn hide_to_tray(app: AppHandle, asked: Option<bool>) -> Result<bool, String> {
+    let ready = app.state::<AppState>().tray_ready.load(Ordering::SeqCst);
+    if !(asked == Some(true) && ready) && !crate::voice_agent::should_hide_to_tray(&app) {
         return Ok(false);
     }
     let window = app.get_webview_window("main").ok_or("Main window unavailable")?;
@@ -106,8 +108,25 @@ pub fn hide_to_tray(app: AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub fn finish_quit(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
+pub fn finish_quit(app: AppHandle, state: tauri::State<'_, AppState>, restart: Option<bool>) -> Result<(), String> {
     state.quitting.store(true, Ordering::SeqCst);
+    if restart == Some(true) {
+        // Otherwise the new one finds this one still here and leaves again.
+        tauri_plugin_single_instance::destroy(&app);
+        app.restart();
+    }
     app.exit(0);
     Ok(())
+}
+
+/// Closes the app the usual way, with its questions.
+#[tauri::command]
+pub fn quit_app(app: AppHandle) -> Result<(), String> {
+    app.emit_to("main", "lmcode://quit-requested", ()).map_err(|error| error.to_string())
+}
+
+/// Closes the app the usual way, with its questions, and starts it again.
+#[tauri::command]
+pub fn restart_app(app: AppHandle) -> Result<(), String> {
+    app.emit_to("main", "lmcode://quit-requested", true).map_err(|error| error.to_string())
 }

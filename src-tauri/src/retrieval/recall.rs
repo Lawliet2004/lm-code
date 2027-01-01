@@ -90,12 +90,7 @@ async fn vector(state: &AppState, draft: &str) -> Option<Vec<f32>> {
 const VECTORS: &str = "memory-vectors-v1.sqlite";
 fn open(data: &Path) -> Result<rusqlite::Connection> {
     let path = service::private_dir(data)?.join(VECTORS);
-    let db = rusqlite::Connection::open_with_flags(
-        path,
-        rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .map_err(err)?;
-    db.busy_timeout(Duration::from_secs(2)).map_err(err)?;
+    let db = super::index::connect(&path, rusqlite::OpenFlags::default())?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS vectors(hash TEXT PRIMARY KEY,
             vector BLOB NOT NULL CHECK(length(vector)=3072));",

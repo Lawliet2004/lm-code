@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { count, useCan, useLoad, useSession, when } from './api';
-import { Badge, Confirm, DataTable, FormDialog, Load, PageHead, Panel, Problem, type Values } from './ui';
+import { Badge, Confirm, DataTable, FormDialog, Load, PageHead, Panel, Hint, type Values } from './ui';
 
 interface Provider {
   id: string; name: string; api: string; baseUrl: string; hasCredential: boolean; enabled: boolean; timeoutSeconds: number;
@@ -39,7 +39,7 @@ export function Providers() {
   };
   return (
     <>
-      <PageHead title="AI Providers" note="The gateway sends requests to these services. Their credentials stay on the server and never reach a device.">
+      <PageHead title="AI providers" note="The gateway sends requests to these services. Their credentials stay on the server and never reach a device.">
         {manage && <button type="button" className="primary" onClick={() => setEdit({ api: 'openai', enabled: true, timeoutSeconds: 300, maxRetries: 1 })}>Add provider</button>}
       </PageHead>
       {result && <p role="status" className="ent-note">{result}</p>}
@@ -98,7 +98,7 @@ export function Models() {
       <PageHead title="Models" note="Names that clients of the gateway use. A policy can allow different models for each team.">
         {manage && <button type="button" className="primary" disabled={!providers.data?.length} onClick={() => setEdit({ enabled: true })}>Add model</button>}
       </PageHead>
-      {providers.data?.length === 0 && <Problem text="Add a provider first." />}
+      {providers.data?.length === 0 && <Hint>Add a provider first. Its models can be offered here.</Hint>}
       <Panel>
         <Load from={list}>{rows => (
           <DataTable label="Models" rows={rows} rowKey={row => row.id} search={row => row.name + row.providerName} empty="No model yet." columns={[

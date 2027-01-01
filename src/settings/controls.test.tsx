@@ -45,13 +45,13 @@ it('goes from a search straight to the control and marks it', async () => {
   await waitFor(() => expect(document.querySelector('[data-setting-found]')).toBeNull(), { timeout: 3000 });
 });
 
-it('opens the folded part of a page that holds the control', async () => {
+it('opens another page at the control', async () => {
   const user = userEvent.setup();
   render(<Settings />);
   await user.type(screen.getByRole('searchbox', { name: 'Search settings' }), 'temperature{Enter}');
-  const field = await screen.findByLabelText('Temperature');
+  const field = await screen.findByRole('spinbutton', { name: 'Temperature' });
   await waitFor(() => expect(field).toHaveFocus());
-  expect(field.closest('.projects-row')).toHaveAttribute('data-setting-found');
+  expect(field.closest('.preference-row')).toHaveAttribute('data-setting-found');
 });
 
 it('opens a tab and a fold to reach a control', async () => {
@@ -68,7 +68,7 @@ it('opens a tab and a fold to reach a control', async () => {
 });
 
 it('ranks names above keywords and lets a page name win', async () => {
-  expect(matchControls('model')[0].label).toBe('New thread model');
+  expect(matchControls('model')[0].label).toBe('Default agent and model');
   expect(matchControls('font size').map(item => item.label)).toEqual(['Code size', 'Text size']);
   expect(matchControls('  ')).toEqual([]);
   const user = userEvent.setup();
@@ -83,7 +83,7 @@ it('only lists controls that a settings page really has', () => {
     .map(name => readFileSync(join(folder, name), 'utf8'))).join('\n').replace(/&amp;/g, '&');
   const missing = SETTINGS_CONTROLS.filter(control => {
     const text = (control.text ?? control.label).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return !getSettingsNavItem(control.page) || !new RegExp(`>\\s*${text}\\s*[<{]`).test(sources);
+    return !getSettingsNavItem(control.page) || !new RegExp(`>\\s*${text}\\s*[<{]|title="${text}"`).test(sources);
   });
   expect(missing.map(control => control.label)).toEqual([]);
 });

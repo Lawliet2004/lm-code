@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowRight, ExternalLink, FolderGit2, MessageSquare, Plus, Search } from 'lucide-react';
+import { ArrowRight, ExternalLink, FolderGit2, MessageSquare, Plus, Search, X } from 'lucide-react';
 import { api, errorMessage, nativeAvailable } from '../lib/api';
 import { formatRelativeTime } from '../lib/relativeTime';
 import { isPlainPrimaryClick } from '../lib/sidebarLinks';
 import { useSidebarRouter } from '../lib/sidebarContext';
-import type { GitHubListItem, GitHubListPage, GitReview, Project } from '../lib/types';
+import type { ChangeTemplate, GitHubListItem, GitHubListPage, GitReview, Project } from '../lib/types';
 import { useAutoSync } from '../lib/gitSync';
 import { capital, GITHUB, hostAction, itemName, numberFromUrl, pullWord, useHostInfo } from '../lib/repositoryHost';
-import { IssueSource, readIssueSource, saveIssueSource } from './IssueSource';
+import { readIssueSource, saveIssueSource } from '../lib/issueSource';
+import { IssueSource } from './IssueSource';
 import { GitHubAccount } from './GitHubAccount';
 import { Avatar, CheckMark, Label, SyncStatus } from './GitHubParts';
 import { IssueDetail, itemState, PullRequestDetail, StateIcon } from './GitHubDetail';
+import { openPulls } from './PullStack';
+import { below } from '../lib/pullStack';
+import { DraftText } from './DraftText';
+import { OptionSelect } from './ui/OptionSelect';
 import './GitHub.css';
 
 const REVIEW: Record<string, { text: string; tone: string }> = {
@@ -44,10 +49,54 @@ function CreateForm({ pulls, root, tracker, word, onClose, onCreated }: { pulls:
   const [draft, setDraft] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [labels, setLabels] = useState<string[]>([]);
+  const [templates, setTemplates] = useState<ChangeTemplate[]>([]);
+  const [template, setTemplate] = useState(-1);
+  const written = useRef({ title: '', body: '' });
+  written.current = { title, body };
+  /** Takes over a template, unless that would replace what the person wrote. */
+  const use = useCallback((list: ChangeTemplate[], index: number) => {
+    const chosen = list[index] as ChangeTemplate | undefined;
+    const own = written.current.body.trim() && !list.some((item) => item.body.trim() === written.current.body.trim());
+    setTemplate(index);
+    if (!own) setBody(chosen?.body ?? '');
+    if (chosen?.title && !written.current.title.trim()) setTitle(chosen.title);
+    setLabels(chosen?.labels ?? []);
+  }, []);
+  useEffect(() => {
+    // Issues of a connected tracker have nothing to do with the files in the repository.
+    if (tracker) return;
+    let active = true;
+    api.workspaceGitAction<{ templates?: ChangeTemplate[] }>(root, { action: 'templates', pulls }).then((reply) => {
+      const list = reply?.templates ?? [];
+      if (!active || !list.length) return;
+      setTemplates(list);
+      // Several kinds of issues need a choice. A pull request usually has one form.
+      if (pulls || list.length === 1) use(list, Math.max(0, list.findIndex((item) => item.name === 'Default')));
+    }).catch(() => { /* A form without a template works as well. */ });
+    return () => { active = false; };
+  }, [pulls, root, tracker, use]);
   useEffect(() => {
     if (!pulls) return;
     let active = true;
     api.workspaceGit(undefined, root).then((value) => { if (active) setGit(value); }).catch((e) => { if (active) setError(errorMessage(e)); });
+    return () => { active = false; };
+  }, [pulls, root]);
+  const [under, setUnder] = useState<GitHubListItem>();
+  const baseChosen = useRef(false);
+  useEffect(() => {
+    if (!pulls) return;
+    let active = true;
+    // A branch started from another open pull request goes on top of that one.
+    void (async () => {
+      const open = (await openPulls(root)).filter((item) => item.headRefName && !item.isCrossRepository);
+      if (!open.length) return;
+      const { branch } = await api.workspaceGitAction<{ branch?: string | null }>(root, { action: 'stackBase', branches: open.map((item) => item.headRefName!) });
+      const found = open.find((item) => item.headRefName === branch);
+      if (!active || !found) return;
+      setUnder(found);
+      if (!baseChosen.current) setBase(found.headRefName!);
+    })().catch(() => { /* The default branch is still right. */ });
     return () => { active = false; };
   }, [pulls, root]);
   const uncommitted = git?.files?.length ?? 0;
@@ -59,7 +108,7 @@ function CreateForm({ pulls, root, tracker, word, onClose, onCreated }: { pulls:
         root,
         pulls
           ? { action: 'ghPullRequestCreate', title: title.trim(), body, base: base || undefined, draft }
-          : { action: 'ghIssueCreate', title: title.trim(), body },
+          : { action: 'ghIssueCreate', title: title.trim(), body, ...(labels.length && { labels }) },
         tracker,
       );
       onCreated(numberFromUrl(url));
@@ -73,18 +122,31 @@ function CreateForm({ pulls, root, tracker, word, onClose, onCreated }: { pulls:
       {pulls && (
         <div className="gh-create-branches">
           <span>From <code>{git?.branch || '…'}</code> into</span>
-          <select aria-label="Base branch" value={base} onChange={(e) => setBase(e.target.value)}>
+          <OptionSelect label="Base branch" value={base} onChange={(next) => { baseChosen.current = true; setBase(next); }}>
             <option value="">Default branch</option>
-            {git?.branches.filter((name) => name !== git.branch).map((name) => <option key={name}>{name}</option>)}
-          </select>
+            {[...new Set([...(git?.branches ?? []), ...(under ? [under.headRefName!] : [])])].filter((name) => name !== git?.branch).map((name) => <option key={name}>{name}</option>)}
+          </OptionSelect>
+          {under && base === under.headRefName && <span className="gh-muted">On top of #{under.number}</span>}
           <label><input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} /> Draft</label>
         </div>
       )}
+      {templates.length > (pulls ? 1 : 0) && <div className="gh-create-branches">
+        <span>Template</span>
+        <OptionSelect label="Template" value={String(template)} onChange={(next) => use(templates, Number(next))}>
+          <option value="-1">None</option>
+          {templates.map((item, index) => <option key={index} value={String(index)}>{item.name}</option>)}
+        </OptionSelect>
+        {templates[template]?.about && <small className="gh-muted">{templates[template].about}</small>}
+      </div>}
       <input aria-label="Title" placeholder="Title" maxLength={256} autoFocus value={title} onChange={(e) => setTitle(e.target.value)} />
-      <textarea aria-label="Description" placeholder="Description (Markdown)" rows={5} value={body} onChange={(e) => setBody(e.target.value)} />
+      <textarea aria-label="Description" placeholder="Description (Markdown)" rows={templates[template] ? 12 : 5} value={body} onChange={(e) => setBody(e.target.value)} />
+      {!pulls && labels.length > 0 && <div className="gh-labels" aria-label="Labels">{labels.map((name) => <Label key={name} label={{ name }}><button type="button" aria-label={`Leave out the label ${name}`} onClick={() => setLabels(labels.filter((other) => other !== name))}><X size={11} /></button></Label>)}</div>}
       {uncommitted > 0 && <p className="gh-muted">{uncommitted} uncommitted {uncommitted === 1 ? 'file is' : 'files are'} not part of this {word}.</p>}
       {error && <p role="alert" className="error-banner">{error}</p>}
       <div className="gh-create-actions">
+        {pulls && <DraftText kind="pull" root={root} base={base || undefined} template={templates[template]?.body}
+          hint={[title, body.trim() === templates[template]?.body.trim() ? '' : body].filter(Boolean).join('\n\n')} disabled={busy || !git?.branch} onError={setError}
+          onDraft={(text) => { setError(''); setTitle(text.title); setBody(text.body); }} />}
         <button type="button" className="secondary" onClick={onClose}>Cancel</button>
         <button className="primary" disabled={busy || !title.trim() || (pulls && !git?.branch)}>
           {busy ? 'Creating…' : pulls ? 'Push branch and create' : 'Create issue'}
@@ -102,6 +164,7 @@ export function GitHubSettings({
   projects,
   onStartInChat,
   onOpenAccounts,
+  onRunCommand,
 }: {
   pulls: boolean;
   root?: string;
@@ -112,6 +175,8 @@ export function GitHubSettings({
   onStartInChat?: (prompt: string) => void;
   /** Opens the page where accounts are connected and a project is published. */
   onOpenAccounts?: () => void;
+  /** Opens the terminal with this command. */
+  onRunCommand?: (command: string) => void;
 }) {
   const sidebar = useSidebarRouter();
   const [path, setPath] = useState(root || projects[0]?.path);
@@ -220,19 +285,22 @@ export function GitHubSettings({
   // An empty preview proves nothing: the match may be on a page not loaded yet.
   const visible = settled ? list.items : preview?.length ? preview : undefined;
 
+  // The two problems with `gh` a person can solve here have a page of their own.
+  const needs = service.kind !== 'github' || tracker || !error ? undefined : /gh\) is not installed/.test(error) ? 'install' as const : /gh auth login|GH_TOKEN|not logged in/i.test(error) ? 'signIn' as const : undefined;
+
   if (selected && path) {
     const Detail = pulls ? PullRequestDetail : IssueDetail;
     return (
       <div className="settings-page github-page">
         <Detail host={service} tracker={tracker} conversation={path === chatRoot ? conversation : null} key={path + tracker + selected} root={path} number={selected} onBack={() => setSelected(undefined)} onChanged={() => void load()}
-          onStartInChat={path === chatRoot ? onStartInChat : undefined} />
+          onStartInChat={path === chatRoot ? onStartInChat : undefined} onOpen={setSelected} />
       </div>
     );
   }
 
   return (
     <div className="settings-page github-page">
-      <div className="page-heading gh-heading">
+      <div className="page-heading page-heading-row gh-heading">
         <div>
           <h1>{title}</h1>
           {(connected || list?.repo) && <p className="gh-repo"><FolderGit2 size={13} aria-hidden="true" /> {connected ? `${connected.name} (${connected.key})` : list?.repo?.nameWithOwner}{service.kind !== 'github' && ` · ${service.label}`}</p>}
@@ -268,10 +336,10 @@ export function GitHubSettings({
               <input type="search" aria-label={'Search ' + title.toLowerCase()} placeholder={`Search all ${title.toLowerCase()}`}
                 maxLength={150} value={query} onChange={(e) => setQuery(e.target.value)} />
             </label>
-            <select aria-label="Project" value={path} onChange={(e) => { setPath(e.target.value); setChosen(readIssueSource(e.target.value)); setLabel(''); setCreating(false); }}>
+            <OptionSelect label="Project" value={path} onChange={(next) => { setPath(next); setChosen(readIssueSource(next)); setLabel(''); setCreating(false); }}>
               {root && !projects.some((p) => p.path === root) && <option value={root}>{root.split(/[\\/]/).filter(Boolean).pop()}</option>}
               {projects.map((p) => <option key={p.id} value={p.path}>{p.name}</option>)}
-            </select>
+            </OptionSelect>
             {!pulls && <IssueSource key={path} root={path} info={info} value={tracker} onOpenAccounts={onOpenAccounts}
               onChange={(id) => { saveIssueSource(path, id); setChosen(id); setLabel(''); setCreating(false); }} />}
           </div>
@@ -301,19 +369,29 @@ export function GitHubSettings({
                 ))}
               </div>
               <div className="gh-filters">
-                <select aria-label="Filter by label" value={label} onChange={(e) => setLabel(e.target.value)}>
+                <OptionSelect label="Filter by label" value={label} onChange={setLabel}>
                   <option value="">All labels</option>
                   {labels.map((name) => <option key={name}>{name}</option>)}
-                </select>
-                <select aria-label="Sort" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
+                </OptionSelect>
+                <OptionSelect label="Sort" value={sort} onChange={(next) => setSort(next as Sort)}>
                   <option value="updated">Recently updated</option>
                   <option value="newest">Newest</option>
                   <option value="oldest">Oldest</option>
-                </select>
+                </OptionSelect>
               </div>
             </div>
-            {error && <p role="alert" className="error-banner">{error}</p>}
-            {!visible ? (
+            {error && !needs && <p role="alert" className="error-banner">{error}</p>}
+            {needs ? (
+              <div className="gh-empty" role="alert">
+                <StateIcon pull={pulls} state="open" size={26} />
+                <strong>{needs === 'install' ? 'The GitHub CLI is missing' : 'Sign in to GitHub'}</strong>
+                <span>{needs === 'install' ? `LM Code reads ${title.toLowerCase()} with GitHub’s own program, gh.` : `LM Code reads ${title.toLowerCase()} with the GitHub CLI. Sign in once, and it keeps the sign-in itself.`}</span>
+                <span className="gh-empty-actions">
+                  {needs === 'install' ? <button type="button" className="primary" onClick={() => (sidebar ? sidebar.openLink('https://cli.github.com', { title: 'GitHub CLI' }) : void api.openExternal('https://cli.github.com'))}>Get the GitHub CLI</button>
+                    : onRunCommand && <button type="button" className="primary" onClick={() => onRunCommand('gh auth login --web')}>Sign in in the terminal</button>}
+                  <button type="button" className="secondary" disabled={syncing} onClick={() => void load()}>{syncing ? 'Checking…' : 'Check again'}</button></span>
+              </div>
+            ) : !visible ? (
               !error && <div role="status" className="gh-skeleton"><span className="sr-only">Loading from {service.label}…</span><i /><i /><i /><i /></div>
             ) : !visible.length ? (
               <div className="gh-empty">
@@ -324,6 +402,7 @@ export function GitHubSettings({
             ) : (
               <ul className="gh-list">
                 {visible.map((item) => {
+                  const under = pulls ? below(list?.items ?? [], item) : undefined;
                   const url = /^https:\/\//i.test(item.url) ? item.url : undefined;
                   const review = item.reviewDecision ? REVIEW[item.reviewDecision] : undefined;
                   return (
@@ -340,6 +419,7 @@ export function GitHubSettings({
                             {item.status && <span>{item.status}</span>}
                             {item.author?.login && <span className="gh-person"><Avatar login={item.author.login} size={16} /> {item.author.login}</span>}
                             <span>{formatRelativeTime(Date.parse(item.updatedAt))}</span>
+                            {under && <span>on top of #{under.number}</span>}
                             {item.headRefName && <code className="gh-branch">{item.headRefName}{item.baseRefName && <><ArrowRight size={11} aria-label="into" />{item.baseRefName}</>}</code>}
                           </span>
                         </span>

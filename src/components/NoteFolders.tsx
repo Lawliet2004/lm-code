@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, errorMessage, type NoteFolder, type NoteHit, type NoteLink } from '../lib/api';
+import { Switch } from './ui/Fields';
 import './semantic-search.css';
 
 function state({ progress: { stage, notice, stats } }: NoteFolder) {
@@ -76,8 +77,7 @@ export function NoteFolders({ root }: { root: string }) {
           <button disabled={busy} onClick={() => void act(folder, 'refresh')}>Refresh</button>
           <button disabled={busy} onClick={() => void act(folder, folder.paused ? 'resume' : 'pause')}>{folder.paused ? 'Resume' : 'Pause'}</button>
           <button disabled={busy} onClick={() => setRemoving(folder.id)}>Disconnect</button>
-          <label><input type="checkbox" checked={folder.exports} disabled={busy}
-            onChange={e => void act(folder, e.target.checked ? 'allowExports' : 'blockExports')} /> Allow exports from memory</label>
+          <label className="memory-retired"><Switch label={`Allow exports to ${folder.label}`} checked={folder.exports} disabled={busy} onChange={on => void act(folder, on ? 'allowExports' : 'blockExports')} /> Allow exports from memory</label>
         </div>
         <form className="semantic-actions" onSubmit={event => {
           event.preventDefault();

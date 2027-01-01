@@ -341,7 +341,9 @@ async fn stopped(cancel: &mut watch::Receiver<bool>) {
     }
 }
 
-static LIST: LazyLock<tokio::sync::Mutex<Option<(Instant, Arc<Vec<Agent>>)>>> = LazyLock::new(Default::default);
+/// The registry and when it was read.
+type Known = Option<(Instant, Arc<Vec<Agent>>)>;
+static LIST: LazyLock<tokio::sync::Mutex<Known>> = LazyLock::new(Default::default);
 
 async fn agents(state: &AppState, cancel: &mut watch::Receiver<bool>) -> Result<Arc<Vec<Agent>>, String> {
     if state.database()?.setting::<bool>("offline_mode")? {

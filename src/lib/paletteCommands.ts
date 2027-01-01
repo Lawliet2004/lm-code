@@ -3,6 +3,7 @@ import type { SavedBookmark } from './bookmarks';
 import type { Conversation, Project, TaskMeta, WorkspaceIndex } from './types';
 import { conversationProjectId } from './projects';
 import { historyTitle } from './threadTitle';
+import { labelFor } from './keybindings';
 
 export interface PaletteCommand {
   id: string;
@@ -53,6 +54,8 @@ export interface PaletteState {
   activeId: string | null;
   scope: string | null;
   hasPrompt: boolean;
+  /** The composer has text. */
+  hasDraft: boolean;
   hasReply: boolean;
   onChatPage: boolean;
   native: boolean;
@@ -80,6 +83,7 @@ export interface PaletteState {
 export interface PaletteActions {
   togglePlan(): void;
   handoff(): void;
+  copyPromptLink(): void;
   reviewLatestTurn(): void;
   privateValue(): void;
   addReference(id: string, title: string): void;
@@ -93,6 +97,9 @@ export interface PaletteActions {
   openBookmark(conversationId: string, messageId: string): void;
   browseBookmarks(): void;
   exportThread(kind?: 'bookmarks' | 'project'): void;
+  moveThread(): void;
+  shareWithGuest(): void;
+  openThreadFile(): void;
   renameThread(): void;
   trashThread(): void;
   search(): void;
@@ -142,13 +149,15 @@ export function paletteCommands(state: PaletteState, act: PaletteActions): Palet
     { id: 'plan', label: state.planMode ? 'Turn off plan before acting' : 'Plan before acting', category: 'Action', disabled: reason(busy), run: act.togglePlan },
     { id: 'agent-handoff', label: 'Prepare agent handoff in draft', category: 'Action', keywords: 'transfer switch agents context continue',
       disabled: reason(noThread, busy, [!state.hasPrompt && !state.hasReply, 'This thread has no messages yet']), run: act.handoff },
+    { id: 'prompt-link', label: 'Copy the message as a prompt link', category: 'Action', keywords: 'share url address composer draft',
+      disabled: reason([!state.hasDraft, 'Write a message first']), run: act.copyPromptLink },
     { id: 'review-latest-turn', label: 'Review what the latest turn changed', category: 'View', keywords: 'diff checkout shell files interrupted',
       disabled: reason(noThread, busy, [!state.hasPrompt, 'This thread has no messages yet']), run: act.reviewLatestTurn },
     { id: 'private-value', label: 'Give commands a private value…', category: 'Action', keywords: 'secret credential token password key environment',
       disabled: reason(noThread, [state.connectedAgent, AGENT]), run: act.privateValue },
     { id: 'operations', label: 'View operations and diagnostics', category: 'View', keywords: 'agents terminals queues approvals background tasks', run: () => act.openPage('diagnostics') },
-    { id: 'new', label: 'New thread', category: 'Action', keywords: 'chat conversation start', shortcut: 'Ctrl+N', disabled: reason(navigation), run: act.newThread },
-    { id: 'find', label: 'Find in thread', category: 'View', keywords: 'search messages text current conversation chat', shortcut: 'Ctrl+F',
+    { id: 'new', label: 'New thread', category: 'Action', keywords: 'chat conversation start', shortcut: labelFor('thread.new'), disabled: reason(navigation), run: act.newThread },
+    { id: 'find', label: 'Find in thread', category: 'View', keywords: 'search messages text current conversation chat', shortcut: labelFor('thread.find'),
       disabled: reason(noThread, [state.loading, 'Wait for the thread to open']), run: act.find },
     { id: 'project-tools', label: 'Use current tools for new threads in this project', category: 'Project',
       disabled: reason([!scope, NO_PROJECT], [state.connectedAgent, AGENT], busy), run: act.saveProjectTools },
@@ -169,20 +178,23 @@ export function paletteCommands(state: PaletteState, act: PaletteActions): Palet
     { id: 'export-project', label: 'Export project threads and tool history…', category: 'Project',
       disabled: reason([!scope, NO_PROJECT], [state.globalBusy, state.anyGenerating ? 'Wait for running responses to finish' : busy[1]]), run: () => act.exportThread('project') },
     { id: 'export-chat', label: 'Save a copy…', category: 'Action', keywords: 'export save thread conversation chat download', disabled: reason(noThread, busy), run: () => act.exportThread() },
+    { id: 'guest-link', label: 'Share this thread with a guest…', category: 'Action', keywords: 'link invite collaborate show person', disabled: reason(noThread, [!state.native, NOT_NATIVE], [state.threadWindow, 'Use the main window']), run: act.shareWithGuest },
+    { id: 'move-thread', label: 'Continue this thread on another computer…', category: 'Action', keywords: 'save file transfer move laptop machine code', disabled: reason(noThread, [!state.native, NOT_NATIVE], busy), run: act.moveThread },
+    { id: 'open-thread-file', label: 'Open a thread from another computer…', category: 'Action', keywords: 'import file transfer lmthread', disabled: reason([!state.native, NOT_NATIVE], [state.threadWindow, 'Use the main window']), run: act.openThreadFile },
     { id: 'rename-chat', label: 'Rename thread', category: 'Action', keywords: 'edit title conversation chat task', disabled: reason(noThread, busy), run: act.renameThread },
     { id: 'delete-chat', label: 'Move thread to Trash', category: 'Action', keywords: 'remove delete conversation chat task',
       disabled: reason(noThread, [!state.onChatPage, 'Go back to the thread first'], busy), run: act.trashThread },
-    { id: 'search', label: 'Search threads', category: 'Action', keywords: 'find messages conversations chats', shortcut: 'Ctrl+K', run: act.search },
-    { id: 'sidebar', label: 'Toggle sidebar', category: 'View', shortcut: 'Ctrl+B', run: act.toggleSidebar },
-    { id: 'thread-details', label: 'Toggle thread details', category: 'View', shortcut: 'Ctrl+Shift+B', run: act.toggleDetails },
-    { id: 'open-external-editor', label: state.editorName ? `Open workspace in ${state.editorName}` : 'Open workspace in Files', category: 'Action', shortcut: 'Ctrl+O',
+    { id: 'search', label: 'Search threads', category: 'Action', keywords: 'find messages conversations chats', shortcut: labelFor('threads.search'), run: act.search },
+    { id: 'sidebar', label: 'Toggle sidebar', category: 'View', shortcut: labelFor('sidebar.toggle'), run: act.toggleSidebar },
+    { id: 'thread-details', label: 'Toggle thread details', category: 'View', shortcut: labelFor('details.toggle'), run: act.toggleDetails },
+    { id: 'open-external-editor', label: state.editorName ? `Open workspace in ${state.editorName}` : 'Open workspace in Files', category: 'Action', shortcut: labelFor('editor.open'),
       disabled: reason(notNative, [!state.projectPath, NO_PROJECT]), run: act.openEditor },
     { id: 'clone', label: 'Clone repository…', category: 'Project', keywords: 'git github gitlab bitbucket azure url copy download new project',
       disabled: reason(notNative, [state.threadWindow, 'Only in the main window'], navigation), run: act.cloneRepository },
-    { id: 'side-chat', label: 'Open side chat', category: 'View', shortcut: 'Ctrl+Shift+S', run: act.openSideChat },
-    { id: 'media', label: 'Open project media', category: 'View', shortcut: 'Ctrl+Shift+M', keywords: 'pictures images videos sound audio library gallery',
+    { id: 'side-chat', label: 'Open side chat', category: 'View', shortcut: labelFor('panel.sidechat'), run: act.openSideChat },
+    { id: 'media', label: 'Open project media', category: 'View', shortcut: labelFor('panel.media'), keywords: 'pictures images videos sound audio library gallery',
       disabled: reason([!state.projectPath, NO_PROJECT]), run: act.openMedia },
-    { id: 'voice-toggle', label: 'Toggle Live Voice', category: 'Action', shortcut: 'Alt+Shift+V', disabled: reason(notNative), run: act.toggleVoice },
+    { id: 'voice-toggle', label: 'Toggle Live Voice', category: 'Action', shortcut: labelFor('voice.toggle'), disabled: reason(notNative), run: act.toggleVoice },
     ...threads.map((thread, index) => ({
       id: `conv-${thread.id}`, label: historyTitle(thread.title), category: workspace.tasks[thread.id]?.archived ? 'Archived' : 'Thread', detail: projectName(thread.id),
       keywords: 'thread conversation chat switch open', disabled: reason(navigation), searchOnly: index >= RECENT_THREADS, run: () => act.openThread(thread.id),
@@ -198,12 +210,12 @@ export function paletteCommands(state: PaletteState, act: PaletteActions): Palet
     ...(state.managed ? [{ id: 'share-organization', label: 'Share with your organization…', category: 'Action', keywords: 'share thread conversation team colleagues',
       disabled: reason(noThread, busy), run: act.share }] : []),
     ...state.settings.map(item => ({ id: item.page, label: `Open ${item.label}`, category: 'Settings', keywords: item.keywords, run: () => act.openPage(item.page) })),
-    { id: 'zoom-in', label: 'Zoom in', category: 'View', shortcut: 'Ctrl++', keywords: 'zoom scale magnify', disabled: reason([!state.zoom.canZoomIn, 'Already at the largest size']), run: act.zoomIn },
-    { id: 'zoom-out', label: 'Zoom out', category: 'View', shortcut: 'Ctrl+-', keywords: 'zoom scale shrink', disabled: reason([!state.zoom.canZoomOut, 'Already at the smallest size']), run: act.zoomOut },
-    { id: 'zoom-reset', label: 'Reset zoom', category: 'View', shortcut: 'Ctrl+0', keywords: 'zoom 100% actual size', disabled: reason([state.zoom.isDefaultZoom, 'Already at 100%']), run: act.zoomReset },
+    { id: 'zoom-in', label: 'Zoom in', category: 'View', shortcut: labelFor('zoom.in'), keywords: 'zoom scale magnify', disabled: reason([!state.zoom.canZoomIn, 'Already at the largest size']), run: act.zoomIn },
+    { id: 'zoom-out', label: 'Zoom out', category: 'View', shortcut: labelFor('zoom.out'), keywords: 'zoom scale shrink', disabled: reason([!state.zoom.canZoomOut, 'Already at the smallest size']), run: act.zoomOut },
+    { id: 'zoom-reset', label: 'Reset zoom', category: 'View', shortcut: labelFor('zoom.reset'), keywords: 'zoom 100% actual size', disabled: reason([state.zoom.isDefaultZoom, 'Already at 100%']), run: act.zoomReset },
     { id: 'thread-window', label: 'Open thread in a new window', category: 'View', keywords: 'separate detach pop out second',
       disabled: reason(notNative, noThread, busy), run: act.openWindow },
-    { id: 'theme', label: `Use ${state.dark ? 'light' : 'dark'} theme`, category: 'View', run: act.toggleTheme },
+    { id: 'theme', label: `Use ${state.dark ? 'light' : 'dark'} theme`, category: 'View', shortcut: labelFor('theme.toggle'), run: act.toggleTheme },
   ];
   return state.threadWindow
     ? commands.filter(item => !/^(sidebar$|voice-toggle$|thread-window$|project-|proj-)/.test(item.id)) : commands;

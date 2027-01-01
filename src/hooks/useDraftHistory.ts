@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, type KeyboardEvent } from 'react';
+import { undoWaits } from '../lib/threadMoves';
 
 type Snapshot = { value: string; start: number; end: number };
 const snapshot = (input: HTMLTextAreaElement): Snapshot => ({
@@ -56,6 +57,8 @@ export function useDraftHistory(owner: string, value: string, change: (value: st
     const key = event.key.toLowerCase();
     if (key !== 'z' && key !== 'y') return false;
     const forward = event.shiftKey || key === 'y';
+    // A thread was just moved and nothing was typed since: the shortcut means that.
+    if (!forward && undoWaits()) return false;
     const entry = (forward ? redo : undo).current.pop();
     event.preventDefault();
     if (entry) {

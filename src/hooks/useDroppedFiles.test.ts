@@ -8,7 +8,7 @@ vi.mock('./useNativeFileDrop', () => ({ useNativeFileDrop: (handler: typeof mock
 import { useDroppedFiles } from './useDroppedFiles';
 
 const actions = () => ({ draft: () => '', updateRun: vi.fn(), showChat: vi.fn(), setAttachmentDrafts: vi.fn(), setWorkspaceIndex: vi.fn(), rememberLastProject: vi.fn(),
-  touchProject: vi.fn(), openProject: vi.fn(), useWorkspaceTools: vi.fn(), attachContext: vi.fn() });
+  touchProject: vi.fn(), openProject: vi.fn(), useWorkspaceTools: vi.fn(), openThreadFile: vi.fn(), attachContext: vi.fn() });
 beforeEach(() => mocks.readDroppedPaths.mockReset());
 const drop = async (items: DroppedPathItem[], more: Partial<ReturnType<typeof actions>> = {}) => {
   const given = { ...actions(), ...more };
@@ -25,6 +25,12 @@ it('names a long recording in the draft instead of refusing it', async () => {
   expect(given.setAttachmentDrafts).not.toHaveBeenCalled();
   expect(given.updateRun).toHaveBeenCalledWith('s', { error: '', notice: 'Added the path of final.mp4 to your draft.' });
   expect(given.showChat).toHaveBeenCalled();
+});
+
+it('opens a thread from another computer instead of attaching its file', async () => {
+  const given = await drop([{ kind: 'error', path: '/v/Fix login.lmthread', name: 'Fix login.lmthread', message: 'Not text.' }]);
+  expect(given.openThreadFile).toHaveBeenCalledWith('/v/Fix login.lmthread');
+  expect(mocks.readDroppedPaths).not.toHaveBeenCalled();
 });
 
 it('keeps small pictures as attachments beside it, and passes a problem on', async () => {

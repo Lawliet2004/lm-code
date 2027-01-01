@@ -49,3 +49,16 @@ An issue keeps its own name (`ENG-123`) and its team's statuses. Descriptions wi
 GitHub answers through `gh` (`workspace_ui/github.rs`). Every other service is in `src-tauri/src/workspace_ui/forge/`: one file per service, which returns the same JSON as GitHub, so there is one interface for all. `capabilities` in `forge/mod.rs` says what a service can do. The interface reads it with `useHostInfo` (`src/lib/repositoryHost.ts`) and calls `hostAction`. Do not check for a host by name in a component when an ability says the same.
 
 To add a service: add a `Kind`, a file that implements `Forge`, its row in `capabilities`, its form, and tests with recorded answers in `forge/tests.rs`.
+
+## Stacked pull requests
+
+Pull requests that go into each other's branches are shown as one stack, on every host. LM Code
+reads this from the branch names of the open pull requests and leaves out branches of forks.
+
+- The page of a pull request shows all layers and says which one to merge first.
+- A new pull request from a branch that was started on another open one goes into that branch.
+  You can choose another base before creating it.
+- After a merge, LM Code offers to point the next layer at the branch below.
+- The base branch can be changed on GitHub, GitLab and Forgejo or Gitea.
+
+LM Code does not rebase the branches of a stack.

@@ -6,9 +6,11 @@ import { errorMessage } from '../lib/api';
 import type { ToolApproval } from '../lib/types';
 import { MarkdownView } from './MarkdownView';
 import { Parameters } from './Parameters';
+import { suggestRule, type RuleSuggestion } from '../lib/ruleSuggestion';
 import { approvalPreview, type ProposedChange } from '../lib/approvalPreview';
 import { changeWords } from '../lib/fileChange';
 import { languageFromPath } from '../lib/highlight';
+import { OptionSelect } from './ui/OptionSelect';
 
 export { PermissionSelector } from './PermissionSelector';
 
@@ -100,19 +102,19 @@ function McpInputDialog({ request, sessionLabel, onResolve }: { request: ToolApp
       {fields.map(field => <div key={field.name} className="mcp-form-field">
         {field.kind === 'boolean' ? (
           <label>{label(field)}{field.required ? ' *' : ''}
-            <select aria-label={label(field)} value={values[field.name] === true ? 'yes' : values[field.name] === false ? 'no' : ''} disabled={busy}
-              onChange={event => set(field.name, event.target.value === '' ? undefined : event.target.value === 'yes')}>
+            <OptionSelect label={label(field)} value={values[field.name] === true ? 'yes' : values[field.name] === false ? 'no' : ''} disabled={busy}
+              onChange={next => set(field.name, next === '' ? undefined : next === 'yes')}>
               <option value="">{field.required ? 'Choose…' : 'Unanswered'}{typeof field.default === 'boolean' ? ` (default: ${field.default ? 'yes' : 'no'})` : ''}</option>
               <option value="yes">Yes</option>
               <option value="no">No</option>
-            </select>
+            </OptionSelect>
           </label>
         ) : field.kind === 'select' ? (
           <label>{label(field)}{field.required ? ' *' : ''}
-            <select aria-label={label(field)} value={typeof values[field.name] === 'string' ? values[field.name] as string : ''} disabled={busy} onChange={event => set(field.name, event.target.value === '' ? undefined : event.target.value)}>
+            <OptionSelect label={label(field)} value={typeof values[field.name] === 'string' ? values[field.name] as string : ''} disabled={busy} onChange={next => set(field.name, next === '' ? undefined : next)}>
               <option value="">Choose…{typeof field.default === 'string' ? ` (default: ${field.default})` : ''}</option>
               {field.options?.map(option => <option key={option.value} value={option.value}>{option.label || option.value}</option>)}
-            </select>
+            </OptionSelect>
           </label>
         ) : field.kind === 'multi' ? (
           <fieldset>
@@ -156,7 +158,7 @@ function ChangePreview({ change, named }: { change: ProposedChange; named: boole
   </section>;
 }
 
-export function ApprovalDialog({ root, fromAgent, request, sessionLabel, onResolve, onResolveAskUser, onResolveMcpInput }: { root?: string; fromAgent?: boolean; request: ToolApproval; sessionLabel?: string; onResolve: (allow: boolean) => Promise<void>; onResolveAskUser?: (choice: string | null) => Promise<void>; onResolveMcpInput?: (action: 'accept' | 'decline' | 'cancel', content?: Record<string, unknown>) => Promise<void> }) {
+export function ApprovalDialog({ root, fromAgent, request, sessionLabel, onMakeRule, onResolve, onResolveAskUser, onResolveMcpInput }: { root?: string; fromAgent?: boolean; request: ToolApproval; sessionLabel?: string; /** Opens the rules page with a rule for this. Nothing is saved here. */ onMakeRule?: (suggestion: RuleSuggestion) => void; onResolve: (allow: boolean) => Promise<void>; onResolveAskUser?: (choice: string | null) => Promise<void>; onResolveMcpInput?: (action: 'accept' | 'decline' | 'cancel', content?: Record<string, unknown>) => Promise<void> }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -243,6 +245,7 @@ export function ApprovalDialog({ root, fromAgent, request, sessionLabel, onResol
     </dialog>;
   }
   const preview = approvalPreview(request, { root, fromAgent });
+  const suggestion = onMakeRule ? suggestRule(request, { root, fromAgent }) : null;
   return <dialog ref={dialog} tabIndex={-1} className="tool-approval" aria-labelledby="approval-title" onCancel={event => { event.preventDefault(); if (!busy) void resolve(false); }}>
     <h2 id="approval-title">{preview.title}</h2>
     {sessionLabel && <p className="approval-session">Thread: {sessionLabel}{request.subagentLabel && ` · Subagent: ${request.subagentLabel}`}</p>}
@@ -266,6 +269,6 @@ export function ApprovalDialog({ root, fromAgent, request, sessionLabel, onResol
       <pre className="approval-arguments">{JSON.stringify(request.arguments, null, 2)}</pre>
     </details>
     {error && <p role="alert">{error}</p>}
-    <div className="connector-actions"><button type="button" className="secondary" disabled={busy} onClick={() => void resolve(false)}>Deny</button><button type="button" className="primary" disabled={busy} onClick={() => void resolve(true)}>Allow once</button></div>
+    <div className="connector-actions">{suggestion && <button type="button" className="approval-rule" disabled={busy} title="Opens Settings, where you decide what this rule covers" onClick={() => onMakeRule!(suggestion)}>Make a rule…</button>}<button type="button" className="secondary" disabled={busy} onClick={() => void resolve(false)}>Deny</button><button type="button" className="primary" disabled={busy} onClick={() => void resolve(true)}>Allow once</button></div>
   </dialog>;
 }

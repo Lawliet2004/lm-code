@@ -1,0 +1,6 @@
+.thread-worktree-place { display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 28px; font-size: 12px; }
+.thread-worktree-place > span { flex: 1; min-width: 0; color: var(--secondary); line-height: 1.4; }
+.thread-worktree .thread-details-inline-actions { flex-wrap: wrap; }
+.thread-worktree .thread-details-inline-actions > button { min-height: 28px; padding: 4px 10px; font-size: 12px; }
+.thread-worktree-note { margin: 2px 0 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.thread-worktree-note[role="alert"] { color: var(--error); }

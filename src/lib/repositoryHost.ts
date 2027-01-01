@@ -9,13 +9,16 @@ export const GITHUB: RepositoryHost = {
     issues: true, issueWrite: true, issueReactions: true, commentReactions: true, notPlanned: true,
     statuses: false, labels: true, assignees: true, singleAssignee: false,
     pulls: true, requestChanges: true, draft: true, reopen: true,
-    mergeMethods: ['squash', 'merge', 'rebase'], publish: true,
+    mergeMethods: ['squash', 'merge', 'rebase'], publish: true, lineComments: true, checkRuns: true, changeBase: true,
   },
 };
 
 const known = new Map<string, HostInfo>();
 const pending = new Map<string, Promise<HostInfo>>();
 const listeners = new Set<() => void>();
+
+/** The same answer for code outside a component. */
+export const hostInfo = async (root: string) => known.get(root) ?? ask(root);
 
 async function ask(root: string): Promise<HostInfo> {
   const running = pending.get(root);

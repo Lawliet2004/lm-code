@@ -62,6 +62,8 @@ export interface ProjectActionItem {
   name: string;
   command: string;
   shortcut?: string;
+  /** Also runs in every new worktree, before the agent starts. */
+  setup?: boolean;
 }
 
 export const PROJECT_ICON_TONES: readonly { id: ProjectIconTone; label: string }[] = [
@@ -298,6 +300,7 @@ export function loadProjectActions(workspacePath: string): ProjectActionItem[] {
         name: typeof item.name === 'string' ? item.name : '',
         command: typeof item.command === 'string' ? item.command : '',
         shortcut: typeof item.shortcut === 'string' && item.shortcut.trim() ? item.shortcut.trim() : undefined,
+        ...(item.setup === true && { setup: true }),
       }))
       .filter(item => item.name.trim() && item.command.trim());
   } catch {

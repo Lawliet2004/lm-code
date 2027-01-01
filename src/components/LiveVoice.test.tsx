@@ -1,3 +1,4 @@
+import { choose, chosen } from '../test/choose';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
@@ -84,7 +85,7 @@ it('stays inline, switches connectors, and surfaces missing Gemini credentials',
   expect(screen.queryByRole('dialog')).toBeNull();
   await screen.findByText('Start call');
   vi.mocked(invoke).mockRejectedValueOnce('Add a Gemini key');
-  fireEvent.change(screen.getByLabelText('Voice connector'), { target: { value: '' } });
+  choose('Voice connector', 'Gemini Live');
   expect(await screen.findByRole('alert')).toHaveTextContent('Add a Gemini key');
   expect(props.conversation).not.toHaveBeenCalled();
 });
@@ -108,8 +109,8 @@ it('negotiates SDP, falls back to PCM, filters stale events and releases capture
   );
   render(<LiveVoice {...props} />);
   await screen.findByText('Start call');
-  fireEvent.change(screen.getByLabelText('Voice'), { target: { value: 'b' } });
-  await waitFor(() => expect(screen.getByLabelText('Voice')).toHaveValue('b'));
+  choose('Voice', 'B');
+  await waitFor(() => expect(chosen('Voice')).toHaveTextContent('B'));
   fireEvent.click(screen.getByText('Start call'));
   const starts = () =>
     vi

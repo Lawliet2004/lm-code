@@ -1,0 +1,8 @@
+# The same line endings on every system. Tests and generated files compare whole
+# texts, and a checkout on Windows would otherwise change them.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+docs/audits/**/*.csv -text
+docs/backend-review-*/*.csv -text
+src-tauri/resources/automation/licenses/* -text

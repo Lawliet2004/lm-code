@@ -292,7 +292,7 @@ impl Clone for AgentTool {
     }
 }
 pub fn tool_alias(connector: &str, name: &str) -> String {
-    if matches!(connector, "System" | "Browser" | "Computer") {
+    if matches!(connector, "System" | "Browser" | "Computer" | "Device") {
         return name.into();
     }
     // Harness tools are exposed to the model under their bare registry alias
@@ -381,10 +381,10 @@ impl AgentTool {
     pub fn automation(
         executor: Arc<crate::automation::Executor>,
         tool: ToolView,
-        computer: bool,
+        connector: &str,
     ) -> Self {
         Self {
-            connector: if computer { "Computer" } else { "Browser" }.into(),
+            connector: connector.into(),
             alias: tool.name.clone(),
             tool,
             backend: ToolBackend::Automation(executor),
@@ -710,7 +710,7 @@ impl AgentTool {
             name: &self.alias,
             connector: self.is_mcp().then_some(self.connector.as_str()),
             automation: automation.then_some(match self.connector.as_str() {
-                "Computer" => ToolCategory::Computer,
+                "Computer" | "Device" => ToolCategory::Computer,
                 _ => ToolCategory::Browser,
             }),
             trusted_read: self.trusted_read(),

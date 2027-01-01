@@ -3,7 +3,6 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThreadDetails, agentTree } from './ThreadDetails';
-import { WorktreesSettings } from './WorktreesSettings';
 import { GIT_BRANCH_CHANGED_EVENT } from '../lib/gitEvents';
 import { resetDetectedEditorsCache } from '../lib/editors';
 
@@ -340,23 +339,6 @@ it('keeps every child in the agent tree when descendants arrive before their par
   expect(rows).toHaveLength(8);
   expect(rows[0].sub.childRunId).toBe('child0');
   expect(rows.slice(1).every(row => row.level === 1)).toBe(true);
-});
-
-it('compares only explicitly selected repositories without switching the chat checkout', async () => {
-  const user = userEvent.setup();
-  const open = vi.fn();
-  workspaceGit.mockClear().mockImplementation(async (_commit, root) => ({
-    branch: root === '/api' ? 'backend' : 'frontend', files: [{ path: 'a.ts' }],
-  }));
-  render(<WorktreesSettings projects={[{ id: '1', name: 'API', path: '/api' }, { id: '2', name: 'Web', path: '/ui' }]} onOpen={open} />);
-  await user.click(screen.getByText('Compare project changes'));
-  expect(workspaceGit).not.toHaveBeenCalled();
-  await user.click(screen.getByLabelText('API'));
-  expect(await screen.findByText(/API · backend/)).toBeInTheDocument();
-  expect(workspaceGit).toHaveBeenCalledExactlyOnceWith(undefined, '/api');
-  await user.click(screen.getByLabelText('Web'));
-  expect(await screen.findByText(/Web · frontend/)).toBeInTheDocument();
-  expect(open).not.toHaveBeenCalled();
 });
 
 it('opens the thread of a task on another agent, and messages only the others', async () => {

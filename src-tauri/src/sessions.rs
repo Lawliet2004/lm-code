@@ -18,11 +18,13 @@ struct ActivityNotification<'a> {
 }
 
 pub(crate) fn runs_changed(){
+    crate::sharing::changed();
     use tauri::Emitter;
     if let Some(app)=ACTIVITY_TARGET.get(){let _=app.emit("lmcode://runs-changed",());}
 }
 
 pub fn notify_activity(conversation_id: &str, seq: u64) {
+    crate::sharing::changed();
     use tauri::Emitter;
     if let Some(app) = ACTIVITY_TARGET.get() {
         let _ = app.emit(

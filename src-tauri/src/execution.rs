@@ -155,13 +155,19 @@ impl Default for ExecutionConfig {
 }
 impl ExecutionConfig {
     pub fn validate(&self) -> Result<(), String> {
-        for path in [
-            &self.python_path,
-            &self.node_path,
-            &self.powershell_path,
-            &self.bash_path,
+        self.validate_change(None)
+    }
+    /// A program that disappeared after it was saved must not block every other setting.
+    fn validate_change(&self, before: Option<&Self>) -> Result<(), String> {
+        let kept = |now: &String, of: fn(&Self) -> &String| before.is_some_and(|before| of(before) == now);
+        for (path, same) in [
+            (&self.python_path, kept(&self.python_path, |c| &c.python_path)),
+            (&self.node_path, kept(&self.node_path, |c| &c.node_path)),
+            (&self.powershell_path, kept(&self.powershell_path, |c| &c.powershell_path)),
+            (&self.bash_path, kept(&self.bash_path, |c| &c.bash_path)),
         ] {
-            if !path.is_empty()
+            if !same
+                && !path.is_empty()
                 && (path.len() > 32768
                     || !Path::new(path).is_absolute()
                     || !Path::new(path).is_file())
@@ -174,6 +180,7 @@ impl ExecutionConfig {
         }
         self.validate_limits()?;
         if !self.python_venv.is_empty()
+            && !kept(&self.python_venv, |c| &c.python_venv)
             && (!Path::new(&self.python_venv).is_absolute()
                 || !venv_python(&self.python_venv).is_file())
         {
@@ -191,10 +198,8 @@ impl ExecutionConfig {
             {
                 return Err("Memory limit must be 64–65536 MiB, or empty for no limit.".into());
             }
-            if cfg!(windows) && policy.memory_limit_mib.is_some() {
-                return Err(
-                    "Per-process memory limits are currently available on Unix only.".into(),
-                );
+            if !MEMORY_LIMITS && policy.memory_limit_mib.is_some() {
+                return Err("Memory limits for a process are only available on Linux.".into());
             }
             if !(1..=maximum).contains(&policy.timeout_seconds) {
                 return Err(format!("Execution timeout must be 1–{maximum} seconds."));
@@ -489,8 +494,10 @@ fn arm_parent_death_signal(mut command: tokio::process::Command) -> tokio::proce
 fn arm_parent_death_signal(command: tokio::process::Command) -> tokio::process::Command {
     command
 }
+/// macOS refuses this kind of limit, and with it the whole start of the program.
+const MEMORY_LIMITS: bool = cfg!(target_os = "linux");
 pub(crate) fn memory_limit(command: &mut tokio::process::Command, policy: &ExecutionPolicy) {
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     if let Some(mib) = policy.memory_limit_mib {
         // setrlimit is applied in the child immediately before exec. No
         // allocation or parent-process resource limit is changed here.
@@ -507,7 +514,7 @@ pub(crate) fn memory_limit(command: &mut tokio::process::Command, policy: &Execu
             });
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(not(target_os = "linux"))]
     let _ = (command, policy);
 }
 
@@ -1442,8 +1449,9 @@ pub async fn save_execution_config(
         .operation
         .try_lock()
         .map_err(|_| "Wait for the model operation to finish.")?;
-    config.validate()?;
-    state.database()?.save_execution_config(&config)
+    let store = state.database()?;
+    config.validate_change(store.execution_config().ok().as_ref())?;
+    store.save_execution_config(&config)
 }
 
 #[tauri::command(async)]
@@ -1731,7 +1739,7 @@ mod tests {
             .is_err());
         assert!(tool.prepare_arguments(json!({})).is_err());
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn configured_memory_limit_is_applied_only_to_the_python_child() {
         let temp = tempfile::tempdir().unwrap();

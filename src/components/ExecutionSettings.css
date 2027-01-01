@@ -1,0 +1,8 @@
+.program-broken { display: inline-flex; align-items: center; gap: 4px; color: var(--error); }
+.variable-list { margin: 0; padding: 0; list-style: none; }
+.variable-list > li { display: flex; align-items: flex-start; gap: 8px; padding: 10px 16px; }
+.variable-list > li + li { border-top: 1px solid var(--border); }
+.variable-list .ui-text { flex: 1; width: auto; min-width: 0; }
+.variable-list .ui-text:nth-child(2) { flex: 1.5; }
+.variable-list .ui-choice { flex: none; }
+@container (max-width: 640px) { .variable-list > li { flex-wrap: wrap; } .variable-list .ui-text { flex-basis: 40%; } }

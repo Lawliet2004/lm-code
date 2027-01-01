@@ -4,6 +4,7 @@ import { api, errorMessage, nativeAvailable } from '../lib/api';
 import { useAutoSync, useGitSync } from '../lib/gitSync';
 import { capital, pullWord, useHostInfo } from '../lib/repositoryHost';
 import type { GitHubListPage, GitReview } from '../lib/types';
+import { SettingsSection } from '../settings/ui';
 
 export type RepositoryPage = 'git' | 'issues' | 'pull-requests';
 
@@ -84,20 +85,17 @@ export function ProjectRepository({ root, onOpen }: { root: string; onOpen: (pag
     { page: 'issues' as const, icon: CircleDot, title: 'Issues', text: count(counts.issues, 'issue', 'issues'), shown: online && ownIssues || !!info?.trackers.length },
   ];
   return (
-    <section className="projects-section" aria-labelledby="projects-repository-heading">
-      <h2 id="projects-repository-heading" className="projects-section-heading">Repository</h2>
-      <div className="projects-card">
+    <SettingsSection title="Repository">
         {rows.filter(row => row.shown).map(row => (
-          <button key={row.page} type="button" className="projects-row projects-repo-row" onClick={() => onOpen(row.page, root)}>
+          <button key={row.page} type="button" className="preference-row preference-nav project-repository-row" onClick={() => onOpen(row.page, root)}>
             <row.icon size={17} aria-hidden="true" />
-            <span className="projects-row-copy">
-              <span className="projects-row-title">{row.title}</span>
-              <span className="projects-row-desc">{row.text}</span>
+            <span className="preference-copy">
+              <span className="preference-title">{row.title}</span>
+              <span className="preference-desc">{row.text}</span>
             </span>
-            <ChevronRight size={16} aria-hidden="true" />
+            <ChevronRight size={16} className="preference-nav-chevron" aria-hidden="true" />
           </button>
         ))}
-      </div>
-    </section>
+    </SettingsSection>
   );
 }

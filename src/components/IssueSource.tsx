@@ -3,25 +3,7 @@ import { Plus, Trash2, X } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
 import { hostsChanged } from '../lib/repositoryHost';
 import type { HostConnections, HostInfo } from '../lib/types';
-
-const STORED = 'lmcode.issueSource.v1';
-function stored(): Record<string, string> {
-  try {
-    const value = JSON.parse(localStorage.getItem(STORED) ?? '{}');
-    return value && typeof value === 'object' ? value : {};
-  } catch { return {}; }
-}
-/** The tracker last chosen for a project. Without one, the repository's own issues are shown. */
-export function readIssueSource(root?: string) {
-  const id = root ? stored()[root] : undefined;
-  return typeof id === 'string' && id ? id : undefined;
-}
-export function saveIssueSource(root: string, id?: string) {
-  const all = stored();
-  if (id) all[root] = id;
-  else delete all[root];
-  try { localStorage.setItem(STORED, JSON.stringify(all)); } catch { /* This view keeps it. */ }
-}
+import { OptionSelect } from './ui/OptionSelect';
 
 type Scope = { id: string; key: string; name: string; url: string };
 
@@ -33,14 +15,14 @@ export function IssueSource({ root, info, value, onChange, onOpenAccounts }: {
   const own = info?.host?.can.issues;
   if (!info) return null;
   return <>
-    <select aria-label="Source of issues" value={value ?? ''} onChange={event => {
-      if (event.target.value === '+') setAdding(true);
-      else onChange(event.target.value || undefined);
+    <OptionSelect label="Source of issues" value={value ?? ''} onChange={next => {
+      if (next === '+') setAdding(true);
+      else onChange(next || undefined);
     }}>
       {(own || !value) && <option value="">{own ? `${info.host!.label} issues` : 'No source'}</option>}
       {info.trackers.map(t => <option key={t.id} value={t.id}>{t.label}: {t.name}</option>)}
       <option value="+">Linear and Jira…</option>
-    </select>
+    </OptionSelect>
     {adding && <TrackerPicker root={root} info={info} onOpenAccounts={onOpenAccounts} onClose={() => setAdding(false)}
       onAdded={id => { setAdding(false); onChange(id); }} onRemoved={id => { if (id === value) onChange(undefined); }} />}
   </>;
@@ -101,16 +83,16 @@ function TrackerPicker({ root, info, onClose, onAdded, onRemoved, onOpenAccounts
         event.preventDefault();
         void run(async () => { onAdded((await api.sourceConnections<{ id: string }>({ action: 'bind', root, id: account, scope })).id); });
       }}>
-        <label>Account
-          <select value={account} disabled={!accounts || busy} onChange={event => setAccount(event.target.value)}>
+        <div className="gh-field">Account
+          <OptionSelect label="Account" align="start" value={account} disabled={!accounts || busy} onChange={setAccount}>
             {!accounts && <option value="">Loading…</option>}
             {usable.map(c => <option key={c.id} value={c.id}>{label(c.kind)}: {c.name || c.login}</option>)}
-          </select></label>
-        <label>Team or project
-          <select value={scope} disabled={!scopes || busy} onChange={event => setScope(event.target.value)}>
+          </OptionSelect></div>
+        <div className="gh-field">Team or project
+          <OptionSelect label="Team or project" align="start" value={scope} disabled={!scopes || busy} onChange={setScope}>
             <option value="">{scopes ? scopes.length ? 'Choose one' : 'Nothing to choose' : error ? 'Unavailable' : 'Loading…'}</option>
             {scopes?.map(s => <option key={s.id} value={s.id}>{s.name} ({s.key})</option>)}
-          </select></label>
+          </OptionSelect></div>
         <div className="gh-create-actions"><button className="primary" disabled={!scope || busy}><Plus size={14} aria-hidden="true" /> {busy ? 'Connecting…' : 'Show its issues'}</button></div>
       </form>}
     {error && <p className="error-banner" role="alert">{error}</p>}

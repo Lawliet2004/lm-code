@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, errorMessage } from '../lib/api';
 import { hostsChanged } from '../lib/repositoryHost';
 import type { HostConnections } from '../lib/types';
+import { OptionSelect } from './ui/OptionSelect';
 
 const plainName = (root: string) => (root.split(/[\\/]/).filter(Boolean).pop() ?? '').replace(/[^\w.-]+/g, '-').replace(/^[-.]+/, '');
 
@@ -66,15 +67,15 @@ export function PublishRepository({ root, ghAvailable, onPublished }: { root: st
     <span className="preference-title">Publish repository</span>
     {state && !targets.length ? <p className="preference-desc">Sign in to GitHub CLI, or connect an account below, then publish.</p> : <>
       <div className="field-pair">
-        <label>Host
-          <select value={picked?.id ?? ''} disabled={busy} onChange={e => setTarget(e.target.value)}>
+        <div className="gh-field">Host
+          <OptionSelect label="Host" align="start" value={picked?.id ?? ''} disabled={busy} onChange={setTarget}>
             {targets.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
-          </select></label>
-        <label>Owner
-          <select value={owner} disabled={busy || !owners?.length} onChange={e => setOwner(e.target.value)}>
+          </OptionSelect></div>
+        <div className="gh-field">Owner
+          <OptionSelect label="Owner" align="start" value={owner} disabled={busy || !owners?.length} onChange={setOwner}>
             {!owners?.length && <option value="">{owners ? 'None found' : 'Loading…'}</option>}
             {owners?.map(o => <option key={o}>{o}</option>)}
-          </select></label>
+          </OptionSelect></div>
       </div>
       <label>Name
         <input value={name} disabled={busy} maxLength={100} autoComplete="off" spellCheck={false} onChange={e => setName(e.target.value)} /></label>

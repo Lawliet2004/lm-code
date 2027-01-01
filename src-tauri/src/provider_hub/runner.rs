@@ -767,7 +767,10 @@ async fn thread_agent(
                 .unwrap_or_default(),
             (None, None) => String::new(),
         };
-        let project = crate::workspace_ui::project_at_path(&store, &folder)?;
+        let project = match conversation_id {
+            Some(id) => crate::workspace_ui::thread_project(&store, id, &folder)?,
+            None => crate::workspace_ui::project_at_path(&store, &folder)?,
+        };
         if !config.is_instance_enabled_for_project(
             &chosen.instance_id,
             project.as_ref().map(|p| p.id.as_str()),
@@ -868,7 +871,7 @@ pub async fn run_provider_turn(
         let session = load_external_session(&store, conversation_id, instance_id)?;
         let ws = crate::workspace_ui::task_workspace(&store, conversation_id)?
             .unwrap_or(store.workspace_path()?);
-        let project = crate::workspace_ui::project_at_path(&store, &ws)?;
+        let project = crate::workspace_ui::thread_project(&store, conversation_id, &ws)?;
         if !config
             .is_instance_enabled_for_project(instance_id, project.as_ref().map(|p| p.id.as_str()))
         {
@@ -1008,7 +1011,7 @@ pub async fn run_provider_turn(
         // Name the chat from the first request without a second provider call.
         if let Ok(Some(first)) = store.title_generation_prompt(conversation_id, "New conversation") {
             if let Some(title) = crate::conversation_title::normalize_title_prompt(&first)
-                .and_then(|prompt| crate::conversation_title::clean_title(&prompt))
+                .and_then(|prompt| crate::conversation_title::clean_title(&prompt, crate::conversation_title::TITLE_LIMIT))
             {
                 let _ = store.rename_conversation_if_title(conversation_id, "New conversation", &title);
             }
@@ -1245,7 +1248,8 @@ pub async fn run_provider_turn(
         let ok = !attempt.cancelled && attempt.error.is_none();
         managed.finish(&attempt.usage, ok);
     }
-    if !attempt.usage.is_empty() {
+    let had_usage = !attempt.usage.is_empty();
+    {
         let metrics = crate::inference::ResponseMetrics {
             model: model_label,
             total_ms: started.elapsed().as_secs_f64() * 1000.0,
@@ -1260,10 +1264,9 @@ pub async fn run_provider_turn(
                 .collect(),
             ..Default::default()
         };
-        if let Err(error) = state
-            .database()
-            .and_then(|db| db.save_message_metrics(&assistant.id, &metrics))
-        {
+        crate::telemetry::answered(instance.driver.id(), !attempt.cancelled && attempt.error.is_none(), &metrics);
+        let saved = if had_usage { state.database().and_then(|db| db.save_message_metrics(&assistant.id, &metrics)) } else { Ok(()) };
+        if let Err(error) = saved {
             eprintln!("Failed saving external usage: {error}");
         }
     }

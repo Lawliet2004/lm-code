@@ -41,7 +41,8 @@ it('previews syntax overrides immediately, preserves both variants and restores 
   const preview = within(screen.getByRole('region', { name: 'Live theme preview' }));
   expect(preview.getByLabelText('Syntax color preview').querySelector('.hljs-keyword')).toBeTruthy();
   open('Text & code');
-  fireEvent.change(preview.getByLabelText('Sample'), { target: { value: 'python' } });
+  fireEvent.click(preview.getByRole('combobox', { name: 'Sample' }));
+  fireEvent.click(screen.getByRole('option', { name: 'Python' }));
   expect(preview.getByLabelText('python source')).toHaveTextContent('def greet');
   fine();
 
@@ -167,7 +168,7 @@ it('applies gloss presets and custom percentages live, including after a reload 
 it('saves a glossy workspace with independent code styling and can undo a full reset', () => {
   const first = render(<Settings />);
   const root = document.documentElement;
-  const select = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  const select = (label: string, option: string) => { fireEvent.click(screen.getByRole('combobox', { name: label })); fireEvent.click(screen.getByRole('option', { name: option })); };
   const preview = screen.getByRole('region', { name: 'Live theme preview' });
   expect(preview.querySelectorAll('.thinking-indicator svg path')).toHaveLength(2);
   press('Jade app color');
@@ -178,11 +179,11 @@ it('saves a glossy workspace with independent code styling and can undo a full r
   press('Glossy');
   press('Alpine lake');
   open('Text & code');
-  select('Syntax palette', 'ember');
-  select('Code font', 'system');
+  select('Syntax palette', 'Ember');
+  select('Code font', 'System mono');
   fireEvent.click(screen.getByLabelText('Bold keywords'));
   fireEvent.click(screen.getByLabelText('Italic comments'));
-  choose('Chat font', 'Plex Serif');
+  select('Chat font', 'IBM Plex Serif');
   open('Layout & motion');
   choose('Thinking indicator', 'Dot');
   const saved = JSON.parse(localStorage.getItem(APPEARANCE_STORAGE_KEY)!);
@@ -292,5 +293,92 @@ it('moves between tabs with the arrow keys', () => {
   expect(screen.getByRole('tab', { name: 'Background' })).toHaveFocus();
   fireEvent.keyDown(screen.getByRole('tab', { name: 'Background' }), { key: 'ArrowLeft' });
   fireEvent.keyDown(theme, { key: 'ArrowLeft' });
-  expect(screen.getByRole('tab', { name: 'Layout & motion' })).toHaveAttribute('aria-selected', 'true');
+  expect(screen.getByRole('tab', { name: 'Custom CSS' })).toHaveAttribute('aria-selected', 'true');
+});
+
+it('gives dark mode a look of its own', () => {
+  render(<Settings />);
+  const style = document.documentElement.style;
+  press('Ember look');
+  fireEvent.click(screen.getByRole('switch', { name: 'Another look in dark mode' }));
+  press('Use dark appearance');
+  expect(screen.getByRole('heading', { name: 'Look in dark mode' })).toBeInTheDocument();
+  press('Graphite look');
+  expect(document.documentElement).toHaveAttribute('data-palette', 'graphite');
+  expect(screen.getByRole('button', { name: 'Graphite look' })).toHaveAttribute('aria-pressed', 'true');
+  press('Use light appearance');
+  expect(document.documentElement).toHaveAttribute('data-palette', 'classic');
+  expect(style.getPropertyValue('--accent')).toBe('#b04609');
+  expect(screen.getByRole('button', { name: 'Ember look' })).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.click(screen.getByRole('switch', { name: 'Another look in dark mode' }));
+  press('Use dark appearance');
+  expect(document.documentElement).toHaveAttribute('data-palette', 'classic');
+});
+
+it('keeps, renames, applies and deletes themes', async () => {
+  render(<Settings />);
+  expect(screen.getByRole('button', { name: 'Save this one' })).toBeDisabled();
+  press('Teal app color');
+  press('Save this one');
+  const name = screen.getByRole('textbox', { name: 'Name of My theme' });
+  fireEvent.change(name, { target: { value: 'Harbor' } });
+  fireEvent.keyDown(name, { key: 'Enter' });
+  expect(await screen.findByRole('button', { name: 'Use Harbor' })).toHaveAttribute('aria-pressed', 'true');
+  press('Ember look');
+  expect(screen.getByRole('button', { name: 'Use Harbor' })).toHaveAttribute('aria-pressed', 'false');
+  press('Use Harbor');
+  expect(stored().accent).toBe('teal');
+  press('Undo');
+  expect(stored().accent).toBe('orange');
+  press('Actions for Harbor');
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+  expect(screen.queryByRole('button', { name: 'Use Harbor' })).toBeNull();
+});
+
+it('imports a VS Code theme for the mode it was made for', async () => {
+  render(<Settings />);
+  const text = `{ // by somebody
+    "name": "Night Harbor", "type": "dark",
+    "colors": { "editor.background": "#0b1020", "editor.foreground": "#dfe7ff", "sideBar.background": "#080c18", "button.background": "#5cc8ff", "panel.border": "#ffffff20", },
+    "tokenColors": [ { "scope": "keyword", "settings": { "foreground": "#ff79c6" } } ] }`;
+  fireEvent.change(screen.getByLabelText('Theme file'), { target: { files: [Object.assign(new File([text], 'x.json'), { text: async () => text })] } });
+  expect(await screen.findByText('Night Harbor has only dark colors.')).toBeInTheDocument();
+  expect(document.documentElement).toHaveAttribute('data-theme', 'dark');
+  expect(stored().darkColors).toMatchObject({ '--surface': '#0b1020', '--accent': '#5cc8ff', '--syn-keyword': '#ff79c6', '--border': '#2a2e3c' });
+  expect(screen.getByRole('button', { name: 'Use Night Harbor' })).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.change(screen.getByLabelText('Theme file'), { target: { files: [Object.assign(new File(['x'], 'x.json'), { text: async () => 'hello' })] } });
+  expect(await screen.findByRole('alert')).toHaveTextContent('This is not a theme file.');
+});
+
+it('applies custom CSS when it is safe, and turns it off again', async () => {
+  render(<Settings />);
+  open('Custom CSS');
+  const field = screen.getByRole('textbox', { name: 'Custom CSS' });
+  const style = () => document.getElementById('lmcode-custom-css')?.textContent;
+  fireEvent.change(field, { target: { value: 'body { background: url(https://example.com/x.png) }' } });
+  expect(screen.getByRole('alert')).toHaveTextContent('Pictures and fonts have to be inside the file');
+  fireEvent.blur(field);
+  expect(stored()).toBeNull();
+  fireEvent.change(field, { target: { value: 'body { outline: 0 }' } });
+  fireEvent.blur(field);
+  expect(style()).toBe('body { outline: 0 }');
+  fireEvent.click(screen.getByRole('switch', { name: 'Use custom CSS' }));
+  expect(style()).toBeUndefined();
+  expect(stored().customCss).toBe('body { outline: 0 }');
+});
+
+it('uses any font by its name', async () => {
+  render(<Settings />);
+  open('Text & code');
+  fireEvent.click(screen.getByRole('combobox', { name: 'Terminal font' }));
+  fireEvent.click(screen.getByRole('option', { name: 'Another font…' }));
+  const field = screen.getByRole('textbox', { name: 'Terminal font' });
+  fireEvent.change(field, { target: { value: `x', serif; }` } });
+  fireEvent.keyDown(field, { key: 'Enter' });
+  expect(await screen.findByRole('alert')).toHaveTextContent('Write only its name');
+  fireEvent.change(field, { target: { value: 'Berkeley Mono' } });
+  fireEvent.keyDown(field, { key: 'Enter' });
+  expect(document.documentElement.style.getPropertyValue('--terminal-font')).toMatch(/^'Berkeley Mono', 'JetBrains Mono'/);
+  expect(document.documentElement.style.getPropertyValue('--font-mono')).toMatch(/^'JetBrains Mono'/);
+  expect(screen.getByText(/Berkeley Mono is not on this computer/)).toBeInTheDocument();
 });

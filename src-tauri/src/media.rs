@@ -1418,6 +1418,25 @@ fn reframe(width: u32, height: u32, fill: Fill) -> String {
 }
 
 /// 75.5 becomes 01:15.500.
+/// FFmpeg and what it needs to write a video that is being made right now.
+pub(crate) fn live_encoder() -> Result<(PathBuf, Vec<String>), String> {
+    let tools = tools()?;
+    let args = tools.h264(20)?.into_iter().map(|arg| if arg == "medium" { "veryfast".into() } else { arg }).collect();
+    Ok((tools.ffmpeg.clone(), args))
+}
+/// Six moments of a video in one picture, for a model that cannot watch it.
+pub(crate) fn moments(path: &Path) -> Result<String, String> {
+    let (Some(folder), Some(name)) = (path.parent().and_then(Path::to_str), path.file_name().and_then(|name| name.to_str())) else {
+        return Err("This video has no name.".into());
+    };
+    let file = locate(folder, name)?;
+    let details = probe(&file)?;
+    let length = details.duration.ok_or("This video does not say how long it is.")?;
+    let shape = f64::from(details.height.unwrap_or(9)) / f64::from(details.width.unwrap_or(16));
+    let height = ((480.0 * shape / 2.0).round() as u32 * 2).clamp(120, 1040);
+    Ok(data_url("image/jpeg", &frame_sheet(&file, &spaced(0.0, length, 6), (480, height), 3)?))
+}
+
 fn clock(seconds: f64) -> String {
     let millis = (seconds.max(0.0) * 1000.0).round() as u64;
     let (hours, minutes) = (millis / 3_600_000, millis / 60_000 % 60);

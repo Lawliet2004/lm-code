@@ -1,6 +1,7 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { choose } from '../../../src/test/choose';
 import { Console, ROUTES } from './Console';
 
 // Renders every page against a real server with a disposable database. Started
@@ -67,7 +68,7 @@ describe.skipIf(!live)('with a real server', () => {
     await show('/policies');
     await user.click(screen.getByRole('button', { name: 'Add policy' }));
     await user.type(screen.getByLabelText('Name'), 'Base rules');
-    await user.selectOptions(screen.getByLabelText('Start from'), 'standard-enterprise');
+    choose('Start from', 'Standard enterprise');
     await user.click(screen.getByRole('button', { name: 'Create' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Read what the template needs first.');
     await user.click(within(screen.getByRole('dialog')).getByRole('checkbox'));
@@ -85,7 +86,7 @@ describe.skipIf(!live)('with a real server', () => {
     await user.click(await screen.findByRole('tab', { name: 'Effective policy' }));
     expect((await screen.findAllByText('Tools: Computer control')).length).toBeGreaterThan(0);
     await user.click(screen.getByRole('tab', { name: 'Simulation' }));
-    await user.selectOptions(screen.getByLabelText('Tool type'), 'computer');
+    choose('Tool type', 'Computer control');
     await user.click(screen.getByRole('button', { name: 'Check' }));
     expect(await screen.findByText(/Managed by your organization \(Base rules/)).toBeInTheDocument();
     expect(problems).toEqual([]);

@@ -1,18 +1,34 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { availableToConnectedAgents, KNOWLEDGE_SLASH_COMMANDS, matchSlashCommands } from '../knowledge/artifacts/slashCommands';
-import { api, nativeAvailable } from '../lib/api';
-import { extractFileMentions, findActiveMention, formatMentionPath, normalizeMentionPath, rankWorkspaceSuggestions } from '../lib/mentions';
+import { api, errorMessage, nativeAvailable } from '../lib/api';
+import { extractFileMentions, findActiveMention, findThreads, formatMentionPath, normalizeMentionPath, rankWorkspaceSuggestions, type ThreadChoice } from '../lib/mentions';
+import type { Reference, WorkReference } from '../lib/references';
 import { matchAgentCommands } from '../lib/agentCommands';
 import type { SkillView } from '../lib/types';
 import type { AgentCommands } from './useAgentCommands';
+
+/** One row of the list after `@`, `$` or `#`. */
+export interface MentionItem {
+  key: string;
+  kind: 'file' | 'skill' | Reference['kind'];
+  label: string;
+  detail?: string;
+  inChat?: boolean;
+  /** What stands in the message for it. */
+  text: string;
+  /** Its text is attached to the message. */
+  reference?: Reference;
+}
+const NO_THREADS: readonly ThreadChoice[] = [];
 
 function singleLineText(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
 /** The lists the composer opens while typing: commands and skills after "/",
- * files after "@" and skills after "$". A connected agent brings its own. */
-export function useComposerSuggestions({ draft, setDraft, input, generating, loading, projectPath, knownFiles, connectedAgent, agentName, agentCommands, showSkills }: {
+ * files and threads after "@", skills after "$", issues and pull requests after
+ * "#". A connected agent brings its own commands. */
+export function useComposerSuggestions({ draft, setDraft, input, generating, loading, projectPath, knownFiles, connectedAgent, agentName, agentCommands, showSkills, threads = NO_THREADS, onReference }: {
   draft: string;
   setDraft: (draft: string) => void;
   input: RefObject<HTMLTextAreaElement | null>;
@@ -25,6 +41,8 @@ export function useComposerSuggestions({ draft, setDraft, input, generating, loa
   agentName: string;
   agentCommands?: AgentCommands;
   showSkills: boolean;
+  threads?: readonly ThreadChoice[];
+  onReference?: (reference: Reference) => void;
 }) {
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
@@ -51,6 +69,7 @@ export function useComposerSuggestions({ draft, setDraft, input, generating, loa
   const [mentionDismissedFor, setMentionDismissedFor] = useState<string | null>(null);
   const [rawFilePaths, setRawFilePaths] = useState<string[]>([]);
   const [skillCatalog, setSkillCatalog] = useState<SkillView[] | null>(null);
+  const [work, setWork] = useState<{ items: WorkReference[]; note: string }>({ items: [], note: '' });
 
   useEffect(() => {
     const pos = pendingCaretRef.current;
@@ -81,6 +100,19 @@ export function useComposerSuggestions({ draft, setDraft, input, generating, loa
     }, 100);
     return () => { cancelled = true; clearTimeout(timer); };
   }, [mentionMatch?.trigger, mentionMatch?.query, projectPath]);
+
+  const workQuery = mentionMatch?.trigger === '#' && projectPath && nativeAvailable && onReference ? mentionMatch.query : null;
+  useEffect(() => {
+    if (workQuery === null || !projectPath) { setWork({ items: [], note: '' }); return; }
+    let cancelled = false;
+    setWork(current => ({ ...current, note: current.items.length ? '' : 'Looking for issues and pull requests…' }));
+    const timer = setTimeout(() => {
+      void import('../lib/references').then(({ findWork }) => findWork(projectPath, workQuery))
+        .then(items => { if (!cancelled) setWork({ items, note: '' }); })
+        .catch(error => { if (!cancelled) setWork({ items: [], note: errorMessage(error) }); });
+    }, 180);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [workQuery, projectPath]);
 
   useEffect(() => {
     const wantsSkills = !connectedAgent && (mentionMatch?.trigger === '$' || slashSkillQuery !== null) && skillCatalog === null;
@@ -146,27 +178,37 @@ export function useComposerSuggestions({ draft, setDraft, input, generating, loa
   const showSlashPopover = !generating && !loading && slashItems.length > 0 && slashDismissedFor !== draft;
   const activeSlashIndex = slashItems.length ? Math.min(slashIndex, slashItems.length - 1) : 0;
 
-  const mentionSuggestions = useMemo<{ label: string; detail?: string; inChat?: boolean }[]>(() => {
+  const mentionSuggestions = useMemo<MentionItem[]>(() => {
     if (!mentionMatch) return [];
+    if (mentionMatch.trigger === '#') {
+      return work.items.map(item => ({ key: `${item.kind}${item.number}`, kind: item.kind, label: item.name, detail: item.title, text: item.name.startsWith('#') ? item.name : `#${item.name}`, reference: item }));
+    }
     if (mentionMatch.trigger === '@') {
-      if (!projectPath) return [];
-      return rankWorkspaceSuggestions(rawFilePaths, mentionMatch.query, knownFiles, 8).map(item => {
-        const { dir } = formatMentionPath(item.path);
-        return { label: item.path, detail: dir, inChat: item.inChat };
-      });
+      const files = projectPath ? rankWorkspaceSuggestions(rawFilePaths, mentionMatch.query, knownFiles, 8).map((item): MentionItem => {
+        const { name, dir } = formatMentionPath(item.path);
+        return { key: item.path, kind: 'file', label: name, detail: dir, inChat: item.inChat, text: `@${item.path}` };
+      }) : [];
+      const others = onReference ? findThreads(threads, mentionMatch.query, files.length ? 4 : 8).map((thread): MentionItem => ({
+        key: `thread:${thread.id}`, kind: 'thread', label: thread.title, detail: thread.project, text: `“${thread.title}”`, reference: { kind: 'thread', id: thread.id, title: thread.title },
+      })) : [];
+      return [...files, ...others];
     }
     if (connectedAgent) {
       return matchAgentCommands((agentCommands?.items ?? []).filter(item => item.invocation.startsWith('$')), mentionMatch.query)
-        .map(item => ({ label: item.name, detail: singleLineText(item.description) }));
+        .map(item => ({ key: item.name, kind: 'skill', label: `$${item.name}`, detail: singleLineText(item.description), text: `$${item.name}` }));
     }
     const q = mentionMatch.query.toLowerCase();
     return (skillCatalog ?? [])
       .filter(s => `${s.id} ${s.description}`.toLowerCase().includes(q))
       .slice(0, 8)
-      .map(s => ({ label: s.id, detail: singleLineText(s.description) }));
-  }, [mentionMatch, projectPath, rawFilePaths, knownFiles, skillCatalog, connectedAgent, agentCommands]);
+      .map(s => ({ key: s.id, kind: 'skill', label: `$${s.id}`, detail: singleLineText(s.description), text: `$${s.id}` }));
+  }, [mentionMatch, projectPath, rawFilePaths, knownFiles, skillCatalog, connectedAgent, agentCommands, threads, work.items, onReference]);
 
-  const showNoProjectMentionHint = !showSlashPopover && !loading && mentionMatch?.trigger === '@' && !projectPath && mentionDismissedFor !== draft;
+  const mentionOpen = !showSlashPopover && !loading && mentionDismissedFor !== draft;
+  /** Why the list is empty. */
+  const mentionNote = !mentionOpen || mentionSuggestions.length || !mentionMatch ? ''
+    : mentionMatch.trigger === '@' && !projectPath && !mentionMatch.query ? 'Open a project folder to mention its files with @.'
+    : mentionMatch.trigger === '#' ? work.note : '';
   const showMentionPopover = !showSlashPopover && !loading && Boolean(mentionMatch) && mentionSuggestions.length > 0 && mentionDismissedFor !== draft;
   const activeMentionIndex = mentionSuggestions.length ? Math.min(mentionIndex, mentionSuggestions.length - 1) : 0;
 
@@ -192,7 +234,7 @@ export function useComposerSuggestions({ draft, setDraft, input, generating, loa
     }
   }, [showMentionPopover, activeMentionIndex]);
 
-  function insertShortcut(key: '@' | '$' | '/') {
+  function insertShortcut(key: '@' | '$' | '/' | '#') {
     const el = input.current;
     const pos = el?.selectionStart ?? draft.length;
     const before = draft.slice(0, pos);
@@ -204,11 +246,12 @@ export function useComposerSuggestions({ draft, setDraft, input, generating, loa
     el?.focus();
   }
 
-  function applyMention(item: { label: string }) {
+  function applyMention(item: MentionItem) {
     if (!mentionMatch) return;
     const before = draft.slice(0, mentionMatch.start);
     const after = draft.slice(mentionMatch.end);
-    const inserted = `${mentionMatch.trigger}${item.label}`;
+    const inserted = item.text;
+    if (item.reference) onReference?.(item.reference);
     const trailing = after && /^\s/.test(after) ? '' : ' ';
     const next = `${before}${inserted}${trailing}${after}`;
     pendingCaretRef.current = before.length + inserted.length + trailing.length;
@@ -229,7 +272,7 @@ export function useComposerSuggestions({ draft, setDraft, input, generating, loa
 
   return {
     slashItems, activeSlashIndex, showSlashPopover, agentNote, slashPopoverRef, setSlashIndex, setSlashDismissedFor,
-    mentionMatch, mentionSuggestions, activeMentionIndex, showMentionPopover, showNoProjectMentionHint, mentionPopoverRef, setMentionIndex, setMentionDismissedFor,
+    mentionMatch, mentionSuggestions, activeMentionIndex, showMentionPopover, mentionNote, mentionPopoverRef, setMentionIndex, setMentionDismissedFor,
     /** Files named in the draft. */
     mentionedFiles,
     setCaret, applyMention, insertShortcut,

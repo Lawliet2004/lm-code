@@ -1,0 +1,4 @@
+.quit-hint { position: fixed; z-index: 1000; inset-block-start: 64px; inset-inline-start: 50%; padding: 11px 18px; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--elevated); color: var(--text); box-shadow: var(--shadow-lg); font-size: 13.5px; font-weight: 500; transform: translateX(-50%); }
+.quit-hint kbd { margin-inline: 2px; }
+.quit-hint[data-held]::after { content: ''; position: absolute; inset: auto 0 0; height: 3px; background: var(--accent); transform-origin: left; animation: quit-hold .9s linear both; }
+@keyframes quit-hold { from { transform: scaleX(0); } }

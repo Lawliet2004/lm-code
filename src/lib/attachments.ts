@@ -1,3 +1,4 @@
+import { appSettings } from './appSettings';
 import type { DroppedPathItem } from './api';
 import type { ImageEditHistory } from './imageEditor';
 
@@ -121,7 +122,29 @@ export function hasClipboardImageUri(data: DataTransfer | null | undefined): boo
     });
 }
 
-export async function readAttachment(file: File): Promise<Attachment> {
+const MOST_PIXELS = 2048;
+/** The same picture without the pixels a model would throw away. */
+async function smaller(file: File): Promise<File> {
+  if (!appSettings().shrinkPictures || !/^image\/(png|jpeg|webp)$/.test(file.type) || typeof createImageBitmap !== 'function') return file;
+  try {
+    const picture = await createImageBitmap(file), scale = MOST_PIXELS / Math.max(picture.width, picture.height);
+    if (scale >= 1) { picture.close(); return file; }
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(picture.width * scale)); canvas.height = Math.max(1, Math.round(picture.height * scale));
+    const context = canvas.getContext('2d');
+    if (!context) return file;
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(picture, 0, 0, canvas.width, canvas.height);
+    picture.close();
+    // PNG keeps text sharp and see-through parts. Photographs stay JPEG.
+    const type = file.type === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+    const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, type, 0.9));
+    return blob && blob.size < file.size ? new File([blob], type === file.type ? file.name : file.name.replace(/\.[^.]+$/, '.png'), { type }) : file;
+  } catch { return file; }
+}
+
+export async function readAttachment(original: File): Promise<Attachment> {
+  const file = await smaller(original);
   const displayName = file.name.trim();
   const extension = displayName.includes('.') ? '.' + displayName.split('.').pop()?.toLowerCase() : '';
   const media = mediaTypes.includes(file.type) || ['.png', '.jpg', '.jpeg', '.webp', '.pdf', '.mp4'].includes(extension);

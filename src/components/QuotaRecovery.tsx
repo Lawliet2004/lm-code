@@ -1,13 +1,9 @@
+import { formatDateTime } from '../lib/clock';
 import { useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '../lib/api';
 import { loadThreadSettings } from '../lib/threadSettings';
-import type { ProviderAuthStatus, RunRecord } from '../lib/types';
-
-export function quotaReset(auth: ProviderAuthStatus, now: number) {
-  const limits = (auth.usageWindows ?? []).filter(w => w.usedPercent >= 100);
-  if (!limits.length || limits.some(w => !w.resetsAt || !Number.isSafeInteger(w.resetsAt * 1000) || w.resetsAt * 1000 <= now)) return null;
-  return Math.max(...limits.map(w => w.resetsAt! * 1000));
-}
+import type { RunRecord } from '../lib/types';
+import { groupReset, markUsedUp, quotaReset } from '../lib/usedUp';
 
 // Only the visible thread owns a send callback and its current model/permissions.
 // A saved deadline can survive a reload, but a different turn can never inherit it.
@@ -36,8 +32,11 @@ export function QuotaRecovery({ run, account, blocked, onSend, onSnooze }: {
       }
       const status = await api.probeProviderInstance(account);
       if (!live || status.instanceId !== account) return;
-      const time = quotaReset(status.auth, Date.now());
+      const time = quotaReset(status.auth, Date.now())
+        ?? (status.driver === 'antigravity' ? groupReset(await api.antigravityUsageLimits(account), Date.now()) : null);
+      if (!live) return;
       if (!time) { setUnknownReset(true); return; }
+      markUsedUp(account, time);
       const defaults = loadThreadSettings();
       setDeadline(time);
       save(time, defaults.resumeAfterUsageLimits);
@@ -84,7 +83,7 @@ export function QuotaRecovery({ run, account, blocked, onSend, onSnooze }: {
   </div>;
   if (!deadline) return error ? <p role="status">Could not check usage limits. {error}</p> : null;
   return <div className="preview-banner" role="status">
-    {account} · Usage reset · {new Date(deadline).toLocaleString()}
+    {account} · Usage reset · {formatDateTime(deadline)}
     {blocked ? ' · Automatic sending paused. Review the thread and composer.' : armed ? ' · Will send “Continue” in this open thread.' : ''}
     <button type="button" disabled={blocked && !armed} onClick={() => save(deadline, !armed)}>{armed ? 'Cancel auto-resume' : 'Resume at reset'}</button>
     <button type="button" disabled={deadline <= Date.now()} onClick={() => void onSnooze(deadline).catch(e => setError(errorMessage(e)))}>Snooze until reset</button>

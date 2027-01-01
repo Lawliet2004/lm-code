@@ -68,7 +68,7 @@ pub(super) fn append_workspace_tools(
     None
 }
 
-pub(super) async fn direct_api_backend(
+pub(crate) async fn direct_api_backend(
     state: &AppState,
     selection: &crate::providers::ModelSelection,
 ) -> Result<(Backend, bool), String> {
@@ -105,7 +105,7 @@ pub(super) async fn direct_api_backend(
         &provider,
         state
             .vault
-            .load_blocking(&crate::providers::credential_id(provider_id))
+            .open_blocking(&crate::providers::credential_id(provider_id))
             .await?,
     )?;
     Ok((Backend::openai(&provider, key, model)?, supports_images))
@@ -250,7 +250,10 @@ pub(super) async fn assemble_turn_for_task(
         && preset.sources.iter().any(|id| id == "__browser");
     let use_computer = connector_ids.iter().any(|id| id == "__computer")
         && preset.sources.iter().any(|id| id == "__computer");
-    connector_ids.retain(|id| id != "__browser" && id != "__computer");
+    // Chosen for a thread by the person, so no second switch is needed.
+    let use_device = connector_ids.iter().any(|id| id == "__device")
+        && preset.sources.iter().any(|id| id == "__device");
+    connector_ids.retain(|id| id != "__browser" && id != "__computer" && id != "__device");
     if !preset.mcp {
         connector_ids.clear();
     }
@@ -538,7 +541,7 @@ pub(super) async fn assemble_turn_for_task(
             tools.push(tool);
         }
     }
-    if use_browser || use_computer {
+    if use_browser || use_computer || use_device {
         let config = crate::automation::load(&*state.database()?)?;
         let executor = std::sync::Arc::new(crate::automation::Executor {
             manager: state.automation.clone(),
@@ -571,7 +574,12 @@ pub(super) async fn assemble_turn_for_task(
                 crate::automation::browser_tools()
             };
             tools.extend(definitions.into_iter().map(|tool| {
-                crate::connectors::AgentTool::automation(executor.clone(), tool, computer)
+                crate::connectors::AgentTool::automation(executor.clone(), tool, if computer { "Computer" } else { "Browser" })
+            }));
+        }
+        if use_device {
+            tools.extend(crate::devices::agent::tools().into_iter().map(|tool| {
+                crate::connectors::AgentTool::automation(executor.clone(), tool, "Device")
             }));
         }
     }

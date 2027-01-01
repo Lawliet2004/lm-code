@@ -778,12 +778,7 @@ pub(super) fn look(
     if !path.is_file() {
         return Err("Waiting for the first index batch.".into());
     }
-    let db = rusqlite::Connection::open_with_flags(
-        &path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .map_err(err)?;
-    db.busy_timeout(Duration::from_secs(2)).map_err(err)?;
+    let db = super::index::connect(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     service.running_query.store(true, Ordering::Release);
     let _reset = Reset(&service.running_query);
     let v = vector(text);
@@ -818,11 +813,7 @@ pub(super) fn look(
 
 /// Every note path in one folder's index, for resolving links between notes.
 pub(super) fn note_paths(state: &AppState, folder: &notes::Folder) -> Result<Vec<String>> {
-    let db = rusqlite::Connection::open_with_flags(
-        cache(&state.data_dir, &folder.id),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .map_err(err)?;
+    let db = super::index::connect(&cache(&state.data_dir, &folder.id), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut stmt = db
         .prepare("SELECT path FROM sources ORDER BY path LIMIT 5000")
         .map_err(err)?;

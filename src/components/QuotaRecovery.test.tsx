@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { QuotaRecovery, quotaReset } from './QuotaRecovery';
+import { quotaReset } from '../lib/usedUp';
+import { QuotaRecovery } from './QuotaRecovery';
 import type { RunRecord } from '../lib/types';
 
 const api = vi.hoisted(() => ({ getConversationRun: vi.fn(), getPendingTurn: vi.fn(), probeProviderInstance: vi.fn() }));

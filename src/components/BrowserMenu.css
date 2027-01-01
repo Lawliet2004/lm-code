@@ -1,0 +1,25 @@
+.browser-menu { width: 268px; }
+.browser-menu-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 5px 9px; color: var(--secondary); font-size: 12.5px; }
+.browser-menu-row .ui-choice button { padding-inline: 9px; font-size: 12px; }
+.browser-menu-zoom { display: inline-flex; align-items: center; border: 1px solid var(--border); border-radius: 8px; }
+.browser-menu-zoom > button { min-width: 30px; height: 26px; color: var(--text); font-size: 12px; font-variant-numeric: tabular-nums; }
+.browser-menu-zoom > button:nth-child(2) { min-width: 48px; }
+.browser-menu-zoom > button:hover:enabled { background: var(--hover); }
+.browser-menu-zoom > button:disabled { opacity: .5; }
+.browser-menu-profiles { display: grid; }
+.browser-menu-profiles > small { padding: 3px 9px; color: var(--muted); font-size: 11.5px; }
+.browser-menu-profiles > button { display: flex; align-items: center; gap: 7px; padding: 6px 9px; border-radius: 7px; font-size: 13px; text-align: left; }
+.browser-menu-profiles > button:hover, .browser-menu-profiles > button:focus-visible { background: var(--hover); outline: none; }
+.browser-menu-check { display: grid; flex: none; place-items: center; width: 14px; color: var(--accent); }
+.browser-device-bar { display: flex; flex: none; align-items: center; gap: 7px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: 12px; }
+.browser-device-bar .ui-select { min-width: 118px; height: 28px; }
+.browser-device-bar .ui-number { height: 28px; }
+.browser-device-scale { color: var(--secondary); font-variant-numeric: tabular-nums; }
+.browser-device-close { margin-inline-start: auto; }
+.dev-servers { display: grid; gap: 6px; width: min(340px, 100%); margin-top: 20px; }
+.dev-servers > small { color: var(--muted); font-size: 11.5px; text-align: left; }
+.dev-servers > button { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); font-size: 13px; text-align: left; }
+.dev-servers > button:hover { border-color: var(--border-strong); background: var(--hover); }
+.dev-servers > button > i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--diff-add-edge); }
+.dev-servers > button > strong { flex: none; font-weight: 550; }
+.dev-servers > button > span { overflow: hidden; min-width: 0; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
