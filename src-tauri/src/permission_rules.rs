@@ -258,21 +258,14 @@ impl SearchPermissions {
                     let mut part = std::path::Path::new(relative);
                     let mut found = false;
                     while !part.as_os_str().is_empty() {
-                        let local = part.to_string_lossy();
-                        let absolute = self.root.join(part);
-                        let canonical = self.canonical_root.join(part);
-                        if path_matches(&rule.resource, &local)
-                            || path_matches(&rule.resource, &absolute.to_string_lossy())
-                            || path_matches(&rule.resource, &canonical.to_string_lossy())
-                        {
+                        if [&self.root, &self.canonical_root].into_iter().any(|root| covers_inside(&rule.resource, root, part)) {
                             found = true;
                             break;
                         }
                         part = part.parent().unwrap_or_else(|| std::path::Path::new(""));
                     }
                     found
-                        || path_matches(&rule.resource, &self.root.to_string_lossy())
-                        || path_matches(&rule.resource, &self.canonical_root.to_string_lossy())
+                        || [&self.root, &self.canonical_root].into_iter().any(|root| covers_inside(&rule.resource, root, std::path::Path::new("")))
                 }
                 _ => false,
             };
@@ -502,8 +495,8 @@ fn judge(rules: &RuleSet, alias: &str, resources: &[(Action, String)], shell: bo
             }
         }
         if parts.is_empty() {
-            let inside = |pattern: &str| *action == Action::Path && roots.is_some_and(|(selected, canonical)| [selected, canonical].iter().any(|root| path_matches(pattern, &root.join(resource).to_string_lossy())));
-            verdicts.push(last(&|rule| rule.action == *action && (resource_matches(*action, &rule.resource, resource) || inside(&rule.resource)), *action, resource));
+            let hits = |pattern: &str| if *action == Action::Path { path_rule_hits(pattern, resource, roots) } else { resource_matches(*action, pattern, resource) };
+            verdicts.push(last(&|rule| rule.action == *action && hits(&rule.resource), *action, resource));
         }
     }
     verdicts
@@ -1020,6 +1013,34 @@ fn host_matches(pattern: &str, host: &str) -> bool {
         Some('.'),
         false,
     )
+}
+
+/// Whether a rule covers what a call names, in a project or outside of it.
+fn path_rule_hits(pattern: &str, resource: &str, roots: Roots) -> bool {
+    let Some((selected, canonical)) = roots else { return path_matches(pattern, resource) };
+    let path = std::path::Path::new(resource);
+    let inside: Vec<_> = [selected, canonical].into_iter().filter_map(|root| if path.is_absolute() { Some((root, path.strip_prefix(root).ok()?)) } else { Some((root, path)) }).collect();
+    if inside.is_empty() { path_matches(pattern, resource) } else { inside.into_iter().any(|(root, part)| covers_inside(pattern, root, part)) }
+}
+
+/// Whether a rule covers this part of a project.
+///
+/// `docs/**` speaks about a folder in the project. It must not cover a whole
+/// project only because that lies in some other folder called `docs`.
+fn covers_inside(pattern: &str, root: &std::path::Path, part: &std::path::Path) -> bool {
+    if path_matches(pattern, &part.to_string_lossy()) {
+        return true;
+    }
+    let root_name = root.to_string_lossy();
+    let whole = if part.as_os_str().is_empty() { root.to_path_buf() } else { root.join(part) };
+    if !path_matches(pattern, &whole.to_string_lossy()) {
+        return false;
+    }
+    let plain = normalize_separators(pattern);
+    let from_the_top = plain.starts_with(['/', '~']) || plain.as_bytes().get(1) == Some(&b':');
+    // A rule that names the project's own folder means it.
+    let names_it = || path_matches(plain.strip_suffix("/**").unwrap_or(&plain), &root_name);
+    from_the_top || !path_matches(pattern, &root_name) || names_it()
 }
 
 /// A path matches the whole path.
@@ -1852,6 +1873,35 @@ mod tests {
             classify("todo_write", &json!({})),
             (Action::Tool, "todo_write".to_string())
         );
+    }
+
+    #[test]
+    fn a_folder_rule_does_not_reach_up_to_what_the_project_lies_in() {
+        use std::path::Path;
+        let root = Path::new("/home/me/docs/private/shop");
+        let inside = |pattern: &str, part: &str| covers_inside(pattern, root, Path::new(part));
+        for (pattern, part, covered) in [
+            ("docs/**", "src/a.rs", false),
+            ("docs/**", "docs/a.md", true),
+            ("docs/**", "site/docs/a.md", true),
+            ("private/**", "", false),
+            ("**/private/**", "src/a.rs", false),
+            ("**", "src/a.rs", true),
+            // Rules that name the project, or start at the top, mean what they say.
+            ("shop/**", "src/a.rs", true),
+            ("private/shop/src/**", "src/a.rs", true),
+            ("/home/me/docs/**", "src/a.rs", true),
+            ("/home/me/other/**", "src/a.rs", false),
+        ] {
+            assert_eq!(inside(pattern, part), covered, "{pattern} {part}");
+        }
+        let roots = Some((root, root));
+        assert!(!path_rule_hits("docs/**", "/home/me/docs/private/shop/src/a.rs", roots));
+        assert!(!path_rule_hits("docs/**", "src/a.rs", roots));
+        assert!(path_rule_hits("docs/**", "/home/me/docs/other/b.rs", roots));
+        let rules = RuleSet { rules: vec![Rule { action: Action::Path, resource: "docs/**".into(), effect: Effect::Deny }] };
+        let search = SearchPermissions::with_canonical_root(rules, root.into(), root.into(), "file_search");
+        assert!(search.allows("src/a.rs") && !search.allows("docs/a.md"));
     }
 
     #[test]

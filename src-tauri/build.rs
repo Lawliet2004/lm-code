@@ -1,7 +1,18 @@
 fn main() {
     link_clang_runtime();
     name_this_build();
-    tauri_build::build()
+    let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+    if !windows {
+        return tauri_build::build();
+    }
+    // Tauri gives its manifest only to the app. Without one, test programs get an old
+    // system library and end before the first test (0xc0000139). The linker gives it to all.
+    let manifest = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("windows-app.manifest");
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
+    let attributes = tauri_build::Attributes::new().windows_attributes(tauri_build::WindowsAttributes::new_without_app_manifest());
+    tauri_build::try_build(attributes).expect("the Tauri build step failed");
 }
 
 /// Settings → About shows which commit a build came from.

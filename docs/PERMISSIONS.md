@@ -35,7 +35,7 @@ Rules are stored under **Settings → Permission rules**. Each rule pairs an act
 | Action | Resource | Example |
 | --- | --- | --- |
 | `command` | A shell command | `cargo test*` allows `cargo test` and `cargo test --all`. A trailing ` *` also matches the bare command. |
-| `path` | A workspace path | `src/**` matches every file under `src`; `**/*.env` matches a `.env` at any depth. |
+| `path` | A workspace path | `src/**` matches every file under `src`; `**/*.env` matches a `.env` at any depth. Folders above the project do not count; start with `/` or `~` to name one. |
 | `tool` | A tool name | `shell_run*` covers the shell family. |
 | `host` | A web host | `*.example.com` matches `api.example.com` but not `example.com`. |
 

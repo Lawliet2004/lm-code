@@ -5,7 +5,7 @@ Tauri app: Rust backend in `src-tauri/`, React/TypeScript frontend in `src/`.
 ## Verification commands
 
 - Rust library suite: `cd src-tauri && cargo test --lib` (current checkpoint:
-  1495 passed, 0 failed, 41 ignored)
+  1496 passed, 0 failed, 41 ignored)
 - Rust check: `cd src-tauri && cargo check --lib`. The pipeline also runs
   `cargo clippy --lib --all-targets -- -D warnings`, which builds the examples.
 - Frontend tests: `npx vitest run` (1706 passed, 30 skipped); focused:
