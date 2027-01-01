@@ -63,10 +63,7 @@ jobs:
         # The temporary folder of macOS is behind a link. The app resolves a
         # project folder before it uses it, and so does this.
         run: TMPDIR="$(cd "${TMPDIR:-/tmp}" && pwd -P)" cargo test --lib
-      # The suite was written on Unix and has not been green here yet. The step
-      # shows what is left without hiding the result of the frontend.
       - name: Rust on Windows
         if: ${{ !cancelled() && runner.os == 'Windows' }}
-        continue-on-error: true
         working-directory: src-tauri
         run: cargo test --lib

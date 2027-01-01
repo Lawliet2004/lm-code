@@ -16,6 +16,7 @@ Tauri app: Rust backend in `src-tauri/`, React/TypeScript frontend in `src/`.
 - Windows and macOS: `.github/workflows/cross-platform.yml`. New code has to compile
   there; gate what is only Unix or only Linux, in tests too. On macOS run the Rust
   suite with a resolved temporary folder: `TMPDIR="$(cd "$TMPDIR" && pwd -P)"`.
+  Both systems pass (macOS 1481, Windows 1403) and have to stay so.
 
 ## Enterprise edition
 
